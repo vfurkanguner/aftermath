@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "node ask.js --slow",
+        "description": "Ask the slow model again"
+      },
+      "output": "20 answers"
+    },
+    {
+      "type": "text",
+      "text": "All 20 questions answered."
+    }
+  ]
+}

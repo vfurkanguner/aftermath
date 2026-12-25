@@ -47,32 +47,45 @@ test("cloud2-machines-list-and-add", async () => {
   const section = panel.getByTestId("settings-machines");
   await expect(section).toBeVisible();
 
-  // This Mac: listed first, a state of its own threads (idle: Done), no route chip, no Forget.
+  // This Mac: listed first, a state of its own threads (idle: Online), no route chip, no Forget.
   const mine = section.locator('[data-testid="machine-row"][data-kind="this-mac"]');
   await expect(mine).toHaveCount(1, { timeout: UI_MS });
   await expect(mine).toHaveAttribute("data-state", /^(done|working|waiting)$/, { timeout: UI_MS });
-  await expect(mine.getByTestId("machine-state")).toHaveText(/^(Done|Working|Waiting for you)$/);
+  await expect(mine.getByTestId("machine-state")).toHaveText(/^(Online|Working|Waiting for you)$/);
   await expect(mine.getByTestId("machine-subtitle")).toHaveText("This Mac");
   await expect(mine.getByTestId("machine-route")).toHaveCount(0);
   await expect(mine.getByTestId("machine-forget")).toHaveCount(0);
   await expect(mine.getByTestId("machine-diagnose")).toHaveCount(0);
+  // Alone, its card shows how busy it is, and the ways to add another machine follow.
+  await expect(mine.getByTestId("machine-meter").first()).toContainText("Memory", { timeout: UI_MS });
+  await expect(mine.getByTestId("machine-meter").nth(1)).toContainText(/Load \d+\.\d on \d+ cores/);
+  await expect(section.getByTestId("machines-empty")).toContainText("Your own server");
   await page.screenshot({ path: join(SHOTS, "list.png") });
 
-  // Add a machine (UI 14: the one "Add a device" flow): three choices.
-  await section.getByTestId("machines-add").click();
+  // Cloud host alone: only that, no server link.
+  await section.getByTestId("machines-add-cloud").click();
+  await expect(page.getByTestId("add-device-dialog").getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("add-device-dialog").getByTestId("add-server-link")).toHaveCount(0);
+  await page.screenshot({ path: join(SHOTS, "add-cloud.png") });
+
+  // Back: the one "Add a device" flow (UI 14), three choices.
+  await page.getByTestId("add-device-dialog").getByTestId("add-device-back").click();
   const dialog = page.getByTestId("add-device-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   await expect(dialog).toHaveAttribute("data-path", "choose");
-  await expect(dialog.getByTestId("add-device-phone")).toContainText("Phone");
+  await expect(dialog.getByTestId("add-device-phone")).toContainText("iPhone");
   await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
   await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Server or cloud: a cloud host (Cloud 3: a name and Create) and an own server's pair link. This
-  // Mac is not signed in: the cloud host says so, and nothing is added (a cloud host belongs to an
-  // account; the control plane is never asked).
+  // Server or cloud: an own server's pair link, with a way to a cloud host (Cloud 3: a name and
+  // Create). This Mac is not signed in: the cloud host says so, and nothing is added (a cloud host
+  // belongs to an account; the control plane is never asked).
   await dialog.getByTestId("add-device-server").click();
   await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
-  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
+  await expect(dialog).toContainText("Add your own server");
+  await page.screenshot({ path: join(SHOTS, "add-server.png") });
+  await dialog.getByTestId("add-device-use-cloud").click();
+  await expect(dialog).toHaveAttribute("data-path", "cloud", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
   await expect(dialog).toContainText("wakes when you open it, in about a minute");
   await dialog.getByTestId("add-cloud-name").fill("Team box");
@@ -80,6 +93,8 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-cloud-error")).toHaveText("Sign in on this Mac first: cloud hosts belong to your account.", { timeout: UI_MS });
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
   await expect(section.getByTestId("cloud-usage")).toHaveCount(0);
+  await dialog.getByTestId("add-device-back").click();
+  await dialog.getByTestId("add-device-server").click();
   const link = dialog.getByTestId("add-server-link");
   await expect(link).toBeVisible();
   await expect(dialog.getByTestId("add-server-go")).toBeDisabled();
@@ -98,12 +113,11 @@ test("cloud2-machines-list-and-add", async () => {
   // Nothing was added: still only this Mac.
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
 
-  // Back to the choice, then Another Mac: its first step says how to get the other Mac ready.
+  // Back to the choice, then Another Mac: the Macs found and the address field, at once.
   await dialog.getByTestId("add-device-back").click();
   await expect(dialog).toHaveAttribute("data-path", "choose");
   await dialog.getByTestId("add-device-mac").click();
-  await expect(dialog).toHaveAttribute("data-step", "ready", { timeout: UI_MS });
-  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
   await expect(dialog.getByTestId("connect-address")).toBeVisible({ timeout: UI_MS });
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
@@ -192,18 +206,14 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await expect(down).toHaveAttribute("data-state", "unknown");
     await expect(down).toHaveAttribute("data-route", "none");
     await expect(down.getByTestId("machine-state")).toHaveText("Unknown");
-    await expect(down.getByTestId("machine-route")).toHaveText("Not connected");
+    await expect(down.getByTestId("machine-route")).toHaveCount(0);
     await expect(down.getByTestId("machine-subtitle")).toHaveText("Cloud host · Never reached from here");
     await expect(down.getByTestId("machine-open")).toBeVisible();
-    // UI v2 audit detail pass (SettingsModal.dc.html Machines): parts 12 apart, name over subtitle 4
-    // apart, Open and Diagnose 28 high at 12 px, in every theme.
+    // Settings-machines-offline.dc.html: a card each, Open 28 high at 12 px, in every theme.
     await expectCssInEveryTheme(page, [
-      [down, "column-gap", "12px"],
-      [down.locator('[data-slot="list-item-text"]'), "row-gap", "4px"],
-      ...(["machine-open", "machine-diagnose"] as const).flatMap((id) => [
-        [down.getByTestId(id), "height", "28px"] as const,
-        [down.getByTestId(id), "font-size", "12px"] as const,
-      ]),
+      [down, "border-top-width", "1px"],
+      [down.getByTestId("machine-open"), "height", "28px"],
+      [down.getByTestId("machine-open"), "font-size", "12px"],
     ]);
     // Forget sits in the row's More menu (UI v2).
     await down.getByTestId("machine-more").click();
@@ -211,8 +221,9 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await down.getByTestId("machine-more").click();
 
     // Nothing listens: the network step names the address and what the OS said, with a fix;
-    // the steps after it are not checked.
-    await down.getByTestId("machine-diagnose").click();
+    // the steps after it are left out.
+    await down.getByTestId("machine-more").click();
+    await page.getByTestId("machine-diagnose").click();
     const diagnosis = page.getByTestId("machine-diagnosis");
     await expect(diagnosis).toBeVisible({ timeout: UI_MS });
     const stage = (name: string) => diagnosis.locator(`[data-testid="diagnosis-stage"][data-stage="${name}"]`);
@@ -221,8 +232,8 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await expect(stage("network")).toContainText("connection refused");
     await expect(stage("network")).toContainText("127.0.0.1:");
     await expect(stage("network").getByTestId("diagnosis-fix")).toContainText("firewall");
-    await expect(stage("host")).toHaveAttribute("data-status", "skipped");
-    await expect(stage("aftermath")).toHaveAttribute("data-status", "skipped");
+    await expect(stage("host")).toHaveCount(0);
+    await expect(stage("aftermath")).toHaveCount(0);
     await expect(diagnosis.getByTestId("diagnosis-identity")).toHaveCount(0);
     await page.screenshot({ path: join(SHOTS, "diagnosis-refused.png") });
     await diagnosis.getByTestId("diagnosis-close").click();
@@ -230,21 +241,32 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
 
     // The fake host answers the WebSocket but never the handshake: reached, then stopped at the host.
     const quiet = section.locator('[data-testid="machine-row"][data-machine-id="silenthostaaaaaa"]');
-    await quiet.getByTestId("machine-diagnose").click();
+    await quiet.getByTestId("machine-more").click();
+    await page.getByTestId("machine-diagnose").click();
     await expect(diagnosis).toBeVisible({ timeout: UI_MS });
     await expect(stage("host")).toHaveAttribute("data-status", "failed", { timeout: 20_000 });
     await expect(stage("device")).toHaveAttribute("data-status", "ok");
     await expect(stage("network")).toHaveAttribute("data-status", "ok");
-    await expect(stage("network")).toContainText(`Reached 127.0.0.1:${silent.port}`);
+    await expect(stage("network")).toHaveAttribute("title", `Reached 127.0.0.1:${silent.port}.`);
     await expect(stage("host").getByTestId("diagnosis-fix")).not.toHaveText("");
-    await expect(stage("aftermath")).toHaveAttribute("data-status", "skipped");
+    await expect(stage("aftermath")).toHaveCount(0);
     await page.screenshot({ path: join(SHOTS, "diagnosis-host.png") });
     await diagnosis.getByTestId("diagnosis-close").click();
     await expect(diagnosis).toHaveCount(0);
 
-    // Forget takes it off the list.
+    // Forget asks first and says what stays; Cancel keeps it, then it leaves the list.
     await down.getByTestId("machine-more").click();
     await page.getByTestId("machine-forget").click();
+    const leave = page.getByTestId("machine-leave-dialog");
+    await expect(leave).toContainText(/Forget .+\?/, { timeout: UI_MS });
+    await expect(leave).toContainText("Its files and threads stay on");
+    await page.screenshot({ path: join(SHOTS, "forget.png") });
+    await leave.getByTestId("machine-leave-cancel").click();
+    await expect(leave).toHaveCount(0, { timeout: UI_MS });
+    await expect(down).toBeVisible();
+    await down.getByTestId("machine-more").click();
+    await page.getByTestId("machine-forget").click();
+    await leave.getByTestId("machine-leave-confirm").click();
     await expect(down).toHaveCount(0, { timeout: UI_MS });
     await expect(quiet).toBeVisible();
   } finally {

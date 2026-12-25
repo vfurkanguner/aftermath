@@ -24,7 +24,7 @@ import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 
 const COPY = {
   description:
-    "Anyone with this link can read this chat's messages and propose messages, from one browser, until it expires. They never see diffs, files, approvals or other chats. You send or dismiss what they propose.",
+    "Anyone with this link can read this thread's messages and propose messages, from one browser, until it expires. They never see diffs, files, approvals or other threads. You send or dismiss what they propose.",
   lifetime: "Expires after",
   create: "Create link",
   copy: "Copy",

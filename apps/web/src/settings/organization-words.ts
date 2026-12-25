@@ -26,6 +26,27 @@ export const isFullOwner = (permissions: readonly string[]): boolean => expandRo
 /** The presets the caller may give: only those within their own permissions (the Worker refuses others). */
 export const roleChoices = (team: Team): RolePreset[] => ROLE_PRESETS.filter((r) => expandRole(r).every((p) => team.permissions.includes(p)));
 
+/** What each role may do, under its name in the role menu. */
+export const ROLE_MEANING: Readonly<Record<RolePreset, string>> = {
+  owner: "Everything, also billing and deletion",
+  admin: "Invites people, manages projects",
+  member: "Works on the projects they were given",
+  viewer: "Reads the projects they were given",
+};
+
+/** What leaving asks for first: an organization keeps an owner, so its only one names the next. */
+export type LeaveStep = { readonly kind: "ready" } | { readonly kind: "choose-owner"; readonly from: readonly TeamMember[] } | { readonly kind: "alone" };
+
+export const leaveStep = (team: Team, me: TeamMember): LeaveStep => {
+  const others = team.members.filter((m) => m.accountId !== me.accountId);
+  if (!isFullOwner(me.permissions) || others.some((m) => isFullOwner(m.permissions))) return { kind: "ready" };
+  return others.length === 0 ? { kind: "alone" } : { kind: "choose-owner", from: others };
+};
+
+/** "You lose access to its 2 projects. The code on this Mac stays." (`count`: the ones known here). */
+export const leaveBody = (count: number): string =>
+  `You lose access to ${count === 0 ? "its projects" : count === 1 ? "its project" : `its ${count} projects`}. The code on this Mac stays.`;
+
 export const roleLabel = (role: RolePreset | "custom"): string => ROLE_LABELS[role];
 
 /** "5 members · you are the owner" (design: the organization's header line). */
@@ -62,6 +83,13 @@ export const offerableProjects = (fromHosts: readonly TeamProject[], known: read
 /** What a member may reach: every project (a full owner), the projects given, or none yet. */
 export const projectsLine = (permissions: readonly string[], projects: readonly TeamProject[]): string =>
   isFullOwner(permissions) ? "Every project" : projects.length === 0 ? "No projects yet" : projects.map((p) => p.name).join(", ");
+
+/** When a waiting invite was last sent: "Invited today", "Invited 2 days ago". */
+export const invitedAgo = (sentAtS: number | null, nowMs: number): string => {
+  if (sentAtS === null) return "Invited";
+  const days = Math.floor((nowMs - sentAtS * 1000) / 86_400_000);
+  return days < 1 ? "Invited today" : days === 1 ? "Invited yesterday" : `Invited ${days} days ago`;
+};
 
 /** "Furkan (you)" for the signed-in account, else the email. */
 export const memberName = (member: TeamMember, myEmail: string | null): string => {

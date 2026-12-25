@@ -94,9 +94,9 @@ function Entry({ testId, icon, label, onSelect, disabledReason, shortcut, destru
 const tabName = (p: DockPanelParams | null): string => {
   switch (p?.kind) {
     case "thread":
-      return getThreadMeta(p.threadId)?.title ?? "New chat";
+      return getThreadMeta(p.threadId)?.title ?? "New thread";
     case "draft":
-      return "New chat";
+      return "New thread";
     case "terminal":
       return p.title ?? "Terminal";
     case "board":
@@ -132,6 +132,14 @@ const setRenaming = (panelId: string | null): void => {
   renaming = panelId;
   for (const l of renameListeners) l();
 };
+/** Opens the Rename dialog on the active tab; `false` when that tab has no name of its own to change. */
+export const renameActiveTab = (): boolean => {
+  const active = getDockApi()?.activePanel;
+  const kind = panelParams(active)?.kind;
+  if (active === undefined || (kind !== "thread" && kind !== "terminal")) return false;
+  setRenaming(active.id);
+  return true;
+};
 const subscribeRenaming = (cb: () => void): (() => void) => {
   renameListeners.add(cb);
   return () => renameListeners.delete(cb);
@@ -160,7 +168,7 @@ export function RenameTabDialogHost() {
 }
 
 const RENAME_INVALID = "That name cannot be used.";
-const RENAME_FAILED = "Could not rename the chat. Try again.";
+const RENAME_FAILED = "Could not rename the thread. Try again.";
 
 function RenameForm({ panelId, params: p }: { panelId: string; params: DockPanelParams | null }) {
   const [value, setValue] = useState(() => tabName(p));
@@ -192,7 +200,7 @@ function RenameForm({ panelId, params: p }: { panelId: string; params: DockPanel
   return (
     <form onSubmit={(e) => void submit(e)} className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>{p?.kind === "terminal" ? "Rename terminal" : "Rename chat"}</DialogTitle>
+        <DialogTitle>{p?.kind === "terminal" ? "Rename terminal" : "Rename thread"}</DialogTitle>
         <DialogDescription>
           {p?.kind === "terminal" ? "Leave it empty for the default name." : "The sidebar shows the new name too."}
         </DialogDescription>
@@ -241,7 +249,7 @@ const REASON = {
   opening: "The shell is still starting",
   failed: "The shell could not start",
   busy: "Stop the running turn first",
-  hidden: "This chat is not listed in the sidebar",
+  hidden: "This thread is not listed in the sidebar",
   oneAccount: "No other account of this agent",
 } as const;
 
@@ -304,7 +312,7 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
                 key={a.id}
                 data-testid="tab-menu-account-item"
                 data-account-id={a.id}
-                {...unless(a.id === thread.accountId ? "The chat is on this account" : null)}
+                {...unless(a.id === thread.accountId ? "The thread is on this account" : null)}
                 onSelect={() => void setThreadAccount(threadId, a.id)}
               >
                 {a.id === thread.accountId ? <Icon name="check" /> : <span className="size-icon-md shrink-0" />}
@@ -476,7 +484,7 @@ function GroupMenuItems({ groupId }: { groupId: string }) {
   const noneToClose = bulkCloseIndexes(flags, -1, "all").length === 0;
   return (
     <>
-      <Entry testId="group-menu-new-chat" icon="add" label="New chat" shortcut="new-tab" onSelect={() => newChatInGroup(groupId, fallback)} />
+      <Entry testId="group-menu-new-chat" icon="add" label="New thread" shortcut="new-tab" onSelect={() => newChatInGroup(groupId, fallback)} />
       <Entry
         testId="group-menu-reopen"
         icon="undo"

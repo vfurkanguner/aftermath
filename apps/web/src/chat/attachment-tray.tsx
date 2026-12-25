@@ -1,5 +1,6 @@
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import type { AttachmentTray as Tray, TrayItem } from "./attachments";
 import { tagKindOf } from "./attachment-tags";
 import { Icon } from "@/components/ui/icon";
@@ -55,73 +56,73 @@ function TextPreview({ file }: { file: File }) {
   );
 }
 
-function Chip({ item, onRemove }: { item: TrayItem; onRemove: () => void }) {
-  const warned = item.state === "ready" && item.secrets.length > 0;
-  const thumb =
-    item.kind === "image" && item.previewUrl !== "" ? (
-      <img src={item.previewUrl} alt={item.name} className="size-10 shrink-0 rounded-md object-cover" />
-    ) : (
-      <span
-        data-testid="attachment-icon"
-        data-icon={fileIconOf(item.kind, item.name)}
-        className="flex size-10 shrink-0 items-center justify-center rounded-md bg-surface text-text-muted"
-      >
-        <Icon name={fileIconOf(item.kind, item.name)} />
+function Chip({ item, asks, onRemove, onAllow }: { item: TrayItem; asks: boolean; onRemove: () => void; onAllow: () => void }) {
+  const failed = item.state === "error";
+  const icon = fileIconOf(item.kind, item.name);
+  const detail =
+    item.state === "uploading" ? (
+      <span className="flex items-center gap-1">
+        <Spinner className="size-3" /> Uploading
       </span>
-    );
+    ) : failed ? (
+      <span data-testid="attachment-error" className="text-danger">
+        {item.error}
+      </span>
+    ) : asks ? (
+      <span data-testid="attachment-secret" className="text-status-warning">
+        Looks like a secret
+      </span>
+    ) : item.size > 0 ? (
+      <span data-testid="attachment-size">{formatBytes(item.size)}</span>
+    ) : null;
   const chip = (
     <div
       data-testid="attachment-chip"
       data-state={item.state}
       data-tag={item.tag}
       data-kind={item.kind ?? "file"}
-      data-secret={warned ? "true" : undefined}
-      className="relative flex max-w-60 items-center gap-2 rounded-lg border border-border bg-surface-2 p-1.5 pr-7 text-xs"
+      data-preview={item.previewUrl === "" ? undefined : item.previewUrl}
+      data-secret={asks ? "true" : undefined}
+      className={cn(
+        "flex h-12 max-w-full items-center gap-2.5 rounded-xl border bg-surface-2 pr-2 pl-3",
+        failed ? "border-danger" : asks ? "border-status-warning" : "border-transparent",
+      )}
     >
-      {thumb}
-      <span className="flex min-w-0 flex-col items-start gap-0.5">
-        <AttachmentTag tag={item.tag} />
-        <span className="max-w-full truncate text-text" title={item.name}>
+      <span data-testid="attachment-icon" data-icon={icon} className={cn("shrink-0", failed ? "text-danger" : asks ? "text-status-warning" : "text-text-muted")}>
+        <Icon name={failed ? "error" : asks ? "warning" : icon} size="sm" weight={asks && !failed ? "fill" : "regular"} aria-hidden="true" />
+      </span>
+      <span className="flex min-w-0 flex-col items-start">
+        <span className="max-w-60 truncate text-ui-base font-medium text-text" title={item.name}>
           {item.name}
         </span>
-        {item.state === "uploading" ? (
-          <span className="flex items-center gap-1 text-text-muted">
-            <Spinner className="size-3" /> Uploading
-          </span>
-        ) : item.size > 0 && item.state !== "error" ? (
-          <span data-testid="attachment-size" className="text-text-muted">
-            {formatBytes(item.size)}
-          </span>
-        ) : null}
-        {warned ? (
-          <span data-testid="attachment-secret" className="flex items-center gap-1 text-status-warning">
-            <Icon name="warning" size="sm" aria-hidden="true" /> Looks like a secret
-          </span>
-        ) : null}
-        {item.state === "error" ? (
-          <span data-testid="attachment-error" className="text-danger">
-            {item.error}
-          </span>
-        ) : null}
+        <span className="flex max-w-full items-center gap-1.5 text-ui-sm text-text-muted">
+          <AttachmentTag tag={item.tag} />
+          {detail}
+        </span>
       </span>
-      <button
-        type="button"
-        data-testid="attachment-remove"
-        aria-label={`Remove ${item.name}`}
-        onClick={onRemove}
-        className="absolute right-1.5 top-1.5 rounded-full p-0.5 text-text-muted hover:text-text"
-      >
+      {asks ? (
+        <Button type="button" variant="quiet" size="sm" data-testid="attachment-send-anyway" onClick={onAllow}>
+          Send anyway
+        </Button>
+      ) : null}
+      <Button type="button" variant="ghost" size="icon-sm" data-testid="attachment-remove" aria-label={`Remove ${item.name}`} onClick={onRemove} className="shrink-0 text-text-muted hover:text-text">
         <Icon name="close" size="sm" />
-      </button>
+      </Button>
     </div>
   );
-  // A text file shows its first lines on hover: read from the local file, so it costs no round trip.
-  if (item.kind !== "text" || item.file === null) return chip;
+  // On hover: the picture, or a text file's first lines, both from the local file (no round trip).
+  const preview =
+    item.kind === "image" && item.previewUrl !== "" ? (
+      <img src={item.previewUrl} alt={item.name} className="max-h-60 w-full rounded-md object-contain" />
+    ) : item.kind === "text" && item.file !== null ? (
+      <TextPreview file={item.file} />
+    ) : null;
+  if (preview === null) return chip;
   return (
     <HoverCard openDelay={300} closeDelay={100}>
       <HoverCardTrigger asChild>{chip}</HoverCardTrigger>
       <HoverCardContent align="start" className="w-96 rounded-xl border border-border bg-surface-2 p-3 text-text shadow-lg">
-        <TextPreview file={item.file} />
+        {preview}
       </HoverCardContent>
     </HoverCard>
   );
@@ -130,21 +131,26 @@ function Chip({ item, onRemove }: { item: TrayItem; onRemove: () => void }) {
 /** `onRemove` is the composer's: a chip's removal also takes its tag out of the text. */
 export function AttachmentTray({
   tray,
+  asking,
   onRemove,
+  onAllow,
   notice = null,
 }: {
   tray: Tray;
+  /** The files that look like they hold a secret and were not allowed yet. */
+  asking: ReadonlyArray<TrayItem>;
   onRemove: (item: TrayItem) => void;
+  onAllow: (item: TrayItem) => void;
   /** A warning the send raised about the tray's files (a secret), shown until it changes. */
   notice?: string | null;
 }) {
   if (tray.items.length === 0 && tray.trayError === null) return null;
   return (
-    <div data-testid="attachment-tray" className="flex flex-col gap-2 px-3 pt-3">
+    <div data-testid="attachment-tray" className="mb-2.5 flex flex-col gap-2">
       {tray.items.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {tray.items.map((item) => (
-            <Chip key={item.localId} item={item} onRemove={() => onRemove(item)} />
+            <Chip key={item.localId} item={item} asks={asking.includes(item)} onRemove={() => onRemove(item)} onAllow={() => onAllow(item)} />
           ))}
         </div>
       ) : null}

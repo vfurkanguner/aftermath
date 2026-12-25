@@ -14,7 +14,7 @@ import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from ".
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
 import { SOURCE_COPY } from "./source.js";
 
-/** Artifacts: migration 0095, publishing and its confinement, versions, the agents' tools. */
+/** Artifacts: migration 0098, publishing and its confinement, versions, the agents' tools. */
 
 let dataDir: string;
 let project: string;
@@ -58,10 +58,10 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
 
 const at = (...parts: string[]) => join(dataDir, ARTIFACTS_DIR, ...parts);
 
-test("0095 is the next migration after 0094 and keeps the rows of a database made before it", async () => {
+test("0098 is the next migration after 0097 and keeps the rows of a database made before it", async () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0094_thread_handoff") + 1]).toBe("0095_artifacts");
-  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0095"));
+  expect(keys[keys.indexOf("0097_thread_shared") + 1]).toBe("0098_artifacts");
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0098"));
   await Effect.runPromise(
     Projects.insertOrGet({ name: "p", path: project }).pipe(
       Effect.provide(Layer.provideMerge(SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }), SqliteClient.layer({ filename: join(dataDir, DB_FILE) }))),

@@ -102,7 +102,7 @@ import {
 
 /*
  * Advanced (UI v3 BoardSettingsSheetSlack): the technical groups, each short: Before merging,
- * Tests, Agents, Runner machines (AFT-627), Worktrees, Environment, Card key. Every row saves on its own (a switch, stepper,
+ * Agents, Runner machines (AFT-627), Worktrees, Environment, Card key. Every row saves on its own (a switch, stepper,
  * select or pick at once; a field on blur or Enter) and the group says "Saved"; the rarely used
  * rows sit under each group's More. A group keeps the old dialog's testid (`board-merge-settings`,
  * `board-test-settings`, …) and `data-settings-group`, so a deep link scrolls to it.
@@ -112,12 +112,20 @@ export function AdvancedPane({ projectId }: { projectId: string }) {
   return (
     <div className="flex flex-col gap-7">
       <MergeGroup projectId={projectId} />
-      <TestsGroup projectId={projectId} />
       <AgentsGroup projectId={projectId} />
       <RunnerMachinesGroup projectId={projectId} />
       <WorktreesGroup projectId={projectId} />
       <EnvironmentGroup projectId={projectId} />
       <CardKeyGroup projectId={projectId} />
+    </div>
+  );
+}
+
+/** Tests, a page of its own in the sheet: how a card's end-to-end tests run. */
+export function TestsPane({ projectId }: { projectId: string }) {
+  return (
+    <div className="flex flex-col gap-7">
+      <TestsGroup projectId={projectId} />
     </div>
   );
 }
@@ -816,11 +824,11 @@ const denyInvalidRule = (rule: string): string => `"${rule}" is not a rule: a to
 
 const BOARD_RUN_COPY = {
   title: "What board runs load",
-  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking, auth helpers, permission rules and sandbox deny lists — not your plugins, hooks, skills, CLAUDE.md or settings env (configure provider/gateway env in Settings › Agent account or Extra environment variables). Your chats keep your whole setup.",
+  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking, auth helpers, permission rules and sandbox deny lists — not your plugins, hooks, skills, CLAUDE.md or settings env (configure provider/gateway env in Settings › Agent account or Extra environment variables). Your threads keep your whole setup.",
   notInstalled: "not installed on this account, so not loaded",
   none: "No plugins installed.",
   hooks: "has hooks",
-  inChats: "on in your chats",
+  inChats: "on in your threads",
   userHooks: (events: ReadonlyArray<string>) => `Your own hooks (${events.join(", ")}) never run in board runs.`,
   loadFailed: "Could not load the plugins.",
 } as const;

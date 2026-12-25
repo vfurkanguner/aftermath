@@ -14,6 +14,7 @@ function EmptyState({
   icon,
   illustration,
   illustrationSize = "sm",
+  tile = false,
   title,
   description,
   action,
@@ -25,6 +26,8 @@ function EmptyState({
   readonly illustration?: IllustrationName;
   /** `sm` (default: columns, side panels) or larger where the empty state is the whole screen. */
   readonly illustrationSize?: IllustrationSize;
+  /** The icon in the larger bordered tile (a board with no card). */
+  readonly tile?: boolean;
   readonly title: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly action?: React.ReactNode;
@@ -39,8 +42,14 @@ function EmptyState({
       {illustration !== undefined ? (
         <Illustration name={illustration} size={illustrationSize} />
       ) : icon === undefined ? null : (
-        <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
-          <Icon name={icon} size="lg" weight="duotone" />
+        <span
+          data-slot="empty-tile"
+          className={cn(
+            "flex shrink-0 items-center justify-center",
+            tile ? "size-12 rounded-card border border-sidebar-line bg-s3-fill text-text" : "size-10 rounded-lg bg-surface-2 text-text-muted",
+          )}
+        >
+          {tile ? <Icon name={icon} size="lg" /> : <Icon name={icon} size="lg" weight="duotone" />}
         </span>
       )}
       <div className="flex max-w-sm flex-col gap-1">

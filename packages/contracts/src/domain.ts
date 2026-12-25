@@ -232,6 +232,10 @@ export const BackgroundJob = Schema.Struct({
   kind: Schema.Literals(BACKGROUND_JOB_KINDS),
   /** The command (a shell or board job), or what a subagent was asked, one line. */
   command: Schema.String,
+  /** What it is, in the agent's own few words ("Checkout test"). */
+  title: Schema.optionalKey(Schema.String),
+  /** What it is doing: how far it is ("6 of 13", read from its output), else what it is for. */
+  note: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
   state: Schema.Literals(BACKGROUND_JOB_STATES),
   /** Why it was cut or died, in words ("the chat was closed"); absent unless `cut` or `died`. */
@@ -240,6 +244,22 @@ export const BackgroundJob = Schema.Struct({
   exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 export type BackgroundJob = typeof BackgroundJob.Type;
+
+/** A background job that ended, as the line it leaves in its thread shows it (`Notice.job`). */
+export const EndedJob = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(BACKGROUND_JOB_KINDS),
+  command: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  state: Schema.Literals(["done", "failed", "cut", "stopped", "died"]),
+  ranMs: Schema.Number,
+  reason: Schema.optionalKey(Schema.String),
+  /** The last lines it printed; absent when it printed nothing. */
+  output: Schema.optionalKey(Schema.String),
+  /** Its whole log, on the thread's machine. */
+  logFile: Schema.optionalKey(Schema.String),
+});
+export type EndedJob = typeof EndedJob.Type;
 
 /** Thread move: the other machine of a move (its host id when it has one, so its window can open). */
 export const MovePeer = Schema.Struct({
@@ -256,6 +276,38 @@ export const ThreadMoveInfo = Schema.Struct({
 });
 export type ThreadMoveInfo = typeof ThreadMoveInfo.Type;
 
+/**
+ * The owner's own mark on a thread in the sidebar's Status groups. `done`: read and finished; `later`:
+ * put away until `until` (ISO), or with no `until` until something changes in it. Both lapse on their
+ * own (`triageOf`): nothing has to clear them.
+ */
+export const ThreadTriage = Schema.Struct({
+  state: Schema.Literals(["done", "later"]),
+  /** When the owner marked it (ISO): activity after it brings the thread back. */
+  at: Schema.String,
+  until: Schema.optionalKey(Schema.String),
+});
+export type ThreadTriage = typeof ThreadTriage.Type;
+
+/** A thread's mark as it holds at `now` (epoch ms): null once activity or its time ended it. */
+export const triageOf = (thread: { readonly triage?: ThreadTriage | undefined; readonly updatedAt: string }, now: number): ThreadTriage | null => {
+  const mark = thread.triage;
+  if (mark === undefined) return null;
+  if (mark.until !== undefined) return Date.parse(mark.until) > now ? mark : null;
+  return Date.parse(thread.updatedAt) > Date.parse(mark.at) ? null : mark;
+};
+
+/** What a thread in `awaiting-approval` asks (its oldest pending request), for the "Needs you" list. */
+export const ThreadWaiting = Schema.Struct({
+  requestId: Schema.String,
+  kind: Schema.Literals(["approval", "question", "plan"]),
+  /** In a few words: "Wants to push 3 commits", or the question itself. */
+  text: Schema.String,
+  /** The whole call (a command, a path, an address), when it is short enough to answer on without opening the thread. */
+  detail: Schema.optionalKey(Schema.String),
+});
+export type ThreadWaiting = typeof ThreadWaiting.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -266,6 +318,8 @@ export const Thread = Schema.Struct({
   effort: Schema.optionalKey(EffortLevel),
   permissionMode: PermissionMode,
   status: ThreadStatus,
+  /** What it waits for, while `status` is `awaiting-approval`; absent from an older host. */
+  waiting: Schema.optionalKey(ThreadWaiting),
   /** The account the thread runs on (phase 9); the owner may move a non-card chat to another. */
   accountId: Schema.String,
   /** `off` only behind the owner's confirmed "Unsandboxed" toggle (phase 9). */
@@ -302,6 +356,10 @@ export const Thread = Schema.Struct({
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
+  /** Another agent or model that takes over once the running turn ends (`SetThreadAgent`, `whenDone`). */
+  switchesTo: Schema.optionalKey(Schema.Struct({ agent: AgentId, model: Schema.String })),
+  /** Set while the queue waits for a time of its own (an account's limit opening again): when it goes on. */
+  queueResumesAt: Schema.optionalKey(Schema.String),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
@@ -338,6 +396,8 @@ export const Thread = Schema.Struct({
       badge: Schema.optionalKey(Schema.NullOr(Schema.String)),
       queuePosition: Schema.optionalKey(Schema.NullOr(Schema.Number)),
       liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** The change waits in Merge for the owner's approval (`strictHeldForOwner`). */
+      held: Schema.optionalKey(Schema.Literal(true)),
       /** Card keys (2026-12-15): the card's key, "AFT-12"; filled in with the badge (absent otherwise). */
       key: Schema.optionalKey(Schema.String),
     }),
@@ -372,8 +432,34 @@ export const Thread = Schema.Struct({
    * checkout (`validPinnedFile`), in pin order. Absent when none are pinned.
    */
   pinnedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The owner's Later or Done mark (read it with `triageOf`: it lapses). Absent: not marked. */
+  triage: Schema.optionalKey(ThreadTriage),
+  /**
+   * Not shared (how every thread starts): only the host's owner and whoever started it read it. To
+   * anyone else on the project it does not exist. Absent: everyone on the project reads it, as they
+   * do a card's chat; also absent from an older host, whose threads were all read that way.
+   */
+  private: Schema.optionalKey(Schema.Literal(true)),
+  /** The person on the project who started it, by their name here; absent when the owner did. */
+  startedBy: Schema.optionalKey(Schema.Struct({ accountId: Schema.String, name: Schema.String })),
 });
 export type Thread = typeof Thread.Type;
+
+/**
+ * Whether a thread can live on without its project, among the daily threads: a plain thread of its
+ * own. One with a worktree, an automation, a card or threads under it belongs to the project.
+ */
+export const canLeaveProject = (
+  thread: Pick<Thread, "parentThreadId" | "card" | "worktree" | "scheduledTask" | "move" | "hidden" | "archivedAt">,
+  hasChildren: boolean,
+): boolean =>
+  thread.parentThreadId === null &&
+  thread.card === undefined &&
+  thread.worktree === undefined &&
+  thread.scheduledTask === undefined &&
+  thread.move === undefined &&
+  !hasChildren &&
+  (!thread.hidden || thread.archivedAt !== undefined);
 
 /** At most this many files are pinned to a chat. */
 export const PINNED_FILES_MAX = 20;
@@ -413,7 +499,7 @@ export type Workspace = typeof Workspace.Type;
 
 export const TITLE_MAX = 120;
 const PROMPT_TITLE_MAX = 60;
-const FALLBACK_TITLE = "New chat";
+const FALLBACK_TITLE = "New thread";
 
 /**
  * A pasted attachment's placeholder in a prompt ("[Image #1]", "[Pasted text #2 +40 lines]"): it

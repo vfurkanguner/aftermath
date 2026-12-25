@@ -1,4 +1,4 @@
-import { type DiffBase, type DiffBaseChoice, type DiffFile, parsePatch, type ScmEntry } from "@aftermath/contracts";
+import { type DiffBase, type DiffBaseChoice, parsePatch, type ScmEntry } from "@aftermath/contracts";
 
 /*
  * The side panel's Changes tab (owner request 2026-12-10, "git diff on the right side, when
@@ -40,24 +40,8 @@ export const firstChangedLine = (patch: string | null): number | null => {
   return Math.max(1, hunk.newStart);
 };
 
-/** What stage and discard may do with a file, from the checkout's git status (SCM rules). */
-export interface FileWrites {
-  /** Has unstaged or untracked changes: Stage applies. */
-  readonly stage: boolean;
-  /** Has unstaged or untracked changes: Discard applies (an untracked file goes to the Trash). */
-  readonly discard: boolean;
-}
-
-const NONE: FileWrites = { stage: false, discard: false };
-
-/** A path's writes, from the checkout's status entries; none for a file with nothing uncommitted. */
-export const writesOf = (entries: ReadonlyArray<ScmEntry>, path: string): FileWrites => {
-  const e = entries.find((x) => x.path === path);
-  if (e === undefined || e.kind === "unmerged" || e.submodule) return NONE;
-  if (e.kind === "untracked") return { stage: true, discard: true };
-  const dirty = e.y !== ".";
-  return { stage: dirty, discard: dirty };
-};
+/** Whether a file's changes can be discarded: not a conflict (its merge decides), nor a submodule. */
+export const canDiscard = (e: ScmEntry): boolean => e.kind !== "unmerged" && (e.kind === "untracked" || !e.submodule);
 
 /** The tab's badge: the changed-file count, capped for the strip. */
 export const badgeText = (files: number): string | null => (files <= 0 ? null : files > 99 ? "99+" : String(files));
@@ -72,5 +56,6 @@ export const badgeLabel = (files: number, worktree: boolean, stale: boolean): st
 /** Whether Source Control lists the path (it shows uncommitted changes only; a branch-only file has no row). */
 export const inStatus = (entries: ReadonlyArray<ScmEntry>, path: string): boolean => entries.some((e) => e.path === path);
 
-/** The Discard confirm: its undo lives in the Source Control panel, not in this tab. */
-export const DISCARD_CONFIRM_TEXT = "Discard the changes to this file? You can undo this from the Source Control panel's toolbar.";
+/** The Discard confirm: its undo lives on the Git page, not in this tab. */
+export const discardConfirmText = (files: number): string =>
+  `Discard the changes to ${files === 1 ? "this file" : `these ${files} files`}? You can undo this from the Git page's “…” menu.`;

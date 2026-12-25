@@ -83,7 +83,7 @@ import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
 import { hoverTick, leaveRail, mountCount, openPreview, rail, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
-import { newChatIn, projectTileById } from "./helpers/project";
+import { newChatIn } from "./helpers/project";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -752,7 +752,7 @@ test("perf-worktree-chat", { tag: PERF_TAG }, async () => {
   const repo = makeLargeRepo(LARGE_REPO_FILES);
   tr.cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(projectTileById(launched.page, projectId)).toBeAttached({ timeout: UI_MS });
+  await expect(launched.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_MS });
   // Send in a worktree draft → the new thread's `turn-started` persisted; median of 3 rounds.
   const samples: number[] = [];
   for (let r = 0; r < PERF_ROUNDS; r++) {

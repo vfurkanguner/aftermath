@@ -49,7 +49,9 @@ export const OUTSIDE_ROOT = outsideScratchRoot("phase-9-outside");
 // ---------------------------------------------------------------- names (mirror the contracts)
 
 export const DEFAULT_ACCOUNT_ID = "claude-default";
-export const DEFAULT_ACCOUNT_NAME = "Claude (default)";
+/** The seeded name, and how the UI says it. */
+export const DEFAULT_ACCOUNT_STORED_NAME = "Claude (default)";
+export const DEFAULT_ACCOUNT_NAME = "Claude";
 export const ACCOUNT_NAME_MAX = 40;
 export const ACCOUNTS_MAX = 8;
 export const SHARED_SETUP_ENTRIES = ["CLAUDE.md", "settings.json", "agents", "commands", "skills", "hooks", "output-styles", "plugins"] as const;
@@ -83,7 +85,7 @@ export const COPY = {
 } as const;
 /** T6's summary: n = every suppressed notification, k = the approvals among them (so updates = n − k). */
 export const SUMMARY_TEXT = /^(\d+) more updates?(?: · (\d+) needs? approval)?$/;
-export const ACCOUNT_REMOVED_TEXT = "This chat's account was removed.";
+export const ACCOUNT_REMOVED_TEXT = "This thread's account was removed.";
 export const SANDBOX_UNAVAILABLE_TEXT = "The Bash sandbox could not start. This chat can be switched to Unsandboxed.";
 export const ACCOUNT_LOGIN_LAST_ERROR = "Account needs login";
 
@@ -457,6 +459,13 @@ export function createThread(
     title,
     ...(opts.accountId === undefined ? {} : { accountId: opts.accountId }),
   });
+}
+
+/** A thread the owner makes and shares with everyone on the project (a thread starts private). */
+export async function createSharedThread(...args: Parameters<typeof createThread>): Promise<ThreadView> {
+  const thread = await createThread(...args);
+  await rpcValue(args[0], "SetThreadShared", { threadId: thread.id, shared: true });
+  return thread;
 }
 
 /** `SendMessage` (resolves once the turn is started and persisted). */

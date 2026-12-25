@@ -277,7 +277,7 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
     [drawer.getByTestId("drawer-priority"), "height", "28px"],
   ]);
   // UI v2 header: the project and board, who works the card, five tabs.
-  await expect(drawer.getByTestId("drawer-place")).toContainText("Local board");
+  await expect(drawer.getByTestId("drawer-place")).toContainText("Local project");
   await expect(drawer.getByTestId("drawer-agent-owner")).toBeVisible();
   await expect(drawer.getByTestId("drawer-tab")).toHaveText(["Overview", "Comments", "Review", "Tests", "Activity"]);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
@@ -326,7 +326,7 @@ test("drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip",
   await expect(drawer.getByTestId("drawer-agent")).toHaveText("Claude");
   await expect(drawer.getByTestId("drawer-model")).toHaveText("Default");
   // The account's avatar initials sit beside its name: the name itself, in full.
-  await expect(drawer.getByTestId("card-account").locator('[data-slot="select-value"], [data-slot="combobox-value"]')).toHaveText("Claude (default)");
+  await expect(drawer.getByTestId("card-account").locator('[data-slot="select-value"], [data-slot="combobox-value"]')).toHaveText("Claude");
 
   // 2026-12-15 (owner): "Cla…", "Def…", "Muhas…", "Hig", "Featur" at the default width. Every
   // value reads in full, in every theme, and each picker's tooltip names it.

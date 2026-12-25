@@ -19,6 +19,9 @@ import { openSpotlight } from "@/spotlight/spotlight-host";
 import { nextReset } from "@/usage/plan-math";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { updateTile } from "./rail-update";
+import { useUpdatePutOff } from "./update-toast";
+import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
+import { closeKeyboardShortcuts, openKeyboardShortcuts, useKeyboardShortcutsOpen } from "./keyboard-shortcuts-open";
 import { shortAgo } from "./sidebar-details";
 import { ResourcesItem } from "./resources/resources-item";
 import { StatusPorts } from "./status-ports";
@@ -422,6 +425,7 @@ export function StatusBar() {
   useEffect(() => onConnected(() => Effect.sync(() => setConnectedAt(Date.now()))), []);
   const [tick, setTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const shortcutsOpen = useKeyboardShortcutsOpen();
   const refreshSeq = useRef(0);
   const autoCheckedRef = useRef<Map<string, number>>(new Map());
   const terminals = useTerminalCount(tick, connectedAt);
@@ -455,7 +459,10 @@ export function StatusBar() {
   const warnings = sandboxWarnings(settings?.sandboxPathIssues);
   const keepingAwake = settings?.keepingAwake;
   const mode = settings?.power.keepAwake;
-  const update = remote ? null : updateTile(settings?.releaseUpdate, Date.now());
+  const release = settings?.releaseUpdate;
+  // The toast tells it first; the pill holds an update that was put off, or that is installing now.
+  const putOff = useUpdatePutOff(release?.version);
+  const update = remote || !(putOff || release?.state === "installing") ? null : updateTile(release, Date.now());
   const busy = machines === null ? null : busyMachines(machines);
 
   return (
@@ -498,7 +505,8 @@ export function StatusBar() {
           data-awake={keepingAwake === undefined ? undefined : keepingAwake ? "true" : "false"}
         />
       )}
-      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={() => openSpotlight(SPOTLIGHT_PREFIXES.commands)} />
+      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={openKeyboardShortcuts} />
+      <KeyboardShortcutsDialog open={shortcutsOpen} onClose={closeKeyboardShortcuts} />
       {remote ? null : <ResourcesItem className={BUTTON} tick={tick} connectedAt={connectedAt} />}
       {terminals === null ? null : (
         <Hint text={terminalsHint(terminals)}>

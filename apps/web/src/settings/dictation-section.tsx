@@ -25,7 +25,7 @@ const COMMAND_HELP: ReadonlyArray<{ readonly id: CommandId; readonly label: stri
   { id: "approve", label: "Approve the request" },
   { id: "deny", label: "Deny the request (asks first)" },
   { id: "clear", label: "Clear the message" },
-  { id: "new-chat", label: "New chat" },
+  { id: "new-chat", label: "New thread" },
   { id: "open-board", label: "Board" },
   { id: "open-terminal", label: "Terminal" },
   { id: "open-settings", label: "Settings" },

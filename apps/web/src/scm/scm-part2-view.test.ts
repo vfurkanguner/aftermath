@@ -4,7 +4,11 @@ import {
   appendLogPage,
   conflictCardText,
   conflictCount,
-  conflictSideLabels,
+  conflictBlocks,
+  conflictPrompt,
+  conflictSides,
+  mergeLeftText,
+  mergeWords,
   hasMarkers,
   landDraft,
   LogPager,
@@ -67,10 +71,41 @@ describe("conflict regions", () => {
     expect(conflictCardText(state, { kind: "card", title: null }).description).toContain("A card's worktree stopped");
   });
 
-  it("labels the sides by operation: a rebase's ours is the upstream", () => {
-    expect(conflictSideLabels("rebase")).toEqual({ takeOurs: "Keep upstream", takeTheirs: "Keep my commit", ours: "Upstream", theirs: "My commit" });
-    expect(conflictSideLabels("merge").takeOurs).toBe("Take ours");
-    expect(conflictSideLabels(null).theirs).toBe("Theirs");
+  it("puts the owner's side first, also in a rebase (git's ours is then the upstream)", () => {
+    expect(conflictSides({ operation: "merge", branch: "main", theirs: "feature/login" })).toEqual([
+      { side: "ours", name: "Yours", from: "main" },
+      { side: "theirs", name: "Theirs", from: "feature/login" },
+    ]);
+    expect(conflictSides({ operation: "rebase", branch: "main", theirs: "origin/main" })).toEqual([
+      { side: "theirs", name: "Yours", from: "main" },
+      { side: "ours", name: "Theirs", from: "origin/main" },
+    ]);
+  });
+
+  it("numbers the file as it will read, and takes the owner's own lines", () => {
+    const s = parseConflicts(CONFLICT);
+    expect(resolveSegments(s, [{ text: "mine 1\nmine 2" }, { text: "" }])).toBe("top\nmine 1\nmine 2\nmid\nend\n");
+    const from = (choices: Parameters<typeof conflictBlocks>[1]) => conflictBlocks(s, choices).map((b) => b.from);
+    expect(from([null, null])).toEqual([1, 2, 4, 5, 6]);
+    expect(from(["theirs", null])).toEqual([1, 2, 3, 4, 5]);
+    expect(from(["both", { text: "" }])).toEqual([1, 2, 5, 6, 6]);
+  });
+
+  it("says what is being merged and how much is left", () => {
+    const at = { theirs: "feature/login", otherLabel: null, otherSha: null };
+    expect(mergeWords({ operation: "merge", ...at })).toMatchObject({ title: "Merging feature/login", finish: "Finish merge", cancel: "Cancel merge" });
+    expect(mergeWords({ operation: "rebase", ...at }).finish).toBe("Finish rebase");
+    expect(mergeWords({ operation: null, ...at }).finish).toBeNull();
+    expect(mergeLeftText(2, 3)).toBe("2 of 3 files need you");
+    expect(mergeLeftText(0, 3)).toBe("All 3 files are done");
+  });
+
+  it("asks an agent for the open files only, and to leave the rest to the owner", () => {
+    const text = conflictPrompt({ operation: "merge", otherSha: null, otherLabel: null, branch: "main", theirs: "feature/login", files: [{ path: "a.ts", x: "U", y: "U" }], done: ["b.ts"] });
+    expect(text).toContain("feature/login into main");
+    expect(text).toContain("- a.ts");
+    expect(text).not.toContain("b.ts");
+    expect(text).toContain("Don't stage, commit, or push");
   });
 });
 

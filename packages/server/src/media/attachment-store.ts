@@ -198,6 +198,8 @@ export interface AttachmentStoreShape {
     ids: ReadonlyArray<string>,
     threadId: string,
     turnId: string,
+    /** Ids already sent in this thread that go again (an edited message's own): they stay bound as they are. */
+    resent?: ReadonlySet<string>,
   ) => Effect.Effect<ReadonlyArray<TurnAttachment>, AttachmentRejected>;
   /**
    * `bindForTurn`'s checks without the bind (a queued message's attachments stay pending until it
@@ -490,7 +492,7 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
           yield* log(`attachment ${attachmentId} discarded`);
         });
 
-      const bindForTurn: AttachmentStoreShape["bindForTurn"] = (ids, threadId, turnId) =>
+      const bindForTurn: AttachmentStoreShape["bindForTurn"] = (ids, threadId, turnId, resent) =>
         Effect.gen(function* () {
           const unique = [...new Set(ids)];
           if (unique.length === 0) return [];
@@ -508,6 +510,10 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
                 const row = yield* Attachments.get(id);
                 if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
                 if (row.value.threadId !== null) {
+                  if (row.value.threadId === threadId && resent?.has(id) === true) {
+                    found.push({ row: row.value, from: row.value.fileName });
+                    continue;
+                  }
                   return yield* Effect.fail(rejected("already-sent", row.value.kind, id));
                 }
                 found.push({ row: { ...row.value, fileName: boundFileName(threadId, row.value.fileName) }, from: row.value.fileName });

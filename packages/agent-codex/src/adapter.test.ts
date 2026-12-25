@@ -49,7 +49,7 @@ const happyTurn = (server: FakeAppServer) =>
       });
       server.notify("thread/tokenUsage/updated", {
         ...base,
-        tokenUsage: { last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, reasoningOutputTokens: 5 } },
+        tokenUsage: { last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, reasoningOutputTokens: 5 }, modelContextWindow: 200_000 },
       });
       server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
     });
@@ -102,7 +102,7 @@ describe("Codex adapter against a fake app-server", () => {
       { type: "text-delta", partId: "m1", text: "there" },
       { type: "tool-call", toolCallId: "c1", name: "Bash", input: { command: "ls", cwd: "/repo" } },
       { type: "tool-result", toolCallId: "c1", output: "a\nb", isError: false },
-      expect.objectContaining({ type: "usage", inputTokens: 100, outputTokens: 15, cacheReadTokens: 40, costUsd: null }),
+      expect.objectContaining({ type: "usage", inputTokens: 100, outputTokens: 15, cacheReadTokens: 40, costUsd: null, contextTokens: 110, contextWindow: 200_000 }),
       { type: "turn-completed" },
     ]);
   });

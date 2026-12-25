@@ -228,8 +228,8 @@ test("e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", as
 
   // Tests settings: both scripts listed; Use fills the E2E command and folder; Require e2e is saved.
   await setWindowSize(e, WINDOW_WIDE);
-  // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19): each change saves.
-  await openBoardSettings(e.page, "advanced");
+  // Board settings › Tests (the board's `…` menu is gone, 2026-12-19): each change saves.
+  await openBoardSettings(e.page, "tests");
   const dialog = e.page.getByTestId("board-test-settings");
   const scripts = dialog.getByTestId("test-settings-scripts");
   await expect(scripts).toContainText("npm run e2e:web --", { timeout: UI_MS });
@@ -287,8 +287,8 @@ test("e2e-script-in-package-json-is-the-test-command-and-shown-in-tests-settings
     suiteScript: { folder: "", script: "e2e", command: "npm run e2e --" },
   });
 
-  // Board settings › Advanced › Tests: the command used is shown, and says where it comes from.
-  await openBoardSettings(e.page, "advanced");
+  // Board settings › Tests: the command used is shown, and says where it comes from.
+  await openBoardSettings(e.page, "tests");
   const dialog = e.page.getByTestId("board-test-settings");
   const command = dialog.getByTestId("test-settings-e2e-command");
   await expect(command).toHaveValue("", { timeout: UI_MS });

@@ -12,24 +12,25 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and, with it, the page's
  * synthetic microphone (silence in 100 ms chunks, `startFakeRecorder`): no real microphone, audio
  * capture, recogniser or model is touched, so the suite also runs inside the board's sandbox.
- *  - dictation-button-inserts: the mic button opens the strip, the live text shows, and the second
- *    press puts the text into the composer at the caret, spaced, without sending it.
+ *  - dictation-button-inserts: the mic button opens the panel round the composer, what is said shows in
+ *    the input itself, and the second press leaves it there, spaced, without sending it.
  *  - dictation-hotkey-hold: holding ⌥Space dictates; letting go inserts.
  *  - dictation-escape-cancels: Esc drops a running dictation; nothing is inserted.
  *  - dictation-settings-language-words: Settings › Dictation lists the recogniser's languages and
  *    the words to expect; both reach the recogniser with the next dictation.
- *  - dictation-language-menu: the chevron beside the mic picks the language; the next dictation
- *    starts in it.
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer,
  *    whose button floats at the chat column's bottom right (not over the new-chat screen's title).
  *  - dictation-hotkey-tap-inserts: a tap of ⌥Space starts, the next tap inserts (unsent).
- *  - dictation-insert-button: the panel's Insert inserts, unsent; a send word is just text.
- *  - dictation-send-now-button: the panel's Send now inserts and sends.
+ *  - dictation-done-button: the panel's Done inserts, unsent; a send word is just text.
+ *  - dictation-send-button-while-speaking: the composer's own Send ends the dictation and sends it.
  *  - dictation-enter-sends: Enter while listening (focus still on the mic) inserts and sends.
  *  - dictation-second-pane: a dictation in a split pane goes to that pane; its ■ inserts there.
- *  - dictation-auto-send: after speech, a silence counts down on Send, then the text is sent.
+ *  - dictation-auto-send: after speech, a silence counts down round the panel, then the text is sent.
+ *  - dictation-menu: the chevron beside the mic: language, microphone, sending after a silence, settings.
+ *  - dictation-blocked: a refused permission says so in the panel's place, keeps what was typed, and
+ *    opens System Settings.
  *  - dictation-auto-send-empty-final: the recogniser ends with an empty final after the silence
  *    (the legacy engine); the text the panel showed is still sent.
  *  - dictation-auto-send-escape: Esc during the countdown keeps listening; the text goes in unsent.
@@ -130,26 +131,39 @@ const commands = (speechLog: string): Array<Record<string, unknown>> => {
   }
 };
 
+/** Turns "Send when I stop talking" off, so a dictation goes on until the test ends it. */
+const keepListening = async (page: Page, draft: Locator): Promise<void> => {
+  await draft.getByTestId("composer-input").click();
+  await draft.getByTestId("dictation-options").click();
+  const quiet = page.getByTestId("dictation-send-when-quiet");
+  await quiet.click();
+  await expect(quiet).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("dictation-menu")).toBeHidden({ timeout: UI_MS });
+};
+
 test("dictation-button-inserts", async () => {
   const { page, draft, speechLog } = await withDraft();
+  await keepListening(page, draft);
   const input = draft.getByTestId("composer-input");
   await input.fill("Note:");
-  // The button's glyph (Phosphor, 2026-12-10): the mic at rest, a filled 14 px stop square while
-  // listening; decorative either way (the button's aria-label names it).
+  // The glyph is decorative and stays the mic: the panel says it listens, the label what a press does.
   const glyph = draft.getByTestId("dictation-button").locator('svg[data-slot="icon"]');
   await expect(glyph).toHaveAttribute("data-icon", "mic");
   await draft.getByTestId("dictation-button").click();
-  const strip = draft.getByTestId("dictation-strip");
-  await expect(strip).toBeVisible({ timeout: UI_MS });
-  await expect(strip).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
-  await expect(glyph).toHaveAttribute("data-icon", "stop");
+  const tray = draft.getByTestId("dictation-panel");
+  await expect(tray).toBeVisible({ timeout: UI_MS });
+  await expect(tray).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
   await expect(glyph).toHaveAttribute("aria-hidden", "true");
-  expect(await glyph.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([14, 14]);
+  await expect(draft.getByTestId("dictation-button")).toHaveAttribute("aria-label", "Stop dictation");
   // The synthetic microphone's audio reaches the stand-in; its text shows live.
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  // The words stand in the input itself, after what was typed.
+  await expect(input).toHaveValue(`Note: ${DICTATED}`);
+  await expect(draft.getByTestId("dictation-status")).toHaveText("Listening");
   await screenshot(page, "dictation-button-inserts", "listening");
   await draft.getByTestId("dictation-button").click();
-  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(tray).toBeHidden({ timeout: UI_MS });
   // At the caret (the end), one space from the word before, and not sent.
   await expect(input).toHaveValue(`Note: ${DICTATED}`);
   await expect(draft.getByTestId("composer-send")).toBeEnabled();
@@ -169,7 +183,7 @@ test("dictation-hotkey-hold", async () => {
   await holdPastTap(page, pressed);
   await page.keyboard.up("Space");
   await page.keyboard.up("Alt");
-  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-panel")).toBeHidden({ timeout: UI_MS });
   // ⌥Space typed nothing of its own (no no-break space): only the dictated text.
   await expect(input).toHaveValue(DICTATED);
 });
@@ -180,7 +194,7 @@ test("dictation-escape-cancels", async () => {
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
   await page.keyboard.press("Escape");
-  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-panel")).toBeHidden({ timeout: UI_MS });
   await expect(input).toHaveValue("");
   await expect.poll(() => commands(speechLog).some((c) => c.type === "cancel"), { timeout: UI_MS }).toBe(true);
   // The draft is still there (Esc reached no panel or dialog).
@@ -216,36 +230,14 @@ test("dictation-settings-language-words", async () => {
   expect(start?.words).toEqual(["Aftermath", "SpeechAnalyzer"]);
 });
 
-test("dictation-language-menu", async () => {
-  const { page, draft, speechLog } = await withDraft();
-  // The chevron beside the mic lists the recogniser's languages (the stand-in's) and picks one.
-  await draft.getByTestId("dictation-language").click();
-  const menu = page.getByTestId("dictation-language-menu");
-  await expect(menu).toBeVisible({ timeout: UI_MS });
-  await expect(menu.getByTestId("dictation-language-system")).toHaveAttribute("data-state", "checked");
-  await screenshot(page, "dictation-language-menu", "menu-open");
-  await menu.getByTestId("dictation-language-tr-TR").click();
-  await expect(menu).toBeHidden({ timeout: UI_MS });
-  await screenshot(page, "dictation-language-menu", "picked");
-  // The same preference as Settings › Dictation: the next dictation listens in Turkish.
-  await draft.getByTestId("dictation-button").click();
-  await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
-  await draft.getByTestId("dictation-button").click();
-  await expect(draft.getByTestId("composer-input")).toHaveValue(DICTATED, { timeout: UI_MS });
-  expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("tr-TR");
-  // Reopened, the choice is checked.
-  await draft.getByTestId("dictation-language").click();
-  await expect(page.getByTestId("dictation-language-tr-TR")).toHaveAttribute("data-state", "checked");
-  await page.keyboard.press("Escape");
-});
-
 test("dictation-locale-unavailable", async () => {
   const { page, draft, speechLog } = await withDraft();
   // A language the recogniser lists but this Mac isn't offered a model for (the stand-in's is-IS):
   // its own message, not the download failure's.
-  await draft.getByTestId("dictation-language").click();
-  await page.getByTestId("dictation-language-is-IS").click();
-  await expect(page.getByTestId("dictation-language-menu")).toBeHidden({ timeout: UI_MS });
+  await openSettings(page, "voice");
+  await page.getByTestId("settings-dictation").getByTestId("dictation-locale").click();
+  await page.getByTestId("dictation-locale-is-IS").click();
+  await closeSettings(page);
   await draft.getByTestId("dictation-button").click();
   const error = draft.getByTestId("dictation-error");
   await expect(error).toContainText("This Mac doesn't offer an on-device speech model for this language", { timeout: UI_MS });
@@ -267,35 +259,35 @@ test("dictation-hotkey-tap-inserts", async () => {
   await input.click();
   // A tap (under the hold threshold) keeps it listening as a toggle.
   await page.keyboard.press("Alt+Space");
-  const strip = draft.getByTestId("dictation-strip");
+  const tray = draft.getByTestId("dictation-panel");
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  await expect(strip).toHaveAttribute("data-phase", "listening");
+  await expect(tray).toHaveAttribute("data-phase", "listening");
   // The next tap stops and inserts, unsent.
   await page.keyboard.press("Alt+Space");
-  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(tray).toBeHidden({ timeout: UI_MS });
   await expect(input).toHaveValue(DICTATED);
   await expect(draft.getByTestId("composer-send")).toBeEnabled();
 });
 
-test("dictation-insert-button", async () => {
+test("dictation-done-button", async () => {
   const { page, draft, say } = await withDraft();
   const input = draft.getByTestId("composer-input");
+  await keepListening(page, draft);
   say("Devam et gönder");
   await dictateWithButton(draft);
-  await screenshot(page, "dictation-insert-button", "listening");
-  await draft.getByTestId("dictation-insert").click();
-  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await screenshot(page, "dictation-done-button", "listening");
+  await draft.getByTestId("dictation-done").click();
+  await expect(draft.getByTestId("dictation-panel")).toBeHidden({ timeout: UI_MS });
   // "gönder" is a word like any other: inserted as said, nothing sent.
   await expect(input).toHaveValue("Devam et gönder");
   await expect(draft).toBeVisible();
 });
 
-test("dictation-send-now-button", async () => {
+test("dictation-send-button-while-speaking", async () => {
   const { page, draft, say } = await withDraft();
   say("Sent with the button");
   await dictateWithButton(draft);
-  await expect(draft.getByTestId("dictation-send")).toHaveText(/Send now/);
-  await draft.getByTestId("dictation-send").click();
+  await draft.getByTestId("composer-send").click();
   await expect(page.getByText("Sent with the button", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
 });
 
@@ -310,6 +302,7 @@ test("dictation-enter-sends", async () => {
 
 test("dictation-second-pane", async () => {
   const { page, draft } = await withDraft();
+  await keepListening(page, draft);
   const firstId = await draft.getAttribute("data-panel-id");
   await draft.getByTestId("composer-input").click();
   await page.keyboard.press("Meta+Backslash");
@@ -317,14 +310,14 @@ test("dictation-second-pane", async () => {
   await expect(drafts).toHaveCount(2, { timeout: UI_MS });
   const second = page.locator(`[data-panel-kind="draft"]:not([data-panel-id="${firstId}"])`);
   await second.getByTestId("composer-input").click();
-  // The dictation key acts on the active pane: the strip and ■ are the second pane's only.
+  // The dictation key acts on the active pane: the panel and ■ are the second pane's only.
   await page.keyboard.press("Alt+Space");
   await expect(second.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  await expect(draft.getByTestId("dictation-strip")).toHaveCount(0);
+  await expect(draft.getByTestId("dictation-panel")).toHaveCount(0);
   await expect(second.getByTestId("dictation-button")).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, "dictation-second-pane", "listening");
   await second.getByTestId("dictation-button").click();
-  await expect(second.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await expect(second.getByTestId("dictation-panel")).toBeHidden({ timeout: UI_MS });
   await expect(second.getByTestId("composer-input")).toHaveValue(DICTATED);
   await expect(draft.getByTestId("composer-input")).toHaveValue("");
 });
@@ -332,13 +325,15 @@ test("dictation-second-pane", async () => {
 test("dictation-auto-send", async () => {
   const { page, draft, say } = await withDraft();
   say("Auto sent after a silence");
-  const strip = draft.getByTestId("dictation-strip");
+  const tray = draft.getByTestId("dictation-panel");
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  // The stand-in says nothing more and the synthetic microphone is silent: a countdown on Send.
-  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
-  await expect(draft.getByTestId("dictation-countdown")).toBeVisible();
-  await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \d…$/);
+  // The stand-in says nothing more and the synthetic microphone is silent: a countdown.
+  await expect(tray).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \ds$/);
+  // One way out is left while it counts: keep the text here.
+  await expect(draft.getByTestId("dictation-cancel")).toHaveText(/^Keep editing/);
+  await expect(draft.getByTestId("dictation-done")).toHaveCount(0);
   await screenshot(page, "dictation-auto-send", "countdown");
   await expect(page.getByText("Auto sent after a silence", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
 });
@@ -347,10 +342,10 @@ test("dictation-auto-send-empty-final", async () => {
   // The legacy recogniser (Turkish) ends a request that heard seconds of silence with an empty
   // final: the auto-send still sends what the panel showed.
   const { page, draft } = await withDraft({ AFTERMATH_TEST_SPEECH_EMPTY_FINAL: "1" });
-  const strip = draft.getByTestId("dictation-strip");
+  const tray = draft.getByTestId("dictation-panel");
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(tray).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
   await expect(page.getByText(DICTATED, { exact: true }).first()).toBeVisible({ timeout: UI_MS });
   await expect(draft.getByTestId("dictation-error")).toHaveCount(0);
 });
@@ -358,20 +353,81 @@ test("dictation-auto-send-empty-final", async () => {
 test("dictation-auto-send-escape", async () => {
   const { page, draft } = await withDraft();
   const input = draft.getByTestId("composer-input");
-  const strip = draft.getByTestId("dictation-strip");
+  const tray = draft.getByTestId("dictation-panel");
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(tray).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
   await page.keyboard.press("Escape");
   // Still listening, no countdown, and well past the silence nothing was sent.
-  await expect(strip).toHaveAttribute("data-phase", "listening");
-  await expect(strip).toHaveAttribute("data-send", "none");
+  await expect(tray).toHaveAttribute("data-phase", "listening");
+  await expect(tray).toHaveAttribute("data-send", "none");
   await page.waitForTimeout(5_000);
-  await expect(strip).toBeVisible();
-  await draft.getByTestId("dictation-insert").click();
-  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(tray).toBeVisible();
+  await draft.getByTestId("dictation-done").click();
+  await expect(tray).toBeHidden({ timeout: UI_MS });
   await expect(input).toHaveValue(DICTATED);
   await expect(draft).toBeVisible();
+});
+
+test("dictation-menu", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  await draft.getByTestId("composer-input").click();
+  await draft.getByTestId("dictation-options").click();
+  const menu = page.getByTestId("dictation-menu");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  // The Mac's own language first, checked; the others wait one step further.
+  await expect(menu.getByTestId("dictation-language-en-US")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+  await expect(menu.getByTestId("dictation-language-tr-TR")).toHaveCount(0);
+  const quiet = menu.getByTestId("dictation-send-when-quiet");
+  await expect(quiet).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByTestId("dictation-microphone")).toContainText("Same as your Mac");
+  await screenshot(page, "dictation-menu", "open");
+  // The switch flips in place: the menu stays.
+  await quiet.click();
+  await expect(quiet).toHaveAttribute("aria-checked", "false");
+  await menu.getByTestId("dictation-more-languages").click();
+  await page.getByTestId("dictation-language-tr-TR").click();
+  await expect(menu).toBeHidden({ timeout: UI_MS });
+  // Both reach the next dictation: it listens in Turkish, and a silence no longer sends.
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-options")).toBeDisabled();
+  expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("tr-TR");
+  await page.waitForTimeout(5_000);
+  await expect(draft.getByTestId("dictation-panel")).toHaveAttribute("data-send", "none");
+  await page.keyboard.press("Escape");
+  await expect(draft.getByTestId("dictation-panel")).toBeHidden({ timeout: UI_MS });
+  await draft.getByTestId("dictation-options").click();
+  await menu.getByTestId("dictation-settings").click();
+  await expect(page.getByTestId("settings-dictation").getByTestId("dictation-auto-send")).toContainText("Off", { timeout: UI_MS });
+});
+
+test("dictation-blocked", async () => {
+  const { page, draft } = await withDraft({ AFTERMATH_TEST_SPEECH_ERROR: "speech-denied" });
+  const app = apps.at(-1)!.app;
+  await app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { openedByTest: string[] }).openedByTest = opened;
+    shell.openExternal = async (url: string) => void opened.push(url);
+  });
+  const input = draft.getByTestId("composer-input");
+  await input.fill("Yes, use a pretend clock.");
+  await draft.getByTestId("dictation-button").click();
+  const error = draft.getByTestId("dictation-error");
+  await expect(error).toContainText("Speech recognition is off", { timeout: UI_MS });
+  await expect(error).toContainText("To dictate, allow Aftermath in System Settings");
+  await expect(input).toHaveValue("Yes, use a pretend clock.");
+  await screenshot(page, "dictation-blocked", "blocked");
+  await page.waitForTimeout(6_000);
+  await expect(error).toBeVisible();
+  await error.getByTestId("dictation-open-settings").click();
+  await expect
+    .poll(() => app.evaluate(() => (globalThis as unknown as { openedByTest: string[] }).openedByTest), { timeout: UI_MS })
+    .toEqual(["x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"]);
+  // It waits for the owner; dismissed, the composer is as it was.
+  await error.getByRole("button", { name: "Dismiss" }).click();
+  await expect(error).toHaveCount(0);
+  await expect(input).toHaveValue("Yes, use a pretend clock.");
 });
 
 test("composer-hide-in-input", async () => {

@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { AgentId, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
+import { AgentId, EndedJob, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 import { McpAppEvent, type McpAppResultSignal, type McpAppViewSignal } from "./mcp-apps.js";
@@ -149,6 +149,9 @@ export const Usage = Schema.Struct({
   durationMs: Schema.optionalKey(NonNegativeInt),
   /** As the agent reported it; the next turn's baseline. */
   cumulative: Schema.optionalKey(UsageSnapshot),
+  /** How full the agent's context was at the turn's end, and the model's window; both or neither. */
+  contextTokens: Schema.optionalKey(NonNegativeInt),
+  contextWindow: Schema.optionalKey(NonNegativeInt),
 });
 export const TurnCompleted = Schema.Struct({
   type: Schema.Literal("turn-completed"),
@@ -166,10 +169,14 @@ export const TurnFailed = Schema.Struct({
    */
   resetsAt: Schema.optionalKey(Schema.String),
 });
+/** The notice that opens an unprompted turn (no user message stands above its reply). */
+export const UNPROMPTED_TURN_NOTICE = "Background work finished.";
 /** A server note shown inside the turn, e.g. that a stale agent session was replaced. */
 export const Notice = Schema.Struct({
   type: Schema.Literal("notice"),
   text: Schema.String,
+  /** The notice says a background job ended: the job, so the chat can draw it (`text` says it in words). */
+  job: Schema.optionalKey(EndedJob),
 });
 /**
  * AFT-651: the chat switched agent (and model) before this turn. Written at the start of the first
@@ -236,6 +243,52 @@ export const cleanSuggestion = (raw: string): string | null => {
   return text === "" ? null : text;
 };
 
+/** Files listed in one `turn-changes` event; the rest is a count. */
+export const TURN_CHANGES_MAX_FILES = 200;
+/**
+ * The files that differ in the thread's folder between the turn's start and its end, written just
+ * before the turn's terminal event. `undo`: the server kept what it needs to put them back.
+ */
+export const TurnChanges = Schema.Struct({
+  type: Schema.Literal("turn-changes"),
+  files: Schema.Array(
+    Schema.Struct({
+      /** Relative to the thread's folder. */
+      path: Schema.String,
+      status: Schema.Literals(["added", "modified", "deleted"]),
+      /** Lines; null for a file that is not text. */
+      additions: Schema.NullOr(NonNegativeInt),
+      deletions: Schema.NullOr(NonNegativeInt),
+    }),
+  ),
+  /** Files past `TURN_CHANGES_MAX_FILES`. */
+  more: Schema.optionalKey(NonNegativeInt),
+  undo: Schema.Boolean,
+});
+export type TurnChanges = typeof TurnChanges.Type;
+/** The owner undid this turn's file changes (under the id of the turn whose changes went). */
+export const TurnUndone = Schema.Struct({
+  type: Schema.Literal("turn-undone"),
+  files: NonNegativeInt,
+});
+/**
+ * The owner edited an earlier message (or tried it again): written in the new turn, it takes back
+ * every turn from `fromTurnId` up to this one. Those turns' events stay stored, but no client
+ * shows them and the agent no longer has them.
+ */
+export const TurnsRewound = Schema.Struct({
+  type: Schema.Literal("turns-rewound"),
+  fromTurnId: Schema.String,
+});
+
+/**
+ * The owner made room in the thread (`SumUpThread`), written under its last turn: the agent goes on
+ * in a new session that gets the turns so far summed up. The owner still reads every message.
+ */
+export const ThreadSummedUp = Schema.Struct({
+  type: Schema.Literal("thread-summed-up"),
+});
+
 export const EventBody = Schema.Union([
   UserMessage,
   TurnStarted,
@@ -257,9 +310,32 @@ export const EventBody = Schema.Union([
   McpAppEvent,
   // AFT-530: the agent's suggested next message, after the turn ended.
   Suggestion,
+  // The turn's changed files, their undo, and a message edited later on.
+  TurnChanges,
+  TurnUndone,
+  TurnsRewound,
+  ThreadSummedUp,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];
+
+/** The turns a later edit took back (`turns-rewound`), from the thread's events, oldest first. */
+export const rewoundTurnIds = (events: Iterable<{ readonly turnId: string; readonly body: EventBody }>): ReadonlySet<string> => {
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const gone = new Set<string>();
+  for (const e of events) {
+    if (!seen.has(e.turnId)) {
+      seen.add(e.turnId);
+      order.push(e.turnId);
+    }
+    if (e.body.type !== "turns-rewound") continue;
+    const from = order.indexOf(e.body.fromTurnId);
+    const to = order.indexOf(e.turnId);
+    if (from !== -1) for (const id of order.slice(from, to)) gone.add(id);
+  }
+  return gone;
+};
 
 /**
  * Who did a remote action (remote-access spec, "Attribution"): a paired account, named as the host

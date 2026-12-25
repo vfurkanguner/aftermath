@@ -339,6 +339,49 @@ moveTest("pull: B continues A's worktree chat; A keeps a link; B's first complet
   await until("A's move marked done", async () => (await moveState(A, moveId, "out")) === "done");
 });
 
+moveTest("bring back: A pulls a thread it moved to B, before and after B's first turn", async () => {
+  for (const [slug, resumed] of [["back-a", false], ["back-b", true]] as const) {
+    const { threadId } = await worktreeChat(slug);
+    const { moveId: away } = await Effect.runPromise(A.moves.moveTo(threadId, "host-B"));
+    await until("A's commit", async () => ["committed", "done"].includes((await moveState(A, away, "out")) ?? ""));
+    const there = (await run(A, Moves.get(away, "out")))!.peerThreadId!;
+    await until("B's hold gone", async () => !B.holds.has(there));
+    if (resumed) {
+      writeFileSync(join(cardWorktreePath(realpathSync(B.repo), slug), "there.txt"), "made on B\n");
+      git(cardWorktreePath(realpathSync(B.repo), slug), "add", "there.txt");
+      git(cardWorktreePath(realpathSync(B.repo), slug), "commit", "-m", "on B");
+    }
+    const { moveId: home } = await Effect.runPromise(A.moves.bringBack(threadId));
+    await until("A's import", async () => ["committed", "failed"].includes((await moveState(A, home, "in")) ?? ""));
+    const row = (await run(A, Moves.get(home, "in")))!;
+    expect(row.error).toBeNull();
+    // A new thread here with the worktree, its uncommitted work and what B added; B keeps the link.
+    expect(row.threadId).not.toBe(threadId);
+    expect(row.sourceThreadId).toBe(there);
+    const thread = Option.getOrThrow(await run(A, Threads.get(row.threadId!)));
+    expect(thread.worktree?.branch).toBe(`aftermath/${slug}`);
+    const back = cardWorktreePath(realpathSync(A.repo), slug);
+    expect(readFileSync(join(back, "new.txt"), "utf8")).toBe("untracked\n");
+    expect(existsSync(join(back, "there.txt"))).toBe(resumed);
+    expect(Option.getOrThrow(await run(B, Threads.get(there))).move?.state).toBe("moved");
+  }
+  // Away and back again: the folder is the one the first return made, and the link left there still names it.
+  const again = Option.getOrThrow(await run(A, Threads.listAll().pipe(Effect.map((all) => Option.fromNullishOr(all.find((t) => t.worktree?.branch === "aftermath/back-a" && t.move === undefined))))));
+  await Effect.runPromise(PubSub.publish(A.activity, { type: "turn-ended", threadId: again.id, turnId: "x", outcome: "completed", origin: "owner", at: Date.now() } as ThreadActivity));
+  await until("B's worktree gone", async () => !existsSync(cardWorktreePath(realpathSync(B.repo), "back-a")));
+  const { moveId: away } = await Effect.runPromise(A.moves.moveTo(again.id, "host-B"));
+  await until("A's second commit", async () => ["committed", "done", "failed"].includes((await moveState(A, away, "out")) ?? ""));
+  const there = (await run(A, Moves.get(away, "out")))!;
+  expect(there.error).toBeNull();
+  await until("B's second hold gone", async () => !B.holds.has(there.peerThreadId!));
+  const { moveId: home } = await Effect.runPromise(A.moves.bringBack(again.id));
+  await until("A's second import", async () => ["committed", "failed"].includes((await moveState(A, home, "in")) ?? ""));
+  expect((await run(A, Moves.get(home, "in")))!.error).toBeNull();
+  // A thread that never left has nowhere to come back from.
+  const { threadId } = await worktreeChat("back-c");
+  expect(Exit.isFailure(await Effect.runPromiseExit(A.moves.bringBack(threadId)))).toBe(true);
+}, 40_000);
+
 moveTest("a card moves with its thread: same column, paused, its history as activity; A's card goes", async () => {
   const { threadId } = await worktreeChat("card-a", { column: "in_progress" });
   const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));

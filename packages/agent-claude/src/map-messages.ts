@@ -62,6 +62,8 @@ export interface MapState {
   usageBaseline: UsageSnapshot | null;
   /** True when the totals continue from earlier ones: a resumed session, or after a result. */
   resumed: boolean;
+  /** The main agent's last request: its model, and the prompt with its answer (what is in context). */
+  context: { readonly model: string; readonly tokens: number } | null;
   /** Set by a `conversation_reset` frame (`/clear` and the like): the running totals restarted. */
   conversationReset: boolean;
   /**
@@ -97,6 +99,7 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   pendingText: [],
   usageBaseline: opts.usageBaseline,
   resumed: opts.resumed,
+  context: null,
   conversationReset: false,
   failedWith: null,
   tasks: makeTaskTracker(),
@@ -286,6 +289,16 @@ const isZeroSnapshot = (s: UsageSnapshot): boolean =>
       (r.costUsd === null || r.costUsd === 0),
   );
 
+/** How full the context is, once a request ran and the CLI named that model's window. */
+const contextOf = (state: MapState, modelUsage: Record<string, ModelUsage>): { contextTokens?: number; contextWindow?: number } => {
+  const at = state.context;
+  if (at === null) return {};
+  // The key may be an alias, or carry a variant after the model's id (`…[1m]`).
+  const row = Object.entries(modelUsage).find(([key, m]) => key.startsWith(at.model) || m.canonicalModel === at.model);
+  const window = row?.[1].contextWindow ?? 0;
+  return window > 0 ? { contextTokens: at.tokens, contextWindow: count(window) } : {};
+};
+
 /**
  * The turn's own usage. `total_cost_usd` and `modelUsage` are running totals of the session, so
  * the turn is their difference against the previous snapshot (`differenceUsage`).
@@ -363,6 +376,7 @@ const usageEvent = (msg: SDKResultMessage, state: MapState, failed: boolean): Ag
     models,
     durationMs: count(msg.duration_ms),
     cumulative: current,
+    ...contextOf(state, modelUsage),
   };
 };
 
@@ -536,6 +550,12 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
     }
 
     case "assistant": {
+      // A synthetic message (the CLI's own error text) used nothing and says nothing of the context.
+      if (msg.parent_tool_use_id === null && msg.message.usage != null) {
+        const u = msg.message.usage;
+        const tokens = count(u.input_tokens) + count(u.cache_read_input_tokens ?? 0) + count(u.cache_creation_input_tokens ?? 0) + count(u.output_tokens);
+        if (tokens > 0) state.context = { model: msg.message.model, tokens };
+      }
       // Text that never streamed (e.g. the CLI's synthetic API-error message) is shown here.
       const streamed =
         state.streamedMessageIds.has(msg.message.id) ||

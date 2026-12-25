@@ -19,14 +19,15 @@
 // - on a managed host with Claude sign-in off, a default-account Claude turn with no API key runs
 //   (on the CLI's own login, the owner's subscription) instead of being held with the fix.
 import { createVerify, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
 import { openThreadById } from "./helpers/audit";
 import {
+  accounts,
   addProjectRpc,
   connected,
   createThread,
@@ -86,17 +87,26 @@ const launch = async (env: Record<string, string> = {}): Promise<{ h: ScratchHom
   return { h, page: launched.page, dataDir: launched.dataDir };
 };
 
+/**
+ * Settings › Agent account is a host's own page (this Mac's agents are rows of Accounts): the window
+ * says it is a host's, as the preload does there, and Settings then lists the page.
+ */
+const openHostAgentPage = async (page: Page): Promise<Locator> => {
+  await page.evaluate(() => Object.assign(window, { aftermathRemote: { hostId: "e2e", hostName: "e2e" } }));
+  return openSettings(page, "agent");
+};
+
 test("agent-account-api-key-sealed-test-replace-remove", async () => {
   test.setTimeout(180_000);
   const anthropic = await startAnthropic();
   const { page, dataDir } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: anthropic.url });
-  const settings = await openSettings(page, "agent");
+  const settings = await openHostAgentPage(page);
   const section = settings.getByTestId("settings-agent-account");
   await expect(section).toBeVisible({ timeout: UI_MS });
   const key = section.getByTestId("agent-account-key");
   await expect(key).toContainText("never sent to Aftermath's servers");
   // Which chats it covers: the default agent account; other accounts and a project's own key win.
-  await expect(key).toContainText("Used by chats on the default agent account");
+  await expect(key).toContainText("Used by threads on the default agent account");
   await expect(key).toContainText("a project's own API key (its Environment) wins");
 
   // A refused key: saved (sealed), Test says so, and the status asks for a fix.
@@ -218,7 +228,7 @@ test("agent-account-bedrock-and-vertex-test-asks-the-provider", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const providers = await startProviders(publicKey);
   const { page } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: providers.url });
-  const settings = await openSettings(page, "agent");
+  const settings = await openHostAgentPage(page);
   const section = settings.getByTestId("settings-agent-account");
   await expect(section).toBeVisible({ timeout: UI_MS });
   const key = section.getByTestId("agent-account-key");
@@ -308,7 +318,7 @@ test("agent-account-managed-host-sign-in-off-holds-turns-until-an-api-key", asyn
   await expect(panel.getByTestId("turn-error").last()).toContainText(HELD_TEXT, { timeout: UI_MS });
 
   // Settings says the same: sign-in is not offered here, agents need an API key.
-  const settings = await openSettings(page, "agent");
+  const settings = await openHostAgentPage(page);
   const section = settings.getByTestId("settings-agent-account");
   await expect(section).toBeVisible({ timeout: UI_MS });
   const sub = section.getByTestId("agent-account-subscription");
@@ -341,7 +351,7 @@ test("agent-account-managed-host-sign-in-off-holds-turns-until-an-api-key", asyn
 test("agent-account-claude-sign-in-runs-the-cli-own-login", async () => {
   test.setTimeout(180_000);
   const { h, page } = await launch();
-  const settings = await openSettings(page, "agent");
+  const settings = await openHostAgentPage(page);
   const sub = settings.getByTestId("agent-account-subscription");
   // An own machine always offers it, with the copy that it is the user's own account under Anthropic's terms.
   await expect(sub).toHaveAttribute("data-allowed", "true", { timeout: UI_MS });
@@ -388,4 +398,61 @@ test("agent-account-claude-sign-in-runs-the-cli-own-login", async () => {
     state: "ready",
     fix: null,
   });
+});
+
+test("agent-account-key-per-account-in-the-sign-in-dialog", async () => {
+  test.setTimeout(180_000);
+  const anthropic = await startAnthropic();
+  const { page, dataDir } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: anthropic.url });
+  const settings = await openSettings(page, "accounts");
+  // This Mac has no Agent account page of its own.
+  await expect(settings.locator('[data-testid="settings-tab"][data-tab="agent"]')).toHaveCount(0);
+
+  // Add account → Claude → API key: nothing is made until the key is saved.
+  await settings.getByTestId("account-add").click();
+  const dialog = page.getByTestId("account-sign-in-dialog");
+  await dialog.getByTestId("account-add-next").click();
+  await dialog.getByTestId("account-method-api-key").click();
+  await dialog.getByTestId("account-add-start").click();
+  await expect(dialog).toHaveAttribute("data-step", "key");
+  const claude2 = async () => (await accounts(page)).filter((a) => a.name === "Claude 2");
+  expect(await claude2()).toHaveLength(0);
+  // A refused key says so in place, and the dialog stays for another one.
+  await dialog.getByTestId("agent-key-field-apiKey").fill(BAD_KEY);
+  await dialog.getByTestId("agent-key-save").click();
+  await expect(dialog.getByTestId("agent-key-test")).toHaveText("Anthropic refused the key (401)", { timeout: UI_MS });
+  await dialog.getByTestId("agent-key-replace").click();
+  await dialog.getByTestId("agent-key-field-apiKey").fill(GOOD_KEY);
+  await dialog.getByTestId("agent-key-save").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+
+  // One account, signed in by its key; the default one was never touched.
+  const added = await claude2();
+  expect(added).toHaveLength(1);
+  const id = added[0]!.id;
+  await expect(settings.getByTestId(`account-status-${id}`)).toHaveText("API key", { timeout: UI_MS });
+  await expect(settings.getByTestId(`account-default-${id}`)).toHaveText("Use");
+  expect(await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", {})).toMatchObject({ provider: null });
+  const own = await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", { accountId: id });
+  expect(own).toMatchObject({ method: "api-key", provider: "anthropic" });
+  expect(JSON.stringify(own)).not.toContain(GOOD_KEY);
+
+  // Check sign-in asks the provider about that key.
+  const seen = anthropic.seen.length;
+  await settings.getByTestId(`account-more-${id}`).click();
+  await page.getByTestId(`account-check-${id}`).click();
+  await expect(settings.getByTestId(`account-row-${id}`)).toContainText("The key works", { timeout: UI_MS });
+  expect(anthropic.seen.slice(seen)).toEqual(["GET /v1/models?limit=1 good"]);
+
+  // Removed from its menu: the account needs a sign-in again. The key was never on disk in plain text.
+  await settings.getByTestId(`account-more-${id}`).click();
+  await page.getByTestId(`account-key-${id}`).click();
+  await dialog.getByTestId("agent-key-remove").click();
+  await expect(dialog.getByTestId("agent-key-form")).toBeVisible({ timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(settings.getByTestId(`account-status-${id}`)).toHaveText("Not signed in", { timeout: UI_MS });
+  for (const file of ["aftermath.db", "aftermath.db-wal"]) {
+    const path = join(dataDir, file);
+    if (existsSync(path)) expect(readFileSync(path).toString("latin1")).not.toContain(GOOD_KEY);
+  }
 });

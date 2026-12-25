@@ -1210,7 +1210,7 @@ export const CANCELLED_MESSAGE = "Cancelled by the owner and archived: it is not
 /** The `cancelled` attention's message on a card the owner archived by hand (card menu → Archive). */
 export const ARCHIVED_MESSAGE = "Archived by the owner: it is not started or merged until the owner restores it.";
 /** An agent's move to Done never ends a live turn in one of the card's chats but its own. */
-const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
+const AGENT_DONE_BUSY_COPY = "A thread of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
 
 /** P7f: the nightly opened the project's "main is red" card (`KanbanEngineShape.mainRedOpened`). */
 export interface MainRedOpened {
@@ -2112,7 +2112,7 @@ const alreadyOnMainCardWrite = (
 export const MERGE_CANCELLED_REASON = "the card was cancelled: move it first";
 
 /** `MergeCard` on a card whose chat is moving to (or arriving from) another machine. */
-export const MERGE_THREAD_MOVING_REASON = "the card's chat is moving to another machine";
+export const MERGE_THREAD_MOVING_REASON = "the card's thread is moving to another machine";
 
 /**
  * C3 `MergeCard` (the owner's Merge, "Merge now"), under the project lock: why it did nothing, or
@@ -5894,6 +5894,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               accountId: reviewAccountId,
               parentThreadId: reviewParent,
               hidden: true,
+              shared: true,
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
@@ -5969,6 +5970,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               accountId: card.value.accountId,
               parentThreadId: placement.parentThreadId,
               hidden: placement.hidden,
+              shared: true,
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),

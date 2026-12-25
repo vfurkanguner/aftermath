@@ -184,6 +184,17 @@ export const lastTurnOf = (threadId: string) =>
     };
   }).pipe(Effect.orDie);
 
+/** How many files the owner put back since their last message (`turn-undone`): the agent is told once. */
+export const undoneSinceLastMessage = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ files: number | null }>`
+      SELECT SUM(json_extract(body, '$.files')) AS files FROM messages INDEXED BY messages_type_thread_turn
+      WHERE thread_id = ${threadId} AND type = 'turn-undone'
+        AND seq > COALESCE((SELECT MAX(seq) FROM messages WHERE thread_id = ${threadId} AND type = 'user-message'), 0)`;
+    return rows[0]?.files ?? 0;
+  }).pipe(Effect.orDie);
+
 /**
  * The agent's last reply in a turn: the text of the turn's last top-level text part (a subagent's
  * text names its parent tool call and is left out), or null when the turn wrote none. Read for a

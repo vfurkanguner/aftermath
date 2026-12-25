@@ -43,6 +43,7 @@ import {
   UI_MS,
   type P10Env,
 } from "./helpers/phase10";
+import { workspace } from "./helpers/board";
 import { openProjectAccordion } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
@@ -110,7 +111,10 @@ test("ui10-sidebar-details", async () => {
   const { page, seed, running, waiting, dataDir } = await setup();
   try {
     const projects = Object.values(seed.projectIds);
+    await showSidebarTab(page, "projects");
     const cometName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
+    await expect(page.locator('[data-testid="sidebar-project"]:not([data-general])')).toHaveCount(projects.length, { timeout: UI_MS });
+    await showSidebarTab(page, "recents");
     // The workspace: its own header, the Board card, Recents as a flat list, then the Projects accordions.
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await expect(page.getByTestId("sidebar-all-name")).toHaveText("Personal");
@@ -123,7 +127,6 @@ test("ui10-sidebar-details", async () => {
     expect(order).toEqual(["sidebar-all-header", "sidebar-board", "new-chat"]);
     // The card is its name alone: no counts under it.
     await expect(page.getByTestId("sidebar-board-summary")).toHaveCount(0);
-    await expect(page.getByTestId("sidebar-project-header")).toHaveCount(projects.length);
     await expect(page.getByTestId("project-row")).toHaveCount(0);
     await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
     // No Running section: Recents is the one list, the waiting chat first, then the running one.
@@ -137,17 +140,13 @@ test("ui10-sidebar-details", async () => {
     // Every Recents row names its project on its hover line (projects mixed).
     await expect(row(page, running)).toHaveAttribute("title", new RegExp(`\n${cometName}$`));
     await expect(row(page, waiting)).toHaveAttribute("title", new RegExp(`\n${cometName}$`));
-    // Chat status as glyphs in the time's place (the time shows on hover), the agent on the hover line.
+    // A thread's status as a glyph on its left (its time only while it is idle), the agent on the hover line.
     await expect(row(page, running).locator('[data-status-glyph="running"]')).toHaveCount(1);
     await expect(row(page, waiting).locator('[data-status-glyph="needs-you"]')).toHaveCount(1);
-    await expect(row(page, waiting).getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
+    await expect(row(page, waiting).getByTestId("thread-time")).toHaveCount(0);
     // Drawn as generated content: the title line holds the title alone.
     await expect(row(page, waiting).getByTestId("thread-row-title")).toHaveText("UI 10 waiting chat");
     await expect(row(page, waiting)).toHaveAttribute("title", /UI 10 waiting chat · Waiting for you · Claude/);
-    await expect(row(page, waiting).getByTestId("thread-time")).toBeHidden();
-    await row(page, waiting).hover();
-    await expect(row(page, waiting).getByTestId("thread-time")).toBeVisible();
-    await page.mouse.move(2, 2);
     // An idle chat (a card chat whose run failed shows the failed glyph instead): no mark, its time.
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]:not([data-parent-id]):not(:has([data-status-glyph]))').first();
     await expect(idle).toBeVisible();
@@ -175,22 +174,21 @@ test("ui10-sidebar-details", async () => {
     await expect(accordion.getByTestId("sidebar-project-activity")).toBeVisible();
     await openProjectAccordion(page, comet);
     await expect(accordion.getByTestId("sidebar-project-activity")).toHaveCount(0);
-    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(accordion.locator(`[data-testid="thread-row"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await screenshot(page, "ui10-sidebar-details", "project-accordion");
-    // Reveal in sidebar opens the project's accordion and shows the
-    // chat's row in Recents: close comet's, then reveal the waiting chat from its dock tab's menu.
+    // Reveal in sidebar opens the project's group and focuses the thread's row in it: close comet's, then reveal the waiting chat from its dock tab's menu.
     await setProjectOpen(page, comet, false);
-    await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
+    await expect(accordion.getByTestId("sidebar-project-threads")).toBeHidden();
     await page.locator(`[data-testid="dock-tab"][data-thread-id="${waiting}"]`).click({ button: "right" });
     const tabMenu = page.getByTestId("tab-menu");
     await expect(tabMenu).toBeVisible({ timeout: UI_MS });
     await tabMenu.getByTestId("tab-menu-reveal").click();
     await expect(accordion).toHaveAttribute("data-open", "true", { timeout: UI_MS });
     await expect(accordion.getByTestId("sidebar-project-toggle")).toHaveAttribute("aria-expanded", "true");
-    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeAttached({ timeout: UI_MS });
-    await expect(page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
+    await expect(accordion.locator(`[data-testid="thread-row"][data-thread-id="${waiting}"]`)).toBeAttached({ timeout: UI_MS });
     await expect(row(page, waiting)).toBeFocused({ timeout: UI_MS });
+    await showSidebarTab(page, "recents");
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // Pinned and Recents (Sidebar.dc.html): no Pinned section while nothing is pinned; a pinned chat
     // leaves the Recent tree for its own Pinned tree above it, with a count; unpinned, it comes back.
@@ -293,18 +291,18 @@ test("ui10-sidebar-details", async () => {
     await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
     // The pick closes the menu; the card's name line reads the picked board, and the menu's tick moved to it.
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
-    const otherName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
+    const otherName = (await workspace(page)).projects.find((p) => p.project.id === other)!.project.name;
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(otherName);
     await switchPart.click();
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("data-checked", "false");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
-    // The chat menu leads with Open / Open in a split.
+    // The thread menu: a click opens the thread, so the menu only offers the split.
     await row(page, running).click({ button: "right" });
-    await expect(page.getByTestId("thread-menu-open")).toBeVisible({ timeout: UI_MS });
-    await expect(page.getByTestId("thread-menu-split")).toBeVisible();
+    await expect(page.getByTestId("thread-menu-split")).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("thread-menu-pin")).toBeVisible();
+    await expect(page.getByTestId("thread-menu-move")).toBeVisible();
     await screenshot(page, "ui10-sidebar-details", "menu");
     // While the menu is open the list holds still, even when a chat stops running.
     const held = await recentOrder(page);
@@ -381,11 +379,10 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const newChat = page.getByTestId("new-chat");
     expect(await newChat.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("10px");
     expect(await style(row(page, waiting), "borderTopLeftRadius")).toBe("10px");
-    // The tabs sit 18 px below the top rows (nothing pinned), the list 8 px below the tabs.
-    const tabs = await box(page.getByTestId("sidebar-tab-recents").locator(".."));
-    const below = tabs.y - (await page.getByTestId("sidebar-panel-top").evaluate((el) => el.getBoundingClientRect().bottom));
-    expect(Math.round(below)).toBe(18);
-    expect(Math.round((await box(page.getByTestId("sidebar-list"))).y - (tabs.y + tabs.height))).toBe(8);
+    // Threads sits 28 px below the top rows (nothing pinned), as Pinned does.
+    const head = await box(page.getByTestId("sidebar-threads-header"));
+    const below = head.y - (await page.getByTestId("sidebar-panel-top").evaluate((el) => el.getBoundingClientRect().bottom));
+    expect(Math.round(below)).toBe(28);
     // One scroller, up and down only: everything but the footer moves, the header too, and no row is
     // wider than the column. A short window makes both tabs' lists overflow.
     const scroller = page.getByTestId("sidebar-scroller");
@@ -405,7 +402,7 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
       expect((await box(footer)).y, `${tab}: the footer stays`).toBe(footerTop);
       expect((await box(header)).y, `${tab}: the header scrolls away`).toBeLessThan(headerTop);
       // The last row clears the footer.
-      const last = page.getByTestId(tab === "recents" ? "sidebar-list" : "sidebar-projects-list");
+      const last = page.getByTestId("sidebar-list");
       const end = await box(last);
       expect(end.y + end.height).toBeLessThanOrEqual(footerTop);
       await screenshot(page, "ui10-sidebar-spacing-ui-v2", `scrolled-${tab}`);
@@ -424,7 +421,7 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     await expect(badge).toHaveText("1", { timeout: UI_MS });
     expect(Math.round((await box(badge)).height)).toBe(15);
     await screenshot(page, "ui10-sidebar-spacing-ui-v2", "sidebar");
-    evidence("ui10-sidebar-spacing-ui-v2", { chrome: 0, boardRadius: 10, rowRadius: 10, tabsTop: 18, footerRadius: 10, avatar: 30, badge: 15 });
+    evidence("ui10-sidebar-spacing-ui-v2", { chrome: 0, boardRadius: 10, rowRadius: 10, threadsTop: 28, footerRadius: 10, avatar: 30, badge: 15 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);
@@ -447,7 +444,7 @@ test("ui10-sidebar-themes", async () => {
         // open, "all": closed. The panel always shows the whole workspace.
         if (view === "recents") await showSidebarTab(page, "recents");
         else await setProjectOpen(page, seed.projectIds.comet!, view === "project");
-        await expect(page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", view === "recents" ? "recents" : "projects");
+        await expect(page.getByTestId("sidebar-recent")).toHaveAttribute("data-group-by", view === "recents" ? "none" : "project");
         await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
         await applyTheme(page, theme);
         await page.mouse.move(2, 2);

@@ -1,12 +1,12 @@
-import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountName } from "@aftermath/contracts";
 import { useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
-import { StatusBadge, type StatusTone } from "@/components/ui/status";
+import type { StatusTone } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { checkPlanUsage, useMinuteNow } from "@/data/usage";
+import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import {
   type PlanAccountView,
@@ -16,19 +16,19 @@ import {
   hasPlanData,
   leftTone,
   planAccounts,
+  windowLine,
 } from "./plan-math";
-import { selectedClaudeAccount } from "./selected-account";
+import { selectedAccountOf } from "./selected-account";
 
 /*
- * Usage (UI v3, `UsageSlack`): "Plan limits", one card per account (Claude's, then Codex's): the
- * provider's logo, the name, the plan, "Check now", then the provider and the models its turns used; the
- * 5-hour window, the weekly window, then the per-model weekly windows, each as the share LEFT
- * ("58% left") on a thin line with its reset in words, then extra usage this month. Data: the
- * last turn's rate-limit events, or a "Check now" (the agent's no-turn usage check).
+ * Usage's accounts (Usage.dc.html): a row per account (Claude's, then Codex's, and so on): who it
+ * is, each plan window as the share LEFT ("58% left") on a thin line with when it resets or runs
+ * out, and "In use" or Use at the end; extra usage this month on a line of its own. Data: the last
+ * turn's rate-limit events, or a check (the agent's no-turn usage check).
  */
 
 const REMOVED_ACCOUNT = "Removed account";
-const NO_DATA_TITLE = "No plan limits yet";
+const NO_DATA = "No limits yet. They appear after the first turn.";
 export const NO_DATA_REASON = "Appears after the first Claude turn on this account.";
 export const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this account uses an API key.";
 /** Codex reports its 5-hour and weekly limits for a ChatGPT sign-in; an API key has none. */
@@ -49,7 +49,7 @@ export const planCopy = (kind: AccountKind | undefined): { readonly noData: stri
     : kind === "antigravity"
       ? { noData: ANTIGRAVITY_NO_DATA_REASON, notAPlan: ANTIGRAVITY_NOT_A_PLAN }
       : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
-/** Plan cards' order: Claude's, then Codex's, Antigravity's, then Muse's. */
+/** The rows' order: Claude's, then Codex's, Antigravity's, then Muse's. */
 const KIND_ORDER: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity", "muse"];
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
@@ -107,77 +107,113 @@ function LeftMeter({ left, tone, label }: { left: number; tone: StatusTone; labe
       aria-valuemax={100}
       aria-valuetext={`${left}% left`}
       data-tone={tone}
-      className="h-1 w-full overflow-hidden rounded-full bg-s3-fill-2"
+      className="h-1.25 w-full overflow-hidden rounded-full bg-s3-fill-2"
     >
       <div className={cn("h-full rounded-full", LEFT_FILL[tone])} style={{ width: `${left}%` }} />
     </div>
   );
 }
 
-/** "5-hour limit", "58% left", the line, then when it resets (and how fresh the number is). */
-function WindowRow({ view, now }: { view: PlanWindowView; now: number }) {
+/** The amount left in the theme's text, or in the window's own warning colour. */
+const LEFT_TEXT: Partial<Record<StatusTone, string>> = { warning: "text-status-warning", danger: "text-danger-text" };
+
+/** "5-hour", "58% left", the line, then when it resets, or when it runs out before that. */
+function WindowCell({ view, now }: { readonly view: PlanWindowView; readonly now: number }) {
   const { left } = view;
-  const amount = left === null ? STATUS_WORD[view.status] : `${left}% left`;
+  const label = view.label.replace(" · ", ", ");
+  const line = windowLine(view, now);
   return (
     <div
       data-testid="usage-rate-limit"
       data-window={view.window}
       data-status={view.status}
       data-tone={view.tone}
-      data-left={view.left ?? ""}
-      className="flex flex-col gap-1.5"
+      data-left={left ?? ""}
+      title={`As of ${ago(view.observedAt, now)}`}
+      className="min-w-34 flex-1"
     >
-      <div className="flex items-baseline gap-2">
-        <span className="flex-1 text-ui-base text-text">{`${view.label} limit`}</span>
-        <span className={cn("font-mono text-ui-sm tabular-nums", view.tone === "danger" ? "text-danger-text" : "text-s3-muted")}>{amount}</span>
+      <div className="flex items-baseline gap-2 text-ui-base whitespace-nowrap">
+        <span className="min-w-0 flex-1 truncate text-s3-muted">{label}</span>
+        <span className={cn("font-semibold tabular-nums", LEFT_TEXT[view.tone] ?? "text-text")}>
+          {left === null ? STATUS_WORD[view.status] : `${left}%`}
+          {left === null ? null : <span className="font-normal text-s3-muted"> left</span>}
+        </span>
       </div>
-      {left === null ? (
-        <div aria-hidden className="h-1 w-full rounded-full bg-s3-fill-2" />
-      ) : (
-        <LeftMeter left={left} tone={view.tone} label={`${view.label} limit`} />
+      <div className="mt-2.25">{left === null ? <div aria-hidden className="h-1.25 w-full rounded-full bg-s3-fill-2" /> : <LeftMeter left={left} tone={view.tone} label={label} />}</div>
+      <div className="mt-2 min-h-4 truncate text-ui-sm text-s3-muted">
+        {line.warn === null ? null : <span data-testid="usage-runs-out" className="text-text">{`${line.warn} · `}</span>}
+        {line.text}
+      </div>
+    </div>
+  );
+}
+
+function ExtraUsageLine({ extra, overage }: { readonly extra: ExtraUsage | null; readonly overage: PlanWindowView | null }) {
+  const text = extraText(extra, overage);
+  if (text === null) return null;
+  const left = extraLeft(extra) ?? overage?.left ?? null;
+  const used = left === null ? null : 100 - left;
+  return (
+    <div data-testid="usage-extra" className="flex min-h-10 flex-wrap items-center gap-x-3 border-t border-sidebar-line px-4.5 text-ui-sm text-s3-muted tabular-nums">
+      <span className="text-text">Extra usage</span>
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+      {used === null ? null : (
+        <>
+          <span role="meter" aria-label="Extra usage" aria-valuenow={used} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${used}% used`} className="h-1 w-40 overflow-hidden rounded-full bg-s3-fill-2">
+            <span className={cn("block h-full", leftTone(left) === "danger" ? LEFT_FILL.danger : "bg-text")} style={{ width: `${used}%` }} />
+          </span>
+          <span>{`${used}% used`}</span>
+        </>
       )}
-      <div className="flex justify-between gap-3 text-ui-sm text-s3-muted">
-        {/* The words start lower case (the sidebar tooltip's); a line of its own starts upper case. */}
-        <span className="first-letter:uppercase">{view.reset ?? ""}</span>
-        <span>{`as of ${ago(view.observedAt, now)}`}</span>
-      </div>
     </div>
   );
 }
 
-function ExtraUsageLine({ extra, overage }: { extra: ExtraUsage | null; overage: PlanWindowView | null }) {
-  const left = extraLeft(extra);
-  return (
-    <div data-testid="usage-extra" data-reported={extra !== null || overage !== null} className="flex flex-col gap-1.5 border-t border-sidebar-line pt-3">
-      <div className="flex items-baseline gap-2">
-        <span className="flex-1 text-ui-base text-text">Extra usage this month</span>
-        {left === null ? null : <span className={cn("font-mono text-ui-sm tabular-nums", leftTone(left) === "danger" ? "text-danger-text" : "text-s3-muted")}>{`${left}% left`}</span>}
-      </div>
-      {left === null ? null : <LeftMeter left={left} tone={leftTone(left)} label="Extra usage" />}
-      <span className="text-ui-sm text-s3-muted">{extraText(extra, overage)}</span>
-    </div>
-  );
+export type CheckState = { readonly kind: "idle" } | { readonly kind: "running" } | { readonly kind: "note"; readonly text: string; readonly failed: boolean };
+const IDLE: CheckState = { kind: "idle" };
+
+/** Claude names its login (`authMethod`); Codex's API-key state shows only after a check. */
+const usesApiKey = (account: Account | undefined): boolean => account?.kind === "claude" && account.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
+
+export interface PlanChecks {
+  readonly of: (accountId: string) => CheckState;
+  readonly run: (account: Account) => void;
+  /** Checks every account whose agent reports plan limits. */
+  readonly runAll: () => void;
+  readonly running: boolean;
 }
 
-type CheckState = { readonly kind: "idle" } | { readonly kind: "running" } | { readonly kind: "note"; readonly text: string; readonly failed: boolean };
-
-function CheckNow({ accountId, state, onCheck, quiet }: { accountId: string; state: CheckState; onCheck: () => void; quiet: boolean }) {
-  const running = state.kind === "running";
-  return (
-    <Button
-      data-testid={`usage-check-now-${accountId}`}
-      variant={quiet ? "quiet" : "outline"}
-      size="xs"
-      disabled={running}
-      onClick={onCheck}
-    >
-      <Icon name="refresh" size="sm" className={running ? "animate-spin" : undefined} />
-      {running ? "Checking…" : "Check now"}
-    </Button>
-  );
+/** The checks the page has asked for, by account: a row's "Check now" and the header's Refresh. */
+export function usePlanChecks(): PlanChecks {
+  const accounts = useAccounts();
+  const [states, setStates] = useState<Readonly<Record<string, CheckState>>>({});
+  const put = (id: string, state: CheckState): void => setStates((s) => ({ ...s, [id]: state }));
+  const run = (account: Account): void => {
+    if (states[account.id]?.kind === "running") return;
+    put(account.id, { kind: "running" });
+    void checkPlanUsage(account.id).then((r) => {
+      if (r.ok) {
+        put(account.id, r.value.available ? IDLE : { kind: "note", text: planCopy(account.kind).notAPlan, failed: false });
+        return;
+      }
+      const message = "message" in r.error && typeof r.error.message === "string" ? r.error.message : "Not connected";
+      put(account.id, { kind: "note", text: `Check failed: ${message}`, failed: true });
+    });
+  };
+  return {
+    of: (id) => states[id] ?? IDLE,
+    run,
+    runAll: () => {
+      for (const a of accounts ?? []) if (a.kind !== "muse" && a.status !== "needs-login" && !usesApiKey(a)) run(a);
+    },
+    running: Object.values(states).some((s) => s.kind === "running"),
+  };
 }
 
-function AccountCard({
+/** The drawn 30 px outline button. */
+export const USAGE_BUTTON = "h-7.5 rounded-lg px-3 text-ui-base font-medium shadow-hairline";
+
+function AccountRow({
   view,
   account,
   fallbackName,
@@ -185,45 +221,44 @@ function AccountCard({
   current,
   models,
   kind,
+  checks,
 }: {
-  view: PlanAccountView;
-  account: Account | undefined;
-  fallbackName: string | undefined;
-  now: number;
-  /** The selected account (the one picked last; the sidebar chip's): marked "Current". */
-  current: boolean;
-  /** The models its provider's turns used in the range, by label. */
-  models: ReadonlyArray<string>;
+  readonly view: PlanAccountView;
+  readonly account: Account | undefined;
+  readonly fallbackName: string | undefined;
+  readonly now: number;
+  /** Its agent's selected account: new threads start on it. */
+  readonly current: boolean;
+  /** The models its own turns used in the range, by label. */
+  readonly models: ReadonlyArray<string>;
   /** Its provider: the live account's, else (a removed account) the usage summary's. */
-  kind: AccountKind;
+  readonly kind: AccountKind;
+  readonly checks: PlanChecks;
 }) {
-  const [check, setCheck] = useState<CheckState>({ kind: "idle" });
-  const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountLabel(account);
+  const [refused, setRefused] = useState<string | null>(null);
+  const check = checks.of(view.accountId);
+  const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountName(account);
   const plan = planName(account?.identity?.plan);
   const copy = planCopy(kind);
   const agentLabel = ACCOUNT_KIND_INFO[kind].label;
-  // Claude names its login (`authMethod`); Codex's API-key state shows only after a check.
-  const apiKey = account?.kind === "claude" && account.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
-  const canCheck = account !== undefined && !apiKey;
-  const run = (): void => {
-    setCheck({ kind: "running" });
-    void checkPlanUsage(view.accountId).then((r) => {
-      if (r.ok) {
-        setCheck(r.value.available ? { kind: "idle" } : { kind: "note", text: copy.notAPlan, failed: false });
-        return;
-      }
-      const message = "message" in r.error && typeof r.error.message === "string" ? r.error.message : "Not connected";
-      setCheck({ kind: "note", text: `Check failed: ${message}`, failed: true });
-    });
-  };
+  const under = [name === agentLabel ? null : agentLabel, plan].filter((s) => s !== null).join(" · ");
+  const apiKey = usesApiKey(account);
   const data = hasPlanData(view);
-  // The design's order: the 5-hour window first, then weekly, then weekly per model.
   const five = view.others.find((w) => w.window === "five_hour");
-  const rows = [
+  // The 5-hour window first, then weekly, then weekly per model.
+  const windows = [
     ...(five === undefined ? [] : [five]),
     ...(view.weekly === null ? [] : [view.weekly]),
     ...view.others.filter((w) => w.window !== "five_hour"),
   ];
+  const use = (): void => {
+    if (account === undefined) return;
+    setRefused(null);
+    void call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })).then((r) => {
+      if (!r.ok) setRefused("Could not switch to this account.");
+    });
+  };
+  const note = refused ?? (check.kind === "note" ? check.text : null);
   return (
     <section
       data-testid={`rate-limits-account-${view.accountId}`}
@@ -231,63 +266,65 @@ function AccountCard({
       data-current={current}
       aria-label={`Plan limits: ${name}`}
       role="region"
-      className="flex min-w-0 flex-col gap-3 rounded-panel border border-sidebar-line bg-surface p-4"
+      className={cn("min-w-0 rounded-panel border bg-surface", current ? "border-control-ring" : "border-sidebar-line")}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <AgentMark kind={kind} className="size-5 [&_svg]:size-3" />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-w-0 items-center gap-2">
-            <h3 className="min-w-0 truncate text-ui-base font-semibold text-text">{name}</h3>
-            <span
-              data-testid={`usage-plan-agent-${view.accountId}`}
-              className="inline-flex h-5 shrink-0 items-center rounded-sm bg-s3-fill px-1.75 text-ui-xs font-medium text-s3-muted"
-            >
-              {plan ?? agentLabel}
-            </span>
-          </div>
-          <div className="flex min-w-0 items-center gap-2">
-            <span data-testid="usage-plan-models" className="min-w-0 truncate text-ui-sm text-s3-muted" title={models.join(", ")}>
-              {models.length === 0 ? agentLabel : `${agentLabel} · ${models.join(", ")}`}
-            </span>
-            {current ? (
-              <StatusBadge data-testid="usage-current-badge" tone="info" className="shrink-0">
-                Current
-              </StatusBadge>
-            ) : null}
+      <div className={cn("flex flex-wrap items-center gap-x-7 gap-y-3 px-4.5 py-3.5 @3xl/usage:flex-nowrap", data ? "min-h-23" : "min-h-16")}>
+        <div className="flex w-42.5 shrink-0 items-center gap-3" title={models.length === 0 ? undefined : models.join(", ")}>
+          <AgentMark kind={kind} className="size-8 rounded-tile [&_svg]:size-4" />
+          <div className="min-w-0">
+            <h3 className="truncate text-ui-md font-semibold text-text" title={account?.identity?.email ?? name}>
+              {name}
+            </h3>
+            {under === "" ? null : (
+              <div data-testid={`usage-plan-agent-${view.accountId}`} className="mt-0.5 truncate text-ui-sm text-s3-muted">
+                {under}
+              </div>
+            )}
           </div>
         </div>
-        {canCheck && data ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet /> : null}
+        {windows.length > 0 ? (
+          <div className="order-last flex w-full min-w-0 flex-wrap gap-x-7 gap-y-3 @3xl/usage:order-none @3xl/usage:w-auto @3xl/usage:flex-1">
+            {windows.map((w) => (
+              <WindowCell key={w.window} view={w} now={now} />
+            ))}
+          </div>
+        ) : (
+          <div data-testid="usage-plan-empty" title={apiKey ? undefined : copy.noData} className="order-last flex w-full min-w-0 flex-1 items-center gap-3 text-ui-base text-s3-muted @3xl/usage:order-none">
+            <span className="min-w-0 flex-1">{kind === "muse" || apiKey ? copy.notAPlan : NO_DATA}</span>
+            {account === undefined || apiKey || kind === "muse" ? null : (
+              <Button data-testid={`usage-check-now-${view.accountId}`} variant="outline" className={USAGE_BUTTON} disabled={check.kind === "running"} onClick={() => checks.run(account)}>
+                <Icon name="refresh" size="sm" className={check.kind === "running" ? "animate-spin" : undefined} />
+                {check.kind === "running" ? "Checking…" : "Check now"}
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="ml-auto flex w-18 shrink-0 justify-end">
+          {account === undefined ? null : current ? (
+            <span data-testid="usage-current-badge" className="inline-flex items-center gap-1.5 text-ui-base whitespace-nowrap text-text">
+              <Icon name="check" size="sm" aria-hidden="true" />
+              In use
+            </span>
+          ) : (
+            <Button data-testid={`usage-use-${view.accountId}`} variant="outline" className={USAGE_BUTTON} aria-label={`Use ${name}`} title="New threads start on it" onClick={use}>
+              Use
+            </Button>
+          )}
+        </div>
       </div>
-      {!data ? (
-        <EmptyState
-          data-testid="usage-plan-empty"
-          icon="quota"
-          title={NO_DATA_TITLE}
-          description={apiKey ? copy.notAPlan : copy.noData}
-          action={canCheck ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet={false} /> : undefined}
-          className="py-4"
-        />
-      ) : (
-        <>
-          {rows.map((w) => (
-            <WindowRow key={w.window} view={w} now={now} />
-          ))}
-          <ExtraUsageLine extra={view.extra} overage={view.overage} />
-        </>
-      )}
-      {check.kind === "note" ? (
-        <p role={check.failed ? "alert" : undefined} className={cn("text-ui-sm", check.failed ? "text-status-danger" : "text-s3-muted")}>
-          {check.text}
+      <ExtraUsageLine extra={view.extra} overage={view.overage} />
+      {note === null ? null : (
+        <p role={refused !== null || (check.kind === "note" && check.failed) ? "alert" : undefined} className={cn("px-4.5 pb-3 text-ui-sm", refused !== null || (check.kind === "note" && check.failed) ? "text-status-danger" : "text-s3-muted")}>
+          {note}
         </p>
-      ) : null}
+      )}
     </section>
   );
 }
 
 /**
- * The plan limits column: a card per live account (Claude's, then Codex's) (only `accountId`'s when the panel is
- * filtered), then any removed account that still has windows. Relative times re-render once a
- * minute while the panel is visible.
+ * The accounts, a row each (only `accountId`'s when the panel is filtered), then any removed account
+ * that still has windows. Relative times re-render once a minute while the panel is visible.
  */
 export function PlanLeft({
   limits,
@@ -297,23 +334,23 @@ export function PlanLeft({
   accountNames,
   accountKinds,
   modelsByAccount,
+  checks,
 }: {
-  limits: ReadonlyArray<RateLimitStatus>;
-  extras: ReadonlyArray<ExtraUsage>;
+  readonly limits: ReadonlyArray<RateLimitStatus>;
+  readonly extras: ReadonlyArray<ExtraUsage>;
   /** The panel's account filter; `null`: every account. */
-  accountId: string | null;
-  visible: boolean;
+  readonly accountId: string | null;
+  readonly visible: boolean;
   /** Account id to display name (removed accounts included). */
-  accountNames: ReadonlyMap<string, string>;
+  readonly accountNames: ReadonlyMap<string, string>;
   /** Account id to its provider (removed accounts included). */
-  accountKinds: ReadonlyMap<string, AccountKind>;
+  readonly accountKinds: ReadonlyMap<string, AccountKind>;
   /** Account id to the labels of the models its own turns used (P8c: account × model). */
-  modelsByAccount: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly modelsByAccount: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly checks: PlanChecks;
 }) {
   const now = useMinuteNow(visible);
   const accounts = useAccounts();
-  const selectedId = selectedClaudeAccount(accounts)?.id;
-  // Every agent's accounts: Claude's, then Codex's (Codex reports its windows the same way).
   const live = (accounts ?? [])
     .filter((a) => accountId === null || a.id === accountId)
     .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
@@ -325,25 +362,27 @@ export function PlanLeft({
   );
   const kindOf = (id: string): AccountKind => live.find((a) => a.id === id)?.kind ?? accountKinds.get(id) ?? "claude";
   return (
-    <div data-testid="usage-rate-limits" className="flex flex-col gap-3">
+    <section data-testid="usage-rate-limits" aria-label="Accounts" className="flex flex-col gap-2.5">
+      <h3 className="flex h-8 items-center text-ui-md font-semibold text-text">Accounts</h3>
       {views.length === 0 ? (
-        <section role="region" aria-label="Plan limits" className="rounded-panel border border-sidebar-line bg-surface p-4">
-          <EmptyState data-testid="usage-plan-empty" icon="quota" title={NO_DATA_TITLE} description={NO_DATA_REASON} className="py-4" />
-        </section>
+        <div data-testid="usage-plan-empty" className="flex min-h-16 items-center rounded-panel border border-sidebar-line bg-surface px-4.5 text-ui-base text-s3-muted">
+          {NO_DATA}
+        </div>
       ) : (
         views.map((v) => (
-          <AccountCard
+          <AccountRow
             key={v.accountId}
             view={v}
             account={live.find((a) => a.id === v.accountId)}
             fallbackName={accountNames.get(v.accountId)}
             now={now}
-            current={v.accountId === selectedId}
+            current={v.accountId === selectedAccountOf(accounts, kindOf(v.accountId))?.id}
             kind={kindOf(v.accountId)}
             models={modelsByAccount.get(v.accountId) ?? []}
+            checks={checks}
           />
         ))
       )}
-    </div>
+    </section>
   );
 }

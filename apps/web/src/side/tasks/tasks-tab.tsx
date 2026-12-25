@@ -14,7 +14,7 @@ import { Icon } from "@/components/ui/icon";
  */
 
 export const TASKS_KIND_TITLE = "Tasks";
-export const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this chat yet.";
+export const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this thread yet.";
 export const tasksDoneCopy = (done: number, total: number): string => `${done} of ${total} done`;
 
 const STATUS_LABEL: Record<TaskStatus, string> = {

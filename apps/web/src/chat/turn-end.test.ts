@@ -1,9 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { PartView, TurnView } from "@/data/thread-view";
 import {
-  APP_RESTART_COPY,
-  NO_REPLY_COPY,
-  SESSION_ERROR_COPY,
   STOPPED_COPY,
   WATCHDOG_IDLE_COPY,
   WATCHDOG_TOTAL_COPY,
@@ -44,7 +41,7 @@ describe("turnEndMarker: every way a turn ends without a reply says so (2026-12-
   });
 
   test("a completed turn with nothing from the agent is the owner's screenshot: it says so, with Retry", () => {
-    expect(turnEndMarker(turn({}))).toEqual({ kind: "no-reply", text: NO_REPLY_COPY, retry: true });
+    expect(turnEndMarker(turn({}))).toEqual({ kind: "no-reply", title: "The agent ended without a reply", text: null, details: null, retry: true });
   });
 
   test("the CLI's 'No response requested.' is no reply either", () => {
@@ -68,24 +65,36 @@ describe("turnEndMarker: every way a turn ends without a reply says so (2026-12-
     expect(turnEndMarker(turn({ userText: "/clear" }))).toBeNull();
   });
 
-  test("a session crash names its error, with Retry", () => {
-    expect(turnEndMarker(turn({ state: "failed", error: "API Error: 500 Internal server error" }))).toEqual({
+  test("a session crash names its error, with a way on", () => {
+    expect(turnEndMarker(turn({ state: "failed", error: "Project folder not found: /a" }), "Claude")).toEqual({
       kind: "failed",
-      text: `${SESSION_ERROR_COPY}: API Error: 500 Internal server error`,
+      title: "Claude stopped before finishing",
+      text: "Project folder not found: /a",
+      details: null,
       retry: true,
     });
   });
 
-  test("a failure without a message still says the session ended with an error", () => {
-    expect(turnEndMarker(turn({ state: "failed", error: null }))?.text).toBe(SESSION_ERROR_COPY);
+  test("a service or network failure reads in plain words, the raw text one click away", () => {
+    const raw = "API Error: 500 Internal server error";
+    const done: PartView = { kind: "tool", toolCallId: "a", name: "Read", input: {}, output: "ok", isError: false };
+    expect(turnEndMarker(turn({ state: "failed", error: raw, parts: [done, { ...done, toolCallId: "b" }] }))).toMatchObject({
+      text: "The service had a problem. The first two steps are kept.",
+      details: raw,
+    });
+    expect(turnEndMarker(turn({ state: "failed", error: "read ECONNRESET" }))).toMatchObject({ text: "The connection dropped.", details: "read ECONNRESET" });
+  });
+
+  test("a failure without a message still says the agent stopped", () => {
+    expect(turnEndMarker(turn({ state: "failed", error: null }))).toMatchObject({ title: "The agent stopped before finishing", text: null });
   });
 
   test("a rate limit says until when, in this Mac's time", () => {
     const now = new Date(2026, 11, 15, 17, 0);
     const resetsAt = new Date(2026, 11, 15, 19, 30).toISOString();
     expect(
-      turnEndMarker(turn({ state: "failed", error: "You've hit your limit", failureResetsAt: resetsAt }), now),
-    ).toEqual({ kind: "rate-limited", text: "Rate limited until 19:30", retry: true });
+      turnEndMarker(turn({ state: "failed", error: "You've hit your limit", failureResetsAt: resetsAt }), "Claude", now),
+    ).toEqual({ kind: "rate-limited", title: "Claude has reached its limit", text: "It opens again at 19:30.", details: null, retry: true });
   });
 
   test("a rate limit that resets another day names the day", () => {
@@ -100,14 +109,16 @@ describe("turnEndMarker: every way a turn ends without a reply says so (2026-12-
   test("an account failure keeps its own copy; a removed account offers no Retry", () => {
     expect(
       turnEndMarker(turn({ state: "failed", error: "Not logged in", failureReason: "account-login-required" })),
-    ).toEqual({ kind: "failed", text: "Not logged in", retry: true });
+    ).toMatchObject({ kind: "failed", text: "Not logged in", retry: true });
     expect(turnEndMarker(turn({ state: "failed", error: "gone", failureReason: "account-removed" }))?.retry).toBe(false);
   });
 
   test("the app restarting mid-turn says so, with Retry", () => {
-    expect(turnEndMarker(turn({ state: "interrupted", interruptedBy: "app-restart" }))).toEqual({
+    expect(turnEndMarker(turn({ state: "interrupted", interruptedBy: "app-restart" }), "Claude")).toEqual({
       kind: "app-restart",
-      text: APP_RESTART_COPY,
+      title: "Aftermath restarted while Claude was working",
+      text: null,
+      details: null,
       retry: true,
     });
   });
@@ -121,7 +132,9 @@ describe("turnEndMarker: every way a turn ends without a reply says so (2026-12-
   test("the owner's own Stop reads Stopped, without a Retry nag", () => {
     expect(turnEndMarker(turn({ state: "interrupted", interruptedBy: "user" }))).toEqual({
       kind: "stopped",
-      text: STOPPED_COPY,
+      title: STOPPED_COPY,
+      text: null,
+      details: null,
       retry: false,
     });
   });

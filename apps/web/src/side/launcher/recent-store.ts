@@ -7,7 +7,7 @@ import type { SideKindId } from "../side-kinds";
  * chat's checkout or a URL. The same thing opened again moves to the top instead of repeating.
  */
 
-export type ToolKind = Exclude<SideKindId, "new">;
+export type ToolKind = Exclude<SideKindId, "new" | "thread">;
 
 /** Every tool, in the registry's order (`SIDE_KINDS`), kept here so this module loads no view. */
 export const TOOL_KIND_IDS: readonly ToolKind[] = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes", "metrics", "artifacts"];

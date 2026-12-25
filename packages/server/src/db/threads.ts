@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
+import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, ThreadTriage, WORKTREE_ORIGINS } from "@aftermath/contracts";
 import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
@@ -9,13 +9,13 @@ import { bindChatThread } from "./worktrees.js";
  * A thread as stored: no derived `status`, no queue (its own tables, `queued-messages.ts`), plus
  * the session and always-allow list.
  */
-const { status: _status, queue: _queue, queuePaused: _queuePaused, ...threadFields } = Thread.fields;
+const { status: _status, queue: _queue, queuePaused: _queuePaused, queueResumesAt: _queueResumesAt, switchesTo: _switchesTo, ...threadFields } = Thread.fields;
 export const ThreadRow = Schema.Struct({
   ...threadFields,
   agentSessionId: Schema.NullOr(Schema.String),
   alwaysAllowedTools: Schema.fromJsonString(Schema.Array(Schema.String)),
 });
-export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
+export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused" | "queueResumesAt" | "switchesTo"> & {
   readonly agentSessionId: string | null;
   readonly alwaysAllowedTools: ReadonlyArray<string>;
 };
@@ -37,7 +37,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   wt.base_dirty AS worktreeBaseDirty,
   threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag,
   threads.move_state AS moveState, threads.moved_to AS movedTo,
-  threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles`;
+  threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles,
+  threads.triage AS triage, threads.shared_at AS sharedAt, starter.id AS starterId, starter.name AS starterName`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -46,7 +47,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id
   LEFT JOIN cards card ON card.thread_id = threads.id
-  LEFT JOIN scheduled_tasks st ON st.id = threads.scheduled_task_id`;
+  LEFT JOIN scheduled_tasks st ON st.id = threads.scheduled_task_id
+  LEFT JOIN remote_accounts starter ON starter.id = threads.created_by`;
 
 const {
   lastTurnErrored: _lastTurnErrored,
@@ -61,6 +63,9 @@ const {
   move: _move,
   archivedAt: _archivedAt,
   pinnedFiles: _pinnedFiles,
+  triage: _triage,
+  private: _private,
+  startedBy: _startedBy,
   effort: _effort,
   ...rowFields
 } = ThreadRow.fields;
@@ -104,7 +109,15 @@ const StoredRow = Schema.Struct({
   pinnedFiles: Schema.NullOr(Schema.String),
   /** 0093 (AFT-642): the effort the next turn runs with; NULL: the model's default. */
   effort: Schema.NullOr(Schema.String),
+  /** 0095: the owner's Later or Done mark as JSON (`ThreadTriage`); NULL when not marked. */
+  triage: Schema.NullOr(Schema.String),
+  /** 0097: when it was shared with the project; NULL: the owner's and its starter's only. */
+  sharedAt: Schema.NullOr(Schema.String),
+  starterId: Schema.NullOr(Schema.String),
+  starterName: Schema.NullOr(Schema.String),
 });
+
+const decodeTriage = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadTriage));
 
 /** 0086: the stored pinned files, read leniently (anything but an array of strings reads as none). */
 const pinnedFilesOf = (stored: string | null): ReadonlyArray<string> => {
@@ -162,14 +175,23 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     archivedAt,
     pinnedFiles,
     effort,
+    triage: storedTriage,
+    sharedAt,
+    starterId,
+    starterName,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
   // An archived chat is out of the sidebar like a hidden one (every sidebar list reads `hidden`).
   const hidden = hiddenAt !== null || archivedAt !== null;
   const pins = pinnedFilesOf(pinnedFiles);
-  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort"> = {
+  // Read leniently: a mark this version cannot read is no mark.
+  const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
+  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy"> = {
     ...fields,
+    ...(triage === undefined ? {} : { triage }),
+    ...(sharedAt === null ? { private: true as const } : {}),
+    ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),
     ...(effort === null || effort === "" ? {} : { effort }),
     ...(archivedAt === null ? {} : { archivedAt }),
     ...(pins.length === 0 ? {} : { pinnedFiles: pins }),
@@ -272,6 +294,10 @@ export const insert = (t: {
   readonly bindWorktreeId?: string | undefined;
   /** The root chat it hangs under (`parentFor`); default null, a root. */
   readonly parentThreadId?: string | null | undefined;
+  /** 0097: everyone on the project reads it from its insert (the board's chats); default: unshared. */
+  readonly shared?: boolean | undefined;
+  /** 0097: the remote account that starts it; absent: the owner. */
+  readonly startedBy?: string | undefined;
   /** Out of the sidebar from its insert (a review chat, say); default false. */
   readonly hidden?: boolean | undefined;
   /** The thread's sandbox from its first turn; default "on" (card and review chats). */
@@ -295,9 +321,10 @@ export const insert = (t: {
     const sandbox: SandboxMode = t.sandbox ?? "on";
     const sched = t.scheduled;
     const write = sql`INSERT INTO threads (id, project_id, title, agent, model, effort, permission_mode, account_id, created_at, updated_at,
-        parent_thread_id, hidden_at, sandbox, scheduled_task_id, unattended, max_turns)
+        parent_thread_id, hidden_at, sandbox, scheduled_task_id, unattended, max_turns, shared_at, created_by)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.effort ?? null}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
-        ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined && t.unattended !== true ? 0 : 1}, ${sched?.maxTurns ?? null})`;
+        ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined && t.unattended !== true ? 0 : 1}, ${sched?.maxTurns ?? null},
+        ${t.shared === true ? now : null}, ${t.startedBy ?? null})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
       yield* write;
@@ -467,6 +494,16 @@ export const switchAgent = (
       agent_session_id = NULL, handoff_pending = COALESCE(handoff_pending, ${JSON.stringify(p.pending)}) WHERE id = ${id}`,
   );
 
+/**
+ * The next turn starts a new session of the same agent and is handed the thread's turns (a message
+ * edited, a fork, a summing up). A switch still waiting to be handed over keeps its own record.
+ */
+export const restartSession = (id: string, pending: HandoffPending) =>
+  update(
+    (sql) => sql`UPDATE threads SET agent_session_id = NULL,
+      handoff_pending = COALESCE(handoff_pending, ${JSON.stringify(pending)}) WHERE id = ${id}`,
+  );
+
 /** AFT-651: the same agent's other model, from the next turn (the session goes on). */
 export const setModel = (id: string, model: string, effort: string | null) =>
   update((sql) => sql`UPDATE threads SET model = ${model}, effort = ${effort} WHERE id = ${id}`);
@@ -542,13 +579,30 @@ export const setArchived = (id: string, archived: boolean) =>
       : sql`UPDATE threads SET archived_at = NULL WHERE id = ${id}`,
   );
 
+/** The owner's Later or Done mark (null clears it), stamped now; a shown root only, as a pin. No `updated_at` bump. */
+export const setTriage = (id: string, mark: { readonly state: ThreadTriage["state"]; readonly until?: string | undefined } | null) =>
+  update((sql, now) =>
+    mark === null
+      ? sql`UPDATE threads SET triage = NULL WHERE id = ${id}`
+      : sql`UPDATE threads SET triage = ${JSON.stringify({ state: mark.state, at: now, ...(mark.until === undefined ? {} : { until: mark.until }) })}
+          WHERE id = ${id} AND parent_thread_id IS NULL AND hidden_at IS NULL`,
+  );
+
+/** 0097: shared with everyone on the project, or not. No `updated_at` bump. */
+export const setShared = (id: string, shared: boolean) =>
+  update((sql, now) =>
+    shared
+      ? sql`UPDATE threads SET shared_at = COALESCE(shared_at, ${now}) WHERE id = ${id}`
+      : sql`UPDATE threads SET shared_at = NULL WHERE id = ${id}`,
+  );
+
 /** UI v3 P8d: the pinned files, already checked (`validPinnedFile`); an empty list stores NULL. */
 export const setPinnedFiles = (id: string, paths: ReadonlyArray<string>) =>
   update((sql) => sql`UPDATE threads SET pinned_files = ${paths.length === 0 ? null : JSON.stringify(paths)} WHERE id = ${id}`);
 
-/** UI v3 P8d: moves the thread to another project; bumps `updated_at` (it shows at the top there). */
+/** UI v3 P8d: moves the thread to another project; bumps `updated_at` (it shows at the top there). Other people are on that one, so it is no longer shared. */
 export const setProject = (id: string, projectId: string) =>
-  update((sql, now) => sql`UPDATE threads SET project_id = ${projectId}, updated_at = ${now} WHERE id = ${id}`);
+  update((sql, now) => sql`UPDATE threads SET project_id = ${projectId}, shared_at = NULL, updated_at = ${now} WHERE id = ${id}`);
 
 /** UI v3 P8d: whether any thread hangs under this one (`parent_thread_id`). */
 export const hasChildren = (id: string) =>

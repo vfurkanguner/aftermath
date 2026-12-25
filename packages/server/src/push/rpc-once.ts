@@ -17,6 +17,8 @@ export type RpcOnceAnswer = { readonly status: 200; readonly body: { readonly ok
 export interface RpcOnceDeps {
   /** The thread's project; undefined for no such thread. */
   readonly projectOfThread: (threadId: string) => Effect.Effect<string | undefined>;
+  /** A thread not shared with the account is a missing one to it. */
+  readonly hiddenFrom: (accountId: string, threadId: string) => Effect.Effect<boolean>;
   /** Is `projectId` granted to the account for `need` (Cloud 4: approving needs what `RespondToApproval` needs)? */
   readonly granted: (accountId: string, isOwner: boolean, projectId: string, need: ProjectPermission) => Effect.Effect<boolean>;
   /** The tool the thread's pending request asks about; undefined when none is pending. */
@@ -57,6 +59,7 @@ export const handleRpcOnce = (deps: RpcOnceDeps, caller: RemoteCaller, raw: unkn
     const notFound: RpcOnceAnswer = { status: 404, body: { error: "NotFound" } };
     const projectId = yield* deps.projectOfThread(call.threadId);
     if (projectId === undefined) return notFound;
+    if (!caller.isOwner && (yield* deps.hiddenFrom(caller.accountId, call.threadId))) return notFound;
     // The same permission the RPC needs over the socket (a viewer reads the chat, never approves).
     if (!caller.isOwner && !(yield* deps.granted(caller.accountId, false, projectId, projectPermissionFor("RespondToApproval")))) return notFound;
     // A question or a plan needs more than yes/no: its notification offers no buttons, and the

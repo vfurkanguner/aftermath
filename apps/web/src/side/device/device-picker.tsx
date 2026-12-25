@@ -45,7 +45,7 @@ const DELETE = "Delete";
 const DELETE_LABEL = "Delete simulator";
 const DELETE_ASK = (name: string): string => `Delete "${name}"? Its apps and data go with it.`;
 const DELETE_FAILED: Record<string, string> = {
-  "in-use": "It's open in a chat. Close it there first.",
+  "in-use": "It's open in a thread. Close it there first.",
   "not-found": "That simulator is already gone.",
   busy: "It's being deleted already.",
 };

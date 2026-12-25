@@ -3,7 +3,7 @@
 // the limit is the machine's own default (one per 8 GB of memory), and the owner's setting overrides
 // it until reset. The machine's memory pressure and load check is the server's own (an e2e server,
 // run with the scripted agent, reads no machine: its default stays MAX_TEST_RUNS_DEFAULT, 3), so here
-// the owner's side: Board settings › Advanced › Tests shows the limit, the owner raises it, and a
+// the owner's side: Board settings › Tests shows the limit, the owner raises it, and a
 // reset brings the machine's default back, in the settings and in what `GetBoardSettings` reports.
 //
 // How it could fail (written before the code): the reset is refused or ignored (the stored 5 stays,
@@ -44,8 +44,8 @@ test("test-runs-follow-the-machine-default-until-the-owner-sets-them-and-reset-b
   const fresh = settingsOf(await rawRpc(e.page, "GetBoardSettings", {}));
   expect(fresh).toMatchObject({ maxTestRuns: MACHINE_DEFAULT, machineTestRuns: MACHINE_DEFAULT });
 
-  // Board settings › Advanced › Tests: "Test runs at once" shows it; the owner raises it to 5.
-  let sheet = await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
+  // Board settings › Tests: "Test runs at once" shows it; the owner raises it to 5.
+  let sheet = await openBoardSettings(e.page, "tests", { more: "test-settings-more" });
   const runs = sheet.getByTestId("test-settings-test-runs");
   await expect(runs).toHaveText(String(MACHINE_DEFAULT), { timeout: UI_MS });
   await sheet.getByTestId("test-settings-test-runs-inc").click();
@@ -62,7 +62,7 @@ test("test-runs-follow-the-machine-default-until-the-owner-sets-them-and-reset-b
   // A reset drops the owner's value: the machine's default applies again.
   const reset = settingsOf(await rawRpc(e.page, "SetBoardSettings", { resetMaxTestRuns: true }));
   expect(reset).toMatchObject({ maxTestRuns: MACHINE_DEFAULT, machineTestRuns: MACHINE_DEFAULT });
-  sheet = await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
+  sheet = await openBoardSettings(e.page, "tests", { more: "test-settings-more" });
   await expect(sheet.getByTestId("test-settings-test-runs")).toHaveText(String(MACHINE_DEFAULT), { timeout: UI_MS });
   await screenshot(e.page, t, "after-reset");
   await closeBoardSettings(e.page);
@@ -84,7 +84,7 @@ test("the-settings-show-the-machine-default-and-use-default-resets-the-owners-te
   const t = "the-settings-show-the-machine-default-and-use-default-resets-the-owners-test-runs";
   const e = await setupP13E2e(tr);
 
-  const sheet = await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
+  const sheet = await openBoardSettings(e.page, "tests", { more: "test-settings-more" });
   const runs = sheet.getByTestId("test-settings-test-runs");
   const reset = sheet.getByTestId("test-settings-test-runs-reset");
   await expect(runs).toHaveText(String(MACHINE_DEFAULT), { timeout: UI_MS });

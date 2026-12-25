@@ -90,12 +90,14 @@ test("ui-9-board-empty", async () => {
   const backlog = column(page, "backlog");
   const empty = backlog.getByTestId("board-empty");
   await expect(empty).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(empty.locator('svg[data-slot="illustration"]'), "emptyBoard", [160, 120]);
+  // The drawing's 48 px tile with the board's icon.
+  await expect(empty.locator('[data-slot="empty-tile"]')).toHaveCSS("width", "48px");
+  await expect(empty.locator('[data-slot="empty-tile"] [data-icon="board"]')).toBeVisible();
   await expect(empty).toContainText("No cards yet");
   // Only Backlog: every other column keeps its quiet text.
   await expect(page.getByTestId("board-empty")).toHaveCount(1);
   await expect(column(page, "in_progress").getByTestId("board-column-empty")).toBeVisible();
-  await expect(page.locator('[data-testid="board-column"] svg[data-slot="illustration"]')).toHaveCount(1);
+  await expect(page.locator('[data-testid="board-column"] [data-slot="empty-tile"]')).toHaveCount(1);
 
   // A real button that opens Backlog's new-card form.
   const action = empty.getByTestId("board-empty-new-card");
@@ -107,7 +109,7 @@ test("ui-9-board-empty", async () => {
   // The minimum window: the illustration and its button stay inside Backlog's body.
   await setContentSize(e.launched.app, page, WINDOW_MIN.width, WINDOW_MIN.height);
   const body = await boxOf(backlog.getByTestId("board-column-body"), "backlog body");
-  expectInside(await boxOf(empty.locator('svg[data-slot="illustration"]'), "illustration"), body, "illustration in Backlog");
+  expectInside(await boxOf(empty.locator('[data-slot="empty-tile"]'), "tile"), body, "tile in Backlog");
   expectInside(await boxOf(action, "New card"), body, "New card in Backlog");
   const overflow = await backlog.getByTestId("board-column-body").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow, "no sideways overflow in Backlog").toBeLessThanOrEqual(1);
@@ -168,23 +170,26 @@ test("ui-9-empty-states", async () => {
   await openSpotlight(page);
   await typeQuery(page, "zz no such thing qq");
   await expect(page.getByTestId("spotlight-empty")).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(page.getByTestId("spotlight-empty-illustration"), "noResults", [96, 72]);
+  const tile = page.getByTestId("spotlight-empty-illustration");
+  await expect(tile).toBeVisible({ timeout: UI_MS });
+  await expect(tile).toHaveAttribute("aria-hidden", "true");
+  const tileBox = await boxOf(tile, "noResults");
+  expect([Math.round(tileBox.width), Math.round(tileBox.height)], "noResults tile").toEqual([48, 48]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
     await p10.screenshot(page, "ui-9-empty-states", `no-results-${theme.id}`);
   }
   await page.keyboard.press("Escape");
 
-  // Machines with only this Mac: the machines illustration and a real "Add a machine".
+  // Machines with only this Mac: the ways to add one, each a real way in.
   const settings = await openSettings(page, "machines");
   const machines = settings.getByTestId("machines-empty");
   await expect(machines).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(machines.locator('svg[data-slot="illustration"]'), "machines", [96, 72]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
     await p10.screenshot(page, "ui-9-empty-states", `machines-${theme.id}`);
   }
-  await machines.getByTestId("machines-empty-add").click();
+  await machines.getByTestId("machines-add-mac").click();
   await expect(page.getByTestId("add-device-dialog")).toBeVisible({ timeout: UI_MS });
   await page.getByTestId("add-device-close").click();
 });

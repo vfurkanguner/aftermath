@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, type Extension, StateEffect } from "@codemirror/state";
+import { Compartment, EditorSelection, type EditorState, type Extension, StateEffect } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -15,6 +15,7 @@ import {
   rectangularSelection,
 } from "@codemirror/view";
 import { useEffect, useRef } from "react";
+import { type ChangedLine, changedLines, setChangedLines } from "./changed-lines";
 import { type EditorDoc, registerView, updateDocState } from "./editor-store";
 import { editorTheme } from "./editor-theme";
 import { languageLoaderOf } from "./languages";
@@ -33,7 +34,8 @@ const baseExtensions = (path: string, onSave: () => void): Extension[] => [
   highlightActiveLineGutter(),
   highlightSpecialChars(),
   history(),
-  foldGutter(),
+  foldGutter({ openText: "⌄", closedText: "›" }),
+  changedLines(),
   drawSelection(),
   dropCursor(),
   EditorView.lineWrapping,
@@ -71,11 +73,26 @@ const goTo = (view: EditorView, line: number, column: number | null): void => {
   view.focus();
 };
 
-export function CodeView({ tabId, doc, onSave }: { tabId: string; doc: EditorDoc; onSave: () => void }) {
+export function CodeView({
+  tabId,
+  doc,
+  changed,
+  onCursor,
+  onSave,
+}: {
+  tabId: string;
+  doc: EditorDoc;
+  /** The lines on disk that are not in the last commit. */
+  changed: ReadonlyArray<ChangedLine>;
+  onCursor: (line: number, column: number) => void;
+  onSave: () => void;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const saveRef = useRef(onSave);
   saveRef.current = onSave;
+  const cursorRef = useRef(onCursor);
+  cursorRef.current = onCursor;
   const lastGoto = useRef<number | null>(null);
   const path = doc.path;
 
@@ -84,12 +101,18 @@ export function CodeView({ tabId, doc, onSave }: { tabId: string; doc: EditorDoc
     const parent = host.current;
     if (parent === null || doc.state === null) return;
     const language = new Compartment();
+    const tellCursor = (state: EditorState) => {
+      const at = state.selection.main.head;
+      const line = state.doc.lineAt(at);
+      cursorRef.current(line.number, at - line.from + 1);
+    };
     const view = new EditorView({
       parent,
       state: doc.state,
       dispatch: (tr, v) => {
         v.update([tr]);
         updateDocState(tabId, path, v.state);
+        tellCursor(v.state);
       },
     });
     // Our extensions, set on the stored state: a reconfigure keeps the text, the selection and the
@@ -97,6 +120,7 @@ export function CodeView({ tabId, doc, onSave }: { tabId: string; doc: EditorDoc
     view.dispatch({ effects: StateEffect.reconfigure.of([baseExtensions(path, () => saveRef.current()), language.of([])]) });
     viewRef.current = view;
     registerView(tabId, path, view);
+    tellCursor(view.state);
     let live = true;
     const loader = languageLoaderOf(path);
     if (loader !== null) {
@@ -117,6 +141,12 @@ export function CodeView({ tabId, doc, onSave }: { tabId: string; doc: EditorDoc
     // The view is made once per file; later state changes come from the view itself (or a reload through it).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId, path, doc.state === null]);
+
+  // A diff read while the owner types is of the text on disk: it waits for the next save.
+  const dirty = doc.dirty;
+  useEffect(() => {
+    if (!dirty) viewRef.current?.dispatch({ effects: setChangedLines.of(changed) });
+  }, [changed, dirty, path, doc.state === null]);
 
   // Open at a line (from chat, search, quick open).
   useEffect(() => {

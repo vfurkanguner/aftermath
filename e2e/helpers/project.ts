@@ -111,10 +111,10 @@ export async function openBoardIn(page: Page, projectId: string): Promise<void> 
 export async function addProject(launched: Launched, repo: string): Promise<void> {
   const { app, page } = launched;
   await stubFolderDialog(app, repo);
-  // With no project yet the empty state holds "+" (no tabs); after that it sits under Projects.
-  if ((await page.getByTestId("sidebar-tabs").count()) > 0) await showSidebarTab(page, "projects");
+  // With no project yet the empty state holds "+" (no list); after that it ends the list by project.
+  if ((await page.getByTestId("sidebar-recent").count()) > 0) await showSidebarTab(page, "projects");
   await page.getByTestId("add-project").click();
-  // Attached: the first project shows the remembered tab (Recents by default), its accordion hidden.
+  await showSidebarTab(page, "projects", UI_TIMEOUT_MS);
   await expect(projectTile(page, repoName(repo))).toBeAttached({
     timeout: UI_TIMEOUT_MS,
   });

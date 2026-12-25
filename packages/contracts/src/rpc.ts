@@ -87,6 +87,15 @@ export class AgentSwitchRefused extends Schema.TaggedError<AgentSwitchRefused>()
   reason: Schema.Literals(AGENT_SWITCH_REFUSALS),
   message: Schema.String,
 }) {}
+/**
+ * `UndoTurn` changed nothing: `busy` a turn runs in that folder; `moved` commits were made since;
+ * `changed` a file is no longer as the turn left it (`file`); `gone` nothing is kept for this turn
+ * (too old, or undone already); `failed` git could not do it.
+ */
+export class TurnUndoRefused extends Schema.TaggedError<TurnUndoRefused>()("TurnUndoRefused", {
+  reason: Schema.Literals(["busy", "moved", "changed", "gone", "failed"]),
+  file: Schema.optionalKey(Schema.String),
+}) {}
 /** `SetThreadPinnedFiles`: a path that is not a checkout-relative file path, or too many. */
 export class InvalidPinnedFiles extends Schema.TaggedError<InvalidPinnedFiles>()("InvalidPinnedFiles", {
   reason: Schema.Literals(["path", "too-many"]),
@@ -216,6 +225,34 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadBusy, ThreadActionRefused, OwnerOnlySetting, DbError]),
   }),
   /**
+   * Marks the thread Done or Later in the sidebar's Status groups, or clears the mark (`null`).
+   * `until` is when Later brings it back (ISO); without it, the next change in it does. Does not
+   * bump `updatedAt`. Only a shown root is marked: a nested or hidden thread is a no-op that returns
+   * the thread as it is. A remote non-owner may not (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadTriage", {
+    payload: {
+      threadId: Schema.String,
+      mark: Schema.NullOr(
+        Schema.Struct({ state: Schema.Literals(["done", "later"]), until: Schema.optionalKey(Schema.String) }),
+      ),
+    },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * Shares the thread with everyone on its project, or takes it back. A thread starts unshared: only
+   * the owner and whoever started it read it, anyone else gets what a missing thread gets. Taken back,
+   * what others had open of it ends. Does not bump `updatedAt`. A card's chat or a sub-chat is the
+   * board's: it cannot be taken back (`ThreadActionRefused`). From a remote non-owner only for a thread
+   * they started (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadShared", {
+    payload: { threadId: Schema.String, shared: Schema.Boolean },
+    success: Thread,
+    error: Schema.Union([NotFound, ThreadActionRefused, OwnerOnlySetting, DbError]),
+  }),
+  /**
    * UI v3 P8d (chat details): moves a root chat to another project. Its next turn runs in that
    * project's folder; a Claude session's transcript is copied to the CLI's folder for the new
    * path, else the next turn starts a fresh session with a notice. Refused while a turn runs or a
@@ -278,6 +315,8 @@ export const ChatRpcs = RpcGroup.make(
    * message starts a fresh session with a context handoff (a summary of the older turns and the
    * recent ones verbatim, built from the event log), marked by an `agent-switched` event. Refused
    * while a turn, a background job or a subagent runs (`AgentSwitchRefused`, with the reason).
+   * `whenDone`: a running turn is no refusal, the switch waits for its end and goes before the
+   * queue (`Thread.switchesTo`); the thread's own agent and model drop one that waits.
    */
   Rpc.make("SetThreadAgent", {
     payload: {
@@ -286,6 +325,7 @@ export const ChatRpcs = RpcGroup.make(
       model: Schema.String,
       effort: Schema.optionalKey(Schema.NullOr(EffortLevel)),
       accountId: Schema.optionalKey(Schema.String),
+      whenDone: Schema.optionalKey(Schema.Boolean),
     },
     success: Thread,
     error: Schema.Union([NotFound, AgentSwitchRefused, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
@@ -323,17 +363,53 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadBusy, AttachmentRejected, DbError]),
   }),
   /**
+   * Sends `text` in the place of an earlier message: the turns from `turnId` on are taken back (see
+   * `turns-rewound`) and the agent starts again from the ones before it. The message's attachments
+   * go with it. `undoChanges` first puts back the files those turns changed, latest first, and
+   * sends nothing if one of them cannot be. A card's thread refuses (`ThreadActionRefused`).
+   */
+  Rpc.make("EditMessage", {
+    payload: {
+      threadId: Schema.String,
+      turnId: Schema.String,
+      text: Schema.String,
+      undoChanges: Schema.optionalKey(Schema.Boolean),
+    },
+    success: Schema.Struct({ turnId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadBusy, AttachmentRejected, ThreadActionRefused, TurnUndoRefused, DbError]),
+  }),
+  /**
+   * A new thread in the same project, on the same agent, that starts with this one's turns up to
+   * and including `turnId`. The original is left as it is; no file changes.
+   */
+  Rpc.make("ForkThread", {
+    payload: { threadId: Schema.String, turnId: Schema.String },
+    success: Thread,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Makes room in the agent's context: its session ends, and the next message starts one that gets
+   * the turns so far summed up (`thread-summed-up`). The thread's messages stay. Refused while a
+   * turn or a background job runs.
+   */
+  Rpc.make("SumUpThread", {
+    payload: { threadId: Schema.String },
+    error: Schema.Union([NotFound, ThreadBusy, DbError]),
+  }),
+  /**
    * Puts a message at the end of the thread's queue (`Thread.queue`) instead of sending it: the
    * server sends it once the turns before it completed. On an idle thread whose queue is not
    * paused it is sent at once, so a turn that ended just before this call never strands it.
    * Attachments are checked now (as `SendMessage` would) and stay pending until it is sent; one
-   * already queued in another message is `already-sent`.
+   * already queued in another message is `already-sent`. With `sendAt` (an ISO time to come) the
+   * queue waits until then, also over a restart; Send now goes before it.
    */
   Rpc.make("QueueMessage", {
     payload: {
       threadId: Schema.String,
       text: Schema.String,
       attachmentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      sendAt: Schema.optionalKey(Schema.String),
     },
     success: Schema.Struct({ id: Schema.String }),
     error: Schema.Union([NotFound, AttachmentRejected, DbError]),
@@ -358,14 +434,24 @@ export const ChatRpcs = RpcGroup.make(
   }),
   /**
    * Resumes a paused queue: its first message is sent now if no turn runs, the rest as before. A
-   * non-owner may resume it only when that first message is their own.
+   * non-owner may resume it only when that first message is their own. With `stopTurn`, a running
+   * turn the owner started is stopped first and the message goes in its place (an older host
+   * ignores it: the message waits for the turn's end).
    */
   Rpc.make("SendQueuedNow", {
-    payload: { threadId: Schema.String },
+    payload: { threadId: Schema.String, stopTurn: Schema.optional(Schema.Boolean) },
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),
+  /**
+   * Puts the files a finished turn changed back as they were before it (its `turn-changes` event
+   * says `undo`), and records it in the thread (`turn-undone`). All of them or none.
+   */
+  Rpc.make("UndoTurn", {
+    payload: { threadId: Schema.String, turnId: Schema.String },
+    error: Schema.Union([NotFound, TurnUndoRefused, DbError]),
+  }),
   /**
    * Stops one of the thread's subagents (`runId`: its sidebar line's `SubagentRun.id`). Stop on the
    * turn spares background subagents; this is how one is stopped. A no-op when it is not running.

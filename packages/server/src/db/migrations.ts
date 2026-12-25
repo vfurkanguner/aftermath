@@ -17,7 +17,7 @@ import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { artifactsMigration } from "./artifacts-schema.js";
-import { backgroundJobsMigration } from "./background-jobs.js";
+import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1668,6 +1668,38 @@ const threadHandoffMigration = Effect.gen(function* () {
   if (!cols.some((c) => c.name === "handoff_pending")) yield* sql`ALTER TABLE threads ADD COLUMN handoff_pending TEXT`;
 });
 
+/** 0095: `threads.triage`, the owner's Later or Done mark in the sidebar (JSON `ThreadTriage`); NULL when not marked. Idempotent. */
+const threadTriageMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "triage")) yield* sql`ALTER TABLE threads ADD COLUMN triage TEXT`;
+});
+
+/**
+ * 0097: who besides the owner reads a thread. `threads.shared_at`: when it was shared with everyone on
+ * the project; NULL (how a thread starts, and every plain thread made before): only the owner and
+ * `created_by`, the remote account that started it (NULL: the owner). The board's own chats are shared
+ * with the board. `created_by` of earlier threads comes from their `remote_activity` line. Idempotent.
+ */
+const threadSharedMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "created_by")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN created_by TEXT`;
+    yield* sql`UPDATE threads SET created_by = (
+      SELECT json_extract(ra.actor, '$.accountId') FROM remote_activity ra
+      JOIN remote_accounts acc ON acc.id = json_extract(ra.actor, '$.accountId') AND acc.kind != 'owner'
+      WHERE ra.thread_id = threads.id AND ra.text LIKE '%Created (permission mode %' ORDER BY ra.at LIMIT 1)`;
+  }
+  if (!cols.some((c) => c.name === "shared_at")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN shared_at TEXT`;
+    yield* sql`UPDATE threads SET shared_at = created_at WHERE parent_thread_id IS NOT NULL
+      OR EXISTS (SELECT 1 FROM cards WHERE cards.thread_id = threads.id)
+      OR EXISTS (SELECT 1 FROM card_runs WHERE card_runs.thread_id = threads.id)
+      OR EXISTS (SELECT 1 FROM worktrees WHERE worktrees.thread_id = threads.id AND worktrees.origin = 'card')`;
+  }
+});
+
 /**
  * 0092 (project-free daily chats): adds `projects.kind` (`'project' | 'general'`) and a partial
  * unique index guaranteeing at most one built-in `'general'` workspace row. Idempotent.
@@ -1776,5 +1808,8 @@ export const migrations = {
   "0092_general_project": generalProjectMigration,
   "0093_thread_effort": threadEffortMigration,
   "0094_thread_handoff": threadHandoffMigration,
-  "0095_artifacts": artifactsMigration,
+  "0095_thread_triage": threadTriageMigration,
+  "0096_background_job_titles": backgroundJobTitlesMigration,
+  "0097_thread_shared": threadSharedMigration,
+  "0098_artifacts": artifactsMigration,
 };

@@ -582,7 +582,7 @@ export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
 /** AFT-527: a queued agent run held by the release update's dispatcher hold. */
 export const WAITING_FOR_DISPATCH_HOLD_COPY = "Waiting for the app update";
 /** AFT-527: a queued agent run whose card chat runs a turn. */
-export const WAITING_FOR_THREAD_COPY = "Waiting for its chat's turn to end";
+export const WAITING_FOR_THREAD_COPY = "Waiting for its thread's turn to end";
 /** AFT-527: a queued agent run whose card is not in its run's column: nothing starts it there. */
 export const WAITING_FOR_CARD_COLUMN_COPY = "Waiting for its card to be back in its column";
 /** AFT-527: a queued agent run nothing holds: the dispatcher starts it next. */
@@ -2607,6 +2607,11 @@ export type BoardIcon = typeof BoardIcon.Type;
 export const isBoardIcon = (raw: string | null | undefined): raw is BoardIcon =>
   raw !== null && raw !== undefined && (BOARD_ICONS as ReadonlyArray<string>).includes(raw);
 
+/** `RemoveProject` refused: something of it runs or waits (`busy`), or its board is shared (`shared`). */
+export class ProjectRemoveRefused extends Schema.TaggedError<ProjectRemoveRefused>()("ProjectRemoveRefused", {
+  reason: Schema.Literals(["busy", "shared"]),
+}) {}
+
 /**
  * `DuplicateBoard` refused: `not-git` (the folder is no git checkout), `taken` (a board already
  * runs that checkout: one board per checkout, so one merge queue and one worktree folder each).
@@ -3745,6 +3750,17 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, archived: Schema.Boolean },
     success: Project,
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Removes the project from Aftermath (owner only): its cards and threads are deleted, its folder,
+   * branches and worktree folders stay on disk. `keepThreads` moves the threads that can live without
+   * the project to the daily threads first (`canLeaveProject`). Refused while anything of it runs, and
+   * for a board shared with an organization.
+   */
+  Rpc.make("RemoveProject", {
+    payload: { projectId: Schema.String, keepThreads: Schema.Boolean },
+    success: Schema.Struct({ threadsKept: Schema.Number }),
+    error: Schema.Union([NotFound, ProjectRemoveRefused, DbError]),
   }),
   /** UI v3 P8a (owner only): the board's icon; null goes back to the Aftermath mark. */
   Rpc.make("SetBoardIcon", {

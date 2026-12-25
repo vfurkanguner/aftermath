@@ -71,7 +71,7 @@ import { send } from "./helpers/project";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
-const SECTION_TITLE = "Sign-in";
+const SECTION_TITLE = "Aftermath";
 /** `apps/desktop/src/keychain.ts` `RETIRED_FILES`: deleted at launch. */
 const RETIRED_KEYCHAIN_FILES = [...["apple", "google"].map((p) => `${p}-client.bin`), "email-sender.bin"];
 
@@ -100,8 +100,6 @@ const signInSection = async (page: Page): Promise<Locator> => {
   const section = panel.getByTestId("settings-sign-in");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
-  // UI 13: the section also points to this Mac's devices (the Remote access tab).
-  await expect(section.getByTestId("sign-in-devices")).toBeVisible();
   return section;
 };
 
@@ -461,7 +459,7 @@ const readySignIn = async (inst: Instance): Promise<Locator> => {
   await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
   await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
-  await expectSignedOutEmptyState(section);
+  await expectSignedOutRow(section);
   return section;
 };
 
@@ -469,13 +467,10 @@ const readySignIn = async (inst: Instance): Promise<Locator> => {
  * UI 13: signed out with nothing under way, the section is an empty state with the UI 8 sign-in
  * drawing, holding the account line and the Sign in button.
  */
-const expectSignedOutEmptyState = async (section: Locator): Promise<Locator> => {
-  const empty = section.locator('[data-slot="empty-state"]');
-  await expect(empty).toBeVisible({ timeout: UI_MS });
-  await expect(empty.locator('[data-slot="illustration"][data-illustration="signIn"]')).toBeVisible();
-  await expect(empty.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
-  await expect(empty.getByTestId("sign-in-aftermath")).toBeVisible();
-  return empty;
+const expectSignedOutRow = async (section: Locator): Promise<Locator> => {
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toBeVisible();
+  return section;
 };
 
 /** Clicks `Sign in` (the Aftermath account), checks the pending copy and returns the captured begin URL. */
@@ -704,9 +699,9 @@ test("signin-abandoned", async () => {
   await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: SHORT_ATTEMPT_TTL_MS + UI_MS });
   const expiredAfterMs = Date.now() - pendingSince;
   await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
-  // UI 13: the failure reads inside the signed-out empty state, beside the Sign in that retries it.
-  const empty = await expectSignedOutEmptyState(section);
-  await expect(empty.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH);
+  // UI 13: the failure reads in the signed-out row, beside the Sign in that retries it.
+  const row = await expectSignedOutRow(section);
+  await expect(row.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH);
   await screenshot(a.page, t, "expired");
   // The ceremony finishes at the issuer after the attempt died: it binds nothing.
   issuer!.setNextLogin("owner");
@@ -1093,7 +1088,8 @@ test("passkey-add-sign-out-in", async () => {
 const denizSignsUp = async (inst: Instance, t: string): Promise<{ section: Locator; credentials: VirtualCredential[] }> => {
   const section = await signInSection(inst.page);
   await expect(section.getByTestId("sign-in-aftermath")).toHaveCount(0);
-  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
+  // The only way in on a build with no Worker, so it is plainly "Sign in".
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText("Sign in", { timeout: UI_MS });
   await screenshot(inst.page, t, `${inst.name}-fresh`);
   const url = await startPasskey(inst, section, "sign-in-passkey", 1);
   const page = await openPasskeyPage(url, "register");

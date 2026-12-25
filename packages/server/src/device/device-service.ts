@@ -106,7 +106,7 @@ const HELLO_MS = 30_000;
 const SETTLE_MS = 60_000;
 const SETTLE_POLL_MS = 500;
 const CAP_BYTES = 32;
-const DRAFT_TITLE = "New chat";
+const DRAFT_TITLE = "New thread";
 /** Unsent stream bytes past which a slow socket drops frames (H.264: until the next keyframe). */
 const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
 /**

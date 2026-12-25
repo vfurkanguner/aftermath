@@ -156,14 +156,19 @@ export const AccountIdentity = Schema.Struct({
 });
 export type AccountIdentity = typeof AccountIdentity.Type;
 
+const DEFAULT_SUFFIX = / \(default\)$/;
+/** A name nobody chose: the seeded "Claude (default)", and "Claude 2" of an added account. */
+const GIVEN_NAME = new RegExp(`^(${Object.values(ACCOUNT_KIND_INFO).map((k) => k.label).join("|")})( \\d+| \\(default\\))?$`);
+
+/** An account's own name, as its row shows it: "Claude" for the seeded "Claude (default)". */
+export const accountName = (account: { readonly name: string }): string => account.name.replace(DEFAULT_SUFFIX, "");
+
 /**
- * How an account is named in the UI: who is logged in on it (name, else email), else its stored
- * name. Accounts are added without asking for a name; the login names them.
+ * How an account is named elsewhere in the UI: the name its owner gave it, else who is logged in on
+ * it (name, else email), else its own name. Accounts are added without asking for a name.
  */
-export const accountLabel = (account: {
-  readonly name: string;
-  readonly identity: AccountIdentity | null;
-}): string => account.identity?.name ?? account.identity?.email ?? account.name;
+export const accountLabel = (account: { readonly name: string; readonly identity: AccountIdentity | null }): string =>
+  (GIVEN_NAME.test(account.name) ? (account.identity?.name ?? account.identity?.email) : undefined) ?? accountName(account);
 
 export const Account = Schema.Struct({
   id: Schema.String,
@@ -188,6 +193,8 @@ export const Account = Schema.Struct({
   /** The login the last check saw; `null` before a check, or when it was not logged in. */
   identity: Schema.NullOr(AccountIdentity),
   isDefault: Schema.Boolean,
+  /** A Claude account whose turns run on a stored API key, not on the CLI's login. */
+  apiKey: Schema.optionalKey(Schema.Boolean),
   createdAt: Schema.String,
 });
 export type Account = typeof Account.Type;

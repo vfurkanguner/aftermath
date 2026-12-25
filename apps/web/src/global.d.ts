@@ -21,6 +21,8 @@ declare global {
       onMenuCommand?: (listener: (command: string) => void) => () => void;
       /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
+      /** A host's window: this Mac's own window comes to the front; `addMac` opens "Add another Mac" there. */
+      showMainWindow?: (addMac: boolean) => Promise<boolean>;
       /** Opens System Settings › Privacy & Security › Local Network (pairing could not reach a Mac). */
       openLocalNetworkSettings?: () => Promise<boolean>;
       /** Opens the Mail app (sign-in, "Check your email"). */
@@ -57,6 +59,7 @@ declare global {
 
   /** Mirrors `apps/desktop/src/ipc.ts` (`AppLinkEvent`). */
   type AppLinkEvent =
+    | { readonly kind: "add-mac" }
     | { readonly kind: "join"; readonly token: string }
     | { readonly kind: "invalid-join" }
     | { readonly kind: "unsupported" };
@@ -109,7 +112,7 @@ declare global {
     | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
     | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
     | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
-    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
     | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
   /** A file a page downloaded into ~/Downloads (saved there, never opened). */
   interface BrowserDownload {
@@ -188,6 +191,7 @@ declare global {
     audio: (id: string, pcm: Uint8Array) => void;
     stop: (id: string) => void;
     cancel: (id: string) => void;
+    openPrivacySettings?: (kind: "microphone" | "speech") => Promise<boolean>;
     onEvent: (listener: (event: DictationEvent) => void) => () => void;
   }
 }

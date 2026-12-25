@@ -27,9 +27,9 @@ export interface BoardSharing {
 }
 
 export const PRESENCE_COPY = {
-  shared: "Shared board",
-  sharedHint: "Lives in Aftermath Cloud, so everyone sees the same board",
-  local: "Local board · only you",
+  shared: "Shared project",
+  sharedHint: "Lives in Aftermath Cloud, so everyone sees the same cards",
+  local: "Local project · only you",
   localHint: "Stored on this Mac. Only you and your agents see it",
 } as const;
 
@@ -63,7 +63,7 @@ export const useBoardSharing = (projectId: string): BoardSharing | null => prese
 /* UI v3 (BoardCardsSlack): quiet words after the project in the title row, no badge. */
 const metaClass = "inline-flex min-w-0 shrink-0 items-center gap-1.5 text-ui-base text-s3-muted";
 
-/** Where the board lives, in the title row: "Local board · only you", or "Shared board". */
+/** Where the board lives, in the title row: "Local project · only you", or "Shared project". */
 export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
   const local = sharing === null;
   return (

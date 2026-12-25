@@ -189,7 +189,7 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
           const place = yield* placeOf(row);
           // Nobody owns a click in a card's or an unattended chat's view.
           if (place.thread.card !== undefined || place.thread.unattended === true) {
-            return yield* unavailable("denied", "This view is read-only in a card's or a scheduled chat.");
+            return yield* unavailable("denied", "This view is read-only in a card's or a scheduled thread.");
           }
           const connection = yield* connectionOf(row, place);
           if (connection === null) return yield* unavailable("read-only", READ_ONLY_MESSAGE(row.server));

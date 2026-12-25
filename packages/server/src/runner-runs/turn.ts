@@ -92,6 +92,7 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
         bindWorktreeId: worktreeId,
         hidden: true,
         ownerChat: false,
+        shared: true,
         // The card-turn profile, as on the Mac that owns the card: the allowlisted env, rule files
         // guarded, questions and approvals refused rather than waiting for an owner who never sees
         // this hidden chat, and the process tree killed on failure. Sandboxed ("on", the insert's).

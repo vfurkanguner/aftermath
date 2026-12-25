@@ -446,14 +446,16 @@ test("machine-picker-ssh-pick-that-fails-keeps-the-chat-and-says-why", async () 
   const { thread, panel } = await chatIn(inst, "Stays here");
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
-  const note = panel.getByTestId("thread-move-note");
+  const move = inst.page.getByTestId("thread-move-dialog");
+  await move.getByTestId("thread-move-confirm").click();
+  const note = move.getByTestId("thread-move-note");
   await expect(note).toHaveAttribute("data-tone", "error", { timeout: INSTALL_MS });
   await expect(note).toContainText("Sign in on this Mac first");
   await expect(panel.getByTestId("machine-picker")).toContainText("This Mac");
   expect(localRow<{ s: string | null }>(inst.dataDir, "SELECT move_state AS s FROM threads WHERE id = ?", thread.id)?.s ?? null).toBeNull();
   await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-failed.png") });
   // Its way out: Settings › Machines.
-  await panel.getByTestId("thread-move-note-action").click();
+  await move.getByTestId("thread-move-note-action").click();
   await expect(inst.page.locator('[data-testid="settings-panel"][data-state="ready"]').getByTestId("ssh-hosts")).toBeVisible({ timeout: UI_MS });
 });
 
@@ -480,14 +482,17 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   // refused before anything moves, with the sign-in there as its way out.
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
-  const note = panel.getByTestId("thread-move-note");
+  const move = inst.page.getByTestId("thread-move-dialog");
+  await move.getByTestId("thread-move-confirm").click();
+  const note = move.getByTestId("thread-move-note");
   await expect(note).toHaveAttribute("data-tone", "error", { timeout: INSTALL_MS });
   // AFT-645: the note names the sign-in there; its action opens the link sign-in.
   await expect(note).toHaveText("Sign in to Claude Code on box");
-  await expect(panel.getByTestId("thread-move-note-action")).toBeVisible();
+  await expect(move.getByTestId("thread-move-note-action")).toBeVisible();
   expect(localRow<{ n: number }>(inst.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(0);
   await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-agent-signed-out.png") });
 
+  await move.getByTestId("thread-move-dialog-cancel").click();
   // Connected now: the host is listed once, as a machine, never again as an SSH host to connect.
   await panel.getByTestId("machine-picker").click();
   const menu = inst.page.getByTestId("machine-picker-menu");
@@ -512,6 +517,7 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   }
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator(`[data-testid="thread-move-to"][data-host-id="${hostId}"]`).click();
+  await move.getByTestId("thread-move-confirm").click();
   await expect
     .poll(() => localRow<{ s: string }>(inst!.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", thread.id)?.s, { timeout: MOVE_MS })
     .toMatch(/^(committed|done)$/)
@@ -575,9 +581,13 @@ test("machine-picker-ssh-signed-out-agent-signs-in-with-a-link-then-the-chat-mov
   // One pick installs and connects; the move is refused (Codex signed out there) with the sign-in as its way.
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
-  const note = panel.getByTestId("thread-move-note");
+  const move = inst.page.getByTestId("thread-move-dialog");
+  await move.getByTestId("thread-move-confirm").click();
+  const note = move.getByTestId("thread-move-note");
   await expect(note).toHaveText("Sign in to Codex on box", { timeout: INSTALL_MS });
   expect(localRow<{ n: number }>(inst.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(0);
+
+  await move.getByTestId("thread-move-dialog-cancel").click();
 
   // The remote has the project (the move lands in it).
   await panel.getByTestId("machine-picker").click();
@@ -598,8 +608,9 @@ test("machine-picker-ssh-signed-out-agent-signs-in-with-a-link-then-the-chat-mov
   // Picked again: refused again, and this time the note's action opens the link sign-in.
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator(`[data-testid="thread-move-to"][data-host-id="${hostId}"]`).click();
+  await move.getByTestId("thread-move-confirm").click();
   await expect(note).toHaveText(/^Sign in to Codex on /, { timeout: CONNECT_MS });
-  await panel.getByTestId("thread-move-note-action").click();
+  await move.getByTestId("thread-move-note-action").click();
   const dialog = inst.page.getByTestId("agent-sign-in");
   await expect(dialog).toHaveAttribute("data-state", "started", { timeout: CONNECT_MS });
   await expect(dialog.getByTestId("agent-sign-in-link")).toHaveAttribute("href", "https://auth.fake.example/codex/device");

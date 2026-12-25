@@ -148,18 +148,18 @@ export type ShareBoardResult = typeof ShareBoardResult.Type;
 
 /** The banner's words (sentence case). */
 export const BOARD_JOIN_COPY = {
-  join: "Join board",
+  join: "Join project",
   keepLocal: "Keep local",
   /** "4 people", "1 person". */
   people: (n: number): string => `${n} ${n === 1 ? "person" : "people"}`,
   /** "Your 4 local cards come along" (none: "Your local cards come along"). */
   localCards: (n: number): string => (n === 0 ? "Your local cards come along" : `Your ${n} local card${n === 1 ? "" : "s"} come${n === 1 ? "s" : ""} along`),
-  joined: (orgName: string): string => `Joined ${orgName}'s board`,
-  failed: "Couldn't join the board",
-  saveFailed: "Couldn't keep the board local",
+  joined: (orgName: string): string => `Joined ${orgName}'s project`,
+  failed: "Couldn't join the project",
+  saveFailed: "Couldn't keep the project local",
 } as const;
 
-export const boardJoinTitle = (orgName: string): string => `${orgName} shares a board for this repo`;
+export const boardJoinTitle = (orgName: string): string => `${orgName} shares a project for this repo`;
 
 export const BoardSharingRpcs = RpcGroup.make(
   /** The project's board: local (with an organization's offer, if any) or joined. */

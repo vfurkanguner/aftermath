@@ -32,7 +32,7 @@ export interface AgentRowsProps {
 }
 
 const LOCKED = "Locked after the first run";
-const ACCOUNT_LOCKED = "Locked: the card's chat has started";
+const ACCOUNT_LOCKED = "Locked: the card's thread has started";
 const REMOVED_ACCOUNT = "Removed account";
 /** A local board's cards are the owner's (UI v2: the drawer names the owner and the machine). */
 const OWNER = "You";

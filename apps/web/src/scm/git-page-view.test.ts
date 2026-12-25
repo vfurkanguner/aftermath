@@ -105,8 +105,6 @@ test("pull request scopes: review requests are open ones waiting; agents are car
   expect(inPrScope(pr({}), "review")).toBe(true);
   expect(inPrScope(pr({ reviewDecision: "APPROVED" }), "review")).toBe(false);
   expect(inPrScope(pr({ prState: "MERGED" }), "review")).toBe(false);
-  expect(inPrScope(pr({ byAgent: true }), "agents")).toBe(true);
-  expect(inPrScope(pr({}), "agents")).toBe(false);
 });
 
 test("issues: GitHub's new-issue page and the labels on the list", () => {

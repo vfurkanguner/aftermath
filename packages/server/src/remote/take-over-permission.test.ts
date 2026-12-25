@@ -29,8 +29,8 @@ test("taking a device over into a chat of a project the caller only reads is ref
       const sql = yield* SqlClient.SqlClient;
       for (const id of ["a", "b"]) {
         yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${join(dir, id)}, '2026-01-01T00:00:00Z')`;
-        yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
-          VALUES (${`t-${id}`}, ${id}, ${id}, 'claude', 'm', 'auto', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`;
+        yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at, shared_at)
+          VALUES (${`t-${id}`}, ${id}, ${id}, 'claude', 'm', 'auto', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`;
       }
       // Bob writes in project a, only reads project b.
       const grants: Record<string, ProjectPermission[]> = { a: ["project.read", "project.write"], b: ["project.read"] };

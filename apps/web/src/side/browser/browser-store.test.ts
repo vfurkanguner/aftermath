@@ -281,7 +281,7 @@ test("a deleted thread's browser tabs are dropped, restored or not; a brand-new 
   stop();
 });
 
-test("past the saved-chats cap, the chats changed longest ago are the ones dropped", async () => {
+test("past the saved-chats cap, the threads changed longest ago are the ones dropped", async () => {
   const keys = Array.from({ length: 41 }, (_, i) => `c${i}`);
   const saved = Object.fromEntries(keys.map((k) => [k, { tabs: [{ id: `st-${k}`, url: "", title: "" }], selected: null }]));
   storage.data.set(STORE, JSON.stringify(saved));

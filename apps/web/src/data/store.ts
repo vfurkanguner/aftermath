@@ -15,7 +15,7 @@ import {
   titleFromPrompt,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { accountErrorCopy } from "./account-errors";
@@ -141,6 +141,8 @@ const useWorkspaceRecord = <T extends object>(
 interface WorkspaceIndex {
   readonly projectsById: ReadonlyMap<string, Workspace["projects"][number]>;
   readonly threadsById: ReadonlyMap<string, Thread>;
+  /** Threads by the thread they hang under. */
+  readonly childrenById: ReadonlyMap<string, ReadonlyArray<Thread>>;
 }
 
 const workspaceIndexCache = new WeakMap<Workspace, WorkspaceIndex>();
@@ -149,11 +151,20 @@ const workspaceIndex = (workspace: Workspace): WorkspaceIndex => {
   if (cached !== undefined) return cached;
   const projectsById = new Map<string, Workspace["projects"][number]>();
   const threadsById = new Map<string, Thread>();
+  const childrenById = new Map<string, Thread[]>();
   for (const entry of workspace.projects) {
     projectsById.set(entry.project.id, entry);
-    for (const thread of entry.threads) threadsById.set(thread.id, thread);
+    for (const thread of entry.threads) {
+      threadsById.set(thread.id, thread);
+      // A card's review thread is the board's own; a hidden thread shows only as its card's.
+      if (thread.parentThreadId === null || (thread.hidden && thread.card === undefined)) continue;
+      const siblings = childrenById.get(thread.parentThreadId);
+      if (siblings === undefined) childrenById.set(thread.parentThreadId, [thread]);
+      else siblings.push(thread);
+    }
   }
-  cached = { projectsById, threadsById };
+  for (const siblings of childrenById.values()) siblings.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  cached = { projectsById, threadsById, childrenById };
   workspaceIndexCache.set(workspace, cached);
   return cached;
 };
@@ -182,6 +193,11 @@ export const useWorkspaceSelector = <T>(select: (workspace: Workspace | null) =>
 
 const findThread = (workspace: Workspace, threadId: string): Thread | undefined =>
   workspaceIndex(workspace).threadsById.get(threadId);
+
+const NO_CHILDREN: ReadonlyArray<Thread> = [];
+/** The threads that hang under this one, oldest first; the same list while none of them changed. */
+export const useChildThreads = (threadId: string): ReadonlyArray<Thread> =>
+  useWorkspaceSelector(useCallback((w: Workspace | null) => (w === null ? undefined : workspaceIndex(w).childrenById.get(threadId)) ?? NO_CHILDREN, [threadId]));
 
 /** The thread's record right now, outside React (undefined when unknown). */
 export const getThreadMeta = (threadId: string): Thread | undefined =>
@@ -240,6 +256,8 @@ export const useCardRunsLive = (projectId: string): number =>
 export const useHasProjects = (): boolean =>
   use((s) => (s.workspace?.projects ?? []).some((e) => !isGeneralProject(e.project)));
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
+/** Shows `message` in the sidebar's error line. */
+export const reportSidebarError = (message: string): void => set({ error: message });
 export const useSidebarError = (): string | null => use((s) => s.error);
 
 /**
@@ -450,7 +468,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       set({ error: worktreeCopy });
       pushNoticeToast(worktreeCopy);
     } else {
-      fail("Could not start chat", created.error);
+      fail("Could not start thread", created.error);
     }
     return { status: "failed" };
   }
@@ -495,10 +513,12 @@ export const queueMessage = async (
   threadId: string,
   text: string,
   attachmentIds: string[] = [],
+  /** The queue waits until then (ISO). */
+  sendAt?: string,
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds) }));
+  const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
   return false;
@@ -529,9 +549,67 @@ export const takeQueued = async (threadId: string, id: string): Promise<QueuedMe
 };
 
 /** Resumes a paused queue: its first message is sent now. */
-export const sendQueuedNow = async (threadId: string): Promise<void> => {
-  const r = await call((c) => c.SendQueuedNow({ threadId }));
+/** Sends the first queued message; `stopTurn` stops the turn it waits for first. */
+export const sendQueuedNow = async (threadId: string, stopTurn = false): Promise<void> => {
+  const r = await call((c) => c.SendQueuedNow(stopTurn ? { threadId, stopTurn } : { threadId }));
   if (!r.ok) fail("Could not send the queued message", r.error);
+};
+
+/** Why an undo was refused, in the owner's words; null for another error. */
+const undoRefusedCopy = (error: unknown): string | null => {
+  if (tagOf(error) !== "TurnUndoRefused") return null;
+  const { reason, file } = error as { readonly reason?: string; readonly file?: string };
+  switch (reason) {
+    case "busy":
+      return "An agent is working in this folder. Undo when it is done.";
+    case "moved":
+      return "Nothing was undone: commits were made since.";
+    case "changed":
+      return `Nothing was undone: ${file === undefined ? "a file" : file} changed since.`;
+    case "gone":
+      return "These changes can no longer be undone.";
+    default:
+      return "Nothing was undone: git could not put the files back.";
+  }
+};
+
+/** Puts the files a turn changed back; says why when it cannot. */
+export const undoTurn = async (threadId: string, turnId: string): Promise<boolean> => {
+  const r = await call((c) => c.UndoTurn({ threadId, turnId }));
+  if (r.ok) {
+    const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
+    if (thread !== undefined) invalidateWorkdir(thread.projectId, thread.worktree === undefined ? null : thread.id);
+    return true;
+  }
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not undo the changes", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** Sends `text` in the place of the message that opened `turnId`; the turns since are taken back. */
+export const editMessage = async (threadId: string, turnId: string, text: string, undoChanges: boolean): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.EditMessage({ threadId, turnId, text, ...(undoChanges ? { undoChanges } : {}) }));
+  if (r.ok) return true;
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not send the message again", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** A new thread that starts with this one's turns up to `turnId`; null when it could not be made. */
+export const forkThread = async (threadId: string, turnId: string): Promise<Thread | null> => {
+  const r = await call((c) => c.ForkThread({ threadId, turnId }));
+  if (r.ok) return r.value;
+  fail("Could not fork the thread", r.error, threadId);
+  return null;
+};
+
+/** Makes room in the agent's context: it goes on from a summary (`SumUpThread`). */
+export const sumUpThread = async (threadId: string): Promise<void> => {
+  const r = await call((c) => c.SumUpThread({ threadId }));
+  if (!r.ok) fail("Could not sum up the thread", r.error, threadId);
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {
@@ -539,10 +617,11 @@ export const interrupt = async (threadId: string): Promise<void> => {
   if (!r.ok) fail("Could not stop", r.error);
 };
 
-/** AFT-571: stops one of the thread's board jobs (its whole process group). */
-export const stopBackgroundJob = async (threadId: string, jobId: string): Promise<void> => {
+/** AFT-571: stops one of the thread's background jobs; false when the server refused. */
+export const stopBackgroundJob = async (threadId: string, jobId: string): Promise<boolean> => {
   const r = await call((c) => c.StopBackgroundJob({ threadId, jobId }));
   if (!r.ok) fail("Could not stop the job", r.error, threadId);
+  return r.ok;
 };
 
 /** Stops one subagent of the thread (a background one keeps running past the turn's Stop). */
@@ -585,7 +664,7 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
 
 const ACCOUNT_MOVE_REFUSED: Readonly<Record<string, string>> = {
   ThreadBusy: "Stop the running turn first, then switch the account.",
-  AccountInvalid: "This chat cannot move to that account.",
+  AccountInvalid: "This thread cannot move to that account.",
   AccountNotFound: "That account is gone. Pick another one.",
 };
 
@@ -606,13 +685,13 @@ export const setThreadAccount = async (threadId: string, accountId: string): Pro
 /** UI v3 P8d: why archive or move-to-project was refused, in words. */
 export const THREAD_ACTION_REFUSED: Readonly<Record<string, string>> = {
   ThreadBusy: "Stop the running turn first.",
-  card: "A card's chat stays with its card.",
-  "sub-chat": "A sub-chat stays with the chat it belongs to.",
-  worktree: "This chat works in its project's worktree, so it stays in that project.",
-  "has-sub-chats": "Chats hang under this one; they would stay behind.",
-  "same-project": "The chat is already in that project.",
-  scheduled: "A scheduled task's chat stays in the task's project.",
-  InvalidPinnedFiles: "That isn't a file path in this chat's folder.",
+  card: "A card's thread stays with its card.",
+  "sub-chat": "A sub-thread stays with the thread it belongs to.",
+  worktree: "This thread works in its project's worktree, so it stays in that project.",
+  "has-sub-chats": "Threads hang under this one; they would stay behind.",
+  "same-project": "The thread is already in that project.",
+  scheduled: "A scheduled task's thread stays in the task's project.",
+  InvalidPinnedFiles: "That isn't a file path in this thread's folder.",
 };
 
 const refusalText = (error: unknown): string | undefined => {
@@ -638,21 +717,38 @@ const threadAction = async (
 
 /** UI v3 P8d: archives the chat (it leaves the sidebar) or brings it back. */
 export const setThreadArchived = (threadId: string, archived: boolean): Promise<ThreadActionResult> =>
-  threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the chat." : "Could not unarchive the chat.");
+  threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the thread." : "Could not unarchive the thread.");
 
 /** UI v3 P8d: moves the chat to another project (null: project-free General workspace). */
 export const moveThreadToProject = (threadId: string, projectId: string | null): Promise<ThreadActionResult> =>
-  threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the chat.");
+  threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the thread.");
 
 /** UI v3 P8d: the chat's pinned files, the whole list. */
 export const setThreadPinnedFiles = (threadId: string, paths: ReadonlyArray<string>): Promise<ThreadActionResult> =>
   threadAction((c) => c.SetThreadPinnedFiles({ threadId, paths: [...paths] }), "Could not change the pinned files.");
 
+/** The owner's Later or Done mark in the sidebar's Status groups; null puts the thread back. */
+export const setThreadTriage = async (
+  threadId: string,
+  mark: { readonly state: "done" | "later"; readonly until?: string } | null,
+): Promise<void> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadTriage({ threadId, mark }));
+  if (!r.ok) fail("Could not mark the thread", r.error);
+};
+
+/** Everyone on the project reads the thread, or only the owner and whoever started it. */
+export const setThreadShared = async (threadId: string, shared: boolean): Promise<void> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadShared({ threadId, shared }));
+  if (!r.ok) fail(shared ? "Could not share the thread" : "Could not make the thread private", r.error);
+};
+
 /** Pins the thread to the top of its project in the sidebar, or unpins it. */
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
   set({ error: null });
   const r = await call((c) => c.SetThreadPinned({ threadId, pinned }));
-  if (!r.ok) fail(pinned ? "Could not pin the chat" : "Could not unpin the chat", r.error);
+  if (!r.ok) fail(pinned ? "Could not pin the thread" : "Could not unpin the thread", r.error);
 };
 
 /**
@@ -667,7 +763,7 @@ export const deleteThread = async (threadId: string): Promise<DeleteThreadResult
   const tag = tagOf(r.error);
   if (tag === "ThreadBusy") return "busy";
   if (tag === "ThreadOnActiveCard") return "card";
-  fail("Could not delete the chat", r.error);
+  fail("Could not delete the thread", r.error);
   return "error";
 };
 
@@ -694,7 +790,7 @@ export const setThreadEffort = async (threadId: string, effort: string | null): 
  */
 export const setThreadAgent = async (
   threadId: string,
-  p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null; readonly accountId?: string },
+  p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null; readonly accountId?: string; readonly whenDone?: boolean },
 ): Promise<boolean> => {
   set({ error: null });
   const r = await call((c) => c.SetThreadAgent({ threadId, ...p }));

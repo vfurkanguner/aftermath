@@ -6,7 +6,7 @@ import { agentLogoId } from "@/components/agent-logo";
 import { BrandLogo } from "@/components/brand-logo";
 import { DockTab } from "./dock-tab";
 
-const DRAFT_TITLE = "New chat";
+const DRAFT_TITLE = "New thread";
 
 /**
  * A chat's dock tab: the thread's title (or `New chat`) after its status glyph, or (UI v3) after

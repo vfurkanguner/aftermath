@@ -36,9 +36,9 @@ describe("Create an organization: name and address", () => {
 
 describe("Create an organization: invite and boards", () => {
   it("says who is invited and what to pick", () => {
-    expect(doneSummary("Acme", 2, 3)).toBe("2 people invited. Pick the boards that should live in Acme. The rest stay local on this Mac");
+    expect(doneSummary("Acme", 2, 3)).toBe("2 people invited. Pick the projects to keep under Acme on this Mac. Your team sees a project once you share it");
     expect(doneSummary("Acme", 1, 1)).toMatch(/^1 person invited\. /);
-    expect(doneSummary("Acme", 0, 0)).toMatch(/^There are no local boards to move/);
+    expect(doneSummary("Acme", 0, 0)).toMatch(/^You have no projects to move yet/);
   });
 
   it("ticks and unticks a board", () => {

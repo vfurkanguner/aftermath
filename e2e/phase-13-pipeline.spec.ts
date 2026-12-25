@@ -1320,7 +1320,7 @@ test("pipeline-owner-chat-move-resets-rounds", async () => {
   await waitTurnEnd(e.dataDir, chat.id, turn);
   const results = storedEvents(e.dataDir, chat.id).filter((ev) => ev.type === "tool-result");
   expect(results.map((r) => r.body.isError === true)).toEqual([false, false]);
-  const ownerLine = "Moved to In progress by Claude for the owner (chat “restart chat”); automatic rounds reset";
+  const ownerLine = "Moved to In progress by Claude for the owner (thread “restart chat”); automatic rounds reset";
   await expect
     .poll(async () => (await pipelineDetail(e, c.id)).activity.map((a) => a.text), { timeout: UI_MS, ...POLL })
     .toContain(ownerLine);
@@ -2598,7 +2598,7 @@ test("progress-note-carries-to-the-next-run", async () => {
 
 const OWNER_CHAT_ONLY_COPY =
   "Only the owner's own chat can stop, cancel or resume a card's run. Ask the owner (the card's Stop or Resume now on the board).";
-const forOwner = (chatTitle: string) => `by Claude for the owner (chat “${chatTitle}”)`;
+const forOwner = (chatTitle: string) => `by Claude for the owner (thread “${chatTitle}”)`;
 const activityOf = async (e: P13Env, cardId: string) => (await pipelineDetail(e, cardId)).activity.map((a) => a.text);
 /** The owner asks Claude in a new chat of their own; the turn's tool results (isError each). */
 const askOwnerChat = async (e: P13Env, title: string, text: string) => {

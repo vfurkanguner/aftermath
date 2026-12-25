@@ -2,7 +2,7 @@ import type { AgentId, Artifact, ArtifactKind, ArtifactVersion } from "@aftermat
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 
-/** Artifact rows (`artifacts`, `artifact_versions`, migration 0095). Times are epoch ms. */
+/** Artifact rows (`artifacts`, `artifact_versions`, migration 0098). Times are epoch ms. */
 
 interface Row {
   readonly id: string;

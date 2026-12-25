@@ -63,7 +63,7 @@ export const recentChats = (
     .flatMap(({ project, threads }) =>
       threads
         .filter((t) => !t.hidden && t.parentThreadId === null && t.card === undefined && t.unattended !== true)
-        .map((thread) => ({ thread, projectName: isGeneralProject(project) ? "Daily chat" : project.name })),
+        .map((thread) => ({ thread, projectName: isGeneralProject(project) ? "Daily thread" : project.name })),
     )
     .sort((a, b) => Date.parse(b.thread.updatedAt) - Date.parse(a.thread.updatedAt))
     .slice(0, limit);

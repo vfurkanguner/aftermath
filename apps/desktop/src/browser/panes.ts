@@ -165,6 +165,10 @@ export interface BrowserPanesOptions {
   readonly sweepMs?: number;
 }
 
+/** ⌘ keys that a page leaves to the browser around it, and those the app's own page runs. */
+const PAGE_ACTIONS: Readonly<Record<string, BrowserAction>> = { r: "reload", "[": "back", "]": "forward" };
+const PAGE_SHORTCUTS: Readonly<Record<string, "new-tab" | "close-tab" | "address">> = { t: "new-tab", w: "close-tab", l: "address" };
+
 export class BrowserPanes {
   private readonly chats = new Map<string, Chat>();
   private cap = BROWSER_TAB_CAP_DEFAULT;
@@ -320,13 +324,21 @@ export class BrowserPanes {
       if (current() && isWeb(url) && refusingOp(tab, url) === undefined) this.openFromPage(tab, wc, url, disposition !== "background-tab");
       return { action: "deny" };
     });
-    // ⌘T / ⌘W in a page are the tab strip's, as they are everywhere else in the column.
+    // ⌘T / ⌘W in a page are the tab strip's, as they are everywhere else in the column; ⌘L is the
+    // address, and ⌘R, ⌘[ and ⌘] are the browser's own.
     wc.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown" || input.alt || input.shift) return;
       const mod = process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
       const key = input.key.toLowerCase();
-      const id = !mod ? null : key === "t" ? "new-tab" : key === "w" ? "close-tab" : null;
-      if (id === null || !current()) return;
+      if (!mod || !current()) return;
+      const action = PAGE_ACTIONS[key];
+      if (action !== undefined) {
+        event.preventDefault();
+        this.action(tab.chatKey, tab.id, action);
+        return;
+      }
+      const id = PAGE_SHORTCUTS[key];
+      if (id === undefined) return;
       event.preventDefault();
       // The keyboard goes back to the app's page (the new tab's address field, or the strip).
       if (!this.win.isDestroyed()) this.win.webContents.focus();

@@ -3,7 +3,6 @@ import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
@@ -11,7 +10,6 @@ import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { RowNote } from "./row-note";
-import { selectSettingsTab } from "./settings-store";
 
 /*
  * Settings → Sign-in (spec 2026-12-11): who is signed in on this Mac and how. With an auth Worker in
@@ -20,15 +18,14 @@ import { selectSettingsTab } from "./settings-store";
  * sign-in credential is ever typed here: they live only as the Worker's secrets.
  */
 
-const TITLE = "Sign-in";
-const DESCRIPTION = "Your Aftermath account links your Macs and devices";
-const COPY_DEVICES = "Devices";
-const COPY_DEVICES_HINT = "Phones and Macs paired with this Mac, and who can reach it.";
-const COPY_OPEN_DEVICES = "Manage devices";
+const TITLE = "Aftermath";
 const COPY_UNAVAILABLE = "Available in the Aftermath app only.";
 const COPY_NOT_SIGNED_IN = "Not signed in";
+const COPY_SIGN_IN_WHY = "Use your projects on your phone and other Macs";
 const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const COPY_SIGN_IN_ACCOUNT_HINT = "Sign in with your Aftermath account: Apple, Google or an email link, in your browser.";
+/** The only way in: no need to say which. */
+const COPY_SIGN_IN = "Sign in";
 const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
 const COPY_ADD_PASSKEY = "Add a passkey";
 const COPY_ADDING_PASSKEY = "Adding a passkey in your browser…";
@@ -192,35 +189,26 @@ function AccountRows() {
       ) : null}
       {passkeySignIn ? (
         <Button data-testid="sign-in-passkey" variant={options.account ? "secondary" : "default"} size="sm" disabled={busy} onClick={signInPasskey}>
-          {COPY_SIGN_IN_PASSKEY}
+          {options.account ? COPY_SIGN_IN_PASSKEY : COPY_SIGN_IN}
         </Button>
       ) : null}
     </>
   );
-  // Signed out with nothing under way: the UI 8 sign-in drawing, what signing in gives, and how.
+  // Signed out with nothing under way: what signing in gives, and how.
   if (!state.signedIn && !pending) {
     return (
-      <EmptyState
-        illustration="signIn"
-        title={
-          <span data-testid="sign-in-account" data-signed-in="false">
+      <div className="flex min-h-15 items-center gap-3 px-3.5 py-2">
+        <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-sidebar-line bg-s3-fill text-text">
+          <Icon name="account" size="md" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span data-testid="sign-in-account" data-signed-in="false" className="text-ui-md font-semibold text-text">
             {COPY_NOT_SIGNED_IN}
           </span>
-        }
-        description={
-          <>
-            {options.account ? COPY_SIGN_IN_ACCOUNT_HINT : COPY_SIGNED_OUT_HINT}
-            {message === null ? null : (
-              <>
-                <br />
-                {message}
-              </>
-            )}
-          </>
-        }
-        action={signInButtons}
-        className="py-8"
-      />
+          <span className="text-ui-sm text-text-muted">{message ?? COPY_SIGN_IN_WHY}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">{signInButtons}</div>
+      </div>
     );
   }
   return (
@@ -350,17 +338,8 @@ export function SignInSection() {
   }
   return (
     <div data-testid="settings-sign-in" className="flex flex-col gap-8">
-      <Section title={TITLE} description={DESCRIPTION}>
+      <Section title={TITLE}>
         <AccountRows />
-        <SettingRow
-          label={COPY_DEVICES}
-          hint={COPY_DEVICES_HINT}
-          aside={
-            <Button data-testid="sign-in-devices" variant="secondary" size="sm" onClick={() => selectSettingsTab("remote")}>
-              {COPY_OPEN_DEVICES}
-            </Button>
-          }
-        />
       </Section>
     </div>
   );

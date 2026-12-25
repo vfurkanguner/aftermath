@@ -21,6 +21,7 @@ vi.mock("@/dock/dock-store", () => ({
   toggleActiveReview: () => {},
 }));
 vi.mock("@/shell/add-local-project", () => ({ addLocalProject: () => {} }));
+vi.mock("@/shell/shortcut-actions", () => ({ runAppShortcut: () => true }));
 vi.mock("@/side/side-layout-store", () => ({ toggleLeft: () => {}, toggleRightWithFocus: () => {} }));
 vi.mock("@/data/project-head", () => ({ peekProjectHead: () => null }));
 vi.mock("@/settings/theme", () => ({ THEMES: [], getTheme: () => "graphite", setTheme: () => {} }));

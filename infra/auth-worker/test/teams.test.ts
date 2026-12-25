@@ -87,7 +87,7 @@ describe("invites by email", () => {
     const got = theirs.invites[0]!;
     expect(got).toMatchObject({ teamId: t.team, name: "Lab", role: "member", permissions: ["project.read", "project.write"], invitedBy: "ada@example.com" });
     expect(got.projects).toEqual([{ hostId: t.host, projectId: "web", name: "Web app" }]);
-    expect(got.consent.allows.join("\n")).toMatch(/Read chats, cards and their results in: Web app/);
+    expect(got.consent.allows.join("\n")).toMatch(/Read cards, their results and shared threads in: Web app/);
 
     expect((await t.api(bob, `/cloud/invites/${got.inviteId}/accept`, "POST")).status).toBe(200);
     const beat = await t.beat();
@@ -196,6 +196,14 @@ describe("permissions, not roles", () => {
     expect((await t.invite(ann2, { email: "dee@example.com", role: "viewer", projects: [{ hostId: t.host, projectId: "secret", name: "Secret" }] })).status).toBe(403);
     expect((await t.api(ann2, `/cloud/teams/${t.team}/members/${ann2.id}`, "PUT", { role: "admin", projects: [{ hostId: t.host, projectId: "secret", name: "Secret" }] })).status).toBe(403);
     expect((await t.invite(ann2, { email: "dee@example.com", role: "viewer", projects: [{ hostId: t.host, projectId: "web", name: "Web" }] })).status).toBe(201);
+
+    // A member leaves on their own, with their grants; they still cannot remove anyone else.
+    const eve = await join("g-eve", "eve@example.com", { role: "viewer", projects: [{ hostId: t.host, projectId: "web", name: "Web" }] }, ann);
+    expect((await t.api(eve, `/cloud/teams/${t.team}/members/${bob.id}`, "DELETE")).status).toBe(403);
+    expect((await t.api(eve, `/cloud/teams/${t.team}/members/${eve.id}`, "DELETE")).status).toBe(204);
+    expect((await t.beat()).members.map((m) => m.accountId)).not.toContain(eve.id);
+    // Once out, they are a stranger to it.
+    expect((await t.api(eve, `/cloud/teams/${t.team}/members/${eve.id}`, "DELETE")).status).toBe(404);
 
     // Removing a member takes their project grants with them.
     expect((await t.api(ann, `/cloud/teams/${t.team}/members/${bob.id}`, "DELETE")).status).toBe(204);

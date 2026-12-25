@@ -141,9 +141,8 @@ export const canFocus = (page: Page, testId: string): Promise<boolean> =>
 
 // ---------------------------------------------------------------- Task 2: the column's tabs
 
-export const SIDE_EMPTY_COPY = "Open a chat to use the side panel";
+export const SIDE_EMPTY_COPY = "Open a thread to use the side panel";
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
-export const NEW_TAB_PAGE_HEADING = "Open";
 
 export type SideTabFacts = { id: string | null; kind: string | null; selected: boolean };
 

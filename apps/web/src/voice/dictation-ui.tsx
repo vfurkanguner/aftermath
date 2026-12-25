@@ -1,32 +1,44 @@
-import { memo, useState } from "react";
-import type { ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Icon } from "@/components/ui/icon";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { COUNTDOWN_MS } from "./auto-send";
+import { useInputMirror } from "@/chat/tag-highlight";
+import { openSettingsTab } from "@/settings/settings-store";
+import { DEFAULT_AUTO_SEND_MS } from "./auto-send";
 import {
+  blockedPermission,
   dictationAvailable,
   dismissDictationError,
   type DictationView,
   escapeDictation,
+  getDictationView,
+  openPrivacySettings,
   stopDictation,
+  subscribeDictation,
   toggleDictation,
   useDictation,
 } from "./dictation";
 import { languageName, languageNames, useEngineLocales } from "./dictation-locales";
 import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
+import { microphoneName } from "./microphone-name";
+import { microphones } from "./recorder";
 import { transcriptSeparator } from "./transcript";
-import { Icon } from "@/components/ui/icon";
 
 /** The dictation key as shown (`⌥Space`), or `null` when it is off. */
 const useHotkeyLabel = (): string | null => {
@@ -50,60 +62,114 @@ const useLanguageLabel = (): string => {
   }
 };
 
-/** Radix's radio group takes no empty value: the system's language is this. */
-const SYSTEM_LANGUAGE = "system";
+/** Radix's radio group takes no empty value: the system's own choice is this. */
+const SYSTEM = "system";
+/** How many languages the menu itself lists; the rest wait under "More languages". */
+const MAIN_LANGUAGES = 4;
 
-/**
- * The chevron beside the mic: the language the next dictation listens for (Settings › Dictation's
- * choice, the same preference). The recogniser's list is asked only when the menu opens.
- */
-function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
+/** Dictation-menu.dc.html: the language, the microphone, and whether a silence sends. */
+function DictationMenu({ disabled }: { disabled: boolean }) {
   const [open, setOpen] = useState(false);
-  const { locale } = useDictationPrefs();
+  const { locale, microphone, autoSendMs } = useDictationPrefs();
+  // Asked only while the menu is open.
   const engine = useEngineLocales(open);
-  const systemName = languageName(navigator.language);
+  const [mics, setMics] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void microphones().then((found) => live && setMics([...new Set(found.map((m) => m.label))]));
+    return () => {
+      live = false;
+    };
+  }, [open]);
   // A saved choice the recogniser no longer lists stays visible (and checked) rather than vanishing.
   const locales = locale === "" || engine.locales.includes(locale) ? engine.locales : [locale, ...engine.locales];
   const names = languageNames(locales);
+  const systemTag = locales.find((l) => l === navigator.language) ?? locales.find((l) => l.split("-")[0] === navigator.language.split("-")[0]);
+  const current = locale === "" ? systemTag : locale;
+  const main = [...new Set([...(current === undefined ? [] : [current]), ...locales.filter((l) => engine.installed.has(l))])].slice(0, MAIN_LANGUAGES);
+  const more = locales.filter((l) => !main.includes(l));
+  const pickLanguage = (v: string): boolean => setDictationPrefs({ locale: v === SYSTEM ? "" : v });
+  const autoSend = autoSendMs !== null;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="dictation-language"
-              aria-label="Dictation language"
-              disabled={disabled}
-              className="-ml-1 w-6 shrink-0 text-text-muted hover:text-text @max-[360px]/panel:hidden"
-            >
-              <Icon name="chevronDown" className="size-3" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top">Dictation language</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent side="top" align="end" className="max-h-80 w-80 overflow-y-auto" data-testid="dictation-language-menu">
-        <DropdownMenuLabel>Dictation language</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={locale === "" ? SYSTEM_LANGUAGE : locale}
-          onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM_LANGUAGE ? "" : v })}
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="dictation-options"
+          aria-label="Dictation options"
+          title="Dictation options"
+          disabled={disabled}
+          className="am-dictation-options inline-flex h-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 data-[state=open]:bg-s3-fill data-[state=open]:text-text @max-[360px]/panel:hidden"
         >
-          <DropdownMenuRadioItem value={SYSTEM_LANGUAGE} data-testid="dictation-language-system">
-            <span className="truncate">System language · {systemName}</span>
-          </DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
-          {locales.map((tag) => (
+          <Icon name="chevronDown" className="size-3" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="end" className="w-70" data-testid="dictation-menu">
+        <DropdownMenuLabel>Language</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={current ?? ""} onValueChange={pickLanguage}>
+          {main.map((tag) => (
             <DropdownMenuRadioItem key={tag} value={tag} data-testid={`dictation-language-${tag}`}>
               <span className="truncate" lang={tag}>
                 {names.get(tag) ?? tag}
               </span>
-              {engine.installed.has(tag) ? <span className="ml-auto pl-2 text-[11px] text-text-muted">installed</span> : null}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger data-testid="dictation-more-languages">More languages</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
+            <DropdownMenuRadioGroup value={locale === "" ? SYSTEM : locale} onValueChange={pickLanguage}>
+              <DropdownMenuRadioItem value={SYSTEM} data-testid="dictation-language-system">
+                <span className="truncate">Same as your Mac · {languageName(navigator.language)}</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuSeparator />
+              {more.map((tag) => (
+                <DropdownMenuRadioItem key={tag} value={tag} data-testid={`dictation-language-${tag}`}>
+                  <span className="truncate" lang={tag}>
+                    {names.get(tag) ?? tag}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger data-testid="dictation-microphone" meta={microphone === "" ? "Same as your Mac" : microphoneName(microphone)}>
+            Microphone
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
+            <DropdownMenuRadioGroup
+              value={microphone === "" ? SYSTEM : microphone}
+              onValueChange={(v) => setDictationPrefs({ microphone: v === SYSTEM ? "" : v })}
+            >
+              <DropdownMenuRadioItem value={SYSTEM}>Same as your Mac</DropdownMenuRadioItem>
+              {[...new Set([...(microphone === "" ? [] : [microphone]), ...mics])].map((label) => (
+                <DropdownMenuRadioItem key={label} value={label} data-testid="dictation-microphone-choice">
+                  <span className="truncate">{microphoneName(label)}</span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuItem
+          role="menuitemcheckbox"
+          aria-checked={autoSend}
+          data-testid="dictation-send-when-quiet"
+          // The menu stays: a switch is looked at after it is flipped.
+          onSelect={(e) => {
+            e.preventDefault();
+            setDictationPrefs({ autoSendMs: autoSend ? null : DEFAULT_AUTO_SEND_MS });
+          }}
+        >
+          <span className="flex-1">Send when I stop talking</span>
+          <Switch size="sm" checked={autoSend} aria-hidden="true" tabIndex={-1} className="pointer-events-none" />
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid="dictation-settings" onSelect={() => openSettingsTab("voice")}>
+          Voice settings
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -111,7 +177,7 @@ function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
 
 /**
  * The composer's mic button: starts a dictation into this composer, or stops the one running. The
- * chevron beside it picks the language.
+ * chevron beside it holds the choices for the next one.
  */
 export const DictationButton = memo(function DictationButton({ panelId, disabled }: { panelId: string | null; disabled?: boolean }) {
   const view = useDictation();
@@ -135,10 +201,10 @@ export const DictationButton = memo(function DictationButton({ panelId, disabled
             aria-label={label}
             aria-pressed={mine}
             disabled={disabled === true || panelId === null || busyElsewhere || view.phase === "finishing"}
-            className={cn("shrink-0", mine && "text-danger")}
+            className="shrink-0"
             onClick={() => panelId !== null && toggleDictation(panelId)}
           >
-            {mine ? <Icon name="stop" size="sm" weight="fill" /> : <Icon name="mic" />}
+            <Icon name="mic" />
           </Button>
         </TooltipTrigger>
         <TooltipContent side="top">
@@ -149,78 +215,87 @@ export const DictationButton = memo(function DictationButton({ panelId, disabled
               : `Dictate in ${language} (hold ${key}, or tap to start and stop)`}
         </TooltipContent>
       </Tooltip>
-      {/* A running dictation keeps its language: the choice is for the next one. */}
-      <DictationLanguageMenu disabled={mine} />
+      {/* A running dictation keeps its language and microphone: the choices are for the next one. */}
+      <DictationMenu disabled={disabled === true || view.phase !== "idle"} />
     </div>
   );
 });
 
-/** Five bars that follow the microphone's level: low and still in silence. */
-const BARS = [
-  { id: "b1", weight: 0.55 },
-  { id: "b2", weight: 0.8 },
-  { id: "b3", weight: 1 },
-  { id: "b4", weight: 0.8 },
-  { id: "b5", weight: 0.55 },
-] as const;
-/** Below this the room is quiet: the bars rest. */
+/** Below this the room is quiet: the wave rests as dots. */
 const QUIET_LEVEL = 0.3;
+/** A bar and the gap after it, in CSS px; a new bar this often. */
+const BAR = 2;
+const BAR_STEP = 4;
+const BAR_MS = 70;
+const WAVE_HEIGHT = 32;
+const BAR_REST = 3;
+const BAR_MAX = 24;
 
-function LevelMeter({ level, active }: { level: number; active: boolean }) {
-  // Speech shows from the quiet line up, so a silent room doesn't twitch.
-  const voice = active ? Math.max(0, (level - QUIET_LEVEL) / (1 - QUIET_LEVEL)) : 0;
+/** The level as speech shows it: nothing from a quiet room, 1 at full voice. */
+const voiceOf = (level: number): number => Math.max(0, Math.min(1, (level - QUIET_LEVEL) / (1 - QUIET_LEVEL)));
+
+/**
+ * The last seconds of the voice, newest at the right. A canvas: a bar comes fourteen times a second,
+ * and the composer beside it must not render for each.
+ */
+function Wave({ quiet }: { quiet: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d") ?? null;
+    if (canvas === null || ctx === null) return;
+    const bars: number[] = [];
+    const draw = (): void => {
+      const width = canvas.clientWidth;
+      const scale = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(width * scale)) {
+        canvas.width = Math.round(width * scale);
+        canvas.height = Math.round(WAVE_HEIGHT * scale);
+      }
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, width, WAVE_HEIGHT);
+      ctx.fillStyle = getComputedStyle(canvas).color;
+      const count = Math.ceil(width / BAR_STEP);
+      if (bars.length > count) bars.splice(0, bars.length - count);
+      for (let i = 0; i < count; i += 1) {
+        const voice = bars[bars.length - 1 - i] ?? 0;
+        const height = BAR_REST + Math.round(voice * (BAR_MAX - BAR_REST));
+        ctx.globalAlpha = voice === 0 ? 0.35 : 0.9;
+        ctx.beginPath();
+        ctx.roundRect(width - BAR - i * BAR_STEP, (WAVE_HEIGHT - height) / 2, BAR, height, 1);
+        ctx.fill();
+      }
+    };
+    draw();
+    const timer = setInterval(() => {
+      const view = getDictationView();
+      bars.push(view.phase === "listening" ? voiceOf(view.level) : 0);
+      draw();
+    }, BAR_MS);
+    return () => clearInterval(timer);
+  }, []);
   return (
-    <span aria-hidden="true" data-testid="dictation-meter" className="flex h-4 w-[23px] shrink-0 items-center gap-[2px]">
-      {BARS.map((bar) => (
-        <span
-          key={bar.id}
-          className={cn(
-            "w-[3px] rounded-full transition-[height,background-color] duration-100 motion-reduce:transition-none",
-            active ? "bg-danger" : "bg-text-muted/50",
-          )}
-          style={{ height: `${Math.round(18 + 82 * Math.min(1, voice * bar.weight * 1.6))}%` }}
-        />
-      ))}
-    </span>
+    <canvas
+      ref={ref}
+      aria-hidden="true"
+      data-testid="dictation-wave"
+      className={cn("am-dictation-wave mr-1 h-8 w-full min-w-0 flex-1 text-text", quiet && "opacity-60")}
+    />
   );
 }
 
-/** A key as a small chip ("⌥Space", "Esc"). */
-function Kbd({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <kbd
-      className={cn(
-        "rounded-[4px] border border-current/20 px-1 font-sans text-[10px] leading-4 font-normal opacity-70",
-        className,
-      )}
-    >
-      {children}
-    </kbd>
-  );
-}
-
-/** The countdown before an auto-send, as a ring that empties: full at its start, gone at the send. */
-function CountdownRing({ remainingMs }: { remainingMs: number }) {
-  const r = 6;
-  const c = 2 * Math.PI * r;
-  const left = Math.max(0, Math.min(1, remainingMs / COUNTDOWN_MS));
-  return (
-    <svg aria-hidden="true" data-testid="dictation-countdown" viewBox="0 0 16 16" className="size-3.5 shrink-0 -rotate-90">
-      <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth="2" />
-      <circle
-        cx="8"
-        cy="8"
-        r={r}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={c}
-        strokeDashoffset={c * (1 - left)}
-        className="transition-[stroke-dashoffset] duration-100 ease-linear motion-reduce:transition-none"
-      />
-    </svg>
-  );
+/** Seconds since `at`, as "0:08"; "" before it began. */
+function useClock(at: number | null): string {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at === null) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [at]);
+  if (at === null) return "";
+  const s = Math.max(0, Math.floor((now - at) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
 /** What the panel says it is doing. */
@@ -228,13 +303,13 @@ const statusOf = (view: DictationView): string => {
   switch (view.phase) {
     case "idle":
     case "starting":
-      return "Preparing";
+      return "Getting ready";
     case "downloading":
-      return "Downloading model";
+      return "Getting this language ready";
     case "finishing":
-      return view.sending ? "Sending…" : "Inserting…";
+      return view.sending ? "Sending" : "Finishing";
     case "listening":
-      if (view.countdown !== null) return `Sending in ${Math.max(1, Math.ceil(view.countdown.remainingMs / 1000))}…`;
+      if (view.countdown !== null) return `Sending in ${Math.max(1, Math.ceil(view.countdown.remainingMs / 1000))}s`;
       return "Listening";
   }
 };
@@ -242,139 +317,184 @@ const statusOf = (view: DictationView): string => {
 /** Keeps the composer's focus (and caret) where it was when a panel button is clicked. */
 const keepFocus = (e: { preventDefault: () => void }): void => e.preventDefault();
 
+/** A header button with its key beside the word. */
+function TrayButton({ hint, filled, children, ...props }: { hint?: string | null; filled?: boolean } & React.ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      onMouseDown={keepFocus}
+      className={cn(
+        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-ui-sm font-medium whitespace-nowrap text-text outline-none hover:bg-s3-fill-2 focus-visible:ring-3 focus-visible:ring-ring/50",
+        filled === true && "bg-s3-fill-2",
+      )}
+      {...props}
+    >
+      {children}
+      {hint === null || hint === undefined ? null : <span className="font-normal text-text-muted @max-[440px]/panel:hidden">{hint}</span>}
+    </button>
+  );
+}
+
+/** What the dictation in view of this composer asks of its tray. */
+export type DictationTray =
+  | { readonly kind: "listening"; readonly left: number | null }
+  | { readonly kind: "error"; readonly message: string };
+
+const trayKey = (panelId: string | null): string => {
+  const v = getDictationView();
+  if (panelId === null) return "";
+  if (v.phase !== "idle" && v.purpose === "dictate" && v.panelId === panelId) return `on:${v.countdown?.remainingMs ?? ""}`;
+  return v.error !== null && v.error.purpose === "dictate" && v.error.panelId === panelId ? `error:${v.error.message}` : "";
+};
+
+/** The tray this composer wears for dictation, or `null`. `countdownMs` is the countdown's length. */
+export const useDictationTray = (panelId: string | null, countdownMs: number): DictationTray | null => {
+  const key = useSyncExternalStore(subscribeDictation, () => trayKey(panelId));
+  if (key === "") return null;
+  if (key.startsWith("error:")) return { kind: "error", message: key.slice("error:".length) };
+  const remaining = key.slice("on:".length);
+  return { kind: "listening", left: remaining === "" ? null : Number(remaining) / countdownMs };
+};
+
 /**
- * Above the composer while a dictation of it runs: the microphone's level and what it is doing,
- * the live text (settled words plain, unsure ones muted), and its actions: insert, send, cancel
- * (during the auto-send countdown: don't send). A failure shows here too.
+ * The tray's header while a dictation of this composer runs (Dictation-panel.dc.html): that it
+ * listens and for how long, the voice as a wave, and Cancel and Done. During the auto-send
+ * countdown one button is left: Keep editing. Enter sends at any time.
  */
-export function DictationStrip({ panelId }: { panelId: string | null }) {
+export function DictationHeader({ aside }: { aside?: ReactNode }) {
   const view = useDictation();
   const key = useHotkeyLabel();
-  const mine = panelId !== null && view.purpose === "dictate" && view.panelId === panelId && view.phase !== "idle";
-  const error =
-    view.error !== null && view.error.purpose === "dictate" && view.error.panelId === panelId ? view.error.message : null;
-  if (!mine && error === null) return null;
-  if (!mine && error !== null) {
-    return (
-      <div
-        role="alert"
-        data-testid="dictation-error"
-        className="absolute inset-x-0 bottom-full z-10 mb-2 flex items-start gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
+  const clock = useClock(view.phase === "listening" ? view.startedAt : null);
+  const phase = view.phase === "idle" ? "starting" : view.phase;
+  const finishing = phase === "finishing";
+  const counting = view.countdown !== null;
+  return (
+    <section
+      aria-label="Dictation"
+      data-testid="dictation-panel"
+      data-phase={phase}
+      data-send={counting ? "countdown" : finishing && view.sending ? "sending" : "none"}
+      className="flex h-13 items-center gap-3 pr-1.5 pb-1.5 pl-2.5"
+    >
+      <span
+        aria-hidden="true"
+        className={cn("am-orb", (counting || phase !== "listening") && "opacity-65")}
+        style={{ "--orb": voiceOf(view.level).toFixed(2) } as CSSProperties}
       >
-        <Icon name="mic" size="sm" className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
-        <span className="flex-1">{error}</span>
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="flex shrink-0 gap-1.5 text-ui-base whitespace-nowrap text-text tabular-nums">
+        <span role="status" aria-live="polite" data-testid="dictation-status">
+          {statusOf(view)}
+        </span>
+        {counting || clock === "" ? null : <span className="text-text-muted">{clock}</span>}
+      </span>
+      <Wave quiet={counting || phase !== "listening"} />
+      <div className="flex shrink-0 items-center gap-0.5">
+        {counting ? null : aside}
+        {counting ? (
+          <TrayButton data-testid="dictation-cancel" filled hint="Esc" onClick={escapeDictation}>
+            Keep editing
+          </TrayButton>
+        ) : finishing ? null : (
+          <>
+            <TrayButton data-testid="dictation-cancel" hint="Esc" onClick={escapeDictation}>
+              Cancel
+            </TrayButton>
+            <TrayButton data-testid="dictation-done" filled hint={key} onClick={() => stopDictation()}>
+              Done
+            </TrayButton>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const PERMISSION_COPY = {
+  microphone: "Your microphone is off",
+  speech: "Speech recognition is off",
+} as const;
+
+/** Why the dictation didn't happen, in the tray's header (Dictation-blocked.dc.html). */
+export function DictationErrorHeader({ message }: { message: string }) {
+  const blocked = blockedPermission(message);
+  return (
+    <div role="alert" data-testid="dictation-error" className="flex min-h-14.5 items-center gap-3 pt-0.5 pr-1 pb-2 pl-2">
+      <span aria-hidden="true" className="am-mic-tile inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Icon name="micOff" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-ui-md font-medium text-warn">{blocked === null ? "Can't dictate right now" : PERMISSION_COPY[blocked]}</div>
+        <div className="text-ui-base text-text">{blocked === null ? message : "To dictate, allow Aftermath in System Settings"}</div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {blocked === null ? null : (
+          <Button type="button" size="sm" data-testid="dictation-open-settings" onClick={() => openPrivacySettings(blocked)}>
+            Open System Settings
+          </Button>
+        )}
         <button
           type="button"
           aria-label="Dismiss"
-          className="rounded-sm text-text-muted hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          title="Dismiss"
+          className="inline-flex size-7 items-center justify-center rounded-md text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           onClick={dismissDictationError}
         >
           <Icon name="close" size="sm" />
         </button>
       </div>
-    );
-  }
-  const phase = view.phase === "idle" ? "starting" : view.phase;
-  const finishing = phase === "finishing";
-  const listening = phase === "listening";
-  const sendPending = view.countdown !== null;
-  const language = (view.locale.split(/[-_]/)[0] ?? "").toUpperCase();
-  const insertKey = view.mode === "hold" && key !== null ? `release ${key}` : key;
-  const hasText = view.settled !== "" || view.volatile !== "";
+    </div>
+  );
+}
+
+/** The words of the dictation into `panelId` so far: settled, and still unsure; `null` when none runs there. */
+export const useLiveWords = (panelId: string | null): { readonly settled: string; readonly unsure: string } | null => {
+  const mine = (): DictationView | null => {
+    const v = getDictationView();
+    return panelId !== null && v.purpose === "dictate" && v.panelId === panelId && v.phase !== "idle" ? v : null;
+  };
+  const settled = useSyncExternalStore(subscribeDictation, () => mine()?.settled ?? null);
+  const volatile = useSyncExternalStore(subscribeDictation, () => mine()?.volatile ?? "");
+  if (settled === null) return null;
+  return { settled, unsure: settled !== "" && volatile !== "" ? `${transcriptSeparator(settled, volatile)}${volatile}` : volatile };
+};
+
+/**
+ * What is being said, painted over the input where it will land: settled words plain, unsure ones
+ * muted, the caret after them. The input holds the same text, transparent, so it grows and wraps
+ * the same; it takes the words themselves when the dictation ends.
+ */
+export function LiveWords({
+  before,
+  settled,
+  unsure,
+  after,
+  getInput,
+}: {
+  before: string;
+  settled: string;
+  unsure: string;
+  after: string;
+  getInput: () => HTMLTextAreaElement | null;
+}) {
+  // Long dictations: the words being said stay in view.
+  useLayoutEffect(() => {
+    const input = getInput();
+    if (input !== null && after === "") input.scrollTop = input.scrollHeight;
+  });
+  const mirror = useInputMirror(getInput, true);
   return (
-    <div
-      data-testid="dictation-strip"
-      data-phase={phase}
-      data-send={view.countdown !== null ? "countdown" : finishing && view.sending ? "sending" : "none"}
-      className="absolute inset-x-0 bottom-full z-10 mb-2 flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2.5 shadow-lg"
-    >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <LevelMeter level={view.level} active={listening} />
-          <span
-            role="status"
-            aria-live="polite"
-            data-testid="dictation-status"
-            className={cn(
-              "truncate text-[12px] font-medium tabular-nums transition-colors duration-150 motion-reduce:transition-none",
-              sendPending ? "text-text" : "text-text-muted",
-            )}
-          >
-            {statusOf(view)}
-          </span>
-          {language !== "" ? (
-            <span
-              data-testid="dictation-locale-chip"
-              title={view.locale}
-              className="rounded-[4px] border border-border px-1 text-[10px] leading-4 text-text-muted"
-            >
-              {language}
-            </span>
-          ) : null}
-        </div>
-        {finishing ? null : (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              data-testid="dictation-cancel"
-              className="text-text-muted hover:text-text"
-              onMouseDown={keepFocus}
-              onClick={escapeDictation}
-            >
-              {sendPending ? "Don't send" : "Cancel"}
-              <Kbd>Esc</Kbd>
-            </Button>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  data-testid="dictation-insert"
-                  className="text-text"
-                  onMouseDown={keepFocus}
-                  onClick={() => stopDictation()}
-                >
-                  Insert
-                  {insertKey !== null ? <Kbd>{insertKey}</Kbd> : null}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Stop and put the text in the composer, unsent</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant={sendPending ? "default" : "secondary"}
-                  size="xs"
-                  data-testid="dictation-send"
-                  onMouseDown={keepFocus}
-                  onClick={() => stopDictation({ send: true })}
-                >
-                  {view.countdown !== null ? <CountdownRing remainingMs={view.countdown.remainingMs} /> : null}
-                  Send now
-                  <Kbd>⏎</Kbd>
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Stop, insert and send (⏎)</TooltipContent>
-            </Tooltip>
-          </div>
-        )}
-      </div>
-      {hasText ? (
-        <p
-          data-testid="dictation-live"
-          className="max-h-40 overflow-y-auto text-[13px] leading-5 break-words whitespace-pre-wrap text-text"
-        >
-          {view.settled}
-          {view.settled !== "" && view.volatile !== "" ? transcriptSeparator(view.settled, view.volatile) : null}
-          <span className="text-text-muted">{view.volatile}</span>
-        </p>
-      ) : listening ? (
-        <p className="text-[13px] leading-5 text-text-muted">Speak now. Insert puts the text in the composer; Send now sends it.</p>
-      ) : null}
+    <div ref={mirror.ref} aria-hidden="true" style={{ ...mirror.style, color: "var(--text)", zIndex: 2 }}>
+      {before}
+      <span data-testid="dictation-live">
+        {settled}
+        <span className="text-text-muted">{unsure}</span>
+      </span>
+      <span className="am-live-caret" />
+      {after}
     </div>
   );
 }

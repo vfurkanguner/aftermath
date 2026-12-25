@@ -17,7 +17,7 @@ export type CardState = Pick<BoardCard, "badge" | "queuePosition" | "liveKind">;
  */
 export type CardChatState = CardState &
   Pick<NonNullable<Thread["card"]>, "column" | "title" | "attention"> &
-  Pick<NonNullable<Thread["card"]>, "key">;
+  Pick<NonNullable<Thread["card"]>, "key" | "held">;
 
 /**
  * The workspace with each card chat's `card` carrying its state; `stateOf` answers undefined for
@@ -59,6 +59,7 @@ export const cardStatesKey = (workspace: Workspace): string =>
                 th.card.queuePosition ?? null,
                 th.card.liveKind ?? null,
                 th.card.key ?? null,
+                th.card.held ?? false,
               ],
             ],
       ),

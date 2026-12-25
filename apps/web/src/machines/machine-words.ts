@@ -1,4 +1,4 @@
-import { type CloudUsage, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import { type CloudUsage, type HostHealth, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -37,21 +37,22 @@ export const machineSubtitle = (m: Machine, now: number = Date.now()): string =>
   if (m.problem !== null) return `${kind} · ${MACHINES_COPY.problems[m.problem]}`;
   if (m.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
   if (m.route !== null) return kind;
-  return `${kind} · ${m.lastSeenAt === null ? MACHINES_COPY.never : MACHINES_COPY.lastSeen.replace("{date}", ago(m.lastSeenAt, now))}`;
+  // Not reached now: when it was, which says more than what kind it is.
+  return m.lastSeenAt === null ? `${kind} · ${MACHINES_COPY.never}` : MACHINES_COPY.lastSeen.replace("{date}", ago(m.lastSeenAt, now));
 };
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** "just now", "5 min ago", "3 h ago", "2 days ago". */
+/** "just now", "5 minutes ago", "3 hours ago", "yesterday", "2 days ago". */
 export const ago = (iso: string, now: number = Date.now()): string => {
   const ms = Math.max(0, now - Date.parse(iso));
   if (!Number.isFinite(ms) || ms < MINUTE) return "just now";
-  if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min ago`;
-  if (ms < DAY) return `${Math.floor(ms / HOUR)} h ago`;
-  const days = Math.floor(ms / DAY);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
+  const of = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (ms < HOUR) return of(Math.floor(ms / MINUTE), "minute");
+  if (ms < DAY) return of(Math.floor(ms / HOUR), "hour");
+  return ms < 2 * DAY ? "yesterday" : of(Math.floor(ms / DAY), "day");
 };
 
 /**
@@ -106,10 +107,15 @@ export const cloudFailureText = (error: unknown, action: "create" | "remove" = "
   return words.replace("{message}", e?.message?.trim() || "the account server did not say why");
 };
 
+/** A machine used from here before that does not answer now: its card checks why by itself. Never a cloud host: a check would keep it awake. */
+export const checksItself = (m: Machine): boolean => (m.kind === "mac" || m.kind === "server") && m.connected && m.route === null && m.lastSeenAt !== null;
+
+/** A step of the check as a sentence ("This Mac is online", "Studio doesn't answer"); a cloud host's failed step in the check's own words (it may only be asleep). */
+export const stageTitle = (s: StageResult, m: Pick<Machine, "name" | "kind">): string =>
+  s.status !== "ok" && m.kind === "cloud" ? s.text : MACHINES_COPY.diagnosis[s.status === "ok" ? "ok" : "bad"][s.stage].replace("{name}", m.name);
+
 /** Cloud hosts can be removed from their row (the control plane checks who may). */
 export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
-
-export const stageTone = (s: StageResult): StatusTone => (s.status === "ok" ? "success" : s.status === "failed" ? "danger" : "neutral");
 
 const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(n < 10 ? 2 : 1));
 const usd = (n: number): string => `$${n.toFixed(2)}`;
@@ -135,6 +141,35 @@ export const parseLimit = (text: string): number | null | undefined => {
   if (t === "") return null;
   const n = Number(t);
   return Number.isFinite(n) && n >= 0 && n <= 1_000_000 ? Math.round(n * 100) / 100 : undefined;
+};
+
+/** The short line on a card: "10 cores · 24 GB · macOS 26.5 · Xcode 26.5". */
+export const specsLine = (c: MachineCapabilities): string =>
+  [`${c.cores} cores`, `${Math.round(c.memTotal / 1024 ** 3)} GB`, c.osVersion ?? c.os, ...(c.xcode === null ? [] : [`Xcode ${c.xcode}`])].join(" · ");
+
+/** One of this Mac's meters: how much of something is in use (0 to 1), in words. */
+export interface Meter {
+  readonly label: string;
+  readonly value: string;
+  readonly share: number;
+  readonly high: boolean;
+  readonly note: string;
+}
+
+const MEMORY_HIGH = 0.9;
+
+/** Memory, processor and (with a board) test slots, as the card shows them. */
+export const metersOf = (h: HostHealth, slots: { readonly total: number; readonly free: number } | null): readonly Meter[] => {
+  const used = h.memTotal <= 0 ? 0 : Math.min(1, Math.max(0, (h.memTotal - h.memFree) / h.memTotal));
+  const perCore = h.cores <= 0 ? 0 : h.load1 / h.cores;
+  const taken = slots === null ? 0 : slots.total - slots.free;
+  return [
+    { label: "Memory", value: `${Math.round(used * 100)}%`, share: used, high: used >= MEMORY_HIGH, note: used >= MEMORY_HIGH ? "Almost full" : `${(h.memFree / 1024 ** 3).toFixed(1)} GB free` },
+    { label: "Processor", value: perCore >= 1 ? "Busy" : perCore >= 0.5 ? "Working" : "Quiet", share: Math.min(1, perCore), high: false, note: `Load ${h.load1.toFixed(1)} on ${h.cores} cores` },
+    ...(slots === null || slots.total === 0
+      ? []
+      : [{ label: "Test slots", value: `${taken} of ${slots.total}`, share: taken / slots.total, high: false, note: taken === 0 ? "All free" : slots.free === 0 ? "All in use" : `${slots.free} free` }]),
+  ];
 };
 
 /**

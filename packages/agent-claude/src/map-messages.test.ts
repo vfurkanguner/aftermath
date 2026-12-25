@@ -57,3 +57,27 @@ describe("system/init frames", () => {
     expect(JSON.stringify(out)).not.toContain("secret");
   });
 });
+
+describe("how full the thread is", () => {
+  const zero = { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const said = (input: number, parent: string | null): SDKMessage =>
+    ({ type: "assistant", message: { id: `m${input}`, model: "claude-opus-5-6", content: [], usage: { ...zero, input_tokens: input, cache_read_input_tokens: 1_000, output_tokens: 10 } }, parent_tool_use_id: parent, uuid: "u", session_id: "s1" }) as unknown as SDKMessage;
+  const result = (modelUsage: unknown): SDKMessage =>
+    ({ type: "result", subtype: "success", duration_ms: 5, is_error: false, num_turns: 1, result: "", total_cost_usd: 0.1, usage: { ...zero, input_tokens: 5, output_tokens: 5 }, modelUsage, uuid: "u", session_id: "s1" }) as unknown as SDKMessage;
+  const row = { inputTokens: 5, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0.1, contextWindow: 200_000, maxOutputTokens: 1 };
+  const usageOf = (modelUsage: unknown) => {
+    const state = makeMapState({ usageBaseline: null, resumed: false });
+    // The last request of the main agent counts, not the sum, nor a subagent's.
+    for (const m of [said(100, null), said(500, null), said(9_000, "tool")]) mapSdkMessage(m, state);
+    return mapSdkMessage(result(modelUsage), state).find((e) => e.type === "usage");
+  };
+
+  it("is the last main request against the model's window", () => {
+    expect(usageOf({ "claude-opus-5-6[1m]": { ...row, contextWindow: 1_000_000 } })).toMatchObject({ contextTokens: 1_510, contextWindow: 1_000_000 });
+    expect(usageOf({ opus: { ...row, canonicalModel: "claude-opus-5-6" } })).toMatchObject({ contextTokens: 1_510, contextWindow: 200_000 });
+  });
+
+  it("is left out when the window is not known", () => {
+    expect(usageOf({ other: row })).not.toHaveProperty("contextTokens");
+  });
+});

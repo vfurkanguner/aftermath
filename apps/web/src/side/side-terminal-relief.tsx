@@ -77,7 +77,7 @@ export function TerminalLimitRelief({ onFreed }: { onFreed: () => void }) {
   const count = useSyncExternalStore(subscribeSideTabs, countSnapshot);
   const [busy, setBusy] = useState(false);
   if (count === 0) return null;
-  const label = `Close ${count} side panel ${count === 1 ? "terminal" : "terminals"} of closed chats`;
+  const label = `Close ${count} side panel ${count === 1 ? "terminal" : "terminals"} of closed threads`;
   return (
     <Button
       type="button"

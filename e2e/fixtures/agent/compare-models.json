@@ -1,0 +1,733 @@
+{
+  "steps": [],
+  "sdkToolHoldMs": 3500,
+  "sdkFrames": [
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "message_start",
+        "message": {
+          "id": "msg_cmp_0",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-6",
+          "stop_reason": null,
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0
+          },
+          "content": []
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c000",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c001",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "I started three threads. Two work on the questions, one writes up the results."
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c002",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_0",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "I started three threads. Two work on the questions, one writes up the results."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_a",
+            "name": "Agent",
+            "input": {
+              "description": "Run it on Opus",
+              "subagent_type": "general-purpose",
+              "prompt": "Answer the 4 support questions on Opus. Keep the time and the cost of each one."
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_b",
+            "name": "Agent",
+            "input": {
+              "description": "Run it on GPT-5.5",
+              "subagent_type": "general-purpose",
+              "prompt": "Answer the 4 support questions on GPT-5.5."
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_c",
+            "name": "Agent",
+            "input": {
+              "description": "Write up the results",
+              "subagent_type": "general-purpose",
+              "prompt": "Write up the results."
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b001",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Starting with the test set."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_t1",
+            "name": "TodoWrite",
+            "input": {
+              "todos": [
+                {
+                  "content": "Question 1",
+                  "activeForm": "Answering question 1 of 4",
+                  "status": "completed"
+                },
+                {
+                  "content": "Question 2",
+                  "activeForm": "Answering question 2 of 4",
+                  "status": "completed"
+                },
+                {
+                  "content": "Question 3",
+                  "activeForm": "Answering question 3 of 4",
+                  "status": "completed"
+                },
+                {
+                  "content": "Question 4",
+                  "activeForm": "Answering question 4 of 4",
+                  "status": "in_progress"
+                }
+              ]
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b002",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_t1",
+            "content": "ok",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b003",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_3",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_ls",
+            "name": "Bash",
+            "input": {
+              "command": "ls",
+              "description": "List the questions"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b004",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_ls",
+            "content": "questions.json",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b005",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_b",
+            "content": "All 4 questions answered. 3 of them well.",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b006",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w0",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w0",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d000",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w0",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d001",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w1",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d002",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w1",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d003",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w2",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w2",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d004",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w2",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d005",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w3",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w3",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d006",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w3",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d007",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w4",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w4",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d008",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w4",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d009",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_w5",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_w5",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d00a",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_w5",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000d00b",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_6",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_cmp_t2",
+            "name": "Bash",
+            "input": {
+              "command": "ls answers",
+              "description": "Count the answers"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b007",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_t2",
+            "content": "4",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_cmp_a",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b008",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_a",
+            "content": "All 4 questions answered. **4** of them well.",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b009",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_cmp_c",
+            "content": "The table is in the thread.",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b00a",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "message_start",
+        "message": {
+          "id": "msg_cmp_10",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-6",
+          "stop_reason": null,
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0
+          },
+          "content": []
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c010",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c011",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "stream_event",
+      "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Opus answered better, GPT-5.5 answered faster."
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000c012",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_cmp_10",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Opus answered better, GPT-5.5 answered faster."
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b00b",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "duration_ms": 1100,
+      "duration_api_ms": 1000,
+      "is_error": false,
+      "num_turns": 1,
+      "result": "Opus answered better, GPT-5.5 answered faster.",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.3,
+      "usage": {
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "service_tier": "standard"
+      },
+      "modelUsage": {
+        "sonnet": {
+          "inputTokens": 1000,
+          "outputTokens": 200,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0,
+          "webSearchRequests": 0,
+          "costUSD": 0.3,
+          "contextWindow": 200000,
+          "maxOutputTokens": 64000,
+          "canonicalModel": "claude-sonnet-4-6"
+        }
+      },
+      "permission_denials": [],
+      "uuid": "5d1e7a52-0000-4000-8000-00000000b0ff",
+      "session_id": "{{sessionId}}"
+    }
+  ]
+}

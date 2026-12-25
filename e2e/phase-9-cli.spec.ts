@@ -25,6 +25,7 @@ import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName } from "./helpers/project";
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { bashTurn, startBlackhole, startFakeAnthropic, type Blackhole, type FakeAnthropic } from "./helpers/fake-anthropic";
 import {
   addProjectRpc,
@@ -185,7 +186,9 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
+  await showSidebarTab(launched.page, "projects");
   await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
+  await showSidebarTab(launched.page, "recents");
   const peers = new Set<string>();
   const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);
@@ -947,10 +950,10 @@ test("cli-unsandboxed-writes", async () => {
   const turnId = await sendRpc(e.page, thread.id, "escape");
   // Unsandboxed, the phase-2 outside-write gate is the only guard left: it asks, and only the
   // owner's approval lets the write through.
-  await expect(panel.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: CLI_TURN_MS });
+  await expect(panel.getByTestId("approval-approve")).toBeVisible({ timeout: CLI_TURN_MS });
   expect(existsSync(join(outside, "escape.txt")), "written before the approval").toBe(false);
   await shot(e.page, t, "approval");
-  await panel.getByRole("button", { name: "Approve" }).click();
+  await panel.getByTestId("approval-approve").click();
   const end = await waitTurnEnd(e.dataDir, thread.id, turnId, CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   expect(existsSync(join(outside, "escape.txt"))).toBe(true);

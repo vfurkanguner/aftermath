@@ -1112,7 +1112,7 @@ test("loop: bare /loop keeps at the chat's task; a failed run posts a line and o
       yield* r.scheduler.start;
       const chat = yield* r.ownerChat();
       const loop = yield* r.scheduler.createLoop(chat, "/loop", TZ);
-      expect(loop.title).toBe("Loop: this chat's task");
+      expect(loop.title).toBe("Loop: this thread's task");
       expect(r.sent[0]?.text).toBe(LOOP_AUTONOMOUS_PROMPT);
       yield* r.end({ threadId: chat, turnId: r.sent[0]!.turnId, outcome: "failed", message: "the agent crashed" });
       yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "failed")), "failed");
@@ -1152,7 +1152,7 @@ test("loop: it ends itself after 30 days; a deleted chat ends it", async () => {
       r.clock.now += MINUTE;
       yield* r.scheduler.tick;
       const after = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === gone.id);
-      expect([after?.enabled, after?.loop?.endedReason]).toEqual([false, "Its chat was deleted or archived."]);
+      expect([after?.enabled, after?.loop?.endedReason]).toEqual([false, "Its thread was deleted or archived."]);
       expect(r.sent).toHaveLength(1);
     }),
   );

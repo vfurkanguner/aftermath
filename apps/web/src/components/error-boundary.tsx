@@ -14,23 +14,23 @@ export const errorTag = (error: unknown): string => {
  * It logs only the error's tag. `reset` renders the children again.
  */
 export class ErrorBoundary extends Component<
-  { scope: string; fallback: (reset: () => void) => ReactNode; children: ReactNode },
-  { failed: boolean }
+  { scope: string; fallback: (reset: () => void, error: unknown) => ReactNode; children: ReactNode },
+  { failed: boolean; error?: unknown }
 > {
-  override state = { failed: false };
+  override state: { failed: boolean; error?: unknown } = { failed: false };
 
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
+  static getDerivedStateFromError(error: unknown): { failed: boolean; error: unknown } {
+    return { failed: true, error };
   }
 
   override componentDidCatch(error: unknown, _info: ErrorInfo): void {
     console.warn(`[aftermath] ${this.props.scope} render failed:`, errorTag(error));
   }
 
-  reset = (): void => this.setState({ failed: false });
+  reset = (): void => this.setState({ failed: false, error: undefined });
 
   override render(): ReactNode {
-    return this.state.failed ? this.props.fallback(this.reset) : this.props.children;
+    return this.state.failed ? this.props.fallback(this.reset, this.state.error) : this.props.children;
   }
 }
 
@@ -44,7 +44,7 @@ export function AppErrorPanel({ reset }: { reset: () => void }) {
     >
       <p className="text-[15px] font-medium">Something went wrong</p>
       <p className="max-w-[420px] text-[13px] text-text-muted">
-        Part of the window failed to draw. Your chats and projects are safe.
+        Part of the window failed to draw. Your threads and projects are safe.
       </p>
       <div className="flex gap-2">
         <button

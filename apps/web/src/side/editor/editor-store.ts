@@ -75,6 +75,8 @@ export interface EditorTabState {
   readonly loadError: string | null;
   readonly docs: readonly EditorDoc[];
   readonly active: string | null;
+  /** The file beside the active one, or null when the Editor is not split. */
+  readonly split: string | null;
   readonly expanded: ReadonlySet<string>;
   readonly dirs: ReadonlyMap<string, DirState>;
   readonly marks: ReadonlyMap<string, EditorGitMark>;
@@ -168,6 +170,7 @@ export const ensureEditorTab = (tabId: string, projectId: string, threadId: stri
     loadError: null,
     docs: [],
     active: null,
+    split: null,
     expanded: new Set(),
     dirs: new Map(),
     marks: new Map(),
@@ -240,6 +243,7 @@ export const setTarget = (tabId: string, target: EditorTarget): void => {
     loadError: null,
     docs: [],
     active: null,
+    split: null,
     expanded: new Set([""]),
     dirs: new Map(),
     marks: new Map(),
@@ -314,6 +318,9 @@ export const setShowTree = (tabId: string, showTree: boolean) => patch(tabId, (s
 export const setPane = (tabId: string, pane: "files" | "search") => patch(tabId, (s) => ({ ...s, pane, showTree: true }));
 export const setQuickOpen = (tabId: string, quickOpen: boolean) => patch(tabId, (s) => ({ ...s, quickOpen }));
 export const setEditing = (tabId: string, editing: EditorTabState["editing"]) => patch(tabId, (s) => ({ ...s, editing }));
+/** Names a new entry in the tree, in the open file's folder (else at the top). */
+export const startNew = (tabId: string, entry: "file" | "dir") =>
+  patch(tabId, (s) => ({ ...s, showTree: true, pane: "files", editing: { kind: "new", dir: s.active === null ? "" : parentOf(s.active), entry } }));
 export const setCloseAsk = (tabId: string, closeAsk: string | null) => patch(tabId, (s) => ({ ...s, closeAsk }));
 
 // ---------------------------------------------------------------------------------------------
@@ -324,7 +331,23 @@ const viewKey = (tabId: string, path: string) => `${tabId}\0${path}`;
 
 export const registerView = (tabId: string, path: string, view: EditorView | null): void => {
   if (view === null) views.delete(viewKey(tabId, path));
-  else views.set(viewKey(tabId, path), view);
+  else {
+    views.set(viewKey(tabId, path), view);
+    if (focusNext === viewKey(tabId, path)) view.focus();
+  }
+  if (focusNext === viewKey(tabId, path)) focusNext = null;
+};
+
+/** The file that takes the keyboard when its text is there. */
+let focusNext: string | null = null;
+/** Puts the cursor in the open file, now or once it is read. False when no file is open. */
+export const focusEditor = (tabId: string): boolean => {
+  const path = get(tabId)?.active;
+  if (path == null) return false;
+  const view = views.get(viewKey(tabId, path));
+  if (view !== undefined) view.focus();
+  else focusNext = viewKey(tabId, path);
+  return true;
 };
 
 /** The line ending a file's text uses (its first one wins; LF when it has none). */
@@ -375,7 +398,7 @@ export const openFile = (tabId: string, path: string, line: number | null = null
   }
   const open = s.docs.find((d) => d.path === path);
   if (open !== undefined) {
-    put(tabId, { ...s, expanded, active: path, docs: goto === null ? s.docs : s.docs.map((d) => (d.path === path ? { ...d, goto } : d)) });
+    put(tabId, { ...s, expanded, ...withActive(s, path), docs: goto === null ? s.docs : s.docs.map((d) => (d.path === path ? { ...d, goto } : d)) });
     return;
   }
   put(tabId, { ...s, expanded, active: path, docs: [...s.docs, loadingDoc(path, goto)] });
@@ -422,7 +445,13 @@ export const updateDocState = (tabId: string, path: string, state: EditorState):
   put(tabId, { ...s, docs });
 };
 
-export const activate = (tabId: string, path: string) => patch(tabId, (s) => ({ ...s, active: path }));
+/** Shows `path` on the left; the file already on the right trades places with the one there. */
+const withActive = (s: EditorTabState, path: string): Pick<EditorTabState, "active" | "split"> => ({ active: path, split: s.split === path ? s.active : s.split });
+export const activate = (tabId: string, path: string) => patch(tabId, (s) => ({ ...s, ...withActive(s, path) }));
+
+export const setSplit = (tabId: string, split: string | null) => patch(tabId, (s) => ({ ...s, split }));
+/** The file on the right, when the Editor is split. */
+export const splitDocOf = (s: EditorTabState): EditorDoc | null => (s.split === null || s.split === s.active ? null : (s.docs.find((d) => d.path === s.split) ?? null));
 
 /** Closes a file (the caller asked about unsaved changes first). */
 export const closeFile = (tabId: string, path: string): void => {
@@ -432,7 +461,7 @@ export const closeFile = (tabId: string, path: string): void => {
     if (i < 0) return s;
     const docs = s.docs.filter((d) => d.path !== path);
     const active = s.active !== path ? s.active : (docs[Math.max(0, i - 1)]?.path ?? null);
-    return { ...s, docs, active };
+    return { ...s, docs, active, split: s.split === path || s.split === active ? null : s.split };
   });
 };
 
@@ -604,6 +633,7 @@ export const renameEntry = async (tabId: string, from: string, to: string): Prom
     ...s,
     docs: s.docs.map((d) => (d.path === from || d.path.startsWith(`${from}/`) ? { ...d, path: to + d.path.slice(from.length) } : d)),
     active: s.active !== null && (s.active === from || s.active.startsWith(`${from}/`)) ? to + s.active.slice(from.length) : s.active,
+    split: s.split !== null && (s.split === from || s.split.startsWith(`${from}/`)) ? to + s.split.slice(from.length) : s.split,
   }));
   // The views of `from` and of what is under it (`src/a`, `src/a/x.ts`; never `src/ab.ts`).
   const moved = viewKey(tabId, from);

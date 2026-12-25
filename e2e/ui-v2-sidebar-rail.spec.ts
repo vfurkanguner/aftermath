@@ -70,7 +70,7 @@ test("rail-v2-layout", async () => {
   const sidebar = page.getByTestId("sidebar");
   await expect(page.getByTestId("rail")).toHaveCount(0);
   // Top to bottom, in the design's order.
-  const order = ["sidebar-workspace-menu", "sidebar-board", "new-chat", "open-scheduled", "sidebar-skills", "sidebar-plugins", "sidebar-tabs", "open-machines", "sidebar-account"];
+  const order = ["sidebar-workspace-menu", "sidebar-board", "new-chat", "open-scheduled", "sidebar-skills", "sidebar-recent", "open-machines", "sidebar-account"];
   const ys: number[] = [];
   for (const id of order) {
     await expect(sidebar.getByTestId(id)).toBeVisible({ timeout: UI_MS });
@@ -92,10 +92,10 @@ test("rail-v2-layout", async () => {
   const left = places[0]!.x - side.x;
   const right = side.x + side.width - (places[3]!.x + places[3]!.width);
   expect(Math.abs(left - right)).toBeLessThanOrEqual(2);
-  // The panel lists every project as an accordion under Projects, with the "+" that adds one.
+  // The panel lists every project as a folding group, by project, with the "+" that adds one.
   const projects = Object.values(seed.projectIds);
-  await expect(page.getByTestId("sidebar-project")).toHaveCount(projects.length);
   await showSidebarTab(page, "projects");
+  await expect(page.locator('[data-testid="sidebar-project"]:not([data-general])')).toHaveCount(projects.length, { timeout: UI_MS });
   await expect(page.getByTestId("sidebar-projects").getByTestId("add-project")).toBeVisible();
   await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
@@ -103,7 +103,7 @@ test("rail-v2-layout", async () => {
 
   // Each entry opens its place, and the one in front is lit.
   let before: string | null = null;
-  for (const id of ["open-scheduled", "sidebar-skills", "sidebar-plugins", "sidebar-pull-requests", "sidebar-docs"]) {
+  for (const id of ["open-scheduled", "sidebar-skills", "sidebar-pull-requests", "sidebar-docs"]) {
     await sidebar.getByTestId(id).click();
     await expect(sidebar.getByTestId(id), id).toHaveAttribute("aria-current", "page", { timeout: UI_MS });
     if (before !== null) await expect(sidebar.getByTestId(before)).not.toHaveAttribute("aria-current", "page");
@@ -133,11 +133,11 @@ test("rail-v2-layout", async () => {
   const was = (await accordion.getAttribute("data-open")) === "true";
   if (was) await toggle.click();
   await expect(accordion).toHaveAttribute("data-open", "false");
-  await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
+  await expect(accordion.getByTestId("sidebar-project-threads")).toBeHidden();
   await toggle.click();
   await expect(accordion).toHaveAttribute("data-open", "true");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(accordion.getByTestId("sidebar-project-chat").first()).toBeVisible({ timeout: UI_MS });
+  await expect(accordion.getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
   await expect(page.getByTestId("sidebar-all-count")).toHaveText(new RegExp(`^${projects.length} projects?( ·|$)`));
   await screenshot(page, "rail-v2-layout", "project-accordion");
@@ -178,7 +178,7 @@ test("rail-v2-bell", async () => {
     await screenshot(page, "rail-v2-bell", "popover");
     const waitingRow = pop.locator(`[data-testid="sidebar-needs-you-row"][data-thread-id="${waitingId}"]`);
     await expect(waitingRow).toContainText("Rail waiting chat");
-    await expect(waitingRow).toContainText("Waiting for approval");
+    await expect(waitingRow).toContainText("Wants to");
     await waitingRow.click();
     await expect(pop).toBeHidden({ timeout: UI_MS });
     // Opening it makes its row current in the panel.
@@ -190,6 +190,15 @@ test("rail-v2-bell", async () => {
     await page.getByTestId("top-bar-needs-you").click();
     await expect(page.locator(`[data-testid="sidebar-needs-you-row"][data-thread-id="${waitingId}"]`)).toBeVisible({ timeout: UI_MS });
     await screenshot(page, "rail-v2-bell", "sidebar-hidden");
+    // Allow shows the whole call first; allowing it there answers the thread and empties the list.
+    const item = page.locator(`[data-testid="sidebar-needs-you-item"][data-thread-id="${waitingId}"]`);
+    await item.getByTestId("sidebar-needs-you-action").click();
+    await expect(item.getByTestId("sidebar-needs-you-ask").locator("pre")).not.toBeEmpty();
+    await screenshot(page, "rail-v2-bell", "allow");
+    await item.getByTestId("sidebar-needs-you-allow").click();
+    await expect(page.getByTestId("sidebar-needs-you-empty")).toBeVisible({ timeout: UI_MS });
+    await page.keyboard.press("Escape");
+    await expect(row(page, waitingId!)).not.toHaveAttribute("data-status", "awaiting-approval", { timeout: UI_MS });
     evidence("rail-v2-bell", { needsYou: 1 });
   } finally {
     if (waitingId !== null) await rawRpc(page, "InterruptTurn", { threadId: waitingId }).catch(() => undefined);

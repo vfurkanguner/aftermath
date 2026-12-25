@@ -439,11 +439,11 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
                 value="project"
                 data-testid="notes-scope-project"
                 disabled={chat.projectId === null}
-                title={chat.projectId === null ? "Choose a project for this chat to see its notes" : `Notes of ${projectName}`}
+                title={chat.projectId === null ? "Choose a project for this thread to see its notes" : `Notes of ${projectName}`}
               >
                 Project
               </SegmentedControlItem>
-              <SegmentedControlItem value="global" data-testid="notes-scope-global" title="Notes of no project, shown in every chat">
+              <SegmentedControlItem value="global" data-testid="notes-scope-global" title="Notes of no project, shown in every thread">
                 Global
               </SegmentedControlItem>
             </SegmentedControl>

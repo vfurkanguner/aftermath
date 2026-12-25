@@ -15,7 +15,7 @@ import {
 import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Usage from "../db/usage.js";
-import { currentProjectScope } from "../remote/caller.js";
+import { currentProjectScope, currentRemote } from "../remote/caller.js";
 import { assertTimeZone, windows } from "./zoned-days.js";
 
 /** A summary slower than this is logged (counts and timings only). */
@@ -193,13 +193,14 @@ export const usageServiceLayer = Layer.effect(
         const w = windows(zone, endDay);
         // Remote access: a person's top threads come from its granted projects only.
         const scope = yield* currentProjectScope;
-        const cacheKey = `${zone}\u0000${endDay}\u0000${range}\u0000${accountId ?? ""}\u0000${scope === undefined ? "*" : scope.join(",")}`;
+        const person = scope === undefined ? undefined : (yield* currentRemote)?.accountId;
+        const cacheKey = `${zone}\u0000${endDay}\u0000${range}\u0000${accountId ?? ""}\u0000${scope === undefined ? "*" : `${person ?? ""}:${scope.join(",")}`}`;
         const stamp = `${usageVersion}:${yield* Usage.usageWatermark().pipe(withDb)}`;
         const cached = allowCoreCache ? coreCache.get(cacheKey) : undefined;
         const core =
           cached !== undefined && cached.stamp === stamp
             ? cached.value
-            : yield* Usage.summaryCoreRows(w, range, USAGE_TOP_THREADS, accountId, scope).pipe(
+            : yield* Usage.summaryCoreRows(w, range, USAGE_TOP_THREADS, accountId, scope, person).pipe(
                 withDb,
                 Effect.tap((value) =>
                   Effect.sync(() => {

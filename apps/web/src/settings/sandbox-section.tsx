@@ -20,14 +20,14 @@ import { RowNote } from "./row-note";
 import { ManagedLabel, useLocked } from "./managed";
 
 const EXPLANATION =
-  "Sandboxed, shell commands can write only inside the chat's folder, temp folders and package caches.";
-const NEW_CHATS_LABEL = "Sandbox new chats";
-const NEW_CHATS_ON_HINT = "New chats start sandboxed. Each chat's header menu can still turn it off.";
+  "Sandboxed, shell commands can write only inside the thread's folder, temp folders and package caches.";
+const NEW_CHATS_LABEL = "Sandbox new threads";
+const NEW_CHATS_ON_HINT = "New threads start sandboxed. Each thread's header menu can still turn it off.";
 const NEW_CHATS_OFF_HINT =
-  "New chats start unsandboxed: their shell commands can write anywhere on your Mac. Each chat's header menu can turn it on. Card chats stay sandboxed.";
+  "New threads start unsandboxed: their shell commands can write anywhere on your Mac. Each thread's header menu can turn it on. Card threads stay sandboxed.";
 /** The built-in write roots, shown read-only (the server composes the real paths per turn). */
 const FIXED_PATHS: ReadonlyArray<string> = [
-  "The chat's folder (a card chat: its worktree and the repository's git folder)",
+  "The thread's folder (a card thread: its worktree and the repository's git folder)",
   "Temporary folders",
   "Package caches (npm, pnpm, yarn, cargo, pip and the like)",
 ];

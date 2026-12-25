@@ -28,6 +28,8 @@ const said = () => {
 };
 /** AFTERMATH_TEST_SPEECH_EMPTY_FINAL=1: a stop ends with a blank text, then done with "". */
 const emptyFinal = process.env.AFTERMATH_TEST_SPEECH_EMPTY_FINAL === "1";
+/** AFTERMATH_TEST_SPEECH_ERROR (optional): every start fails with this reason (a refused permission). */
+const failWith = process.env.AFTERMATH_TEST_SPEECH_ERROR;
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const note = (o) => {
   if (log) appendFileSync(log, `${JSON.stringify(o)}\n`);
@@ -62,8 +64,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (session !== null && !session.done) out({ type: "done", id: session.id, text: "", cancelled: true });
       session = { id: msg.id, chunks: 0, done: false };
       out({ type: "state", id: msg.id, state: "preparing" });
-      if (Object.hasOwn(FAILING, msg.locale)) {
-        out({ type: "error", id: msg.id, reason: FAILING[msg.locale], detail: msg.locale });
+      if (failWith || Object.hasOwn(FAILING, msg.locale)) {
+        out({ type: "error", id: msg.id, reason: failWith || FAILING[msg.locale], detail: msg.locale });
         out({ type: "done", id: msg.id, text: "", cancelled: false });
         session.done = true;
         return;

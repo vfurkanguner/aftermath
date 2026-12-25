@@ -93,6 +93,8 @@ export interface MoveRoutes {
 export interface ThreadMoveShape {
   /** Pull: takes a paired host's idle thread; answers once the host froze it. */
   readonly continueHere: (hostId: string, threadId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
+  /** Pull of a thread that was pushed (or pulled) from here: back from the machine it went to. */
+  readonly bringBack: (threadId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
   /** Push: sends this machine's idle thread to a paired host; answers once it is frozen here. */
   readonly moveTo: (threadId: string, hostId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
   /** `fromHost`: a host's window may cancel only this Mac's moves from that host. */
@@ -398,7 +400,19 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         }),
       ).pipe(Effect.catchCause(() => Effect.void));
 
-    const continueHere: ThreadMoveShape["continueHere"] = (hostId, threadId) =>
+    const continueHere: ThreadMoveShape["continueHere"] = (hostId, threadId) => pullFrom(hostId, threadId, Effect.void);
+
+    const bringBack: ThreadMoveShape["bringBack"] = (threadId) =>
+      Effect.gen(function* () {
+        const gone = yield* Moves.goneOutOf(threadId).pipe(withSql);
+        if (gone === null || gone.peerHostId === null || gone.peerThreadId === null) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        // The worktree kept here until the other machine's first turn would hold the branch's name:
+        // everything in it is there, so it goes now, as it does after that turn.
+        return yield* pullFrom(gone.peerHostId, gone.peerThreadId, resumedOut(sourceDeps, gone.moveId).pipe(Effect.asVoid));
+      });
+
+    /** `begun`: run once the other machine froze the thread, before its parts are fetched and imported. */
+    const pullFrom = (hostId: string, threadId: string, begun: Effect.Effect<void>) =>
       Effect.scoped(
         Effect.gen(function* () {
           const p = yield* config.peer(hostId);
@@ -429,6 +443,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             }).pipe(withSql);
             yield* audit("move-begin", null, { moveId, from: p.name });
           }
+          yield* begun;
           yield* FiberMap.run(runners, `in:${moveId}`, runPull(moveId, hostId), { onlyIfMissing: true });
           yield* publish;
           return { moveId };
@@ -1057,6 +1072,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
 
     return {
       continueHere,
+      bringBack,
       moveTo,
       cancel,
       watch: SubscriptionRef.changes(views),

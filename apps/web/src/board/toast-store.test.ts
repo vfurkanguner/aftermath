@@ -24,11 +24,11 @@ afterEach(() => {
 
 test("a start toast carries its verb and title apart, and keeps the whole sentence", () => {
   const before = performance.now();
-  pushStartToast({ cardId: "c1", runId: "r1", title: "Chat: background subagents", queued: false, undoMs: 5_000 });
+  pushStartToast({ cardId: "c1", runId: "r1", title: "Thread: background subagents", queued: false, undoMs: 5_000 });
   const t = start("r1");
   expect(t.verb).toBe("Starting");
-  expect(t.title).toBe("Chat: background subagents");
-  expect(t.text).toBe("Starting “Chat: background subagents”…");
+  expect(t.title).toBe("Thread: background subagents");
+  expect(t.text).toBe("Starting “Thread: background subagents”…");
   expect(t.undoMs).toBe(5_000);
   expect(t.deadline).toBeGreaterThanOrEqual(before + 5_000);
   expect(t.secondsLeft).toBe(5);

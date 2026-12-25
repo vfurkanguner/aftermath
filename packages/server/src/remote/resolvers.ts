@@ -1,7 +1,7 @@
 import { NotFound, type ProjectPermission, projectPermissionFor, type ResolverId } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
-import { attachmentOwner, projectExists, projectOfCard, projectOfThread, projectOfWorktree } from "../db/remote-grants.js";
+import { attachmentOwner, projectExists, projectOfCard, projectOfThreadFor, projectOfWorktreeFor } from "../db/remote-grants.js";
 import type { RemoteCaller } from "./signing.js";
 
 /*
@@ -9,12 +9,15 @@ import type { RemoteCaller } from "./signing.js";
  * in, read from the server's own rows (a thread, card, terminal or worktree id); a payload's
  * `projectId` is only ever checked against the projects table. A resolution carries the denial to
  * use when the project is not granted: the very `NotFound` a missing id gets (same `what`, same
- * `id`), so a person cannot tell "exists but not yours" from "does not exist".
+ * `id`), so a person cannot tell "exists but not yours" from "does not exist". A thread not
+ * shared with the caller resolves to no project at all: it is missing.
  */
 
 export interface Resolution {
   /** The project to check; null: nothing to check (the caller's own pending upload). */
   readonly projectId: string | null;
+  /** The thread it is about, if any: no longer shared, the call ends as for a missing one. */
+  readonly threadId?: string;
   /** What an ungranted project answers: exactly what a missing id answers. */
   readonly denial: NotFound;
   /**
@@ -52,8 +55,10 @@ const field = (payload: Payload, key: string): string => {
   return typeof value === "string" ? value : "";
 };
 
-const at = (what: string, id: string, projectId: string | undefined): Effect.Effect<Resolution, NotFound> =>
-  projectId === undefined ? Effect.fail(notFound(what, id)) : Effect.succeed({ projectId, denial: notFound(what, id), secondary: Effect.void });
+const at = (what: string, id: string, projectId: string | undefined, threadId?: string): Effect.Effect<Resolution, NotFound> =>
+  projectId === undefined
+    ? Effect.fail(notFound(what, id))
+    : Effect.succeed({ projectId, denial: notFound(what, id), secondary: Effect.void, ...(threadId === undefined ? {} : { threadId }) });
 
 /** A non-owner may only use its own account's uploads; anything else is a missing attachment. */
 export const ownUpload = (deps: ResolverDeps, caller: RemoteCaller, attachmentId: string): Effect.Effect<void, NotFound> =>
@@ -70,13 +75,13 @@ export const resolveProject = (
   deps: ResolverDeps,
 ): Effect.Effect<Resolution, NotFound> => {
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
-  const thread = (id: string) => withSql(projectOfThread(id)).pipe(Effect.flatMap((p) => at("thread", id, p)));
+  const thread = (id: string) => withSql(projectOfThreadFor(caller.accountId, id)).pipe(Effect.flatMap((p) => at("thread", id, p, id)));
   const card = (id: string) => withSql(projectOfCard(id)).pipe(Effect.flatMap((p) => at("card", id, p)));
   /**
    * Task 12: a device-panel chat key is a thread id (its project) or a draft key, which has no
    * project and so is never a person's. Missing and draft answer alike.
    */
-  const chat = (key: string) => withSql(projectOfThread(key)).pipe(Effect.flatMap((p) => at(CHAT_WHAT, key, p)));
+  const chat = (key: string) => withSql(projectOfThreadFor(caller.accountId, key)).pipe(Effect.flatMap((p) => at(CHAT_WHAT, key, p, key)));
   /** A live session's chat's project; an ended, unknown or draft-held session is a missing one. */
   const session = (id: string) => {
     const key = deps.chatOfDeviceSession(id);
@@ -104,11 +109,11 @@ export const resolveProject = (
         const threadId = payload.threadId;
         const secondary =
           typeof threadId === "string"
-            ? withSql(projectOfThread(threadId)).pipe(
+            ? withSql(projectOfThreadFor(caller.accountId, threadId)).pipe(
                 Effect.flatMap((ofThread) => (ofThread === projectId ? Effect.void : Effect.fail(notFound("thread", threadId)))),
               )
             : Effect.void;
-        return { projectId, denial: notFound("project", projectId), secondary };
+        return { projectId, denial: notFound("project", projectId), secondary, ...(typeof threadId === "string" ? { threadId } : {}) };
       });
     case "thread":
     case "approval":
@@ -132,7 +137,7 @@ export const resolveProject = (
     }
     case "worktree": {
       const id = field(payload, "worktreeId");
-      return withSql(projectOfWorktree(id)).pipe(Effect.flatMap((p) => at("worktree", id, p)));
+      return withSql(projectOfWorktreeFor(caller.accountId, id)).pipe(Effect.flatMap((p) => at("worktree", id, p)));
     }
     case "media-source":
       return Effect.gen(function* () {

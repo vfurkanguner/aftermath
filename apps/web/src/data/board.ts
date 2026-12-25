@@ -975,7 +975,7 @@ const dependencyErrorCopy = (error: unknown): string | undefined =>
     : undefined;
 
 /** A worktree removal or recreation refused because the card's chat still has a terminal open. */
-export const TERMINAL_OPEN_COPY = "Close this chat's terminals (side panel) first";
+export const TERMINAL_OPEN_COPY = "Close this thread's terminals (side panel) first";
 
 /** `WorktreeError{ reason: "terminal-open" }`: the drawer offers "Close terminals" and a retry. */
 export const isTerminalOpen = (error: unknown): boolean =>

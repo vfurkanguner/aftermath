@@ -128,9 +128,9 @@ export type AgentCredentialState = typeof AgentCredentialState.Type;
 /**
  * `db`; `invalid` (`detail` names the field, never a value); `unavailable` (no data key, so no key
  * can be sealed); `not-allowed` (the subscription sign-in is switched off on this managed host);
- * `no-key` (Test with no key stored).
+ * `no-key` (Test with no key stored); `no-account` (the account is gone, or is not a Claude account).
  */
-export const AGENT_CREDENTIAL_FAILURE_REASONS = ["db", "invalid", "unavailable", "not-allowed", "no-key"] as const;
+export const AGENT_CREDENTIAL_FAILURE_REASONS = ["db", "invalid", "unavailable", "not-allowed", "no-key", "no-account"] as const;
 export type AgentCredentialFailureReason = (typeof AGENT_CREDENTIAL_FAILURE_REASONS)[number];
 
 export class AgentCredentialFailed extends Schema.TaggedError<AgentCredentialFailed>()("AgentCredentialFailed", {
@@ -147,39 +147,42 @@ const Rows = Schema.Int.check(
   Schema.isLessThanOrEqualTo(TERMINAL_MAX_ROWS),
 );
 
+/** Whose sign-in: a Claude account's id; left out, the host's default agent account. */
+const ForAccount = { accountId: Schema.optionalKey(Schema.String) };
+
 export const AgentCredentialRpcs = RpcGroup.make(
   Rpc.make("GetAgentCredential", {
-    payload: {},
+    payload: ForAccount,
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),
   /** Seals and stores the key (replacing any stored one) and makes `api-key` the method. */
   Rpc.make("SetAgentApiKey", {
-    payload: { provider: ApiKeyProvider, fields: Schema.Record(Schema.String, Schema.String) },
+    payload: { ...ForAccount, provider: ApiKeyProvider, fields: Schema.Record(Schema.String, Schema.String) },
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),
   /** Deletes the stored key; the method becomes unset when it was `api-key`. */
   Rpc.make("ClearAgentApiKey", {
-    payload: {},
+    payload: ForAccount,
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),
   /** `subscription` is refused (`not-allowed`) where the switch is off. */
   Rpc.make("SetAgentAuthMethod", {
-    payload: { method: AgentAuthMethod },
+    payload: { ...ForAccount, method: AgentAuthMethod },
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),
   /** Checks the stored key with its provider; the result is kept as `lastTest`. */
   Rpc.make("TestAgentApiKey", {
-    payload: {},
+    payload: ForAccount,
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),
   /** Runs the CLI's `auth status` again (the subscription's signed in / not). */
   Rpc.make("CheckAgentSignIn", {
-    payload: {},
+    payload: ForAccount,
     success: AgentCredentialState,
     error: AgentCredentialFailed,
   }),

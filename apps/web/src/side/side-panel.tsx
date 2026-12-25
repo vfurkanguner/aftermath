@@ -1,5 +1,4 @@
 import {
-  Fragment,
   type KeyboardEvent,
   type PointerEvent,
   useEffect,
@@ -10,9 +9,11 @@ import {
   type ActiveChat,
   activeChatPanelId,
   focusComposerIn,
+  openThread,
   useActiveChat,
 } from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
+import { getThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { ensurePinnedTabs } from "./launcher/pinned-tabs";
 import { usePinnedTools } from "./launcher/pin-store";
@@ -28,10 +29,12 @@ import {
   setDockInset,
   setRightWidth,
   takeSideFocusRequest,
+  toggleRight,
   toggleRightMaximised,
   useSideLayout,
 } from "./side-layout-store";
 import { Icon } from "@/components/ui/icon";
+import { CrashGuard } from "@/components/tab-crash";
 
 /*
  * The right column's frame (Task 1): a header strip with the maximise button, a drag handle on its
@@ -71,7 +74,7 @@ interface Drag {
 }
 
 /** The empty state's copy, with no chat to follow. */
-const EMPTY_COPY = "Open a chat to use the side panel";
+const EMPTY_COPY = "Open a thread to use the side panel";
 
 /** The active tab of the chat's set: only this body is ever mounted. */
 function SideBody({ chat }: { chat: ActiveChat }) {
@@ -95,7 +98,11 @@ function SideBody({ chat }: { chat: ActiveChat }) {
     return <NewTabPage chat={chat} onChoose={(kind) => (chooseKind(chat, tab.id, kind) ? tab.id : null)} />;
   }
   // Keyed by tab: a chat switch must unmount the other chat's view, never reuse its instance.
-  return <Fragment key={tab.id}>{kindOf(tab.kind)?.render({ chat, tab })}</Fragment>;
+  return (
+    <CrashGuard key={tab.id} scope={`side-${tab.kind}`} note={() => "The thread beside it still works."}>
+      {kindOf(tab.kind)?.render({ chat, tab })}
+    </CrashGuard>
+  );
 }
 
 export function SidePanel() {
@@ -157,6 +164,9 @@ export function SidePanel() {
   useEffect(() => setDockInset(inset), [inset]);
   // The tabpanel is named by the selected tab; an empty set (the launcher) has no tab, so no role.
   const { tabs: chatTabs, activeId } = useSideTabs(chat?.key ?? "");
+  // A thread of its own opens as its own page from here; anything else fills the window.
+  const active = chatTabs.find((t) => t.id === activeId)?.thread;
+  const page = active?.toolCallId === undefined ? active?.threadId : undefined;
   const tabpanel = rightOpen && chat !== null && chatTabs.length > 0 && activeId !== null;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
@@ -237,6 +247,25 @@ export function SidePanel() {
           ) : (
             <div className="flex-1" />
           )}
+          {page === undefined || rightMaximised ? null : (
+            <Button
+              data-testid="side-thread-page"
+              variant="ghost"
+              size="icon"
+              aria-label="Open as its own page"
+              title="Open as its own page"
+              onClick={() => {
+                const projectId = getThreadMeta(page)?.projectId;
+                if (projectId === undefined) return;
+                // The page takes the window's width: what stood beside its parent makes room.
+                toggleRight();
+                openThread(page, projectId);
+              }}
+              className="size-6 text-text-muted hover:text-text"
+            >
+              <Icon name="maximize" size="sm" />
+            </Button>
+          )}
           <Button
             data-testid="side-panel-maximise"
             variant="ghost"
@@ -244,7 +273,7 @@ export function SidePanel() {
             aria-label={rightMaximised ? "Restore side panel" : "Maximise side panel"}
             aria-pressed={rightMaximised}
             onClick={toggleRightMaximised}
-            className="size-6 text-text-muted hover:text-text"
+            className={cn("size-6 text-text-muted hover:text-text", page !== undefined && !rightMaximised && "hidden")}
           >
             {rightMaximised ? (
               <Icon name="minimize" size="sm" />

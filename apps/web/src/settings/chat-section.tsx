@@ -13,7 +13,7 @@ const SUGGEST_NEXT_HINT =
 /** AFT-571 copy. */
 export const REPORT_JOBS_LABEL = "Report finished jobs";
 const REPORT_JOBS_HINT =
-  "When a long job the agent ran with board_run_job ends, or a card the chat created merges, stalls or needs you, and the chat is idle, the agent gets a short turn to report it. Off: the chat only shows the line.";
+  "When a long job the agent ran with board_run_job ends, or a card the thread created merges, stalls or needs you, and the thread is idle, the agent gets a short turn to report it. Off: the thread only shows the line.";
 const UPDATE_FAILED = "Could not save the change. Try again.";
 
 /** Settings › Chat: the suggested next message (`chat.suggestNext`). */
@@ -29,7 +29,7 @@ export function ChatSection({ chat }: { readonly chat: ChatPrefs }) {
     });
   };
   return (
-    <Section data-testid="settings-chat" title="Chat">
+    <Section data-testid="settings-chat" title="Threads">
       <SettingRow label={SUGGEST_NEXT_LABEL} hint={SUGGEST_NEXT_HINT}>
         <Switch
           data-testid="chat-suggest-next"

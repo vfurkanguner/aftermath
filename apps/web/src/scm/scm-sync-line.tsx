@@ -1,100 +1,85 @@
 import type { BoardGit } from "@aftermath/contracts";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
-import {
-  FETCH_PAUSED,
-  fetchedText,
-  gitLineView,
-  UNDO_LAST_SYNC,
-  UNDO_SYNC_CONFIRM,
-  UNDO_SYNC_TITLE,
-  undoSyncText,
-} from "@/board/git-line";
+import { FETCH_PAUSED, gitLineView, UNDO_SYNC_CONFIRM, UNDO_SYNC_TITLE, undoSyncText } from "@/board/git-line";
 import { pushNoticeToast } from "@/board/toast-store";
-import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { undoLastSync } from "@/data/board";
 import { refreshProjectGit } from "@/data/project-git";
 
 /*
- * UI 2 (2026-12-08): the project checkout's sync state under the Source Control toolbar, moved
- * from the board header (C2 §5): when it was last fetched, why the checkout was not fast-forwarded,
- * a fetch failure, a paused background fetch, and Undo last sync. The toolbar's Fetch is the old
- * "Fetch now". Nothing until the server has read the checkout once.
+ * What the header's one button cannot say about the checkout's sync: why it was not
+ * fast-forwarded, a fetch that failed, a background fetch that waits for the owner. Nothing when
+ * there is nothing to say; being offline has its own banner (`quietError`).
  */
-
-/** "fetched 2 min ago" is re-read this often. */
-const TICK_MS = 30_000;
-
-export function ScmSyncLine({ projectId, git, onUndone }: { readonly projectId: string; readonly git: BoardGit | null; readonly onUndone: () => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  const [confirming, setConfirming] = useState(false);
-  const [undoing, setUndoing] = useState(false);
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => clearInterval(id);
-  }, []);
-  // A new snapshot re-reads the clock too (the fetch that just happened says "just now").
-  useEffect(() => setNow(Date.now()), [git]);
-
+export function ScmSyncLine({ git, quietError }: { readonly git: BoardGit | null; readonly quietError: boolean }) {
   if (git === null || git.status.state === "no-git") return null;
-  const view = gitLineView(git, now);
-  const fetched = fetchedText(git, now);
-  if (fetched === null && view.note === null && view.error === null && !git.fetchPaused && !git.canUndo) return null;
+  const view = gitLineView(git, Date.now());
+  const error = quietError ? null : view.error;
+  // Said by the header already ("Only on this Mac", "Pull origin, 3 new commits") or by the banner over
+  // commits on both sides.
+  const s = git.status;
+  const note = s.state === "branch" && (s.remote === null || (s.behind > 0 && (s.ahead > 0 || view.note?.startsWith(`${s.behind} behind`) === true))) ? null : view.note;
+  if (note === null && error === null && (!git.fetchPaused || quietError)) return null;
+  return (
+    <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-sidebar-line px-4 py-2 text-ui-sm">
+      {note !== null ? (
+        <span data-testid="scm-sync-note" role="status" className="text-status-warning">
+          {note}
+        </span>
+      ) : null}
+      {error !== null ? (
+        <span data-testid="scm-sync-error" role="status" className="flex min-w-0 items-center gap-1.5 text-status-danger" title={error}>
+          <Icon name="warning" size="sm" />
+          <span className="truncate">{error}</span>
+        </span>
+      ) : null}
+      {git.fetchPaused && !quietError ? (
+        <span data-testid="scm-sync-paused" className="flex items-center gap-1.5 text-status-warning">
+          <Icon name="cloudOff" size="sm" />
+          {FETCH_PAUSED}
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
-  const onUndo = () => {
-    setUndoing(true);
+/** "Undo last sync" (C2 §4), asked for in the Changes list's "…": what it does, then the undo. */
+export function UndoSyncDialog({
+  projectId,
+  branch,
+  open,
+  onClose,
+  onUndone,
+}: {
+  readonly projectId: string;
+  readonly branch: string;
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly onUndone: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const undo = () => {
+    setBusy(true);
     void undoLastSync(projectId).then((refusal) => {
-      setUndoing(false);
-      setConfirming(false);
+      setBusy(false);
+      onClose();
       if (refusal !== null) pushNoticeToast(refusal);
       onUndone();
       // The sidebar's git line follows at once (↓1 again).
       void refreshProjectGit(projectId);
     });
   };
-
   return (
-    <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 text-ui-sm text-text-muted">
-      {fetched !== null ? (
-        // UI v3: the header's Fetch says when (its tooltip); the line keeps it for screen readers.
-        <span data-testid="scm-sync-line" className="sr-only">
-          {fetched}
-        </span>
-      ) : null}
-      {view.note !== null ? (
-        <span data-testid="scm-sync-note" role="status" className="text-status-warning">
-          {view.note}
-        </span>
-      ) : null}
-      {view.error !== null ? (
-        <span data-testid="scm-sync-error" role="status" className="flex min-w-0 items-center gap-1.5 text-status-danger" title={view.error}>
-          <Icon name="warning" size="sm" />
-          <span className="truncate">{view.error}</span>
-        </span>
-      ) : null}
-      {git.fetchPaused ? (
-        <span data-testid="scm-sync-paused" className="flex items-center gap-1.5 text-status-warning">
-          <Icon name="cloudOff" size="sm" />
-          {FETCH_PAUSED}
-        </span>
-      ) : null}
-      {git.canUndo ? (
-        <Button type="button" variant="ghost" size="xs" data-testid="scm-sync-undo" disabled={undoing} onClick={() => setConfirming(true)} className="ml-auto">
-          <Icon name="discard" size="sm" />
-          {UNDO_LAST_SYNC}
-        </Button>
-      ) : null}
-      <ConfirmDialog
-        open={confirming}
-        title={UNDO_SYNC_TITLE}
-        description={undoSyncText(view.branch ?? "the branch")}
-        confirmLabel={UNDO_SYNC_CONFIRM}
-        busy={undoing}
-        testId="scm-sync-undo-confirm"
-        onConfirm={onUndo}
-        onCancel={() => setConfirming(false)}
-      />
-    </div>
+    <ConfirmDialog
+      open={open}
+      title={UNDO_SYNC_TITLE}
+      description={undoSyncText(branch)}
+      confirmLabel={UNDO_SYNC_CONFIRM}
+      busy={busy}
+      testId="scm-sync-undo-confirm"
+      onConfirm={undo}
+      onCancel={onClose}
+    />
   );
 }

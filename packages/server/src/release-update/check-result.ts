@@ -10,6 +10,7 @@ export const updateCheckText = (before: ReleaseUpdateView | undefined, after: Re
   if (after === undefined) return { title: "No update check", body: "This build of Aftermath does not check for updates." };
   switch (after.state) {
     case "downloading":
+      return { title: "Update available", body: `Aftermath ${after.version ?? ""} is downloading.`.replace("  ", " ") };
     case "waiting":
     case "installing":
       return { title: "Updating Aftermath", body: `Version ${after.version ?? "a newer one"} is being installed.` };

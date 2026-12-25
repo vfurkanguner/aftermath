@@ -302,8 +302,8 @@ export const BoardColumn = memo(function BoardColumn({
           // UI 9 / UI v3: a board with no card at all says so once, in its first column, with the way to start.
           <EmptyState
             data-testid="board-empty"
-            illustration="emptyBoard"
-            illustrationSize="lg"
+            icon="board"
+            tile
             className="gap-3.5 px-2 py-8"
             title={BOARD_EMPTY_TITLE}
             action={

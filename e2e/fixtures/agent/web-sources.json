@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "WebSearch",
+      "input": {
+        "query": "round tax"
+      },
+      "output": "Web search results for query: \"round tax\"\n\nLinks: [{\"title\":\"Rounding tax at checkout\",\"url\":\"https://shopguide.example/tax\"},{\"title\":\"Why totals drift by a cent\",\"url\":\"https://ledgerblog.example/cent\"}]"
+    },
+    {
+      "type": "text",
+      "text": "Most round once, on the whole cart. [1](https://shopguide.example/tax) Others [ask for tax on every line](https://ledgerblog.example/cent)."
+    }
+  ]
+}

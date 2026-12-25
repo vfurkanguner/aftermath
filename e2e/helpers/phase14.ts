@@ -127,9 +127,9 @@ export async function relaunchInstance(
   // switches for the next launch only (a fresh LAN tap file).
   await opts.beforeLaunch?.();
   const next = await launchOn(inst.name, paths, { ...paths.env, ...(opts.env ?? {}) }, paths.preload);
-  // The app is up (workspace loaded, shortcuts live) once its project's accordion is back (in either tab). `ready:
+  // The app is up (workspace loaded, shortcuts live) once its Threads list is back. `ready:
   // false` is for a launch expected to stop at the boot-failure page.
-  if (opts.ready !== false) await expect(next.page.getByTestId("sidebar-project").first()).toBeAttached({ timeout: UI_MS });
+  if (opts.ready !== false) await expect(next.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_MS });
   return next;
 }
 
@@ -143,8 +143,8 @@ export const KEYCHAIN_READ_FAILED = "keychain-read-failed";
 export const STAND_IN_KEY_FILE = "stand-in.key";
 /** `e2e/helpers/hide-window.cjs`: the packaged probe's stand-in dir below its scratch HOME. */
 export const PROBE_KEYCHAIN_DIR = ".aftermath-probe-keychain";
-/** The boot-failure page (`apps/desktop/src/window.ts` `BOOT_FAILED_TITLE`) and the Keychain refusal's code. */
-export const BOOT_FAILED_TITLE = "Server failed to start";
+/** The boot-failure page (`apps/desktop/src/window.ts` `ENGINE_NOT_STARTED_TITLE`) and the Keychain refusal's code. */
+export const BOOT_FAILED_TITLE = "Aftermath’s engine didn’t start";
 export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
 /** The stand-ins' layout (AES-256-GCM): iv | tag | ciphertext. */
 const STAND_IN_IV_BYTES = 12;

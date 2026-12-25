@@ -50,6 +50,7 @@ test("automations-rule-built-in-the-sheet-labels-a-card-entering-review", async 
     "board-settings-nav-workflow",
     "board-settings-nav-automations",
     "board-settings-nav-sources",
+    "board-settings-nav-tests",
     "board-settings-nav-advanced",
   ]);
   await sheet.getByTestId("board-settings-nav-automations").click();

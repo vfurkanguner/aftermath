@@ -11,7 +11,7 @@ const v: ProjectViewers = {
   cards: [{ cardId: "c1", viewers: [ada] }],
 };
 
-test("a card's viewers: its drawer and its chat, each person once, owner first", () => {
+test("a card's viewers: its drawer and its thread, each person once, owner first", () => {
   expect(cardViewersOf(v, "c1", "t1")).toEqual([OWNER_VIEWER, ada]);
   expect(cardViewersOf(v, "c1", null)).toEqual([ada]);
   expect(cardViewersOf(v, "c2", null)).toEqual([]);

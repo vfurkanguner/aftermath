@@ -122,6 +122,21 @@ test("hidden paths: .git, node_modules and .aftermath at any depth", () => {
   expect(isHiddenPath("src/node_modules_like.ts")).toBe(false);
 });
 
+describe("a background job's log", () => {
+  test("opens for reading; nothing else in .aftermath does, nor a write to it", () => {
+    const { root } = tree();
+    mkdirSync(join(root, ".aftermath", "jobs", "deep"), { recursive: true });
+    for (const f of ["jobs/a.log", "jobs/a.txt", "jobs/deep/b.log", "secret.log"]) writeFileSync(join(root, ".aftermath", f), "x");
+    symlinkSync(join(root, ".aftermath", "secret.log"), join(root, ".aftermath", "jobs", "link.log"));
+    const co = { root, excludeAftermath: true };
+    const ok = (path: string, jobLogs = true) => resolveIn(co, path, { jobLogs }).ok;
+    expect(ok(".aftermath/jobs/a.log")).toBe(true);
+    expect(ok(".aftermath/jobs/a.log", false)).toBe(false);
+    expect([".aftermath/jobs", ".aftermath/jobs/a.txt", ".aftermath/jobs/deep/b.log", ".aftermath/jobs/link.log", ".aftermath/secret.log"].map((p) => ok(p))).toEqual([false, false, false, false, false]);
+    expect(resolveEntry(co, ".aftermath/jobs/a.log").ok).toBe(false);
+  });
+});
+
 describe("etags", () => {
   test("the same bytes give the same etag; one byte changes it", () => {
     const a = etagOf(Buffer.from("hello\n"));

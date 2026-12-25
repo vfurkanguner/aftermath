@@ -1215,7 +1215,7 @@ test("drawer-remove-terminal-open", async () => {
   test.setTimeout(TEST_RUN_MS);
   // Side-panel fix wave: a removal refused because the card's chat has a terminal open says so
   // (not "Could not prepare the card's worktree."), and "Close terminals" closes them and retries.
-  const TERMINAL_OPEN = "Close this chat's terminals (side panel) first";
+  const TERMINAL_OPEN = "Close this thread's terminals (side panel) first";
   const e = await setupP13(tr);
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "echo terminal card");
@@ -1373,7 +1373,7 @@ test("drawer-recreate-terminal-open", async () => {
   // Task 3 carry-over: the worktree section's Recreate on a half-deleted tree (`removal-failed`)
   // is refused while the card's chat has a terminal open; it says so, "Close terminals" closes
   // them and retries, and the recreate then succeeds (the tree is active again, files back).
-  const TERMINAL_OPEN = "Close this chat's terminals (side panel) first";
+  const TERMINAL_OPEN = "Close this thread's terminals (side panel) first";
   const e = await setupP13(tr);
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "echo recreate card");

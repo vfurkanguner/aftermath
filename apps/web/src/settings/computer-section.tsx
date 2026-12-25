@@ -20,13 +20,13 @@ import { ManagedLabel, useLocked } from "./managed";
 /** Card 2026-12-11 copy. */
 const LABEL = "Let Claude use other apps";
 const HINT =
-  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers, file managers and script runners stay read-only, and terminals and IDEs left-click only. Sandboxed chats, card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
+  "In your own threads, Claude can ask to see and use other apps on this Mac. You approve each app; browsers, file managers and script runners stay read-only, and terminals and IDEs left-click only. Sandboxed threads, card runs and scheduled tasks never get this. Turning it off ends every thread's access.";
 const WHY = `Turning this on asks macOS for Screen Recording (screenshots of the apps you approve) and Accessibility (clicks, typing and menus in them) for "${COMPUTER_USE_APP_NAME}", a separate helper app. Aftermath itself never gets these permissions, so no agent's commands (card runs included) can see or control your screen.`;
 const MISSING_SCREEN = `Screen Recording is off for "${COMPUTER_USE_APP_NAME}": Claude cannot see other apps.`;
 const MISSING_AX = `Accessibility is off for "${COMPUTER_USE_APP_NAME}": Claude cannot click or type in other apps.`;
 const UNAVAILABLE = `"${COMPUTER_USE_APP_NAME}" could not start on its own macOS account, so computer use does nothing in this build.`;
 const UPDATE_FAILED = "Could not save the change. Try again.";
-const NO_GRANTS = "No chat may use another app right now.";
+const NO_GRANTS = "No thread may use another app right now.";
 const NO_AUDIT = "Nothing done yet.";
 
 const shell = () => window.aftermathShell;
@@ -138,7 +138,7 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
 function GrantRow({ grant }: { readonly grant: ComputerGrant }) {
   const thread = useThreadMeta(grant.threadId);
   return (
-    <SettingRow label={grant.bundleId} hint={`${thread?.title ?? "A chat"} · ${COMPUTER_TIER_COPY[grant.tier]}`}>
+    <SettingRow label={grant.bundleId} hint={`${thread?.title ?? "A thread"} · ${COMPUTER_TIER_COPY[grant.tier]}`}>
       <Button
         data-testid="computer-revoke"
         data-app={grant.bundleId}

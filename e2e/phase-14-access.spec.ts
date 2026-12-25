@@ -32,6 +32,7 @@
 // service type), projects alpha (A's fixture repo) and beta; devices are paired by writing the rows
 // pairing writes (Task 5 is not built yet): B is the owner's own Mac, C belongs to "Ayşe", granted
 // alpha only. B and C speak to A's LAN `/rpc` from this process with their device keys.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,8 @@ import { media } from "./helpers/media";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS, BOOT_FAILED_TITLE } from "./helpers/phase14";
 import { openColumn } from "./helpers/phase11";
-import { addProjectRpc, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { openThreadPanel } from "./helpers/phase10";
+import { addProjectRpc, createSharedThread, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { FIXTURES_DIR } from "./helpers/project";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
@@ -333,8 +335,8 @@ test("access-isolation-c", async () => {
   // Data in both projects, made on A: a thread each with a bookmarked turn (usage too), a card each,
   // and a term that only beta has.
   const term = `zebra${randomBytes(3).toString("hex")}`;
-  const alphaThread = await createThread(r.a.page, r.alpha, "alpha chat");
-  const betaThread = await createThread(r.a.page, r.beta, `${term} beta chat`);
+  const alphaThread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
+  const betaThread = await createSharedThread(r.a.page, r.beta, `${term} beta chat`);
   const alphaTurn = await echoTurn(r, alphaThread.id, "hello alpha");
   const betaTurn = await echoTurn(r, betaThread.id, `hello ${term}`);
   await localValue(r.a.page, "SetBookmark", { threadId: alphaThread.id, turnId: alphaTurn, on: true });
@@ -413,19 +415,19 @@ test("access-isolation-c", async () => {
 test("access-same-notfound", async () => {
   const t = "access-same-notfound";
   const r = await rig();
-  const betaThread = await createThread(r.a.page, r.beta, "beta chat");
+  const betaThread = await createSharedThread(r.a.page, r.beta, "beta chat");
   const betaCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.beta, column: "backlog", title: "beta card" });
   const betaTerminal = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.beta, cols: 80, rows: 24 });
   // A worktree chat in beta (its worktree row), and an image the owner sent in another beta chat.
   await localValue(r.a.page, "CreateThread", { projectId: r.beta, agent: "claude", model: "haiku", permissionMode: "auto", title: "beta worktree chat", worktree: true });
   const betaWorktree = sqlite<{ id: string }>(r, "SELECT id FROM worktrees WHERE project_id = ?", r.beta)[0]!.id;
-  const mediaThread = await createThread(r.a.page, r.beta, "beta media chat");
+  const mediaThread = await createSharedThread(r.a.page, r.beta, "beta media chat");
   const local = await rpcSession(r.a.page);
   const betaImage = await uploadBytes(local, media("red.png"), "image/png");
   local.close();
   const imageTurn = await localValue<{ turnId: string }>(r.a.page, "SendMessage", { threadId: mediaThread.id, text: "echo image", attachmentIds: [betaImage] });
   await waitTurnEnd(r.a.dataDir, mediaThread.id, imageTurn.turnId);
-  const alphaThread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const alphaThread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
   const c = await connect(r, r.c);
   const random = () => `${randomBytes(12).toString("hex")}`;
   const missing = { project: random(), thread: random(), card: random(), terminal: random(), worktree: random(), attachment: random() };
@@ -551,7 +553,7 @@ test("access-grant-permissions-viewer-member-board", async () => {
   const t = "access-grant-permissions-viewer-member-board";
   const r = await rig();
   const ownerCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "owner's card" });
-  const ownerThread = await createThread(r.a.page, r.alpha, "owner's chat");
+  const ownerThread = await createSharedThread(r.a.page, r.alpha, "owner's chat");
   const missingThread = randomBytes(12).toString("hex");
   const missingCard = randomBytes(12).toString("hex");
 
@@ -710,6 +712,7 @@ test("access-add-project-host-picker", async () => {
   const bWorkspace = ok<WorkspaceView>(await b.call("WatchWorkspace", {}), "B workspace");
   expect(projectIdsOf(bWorkspace)).toContain(added.id);
   // A shows it too.
+  await showSidebarTab(r.a.page, "projects");
   await expect(r.a.page.getByTestId("sidebar-project")).toHaveCount(3, { timeout: UI_MS });
   // C may not browse or add.
   const cList = expectNotFound(await c.call("ListHostDirectory", {}), "C ListHostDirectory");
@@ -741,7 +744,7 @@ test("access-live-ungrant", async () => {
   const t = "access-live-ungrant";
   const r = await rig();
   const c = await connect(r, r.c);
-  const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const thread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
   await echoTurn(r, thread.id, "hello");
   // Remote final wave I3: a person holds no terminal stream any more; alpha's board is the second
   // project stream (a different handler than the chat's) that the ungrant must end.
@@ -772,6 +775,90 @@ test("access-live-ungrant", async () => {
   const after = expectNotFound(await c.call("SubscribeThread", { threadId: thread.id, afterSeq: 0 }), "C after ungrant");
   evidence(t, { ungrantAt, chatEnd, boardEnd: termEnd, chatMs, boardMs: termMs, budgetMs: REVOKE_REACH_MS, selfEvent: event, afterUngrant: after });
   // Deferred to Task 7 (no remote window yet): C's window shows `Access to alpha was removed`.
+});
+
+test("access-thread-private-until-shared", async () => {
+  const t = "access-thread-private-until-shared";
+  const r = await rig();
+  const c = await connect(r, r.c);
+  const term = `quokka${randomBytes(3).toString("hex")}`;
+  const thread = await createThread(r.a.page, r.alpha, `${term} plan`);
+  const turnId = await echoTurn(r, thread.id, `hello ${term}`);
+  await localValue(r.a.page, "SetBookmark", { threadId: thread.id, turnId, on: true });
+  const b = await connect(r, r.b);
+  const search = { query: term, kinds: ["thread", "turn"], projectId: r.alpha };
+  await expect.poll(async () => ok<{ hits: unknown[] }>(await b.call("Search", search), "B Search").hits.length, { timeout: UI_MS }).toBe(2);
+  const today = new Date().toISOString().slice(0, 10);
+  const threadsOf = (w: unknown) => (w as { projects: { threads: { id: string }[] }[] }).projects.flatMap((p) => p.threads.map((x) => x.id));
+  /** Everywhere the person could meet the thread: how many times it shows up in each. */
+  const seen = async () => ({
+    threads: threadsOf(ok(await c.call("WatchWorkspace", {}), "C workspace")).filter((id) => id === thread.id).length,
+    search: ok<{ hits: unknown[] }>(await c.call("Search", search), "C Search").hits.length,
+    searchAll: ok<{ hits: unknown[] }>(await c.call("Search", { ...search, projectId: null }), "C Search all").hits.length,
+    bookmarks: ok<unknown[]>(await c.call("ListBookmarks", { threadId: null }), "C bookmarks").length,
+    usage: ok<{ topThreads: unknown[] }>(await c.call("GetUsageSummary", { timeZone: "UTC", endDay: today, range: "30d" }), "C usage").topThreads.length,
+  });
+  const NONE = { threads: 0, search: 0, searchAll: 0, bookmarks: 0, usage: 0 };
+  const refusals = async () => {
+    for (const [tag, payload] of [
+      ["SubscribeThread", { threadId: thread.id, afterSeq: 0 }],
+      ["SendMessage", { threadId: thread.id, text: "x" }],
+      ["GetDiffSummary", { threadId: thread.id }],
+      ["SetThreadShared", { threadId: thread.id, shared: true }],
+      ["GrantMedia", { source: { kind: "path", threadId: thread.id, path: "src/app.ts" } }],
+      ["GetProjectHead", { projectId: r.alpha, threadId: thread.id }],
+    ] as const) {
+      expect(expectNotFound(await c.call(tag, payload), `C ${tag}`).id, tag).toBe(thread.id);
+    }
+  };
+  // How it starts: the person has the project, and no trace of the thread.
+  expect(await seen()).toEqual(NONE);
+  await refusals();
+
+  // The owner shares it from the header: it shows up without a reconnect.
+  const workspace = c.stream("WatchWorkspace", {});
+  await workspace.waitFor((v) => v.length > 0);
+  const panel = await openThreadPanel(r.a.page, { ...thread, projectId: r.alpha });
+  await panel.getByTestId("thread-share-button").click();
+  const share = r.a.page.getByTestId("share-menu");
+  await expect(share.getByTestId("share-private")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+  await screenshot(r.a.page, t, "private");
+  await share.getByTestId("share-project").click();
+  await expect(share.getByTestId("share-project")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+  await screenshot(r.a.page, t, "shared");
+  await workspace.waitFor((v) => threadsOf(v.at(-1)).includes(thread.id), UI_MS);
+  expect(await seen()).toEqual({ threads: 1, search: 2, searchAll: 2, bookmarks: 1, usage: 1 });
+  // Reading it does not let them take it back: only the owner, or whoever started it.
+  const refused = await c.call("SetThreadShared", { threadId: thread.id, shared: false });
+  expect(refused.ok).toBe(false);
+  if (!refused.ok) expect(refused.tag).toBe("OwnerOnlySetting");
+
+  // Taken back while they read it: the stream ends as for a missing thread, the project stays.
+  const chat = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+  const board = c.stream("WatchBoard", { projectId: r.alpha });
+  await chat.waitFor((v) => v.length > 0);
+  await board.waitFor((v) => v.length > 0);
+  const at = Date.now();
+  await share.getByTestId("share-private").click();
+  const end = await chat.ended;
+  expect(end.ok).toBe(false);
+  if (!end.ok) expect(end.tag).toBe("NotFound");
+  expect(end.at - at).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  await workspace.waitFor((v) => !threadsOf(v.at(-1)).includes(thread.id), UI_MS);
+  expect(await seen()).toEqual(NONE);
+  await refusals();
+  ok(await c.call("GetProjectHead", { projectId: r.alpha }), "C still has the project");
+
+  // What the person starts is theirs and the owner's; they share it themselves.
+  const theirs = ok<{ id: string; private?: true; startedBy?: { name: string } }>(
+    await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's chat" }),
+    "C CreateThread",
+  );
+  expect(theirs).toMatchObject({ private: true, startedBy: { name: PERSON_NAME } });
+  expect(threadsOf(ok(await c.call("WatchWorkspace", {}), "C workspace"))).toEqual([theirs.id]);
+  expect(threadsOf(ok(await b.call("WatchWorkspace", {}), "B workspace"))).toContain(theirs.id);
+  expect(ok<{ private?: true }>(await c.call("SetThreadShared", { threadId: theirs.id, shared: true }), "C shares").private).toBeUndefined();
+  evidence(t, { endedMs: end.at - at, end });
 });
 
 test("access-live-grant", async () => {
@@ -805,7 +892,7 @@ test("access-ungrant-during-check", async () => {
   // fails on `values` not being empty.
   const t = "access-ungrant-during-check";
   const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
-  const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const thread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
   await echoTurn(r, thread.id, "hello alpha");
   const c = await connect(r, r.c);
   const opened = Date.now();
@@ -831,8 +918,8 @@ test("access-search-scoped-before-limit", async () => {
   const r = await rig();
   const term = `quokka${randomBytes(3).toString("hex")}`;
   // A longer title ranks lower (bm25 weighs by length): beta's shorter ones win the owner's slots.
-  const alphaThread = await createThread(r.a.page, r.alpha, `${term} alpha chat with a much longer title`);
-  for (let i = 0; i < SEARCH_GROUP_LIMIT + 1; i += 1) await createThread(r.a.page, r.beta, `${term} beta ${i}`);
+  const alphaThread = await createSharedThread(r.a.page, r.alpha, `${term} alpha chat with a much longer title`);
+  for (let i = 0; i < SEARCH_GROUP_LIMIT + 1; i += 1) await createSharedThread(r.a.page, r.beta, `${term} beta ${i}`);
   const b = await connect(r, r.b);
   const c = await connect(r, r.c);
   const search = { query: term, kinds: ["thread"], projectId: null };
@@ -856,7 +943,7 @@ test("access-ungrant-holds-unary", async () => {
   // `AccessRemoved`, never its result; `GrantMedia` mints no cap for the person.
   const t = "access-ungrant-holds-unary";
   const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
-  const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const thread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
   const card = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "alpha card" });
   const c = await connect(r, r.c);
   const opened = Date.now();
@@ -989,8 +1076,12 @@ const lanDeviceStream = (r: Rig, d: Device, stream: string): Promise<DeviceStrea
   });
 
 /** A thread on A, made by A's own window. */
-const ownerThread = (r: Rig, projectId: string, title: string, permissionMode = "auto") =>
-  localValue<{ id: string }>(r.a.page, "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode, title });
+/** The owner's, shared with everyone on the project: a thread starts private. */
+const ownerThread = async (r: Rig, projectId: string, title: string, permissionMode = "auto"): Promise<{ id: string }> => {
+  const thread = await localValue<{ id: string }>(r.a.page, "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode, title });
+  await localValue(r.a.page, "SetThreadShared", { threadId: thread.id, shared: true });
+  return thread;
+};
 
 test("cap-cross-project-refused", async () => {
   const t = "cap-cross-project-refused";
@@ -1463,8 +1554,8 @@ test("access-scoped-stream-order", async () => {
   // concurrent scheduler may pick), so the check is deterministic, not a race.
   const t = "access-scoped-stream-order";
   const r = await rig({ AFTERMATH_TEST_SCOPED_GROW_HOLD_MS: String(GROW_HOLD_MS) });
-  const alphaThread = await createThread(r.a.page, r.alpha, "alpha chat");
-  const betaThread = await createThread(r.a.page, r.beta, "beta chat");
+  const alphaThread = await createSharedThread(r.a.page, r.alpha, "alpha chat");
+  const betaThread = await createSharedThread(r.a.page, r.beta, "beta chat");
   await echoTurn(r, alphaThread.id, "hello alpha");
   await echoTurn(r, betaThread.id, "hello beta");
   const b = await connect(r, r.b);

@@ -1,4 +1,5 @@
 import type { AgentAdapter, TurnMcpServer } from "@aftermath/contracts";
+import { UNPROMPTED_TURN_NOTICE } from "@aftermath/contracts";
 import { Effect } from "effect";
 
 /*
@@ -39,8 +40,7 @@ export const UNPROMPTED_ORIGIN = "agent" as const;
 export const holdsForBackground = (origin: "owner" | "board" | typeof UNPROMPTED_ORIGIN): boolean =>
   origin === "board";
 
-/** The notice that opens an unprompted turn (no user message stands above its reply). */
-export const UNPROMPTED_TURN_NOTICE = "Background work finished.";
+export { UNPROMPTED_TURN_NOTICE };
 /**
  * Written at the end of an unprompted turn the agent streamed nothing for: its session ended (or
  * the thread's settings changed) between the work arriving and the turn starting.
@@ -52,7 +52,7 @@ export const UNPROMPTED_LOST_NOTICE =
  * this chat's settings changed since it started, so its answer could not be shown.
  */
 export const UNPROMPTED_NOT_SHOWN_NOTICE =
-  "Claude's answer to finished background work could not be shown: this chat's settings changed since its session started. Its other background work still runs. Send a message to continue.";
+  "Claude's answer to finished background work could not be shown: this thread's settings changed since its session started. Its other background work still runs. Send a message to continue.";
 
 /** The notice for an unprompted turn the agent streamed nothing for. */
 export const unpromptedLostNotice = (adapter: AgentAdapter | undefined, threadId: string): string =>
@@ -82,6 +82,8 @@ export interface BackgroundTurns {
   readonly startUnprompted: (threadId: string) => Effect.Effect<void>;
   /** Stops one subagent of the thread by its sidebar line. Never fails. */
   readonly stopSubagent: (threadId: string, runId: string) => Effect.Effect<void>;
+  /** Stops one background task of the thread's agent by the agent's own id (a shell or a subagent). */
+  readonly stopTask: (threadId: string, taskId: string) => Effect.Effect<void>;
   /**
    * An unprompted turn ended. If the agent streamed nothing in it (the turn was refused before the
    * adapter ran: a sandbox or account check, a missing folder; or the session was already gone),
@@ -108,13 +110,17 @@ export const makeBackgroundTurns = (deps: BackgroundTurnsDeps): BackgroundTurns 
       yield* deps.sendUnprompted(threadId, starters.get(threadId));
     }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} unprompted turn not started`)));
 
-  const stopSubagent = (threadId: string, runId: string): Effect.Effect<void> =>
+  const stopTask = (threadId: string, taskId: string): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const taskId = deps.taskIdOf(threadId, runId);
-      if (taskId === undefined) return;
       const adapter = yield* deps.adapterOf(threadId);
       const stop = adapter?.stopSubagent;
       if (stop !== undefined) yield* stop(threadId, taskId);
+    });
+
+  const stopSubagent = (threadId: string, runId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const taskId = deps.taskIdOf(threadId, runId);
+      if (taskId !== undefined) yield* stopTask(threadId, taskId);
     }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} subagent not stopped`)));
 
   const closeThread = (threadId: string, adapter: AgentAdapter): void => {
@@ -132,6 +138,7 @@ export const makeBackgroundTurns = (deps: BackgroundTurnsDeps): BackgroundTurns 
     starterOf: (threadId) => starters.get(threadId),
     startUnprompted,
     stopSubagent,
+    stopTask,
     closeThread,
     afterUnprompted: (threadId, streamed, adapter) => {
       if (streamed || adapter.pendingTurn?.(threadId) !== true) return;

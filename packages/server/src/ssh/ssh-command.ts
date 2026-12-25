@@ -98,13 +98,23 @@ export const classifySshFailure = (code: number | null, stderr: string): SshConn
   return code === 255 ? "unreachable" : undefined;
 };
 
+/** A Node crash's own lines around its message: frames, the source caret, `code: …`, the closing brace, the version. */
+const STACK_LINE = /^(at \S|\^+$|throw |code: '|[{}]$|Node\.js v\d|node:internal\/|file:\/\/\S+:\d+$)/;
+
+/** Colour codes (a far side with FORCE_COLOR set paints its stack lines). */
+// oxlint-disable-next-line no-control-regex
+const COLOR = /\u001b\[[0-9;]*m/g;
+
 /** The last lines ssh printed, for the failure's detail (never more than a few hundred characters). */
 export const sshDetail = (stderr: string): string => {
   const lines = stderr
+    .replaceAll(COLOR, "")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l !== "" && !/^@+$/.test(l) && !l.startsWith("Warning: Permanently added"));
-  return lines.slice(-4).join(" · ").slice(0, 400);
+  // A crash on the far side prints a Node stack: its message is what a person can use.
+  const said = lines.filter((l) => !STACK_LINE.test(l));
+  return (said.length > 0 ? said : lines).slice(-4).join(" · ").slice(0, 400);
 };
 
 export interface SshRun {

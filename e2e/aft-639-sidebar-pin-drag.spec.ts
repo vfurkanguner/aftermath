@@ -5,7 +5,7 @@
 //    a drag shows a Pinned drop zone, and the drop pins the chat (it moves to the Pinned tree).
 //  - drag-to-chats-unpins: a pinned chat dropped on the Chats list is unpinned.
 //  - drop-on-folded-pinned-header-pins: Pinned folded, a drop on its heading still pins.
-//  - drop-on-chats-tab-from-projects-unpins: under Projects, a pinned chat dropped on the Chats tab
+//  - drop-on-the-list-by-project-unpins: under Projects, a pinned chat dropped on the Chats tab
 //    is unpinned.
 //  - row-click-dblclick-contextmenu-still-work: click opens, double-click renames, right-click
 //    opens the menu; a row dragged over a chat never raises the file drop overlay.
@@ -118,7 +118,7 @@ test("drop-on-chats-tab-from-projects-unpins", async () => {
   const { page, ids } = await launchWithPins(1);
   const id = ids[0]!;
   await showSidebarTab(page, "projects", UI_MS);
-  await drag(page, inTree(page, "Pinned", id), () => page.getByTestId("sidebar-tab-recents"));
+  await drag(page, inTree(page, "Pinned", id), () => page.getByTestId("sidebar-threads-header"));
   await expect(inTree(page, "Pinned", id)).toHaveCount(0, { timeout: UI_MS });
   await showSidebarTab(page, "recents", UI_MS);
   await expect(inTree(page, "Recent", id)).toHaveAttribute("data-pinned", "false");

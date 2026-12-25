@@ -30,7 +30,7 @@ const thread = (over: Partial<Thread> = {}): Thread =>
     ...over,
   }) as Thread;
 
-test("statusPillText counts agents at work and chats that need the owner", () => {
+test("statusPillText counts agents at work and threads that need the owner", () => {
   expect(statusPillText(3, 2)).toBe("3 agents at work · 2 need you");
   expect(statusPillText(1, 1)).toBe("1 agent at work · 1 needs you");
   expect(statusPillText(2, 0)).toBe("2 agents at work");
@@ -55,7 +55,7 @@ test("terminalRowDetail names the tool and how long ago the newest session wrote
   expect(terminalRowDetail(null)).toBe("Claude Code");
 });
 
-test("recentCardWords: status word and activity line per chat state", () => {
+test("recentCardWords: status word and activity line per thread state", () => {
   expect(recentCardWords(thread({ status: "awaiting-approval" }), "aftermath")).toEqual({
     status: "Needs you",
     activity: "Wants your approval · aftermath",
@@ -66,7 +66,7 @@ test("recentCardWords: status word and activity line per chat state", () => {
   expect(recentCardWords(thread({ worktree: wt }), "aftermath")).toEqual({ status: "aftermath", activity: "Idle · feat/x" });
 });
 
-test("recentChats takes the newest root chats across projects, with their project's name", () => {
+test("recentChats takes the newest root threads across projects, with their project's name", () => {
   const projects = [
     {
       project: { name: "aftermath" },

@@ -51,6 +51,10 @@ export interface AgentCredentialsConfig {
   readonly tester: KeyTester;
   /** Where the Vertex service account file is written (the data dir, which no agent command reads). */
   readonly dataDir: string;
+  /** An added Claude account's own sign-in, kept in its `account_api_keys` row; left out, the host's (the default account). */
+  readonly accountId?: string;
+  /** After a change: whether turns on this account now run on a stored key. */
+  readonly onKeyInUse?: (inUse: boolean) => Effect.Effect<void>;
   readonly now?: () => number;
 }
 
@@ -72,6 +76,8 @@ export interface AgentCredentialsService {
    * off, a turn with no API key would run on the owner's subscription. Never fails.
    */
   readonly turnHold: Effect.Effect<string | null>;
+  /** Whether turns run on the stored key. Never fails. */
+  readonly keyInUse: Effect.Effect<boolean>;
   /** What the Machines list shows (`HostHealth.agentAuth`). Never fails. */
   readonly summary: Effect.Effect<AgentAuthSummary | undefined>;
 }
@@ -100,11 +106,14 @@ const parseJson = <A>(raw: string | null, fallback: A): A => {
 
 export const SUBSCRIPTION_HELD_MESSAGE = `Claude sign-in is not offered on this managed host: add an API key in ${SETTINGS_PLACE}`;
 
-export const VERTEX_KEY_FILE ="agent-credential/vertex-service-account.json";
+export const VERTEX_KEY_FILE = "agent-credential/vertex-service-account.json";
+/** The Vertex file of one account under the data dir (an account id is Aftermath's own, a safe name). */
+export const vertexKeyFileOf = (accountId?: string): string =>
+  accountId === undefined ? VERTEX_KEY_FILE : `agent-credential/vertex-${accountId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
 
 export const makeAgentCredentialsService = (config: AgentCredentialsConfig): AgentCredentialsService => {
   const now = config.now ?? Date.now;
-  const vertexFile = join(config.dataDir, VERTEX_KEY_FILE);
+  const vertexFile = join(config.dataDir, vertexKeyFileOf(config.accountId));
   const subscriptionAllowed = () => !config.managed || config.subscriptionSwitch();
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, config.sql);
   const db =
@@ -117,7 +126,40 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
         ),
       );
 
-  const read = withSql(
+  const { accountId } = config;
+  /** An account's row: the whole of it sealed (provider, fields and last test), as its table holds one text. */
+  const openRow = (sealed: string | undefined): Row => {
+    if (sealed === undefined || config.sealer === undefined) return EMPTY;
+    try {
+      return { ...EMPTY, ...(JSON.parse(Buffer.from(config.sealer.open(sealed)).toString("utf8")) as Partial<Row>) };
+    } catch {
+      console.error("[agent-credential] an account's stored key does not open");
+      return EMPTY;
+    }
+  };
+
+  const readAccount = (id: string) =>
+    withSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ sealed: string }>`SELECT sealed FROM account_api_keys WHERE account_id = ${id}`;
+        return openRow(rows[0]?.sealed);
+      }),
+    );
+
+  const writeAccount = (id: string, row: Row) =>
+    withSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        // No key: no row. The account is then on the CLI's own login.
+        if (row.sealed === null || config.sealer === undefined) return yield* sql`DELETE FROM account_api_keys WHERE account_id = ${id}`;
+        const sealed = config.sealer.seal(new Uint8Array(Buffer.from(JSON.stringify(row), "utf8")));
+        yield* sql`INSERT INTO account_api_keys (account_id, sealed, updated_at) VALUES (${id}, ${sealed}, ${new Date(now()).toISOString()})
+          ON CONFLICT (account_id) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at`;
+      }),
+    ).pipe(Effect.asVoid);
+
+  const readHost = withSql(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const rows = yield* sql<Row>`SELECT method, provider, sealed, details_json AS "detailsJson", last_test_json AS "lastTestJson"
@@ -126,7 +168,15 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
     }),
   );
 
+  const read = accountId === undefined ? readHost : readAccount(accountId);
+
+  const inUse = (row: Row): boolean => row.method === "api-key" && row.sealed !== null;
   const write = (row: Row) =>
+    (accountId === undefined ? writeHost(row) : writeAccount(accountId, row)).pipe(
+      Effect.andThen(Effect.suspend(() => config.onKeyInUse?.(inUse(row)) ?? Effect.void)),
+    );
+
+  const writeHost = (row: Row) =>
     withSql(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -253,7 +303,11 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
     // Only the result, and only onto the very key that was tested: a Remove or a new key saved while
     // the check was out (another window) stays as it is, never overwritten by this stale row.
     const tested = current.sealed;
-    yield* withSql(
+    yield* accountId !== undefined
+      ? readAccount(accountId).pipe(
+          Effect.flatMap((row) => (row.sealed === tested ? writeAccount(accountId, { ...row, lastTestJson: JSON.stringify(lastTest) }) : Effect.void)),
+        )
+      : withSql(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE agent_credential SET last_test_json = ${JSON.stringify(lastTest)}, updated_at = ${now()}
@@ -300,13 +354,15 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
     );
   });
 
+  const keyInUse = read.pipe(Effect.map(inUse), Effect.orElseSucceed(() => false));
+
   const summary = read.pipe(
     Effect.flatMap((row) => Effect.map(config.subscriptionStatus(), (status) => summaryOf(row, status))),
     Effect.map((s): AgentAuthSummary | undefined => s),
     Effect.orElseSucceed(() => undefined),
   );
 
-  return { get, setKey, clearKey, setMethod, test, checkSignIn, openTerminal, turnEnv, turnHold, summary };
+  return { get, setKey, clearKey, setMethod, test, checkSignIn, openTerminal, turnEnv, turnHold, keyInUse, summary };
 };
 
 export interface KeyTesterOptions {

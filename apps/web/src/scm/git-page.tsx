@@ -1,67 +1,78 @@
 import {
   type LineSelection,
   SCM_POLL_MS,
-  type ScmBranchHeader,
   type ScmBranch,
   type ScmCardTarget,
-  type ScmConflictSides,
   type ScmConflictState,
   type ScmFileDiffResult,
+  type ScmFlowResult,
   type ScmResolution,
   type ScmStatus,
   type ScmTarget,
   type ScmUndoEntry,
   type ScmWorktree,
 } from "@aftermath/contracts";
-import { type KeyboardEvent, lazy, type ReactElement, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
+import { fetchedText } from "@/board/git-line";
 import { Button } from "@/components/ui/button";
-import { Combobox } from "@/components/ui/combobox";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
-import { Icon, type IconName } from "@/components/ui/icon";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
-import { ListItem } from "@/components/ui/list-item";
-import { CollapsibleSection } from "@/components/ui/section";
+import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem, Tabs, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
-import { StatusBadge } from "@/components/ui/status";
-import { Textarea } from "@/components/ui/textarea";
-import { TintedIcon } from "@/components/ui/tinted-icon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useBoard } from "@/data/board";
 import { call } from "@/data/connection";
 import { refreshProjectGit } from "@/data/project-git";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import type { DiffStyle } from "@/review/file-diff";
+import { CommitBox } from "./commit-box";
+import { BANNER_BUTTON, GitBanner } from "./git-banner";
 import { GitBranches } from "./git-branches";
+import { Counts, FileHead, HeadButton, openProjectFile } from "./git-diff-head";
 import { GitEmptyArt } from "./git-empty";
-import { FileIcon, FilePath } from "./git-file";
+import { BranchButton, type GitTab, HeaderTabs, ProjectButton, SyncButton } from "./git-header";
 import { GitIssues } from "./git-issues";
 import { GitPullRequests } from "./git-pull-requests";
-import { joinMessage, messageParts } from "./git-view";
-import { GitWorktrees } from "./git-worktrees";
+import { ASIDE, FILLED, SPLIT } from "./git-ui";
+import { messageParts } from "./git-view";
+import { MergeScreen } from "./merge-screen";
 import { ScmBranchMenu } from "./scm-branch-menu";
-import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
 import { ScmChangeList } from "./scm-change-list";
+import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
 import { ScmHistory } from "./scm-history";
-import { conflictCardText, landDraft } from "./scm-part2-view";
+import { scmKeyAction } from "./scm-keys";
+import { conflictCardText, conflictPrompt, landDraft, mergeWords } from "./scm-part2-view";
 import { onScmReveal, type ScmReveal, takeScmReveal } from "./scm-reveal";
-import { ScmSyncLine } from "./scm-sync-line";
-import { SCM_KEYS, scmKeyAction } from "./scm-keys";
+import { ScmSyncLine, UndoSyncDialog } from "./scm-sync-line";
+import {
+  behindText,
+  cleanText,
+  discardConfirmText,
+  errorText,
+  fileRowsOf,
+  groupsOf,
+  offlineHost,
+  offlineText,
+  remoteOf,
+  type ScmFileRow,
+  stagedCount,
+  switchConfirmText,
+  syncAction,
+} from "./scm-view";
 import { diffOfSelected, type ScmSelected } from "./selected-diff";
-import { agoText, cleanText, type ScmFileRow, discardConfirmText, errorText, fileRowsOf, groupsOf, headerText, pushLabel, stagedCount, switchConfirmText } from "./scm-view";
-import { fetchedText } from "@/board/git-line";
+import { useAskClaude } from "./use-claude";
 
 /*
- * UI v3 Git page (GitSlack.dc.html), one project's git in tabs: Changes · History · Branches ·
- * Worktrees · Pull requests · Issues. The header names the page, picks the repository (or one of
- * its cards' worktrees), and carries the branch chip (switch or create) with Pull, Push / Publish,
- * Fetch and Undo. It grew out of the Source Control panel (Git panel §8, UI 2) and the UI v2 Pull
- * requests screen; their behaviour is unchanged: the status re-reads on open, on window focus,
- * every `SCM_POLL_MS` while shown and after every action, and every refusal shows in the server's
- * own words. Changes: the files by group beside the selected file's diff, the commit box under
- * them; a clean tree is "Nothing to commit".
+ * The Git page, one project's git. The header picks the project (or one of its cards' worktrees)
+ * and the branch, and its third button is the branch's next step: pull, push, publish or fetch.
+ * Code holds the changes with the commit box, and the history; Branches (with the worktrees), Pull
+ * requests and Issues are its other tabs. What stands in the way shows under the header: commits on
+ * the remote the owner does not have, a remote that cannot be reached. While a merge is stopped on
+ * conflicts, Code is the merge screen. The status is read again on open, on window focus, every
+ * `SCM_POLL_MS` while shown and after every action, and every refusal shows in the server's own
+ * words. Nothing here pushes, or changes anything on a remote, but the owner's own click.
  */
 
 const PROJECT: ScmTarget = { kind: "project" };
@@ -69,20 +80,9 @@ const PROJECT: ScmTarget = { kind: "project" };
 type Selected = ScmSelected;
 type LinesRequest = { readonly action: SelectionAction; readonly selection: LineSelection; readonly what: string };
 
-/** Part 2 §S8: the merge editor is its own chunk, loaded when a conflict is opened. */
-const ConflictEditor = lazy(() => import("./conflict-editor"));
 type Notice = { readonly kind: "ok" | "error"; readonly text: string };
 
-/** The page's tabs; `pr` keeps the Source Control panel's id for its PR view (`scm-tab-pr`). */
-export type GitTab = "changes" | "history" | "branches" | "worktrees" | "pr" | "issues";
-export const GIT_TABS: ReadonlyArray<{ readonly value: GitTab; readonly label: string; readonly icon: IconName }> = [
-  { value: "changes", label: "Changes", icon: "diff" },
-  { value: "history", label: "History", icon: "history" },
-  { value: "branches", label: "Branches", icon: "branch" },
-  { value: "worktrees", label: "Worktrees", icon: "worktrees" },
-  { value: "pr", label: "Pull requests", icon: "pullRequest" },
-  { value: "issues", label: "Issues", icon: "issue" },
-];
+export type { GitTab } from "./git-header";
 
 const targetValue = (t: ScmTarget): string => (t.kind === "project" ? "project" : `card:${t.cardId}`);
 
@@ -111,13 +111,24 @@ export function GitPage({
   const diff = diffOfSelected(loadedDiff, selected);
   const [tab, setTab] = useState<GitTab>(initialTab);
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
-  const [recentOpen, setRecentOpen] = useState(false);
+  /** The Code tab's left column. */
+  const [left, setLeft] = useState<"changes" | "history">("changes");
+  /** History of another branch than the shown one ("Show its commits" on the Branches tab). */
+  const [historyOf, setHistoryOf] = useState<string | null>(null);
+  /** The file whose hunks show their own actions ("Pick parts of"). */
+  const [partsOf, setPartsOf] = useState<string | null>(null);
+  /** The last push that did not go through, in git's words; null once one does. */
+  const [pushFailed, setPushFailed] = useState<string | null>(null);
+  const [details, setDetails] = useState(false);
+  /** The host an action could not reach ("" when git names none); null while it answers. */
+  const [unreachable, setUnreachable] = useState<string | null>(null);
+  const [undoingSync, setUndoingSync] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
   const [historyNonce, setHistoryNonce] = useState(0);
   const [conflicts, setConflicts] = useState<ScmConflictState | null>(null);
-  const [conflictSides, setConflictSides] = useState<ScmConflictSides | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -126,7 +137,6 @@ export function GitPage({
   const [branches, setBranches] = useState<ReadonlyArray<ScmBranch> | null>(null);
   const [worktrees, setWorktrees] = useState<ReadonlyArray<ScmWorktree> | null>(null);
   const [worktreeError, setWorktreeError] = useState<string | null>(null);
-  const [branchCount, setBranchCount] = useState<number | null>(null);
   const [prCount, setPrCount] = useState<number | null>(null);
   const [issueCount, setIssueCount] = useState<number | null>(null);
   const [switching, setSwitching] = useState<{ branch: string; create: boolean } | null>(null);
@@ -143,9 +153,7 @@ export function GitPage({
    * a status read started after the request (`after`: the reads started before it).
    */
   const [reveal, setReveal] = useState<(ScmReveal & { readonly after: number }) | null>(null);
-  /** The box as it is now (a ✨ draft lands seconds later; text typed meanwhile must not be lost). */
-  /** A conflict's sides are being read: the first file is not picked meanwhile. */
-  const conflictOpening = useRef(false);
+  /** The box as it is now (a drafted message lands seconds later; text typed meanwhile must not be lost). */
   const messageRef = useRef(message);
   messageRef.current = message;
 
@@ -203,7 +211,11 @@ export function GitPage({
     setStatus(null);
     setSelected(null);
     setLoadedDiff(null);
-    setConflictSides(null);
+    setConflicts(null);
+    setPushFailed(null);
+    setUnreachable(null);
+    setHistoryOf(null);
+    setPartsOf(null);
     void refresh();
   }, [refresh, target]);
 
@@ -242,10 +254,6 @@ export function GitPage({
     let alive = true;
     void loadBranches();
     void loadWorktrees(false);
-    // The tab counts the local branches the tab lists (card branches included).
-    void call((c) => c.ScmBranchDetails({ projectId })).then((r) => {
-      if (alive && r.ok) setBranchCount(r.value.branches.filter((b) => !b.remote).length);
-    });
     void call((c) => c.ScmPrList({ state: "open", projectId, author: "anyone" })).then((r) => {
       if (alive && r.ok && r.value.unavailable.length === 0) setPrCount(r.value.items.length);
     });
@@ -258,11 +266,11 @@ export function GitPage({
   }, [visible, projectId, loadBranches, loadWorktrees]);
   useEffect(() => {
     if (!visible) return;
-    if (tab === "branches") void loadBranches();
-    if (tab === "worktrees") void loadWorktrees(true);
+    if (tab !== "branches") return;
+    void loadBranches();
+    void loadWorktrees(true);
   }, [tab, visible, loadBranches, loadWorktrees]);
 
-  const onBranchCounts = useCallback((c: { readonly local: number }) => setBranchCount(c.local), []);
   const ok = status?.state === "ok" ? status : null;
   const groups = useMemo(() => (ok === null ? [] : groupsOf(ok.entries)), [ok]);
   const fileRows = useMemo(() => (ok === null ? [] : fileRowsOf(ok.entries)), [ok]);
@@ -273,6 +281,7 @@ export function GitPage({
       const r = takeScmReveal(projectId);
       if (r === null) return;
       setTab("changes");
+      setLeft("changes");
       setTarget((cur) => (targetValue(cur) === targetValue(r.target) ? cur : r.target));
       // Selected only from a status read started after the request (not one in flight already):
       // the file may have changed just now.
@@ -300,13 +309,12 @@ export function GitPage({
   }, [reveal, ok, groups, target]);
   const staged = ok === null ? 0 : stagedCount(ok.entries);
   const readOnly = ok === null || ok.writeBlock !== null || busy !== null;
-  const conflictPaths = useMemo(() => (ok === null ? "" : ok.entries.filter((e) => e.kind === "unmerged").map((e) => e.path).join("\0")), [ok]);
 
-  // Part 2 §S8: what is being merged, re-read whenever the conflicted files change.
+  // What is being merged, read again with every status (a file can be fixed outside the app).
+  const merging = ok !== null && (ok.operation !== undefined || ok.entries.some((e) => e.kind === "unmerged"));
   useEffect(() => {
-    if (conflictPaths === "") {
+    if (!merging) {
       setConflicts(null);
-      setConflictSides(null);
       return;
     }
     let alive = true;
@@ -316,7 +324,9 @@ export function GitPage({
     return () => {
       alive = false;
     };
-  }, [projectId, target, conflictPaths]);
+  }, [projectId, target, merging, status]);
+  /** The merge screen takes the Code tab while a file has, or had, conflicts. */
+  const mergeOpen = merging && conflicts !== null && conflicts.files.length + (conflicts.done?.length ?? 0) > 0;
 
   // The selected file's diff, re-read whenever the status changes (it may have changed on disk).
   const selectedStillListed =
@@ -341,7 +351,7 @@ export function GitPage({
   // UI v3: the diff beside the list is never empty while there are changes: the first file shows
   // until the owner picks one (a conflict waits for its Resolve; a reveal picks its own).
   useEffect(() => {
-    if (reveal !== null || conflictSides !== null || conflictOpening.current) return;
+    if (reveal !== null) return;
     if (selected !== null && selectedStillListed) return;
     // Staged or unstaged: the file is followed to its other side.
     const moved = selected === null ? undefined : groups.flatMap((g) => g.rows).find((r) => r.entry.path === selected.path && r.group !== "conflicts");
@@ -351,11 +361,17 @@ export function GitPage({
     }
     const first = fileRows.find((r) => r.change !== "conflicted");
     setSelected(first === undefined ? null : { path: first.entry.path, side: first.side });
-  }, [groups, fileRows, selected, selectedStillListed, reveal, conflictSides]);
+  }, [groups, fileRows, selected, selectedStillListed, reveal]);
 
   /** Runs one write, then refreshes; a refusal shows as the server said it. */
   const act = useCallback(
-    async <A,>(label: string, run: () => Promise<{ ok: true; value: A } | { ok: false; error: unknown }>, done?: (a: A) => string | null) => {
+    async <A,>(
+      label: string,
+      run: () => Promise<{ ok: true; value: A } | { ok: false; error: unknown }>,
+      done?: (a: A) => string | null,
+      /** Takes a refusal the page shows its own way: true, and no notice shows. */
+      failed?: (error: unknown) => Promise<boolean> | boolean,
+    ) => {
       setBusy(label);
       setNotice(null);
       try {
@@ -363,7 +379,7 @@ export function GitPage({
         if (r.ok) {
           const text = done?.(r.value) ?? null;
           if (text !== null) setNotice({ kind: "ok", text });
-        } else setNotice({ kind: "error", text: errorText(r.error) });
+        } else if ((await failed?.(r.error)) !== true) setNotice({ kind: "error", text: errorText(r.error) });
         return r.ok;
       } finally {
         // Busy until the page shows the state after the action (the Undo list included).
@@ -395,23 +411,99 @@ export function GitPage({
       }
     });
   const undoEntry = (id: number) => act("undo", () => call((c) => c.ScmUndo({ projectId, target, id })), () => "Undone");
-  // The board header's "Fetch now" (C2 §5) lives here: on a branch tracking a remote, Fetch is the
-  // app's own sync fetch (clears a paused background fetch, fast-forwards a clean checkout).
+  // On a branch tracking a remote, Fetch is the app's own sync fetch (clears a paused background
+  // fetch, fast-forwards a clean checkout).
   const boardGit = useBoard(projectId, visible && target.kind === "project").git;
   const syncFetch =
     boardGit !== null && boardGit.status.state === "branch" && boardGit.status.remote !== null && boardGit.status.remote !== ".";
+  /** A remote that cannot be reached has its own banner instead of a notice. */
+  const away = (error: unknown): boolean => {
+    const host = offlineHost(errorText(error));
+    if (host !== null) setUnreachable(host);
+    return host !== null;
+  };
   // `FetchProjectNow` answers ok whether or not git's fetch worked (its outcome reaches the next
-  // board snapshot as `fetchError`): no "Fetched" notice here, the sync line says how it went.
+  // board snapshot as `fetchError`): no "Fetched" notice here, the header says how it went.
   const fetchNow = () =>
-    syncFetch
+    (syncFetch
       ? act("fetch", () => call((c) => c.FetchProjectNow({ projectId })), () => null)
-      : act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message);
+      : act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message, away)
+    ).then((done) => {
+      if (done) setUnreachable(null);
+    });
+  const synced = () => {
+    setHistoryNonce((n) => n + 1);
+    setUnreachable(null);
+  };
+  /** Conflicts open the merge screen, which says what is left; anything else is a line. */
+  const flowDone = (r: ScmFlowResult): string | null => {
+    if (r.outcome === "done") return r.message;
+    setTab("changes");
+    setLeft("changes");
+    return null;
+  };
+  /** Pulls; with commits on both sides the owner's go on top of the remote's (never pushed here). */
   const pull = () =>
-    act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message).then(() => setHistoryNonce((n) => n + 1));
+    (ok !== null && ok.header.ahead > 0 && ok.header.behind > 0
+      ? act("pull", () => call((c) => c.ScmPullRebase({ projectId, target, push: false })), flowDone, away)
+      : act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message, away)
+    ).then((done) => {
+      if (done) synced();
+    });
   const push = () =>
-    act("push", () => call((c) => c.ScmPush({ projectId, target })), (r) => r.message).then(() => {
+    act(
+      "push",
+      () => call((c) => c.ScmPush({ projectId, target })),
+      (r) => r.message,
+      async (error) => {
+        if (away(error)) return true;
+        setPushFailed(errorText(error));
+        setDetails(false);
+        const rejected = typeof error === "object" && error !== null && "reason" in error && error.reason === "rejected";
+        // The remote has commits this Mac has not seen: fetched, so the banner can count them.
+        if (rejected) await call((c) => c.ScmFetch({ projectId, target }));
+        return rejected;
+      },
+    ).then((done) => {
+      if (!done) return;
+      setPushFailed(null);
+      synced();
+    });
+  /** "Pull and push": pull, the owner's commits on top, push. Stops at conflicts, never forces. */
+  const pullAndPush = () =>
+    act("pull-push", () => call((c) => c.ScmPullRebase({ projectId, target, push: true })), flowDone, away).then((done) => {
+      if (!done) return;
+      setPushFailed(null);
+      synced();
+    });
+  const finishMerge = () => act("finish", () => call((c) => c.ScmFinishMerge({ projectId, target })), flowDone).then(() => setHistoryNonce((n) => n + 1));
+  const cancelMerge = () =>
+    act("cancel", () => call((c) => c.ScmCancelMerge({ projectId, target })), (r) => r.message).then(() => {
+      setCancelling(false);
       setHistoryNonce((n) => n + 1);
     });
+  /** The host that does not answer: an action's, else the background fetch's. */
+  const fetchError = boardGit?.status.state === "branch" ? boardGit.status.fetchError : null;
+  const offline = target.kind !== "project" ? null : (unreachable ?? (fetchError === null ? null : offlineHost(fetchError)));
+  // Back online: fetched once (never pushed), which clears the banner.
+  const retry = useRef<() => void>(() => undefined);
+  retry.current = () => {
+    if (busy === null) void fetchNow();
+  };
+  useEffect(() => {
+    if (!visible || offline === null) return;
+    const again = () => retry.current();
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, [visible, offline]);
+
+  /** A new pull request pushed its branch. */
+  const pushedForPr = () => {
+    setPushFailed(null);
+    synced();
+    void refresh();
+    void refreshProjectGit(projectId);
+  };
 
   /** P8b History: a commit reverted on the shown checkout's branch (confirmed in the history). */
   const revert = (sha: string) =>
@@ -467,20 +559,17 @@ export function GitPage({
     else setPendingDraft(landed.confirm);
   };
 
-  const openConflict = async (path: string) => {
-    conflictOpening.current = true;
-    setSelected(null);
-    const r = await call((c) => c.ScmConflictFile({ projectId, target, path }));
-    conflictOpening.current = false;
-    if (r.ok) setConflictSides(r.value);
-    else setNotice({ kind: "error", text: errorText(r.error) });
-  };
-  const resolve = (path: string, resolution: ScmResolution) =>
-    act("resolve", () => call((c) => c.ScmResolve({ projectId, target, path, resolution })), () => `Resolved ${path}`).then((done) => {
-      if (done) setConflictSides(null);
-    });
+  const resolve = (path: string, resolution: ScmResolution) => act("resolve", () => call((c) => c.ScmResolve({ projectId, target, path, resolution })));
+  const askClaude = useAskClaude(projectId);
+  const project = target.kind === "project";
+  /** The rest goes to a thread in this checkout; a card's worktree is its agent's, so there it is a card. */
   const askAgent = () => {
     if (conflicts === null) return;
+    if (project && askClaude !== null) {
+      setBusy("ask-agent");
+      void askClaude(conflictPrompt(conflicts)).finally(() => setBusy(null));
+      return;
+    }
     const where =
       target.kind === "project"
         ? ({ kind: "project" } as const)
@@ -520,8 +609,6 @@ export function GitPage({
   };
 
   const newestOpen = undo.find((u) => !u.undone) ?? null;
-  const project = target.kind === "project";
-
   /** ⌥⌘F / ⌥⌘↓ / ⌥⌘↑ while focus is inside the page (the buttons' tooltips name them). */
   const onPanelKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const action = scmKeyAction(e);
@@ -533,11 +620,6 @@ export function GitPage({
   };
 
   const selectRow = (row: ScmFileRow) => {
-    if (row.change === "conflicted") {
-      void openConflict(row.entry.path);
-      return;
-    }
-    setConflictSides(null);
     // The owner's own pick wins over a reveal still waiting for its status read.
     setReveal(null);
     setSelected({ path: row.entry.path, side: row.side });
@@ -545,36 +627,91 @@ export function GitPage({
   const pickTarget = (t: ScmTarget) => {
     setTarget((cur) => (targetValue(cur) === targetValue(t) ? cur : t));
     setTab("changes");
+    setLeft("changes");
   };
   const selectedRow = selected === null ? undefined : fileRows.find((r) => r.entry.path === selected.path);
-  const cardTarget = target.kind === "card" ? targets.find((t) => t.cardId === target.cardId) : undefined;
-  const clean = ok !== null && groups.length === 0 && (conflicts === null || conflicts.files.length === 0);
-
-  const counts: Readonly<Record<GitTab, number | null>> = {
-    changes: ok === null ? null : ok.entries.length,
-    history: null,
-    branches: branchCount,
-    worktrees: worktrees?.length ?? null,
-    pr: prCount,
-    issues: issueCount,
+  const clean = ok !== null && groups.length === 0;
+  const sync =
+    ok === null
+      ? null
+      : syncAction(ok.header, {
+          operation: ok.operation,
+          pushFailed: pushFailed !== null,
+          offline: offline !== null,
+          fetched: boardGit === null ? null : fetchedText(boardGit, now),
+        });
+  const runSync = () => {
+    if (sync?.kind === "pull") void pull();
+    else if (sync?.kind === "fetch") void fetchNow();
+    else void push();
   };
+  /** Commits on both sides (known from the last fetch), or a push the remote turned away. */
+  const behind =
+    ok !== null && project && ok.operation === undefined && offline === null && ok.header.upstream !== null && !ok.header.upstreamGone && ok.header.ahead > 0 && ok.header.behind > 0;
+  const parts = selected !== null && (partsOf === selected.path || selectedRow?.staged === "some");
 
-  const recent =
-    undo.length > 0 ? (
-      <CollapsibleSection data-testid="scm-recent" title={`Recent (${undo.length})`} open={recentOpen} onOpenChange={setRecentOpen}>
-        <ul className="flex max-h-48 flex-col overflow-auto p-1">
-          {undo.map((u) => (
-            <li key={u.id} data-testid="scm-undo-item" data-kind={u.kind} data-undone={u.undone || undefined}>
-              <ListItem
-                className="py-1.5"
-                title={<span className={u.undone ? "text-text-muted line-through" : undefined}>{u.label}</span>}
-                trailing={agoText(u.at, now)}
-              />
-            </li>
-          ))}
-        </ul>
-      </CollapsibleSection>
-    ) : null;
+  const writeBlock =
+    ok === null || ok.writeBlock === null ? null : (
+      <div data-testid="scm-write-block" role="status" className="flex shrink-0 items-start gap-2 border-b border-sidebar-line bg-status-warning-bg px-3.5 py-2 text-ui-sm text-status-warning">
+        <Icon name="lock" size="sm" className="mt-0.5" />
+        <span>{ok.writeBlock}</span>
+      </div>
+    );
+  /** The Changes list's "…" after its own items: what the header's one button leaves out. */
+  const menu: ReactNode = (
+    <>
+      {selected !== null && selectedRow !== undefined && selectedRow.change !== "conflicted" ? (
+        <DropdownMenuItem data-testid="scm-parts" disabled={selectedRow.staged === "some"} onSelect={() => setPartsOf(parts ? null : selected.path)}>
+          <Icon name="diff" size="sm" />
+          <span className="max-w-72 truncate">{parts ? "Pick the file whole" : `Pick parts of ${selected.path.split("/").at(-1) ?? selected.path}`}</span>
+        </DropdownMenuItem>
+      ) : null}
+      {project && ok !== null ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem data-testid="scm-menu-fetch" disabled={busy !== null} onSelect={() => void fetchNow()}>
+            <Icon name="refresh" size="sm" />
+            Fetch {remoteOf(ok.header)}
+          </DropdownMenuItem>
+        </>
+      ) : null}
+      {newestOpen === null ? null : (
+        <DropdownMenuItem data-testid="scm-undo" disabled={readOnly} onSelect={() => void undoEntry(newestOpen.id)}>
+          <Icon name="undo" size="sm" />
+          <span className="max-w-72 truncate">Undo: {newestOpen.label}</span>
+        </DropdownMenuItem>
+      )}
+      {project && boardGit?.canUndo === true ? (
+        <DropdownMenuItem data-testid="scm-sync-undo" disabled={busy !== null} onSelect={() => setUndoingSync(true)}>
+          <Icon name="undo" size="sm" />
+          Undo last sync
+        </DropdownMenuItem>
+      ) : null}
+    </>
+  );
+  /** The Code tab's left column: Changes or History, over the list. */
+  const leftTabs = (
+    <Tabs value={left} onValueChange={(v) => setLeft(v as typeof left)} className="shrink-0 gap-0">
+      <TabsList aria-label="Code" className="flex h-10 w-full gap-0 rounded-none border-b border-sidebar-line bg-transparent p-0">
+        {(["changes", "history"] as const).map((v) => (
+          <TabsTrigger
+            key={v}
+            value={v}
+            aria-controls={undefined}
+            data-testid={`scm-left-${v}`}
+            className="relative h-full flex-1 gap-1.75 rounded-none text-ui-base font-medium focus-visible:ring-inset data-[state=active]:bg-transparent data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-0.5 data-[state=active]:after:bg-text"
+          >
+            {v === "changes" ? "Changes" : "History"}
+            {v === "changes" && fileRows.length > 0 ? (
+              <span data-testid="scm-changes-count" className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-s3-fill px-1.5 text-ui-xs font-normal text-s3-muted tabular-nums">
+                {fileRows.length}
+              </span>
+            ) : null}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
 
   return (
     <div
@@ -583,82 +720,86 @@ export function GitPage({
       data-state={status === null ? "loading" : status.state}
       data-busy={busy ?? undefined}
       data-tab={tab}
+      data-scm-keys=""
       onKeyDown={onPanelKey}
       className="@container flex h-full min-h-0 flex-col overflow-hidden bg-bg text-ui-base text-text"
     >
-      {/* Header (`.s3-head`): the page, its repository, the branch and the sync actions. */}
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-line pr-4 pl-6">
-        <h1 className="text-ui-dialog font-bold whitespace-nowrap">Git</h1>
-        <span className="flex-1" />
-        <RepoPicker
-          projects={projects}
-          projectId={projectId}
-          projectName={projectName}
-          targets={targets}
-          target={target}
-          cardTitle={cardTarget?.title ?? null}
-          onPickProject={onPickProject}
-          onPickTarget={pickTarget}
-        />
+      <header className="flex h-14 shrink-0 items-stretch border-b border-sidebar-line">
+        <h1 className="sr-only">Git</h1>
+        <ProjectButton projects={projects} projectId={projectId} projectName={projectName} targets={targets} target={target} onPickProject={onPickProject} onPickTarget={pickTarget} />
         {ok !== null ? (
-          <HeaderActions
-            header={ok.header}
-            project={project}
-            busy={busy}
-            readOnly={readOnly}
-            branchOpen={branchesOpen}
-            undoLabel={newestOpen?.label ?? null}
-            onFetch={() => void fetchNow()}
-            onPull={() => void pull()}
-            onPush={() => void push()}
-            onUndo={() => newestOpen !== null && void undoEntry(newestOpen.id)}
-            fetched={project && boardGit !== null ? fetchedText(boardGit, now) : null}
-            branchMenu={(trigger) => (
-              <ScmBranchMenu
-                trigger={trigger}
-                open={branchesOpen}
-                onOpenChange={openBranches}
-                branches={branches ?? []}
-                loading={branches === null}
-                busy={busy !== null}
-                onSwitch={requestSwitch}
-              />
-            )}
-          />
+          <>
+            <BranchButton
+              header={ok.header}
+              busy={busy !== null}
+              menu={
+                project
+                  ? (trigger) => (
+                      <ScmBranchMenu
+                        trigger={trigger}
+                        open={branchesOpen}
+                        onOpenChange={openBranches}
+                        branches={branches ?? []}
+                        loading={branches === null}
+                        busy={busy !== null}
+                        onSwitch={requestSwitch}
+                      />
+                    )
+                  : null
+              }
+            />
+            {project && sync !== null ? (
+              <SyncButton action={sync} busy={busy === "push" || busy === "pull" || busy === "fetch" || busy === "pull-push"} disabled={sync.kind === "fetch" ? busy !== null : readOnly} onRun={runSync} />
+            ) : null}
+            <HeaderTabs tab={tab} counts={{ pr: prCount, issues: issueCount }} onTab={setTab} />
+          </>
         ) : null}
       </header>
 
-      {ok !== null ? (
-        <div className="flex shrink-0 flex-wrap items-end justify-between gap-x-3 border-b border-sidebar-line pr-3.5">
-          <Tabs value={tab} onValueChange={(v) => setTab(v as GitTab)} className="min-w-0 gap-0">
-            <TabsList variant="underline" aria-label="Git" className="h-10 border-b-0 px-6">
-              {GIT_TABS.map((t) => (
-                // No TabsContent: each tab's body renders below on its own, so no aria-controls
-                // naming a panel that is not in the DOM (axe aria-valid-attr-value).
-                <TabsTrigger key={t.value} value={t.value} variant="underline" aria-controls={undefined} data-testid={`scm-tab-${t.value}`}>
-                  <Icon name={t.icon} size="md" data-tab-icon={t.icon} />
-                  {t.label}
-                  {counts[t.value] !== null && counts[t.value] !== 0 ? <span className="text-ui-sm font-normal text-s3-muted tabular-nums">{counts[t.value]}</span> : null}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-          {project ? (
-            <div className="ml-auto flex h-10 shrink-0 items-center pl-6">
-              <ScmSyncLine projectId={projectId} git={boardGit} onUndone={() => void refresh()} />
-            </div>
-          ) : null}
-        </div>
+      {ok !== null && offline !== null ? (
+        <GitBanner data-testid="scm-offline" icon="cloud" {...offlineText(offline, ok.header.ahead)}>
+          <Button type="button" variant="ghost" data-testid="scm-offline-retry" className={cn(BANNER_BUTTON, FILLED)} disabled={busy !== null} onClick={() => void fetchNow()}>
+            {busy === "fetch" ? <Spinner className="size-icon-sm" /> : <Icon name="refresh" size="sm" />}
+            Try now
+          </Button>
+        </GitBanner>
+      ) : ok !== null && behind ? (
+        <GitBanner data-testid="scm-behind-banner" icon="warning" {...behindText(ok.header)} detail={details ? pushFailed : null}>
+          {pushFailed === null ? null : (
+            <Button type="button" variant="quiet" data-testid="scm-push-details" aria-expanded={details} className={BANNER_BUTTON} onClick={() => setDetails((d) => !d)}>
+              Details
+            </Button>
+          )}
+          <Button type="button" data-testid="scm-pull-push" className={BANNER_BUTTON} disabled={readOnly} onClick={() => void pullAndPush()}>
+            {busy === "pull-push" ? <Spinner className="size-icon-sm" /> : null}
+            Pull and push
+          </Button>
+        </GitBanner>
+      ) : ok !== null && ok.operation !== undefined && !mergeOpen && conflicts !== null ? (
+        // Stopped with nothing to resolve (a rebase at an edit, a merge left uncommitted).
+        <GitBanner data-testid="scm-operation" icon="merge" title={mergeWords(conflicts).title} text="No file has conflicts. Finish it, or go back to where the branch was.">
+          <Button type="button" variant="quiet" className={BANNER_BUTTON} disabled={readOnly} onClick={() => setCancelling(true)}>
+            {mergeWords(conflicts).cancel}
+          </Button>
+          <Button type="button" className={BANNER_BUTTON} disabled={readOnly} onClick={() => void finishMerge()}>
+            {busy === "finish" ? <Spinner className="size-icon-sm" /> : null}
+            {mergeWords(conflicts).finish}
+          </Button>
+        </GitBanner>
       ) : null}
+      {ok !== null && project ? <ScmSyncLine git={boardGit} quietError={offline !== null} /> : null}
       {notice !== null ? (
         <div
           data-testid="scm-notice"
           data-kind={notice.kind}
           role="status"
-          className={cn("flex shrink-0 items-start gap-2 px-6 pt-3 text-ui-sm", notice.kind === "error" ? "text-status-danger" : "text-status-success")}
+          className={cn("flex shrink-0 items-start gap-2 border-b border-sidebar-line px-4 py-2 text-ui-sm", notice.kind === "error" ? "text-status-danger" : "text-status-success")}
         >
           <Icon name={notice.kind === "error" ? "failed" : "check"} size="sm" className="mt-0.5" />
-          <span className="min-w-0 whitespace-pre-wrap break-words">{notice.text}</span>
+          <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{notice.text}</span>
+          <Button type="button" variant="quiet" size="icon-xs" aria-label="Close this message" className="size-5" onClick={() => setNotice(null)}>
+            <Icon name="close" size="sm" />
+          </Button>
         </div>
       ) : null}
 
@@ -683,15 +824,6 @@ export function GitPage({
         />
       ) : null}
 
-      {ok !== null && tab === "history" ? (
-        <ScmHistory
-          projectId={projectId}
-          target={target}
-          nonce={historyNonce}
-          revertDisabled={ok.writeBlock ?? (busy !== null ? "Busy" : null)}
-          onRevert={revert}
-        />
-      ) : null}
       {ok !== null && tab === "branches" ? (
         <GitBranches
           projectId={projectId}
@@ -702,165 +834,164 @@ export function GitPage({
           onSwitch={requestSwitch}
           onPull={() => void pull()}
           onPush={() => void push()}
-          onCounts={onBranchCounts}
+          onHistory={(b) => {
+            setHistoryOf(b);
+            setTab("changes");
+            setLeft("history");
+          }}
+          worktrees={{ worktrees, error: worktreeError, targets, current: target, branches: branches ?? [], busy: busy !== null, onOpen: pickTarget, onPrune: pruneWorktrees, onAdd: addWorktree }}
         />
       ) : null}
-      {ok !== null && tab === "worktrees" ? (
-        <GitWorktrees
-          projectId={projectId}
-          worktrees={worktrees}
-          error={worktreeError}
-          targets={targets}
-          current={target}
-          branches={branches ?? []}
-          busy={busy !== null}
-          onOpen={pickTarget}
-          onPrune={pruneWorktrees}
-          onAdd={addWorktree}
-        />
-      ) : null}
-      {ok !== null && tab === "pr" ? (
-        <GitPullRequests projectId={projectId} visible={visible} onOpenCount={setPrCount} />
-      ) : null}
+      {ok !== null && tab === "pr" ? <GitPullRequests projectId={projectId} visible={visible} branch={ok.header.branch} onOpenCount={setPrCount} onPushed={pushedForPr} /> : null}
       {ok !== null && tab === "issues" ? <GitIssues projectId={projectId} visible={visible} onOpenCount={setIssueCount} /> : null}
 
-      {ok !== null && tab === "changes" ? (
-        <>
-          {ok.writeBlock !== null ? (
-            <div
-              data-testid="scm-write-block"
-              role="status"
-              className="mx-4 mt-3.5 flex shrink-0 items-start gap-2 rounded-xl border border-status-warning-border bg-status-warning-bg px-3 py-2 text-ui-sm text-status-warning"
-            >
-              <Icon name="lock" size="sm" className="mt-0.5" />
-              <span>{ok.writeBlock}</span>
-            </div>
-          ) : null}
+      {ok !== null && tab === "changes" && mergeOpen && conflicts !== null ? (
+        <MergeScreen
+          key={targetValue(target)}
+          projectId={projectId}
+          target={target}
+          state={conflicts}
+          message={writeBlock}
+          busy={busy}
+          readOnly={readOnly}
+          onResolve={resolve}
+          onAsk={askAgent}
+          askLabel={project && askClaude !== null ? "Let Claude resolve the rest" : "Make a card to resolve the rest"}
+          onFinish={() => void finishMerge()}
+          onCancel={() => setCancelling(true)}
+          onUndo={newestOpen === null ? null : { label: newestOpen.label, run: () => void undoEntry(newestOpen.id) }}
+        />
+      ) : null}
+      {ok !== null && tab === "changes" && !mergeOpen && left === "history" ? (
+        <ScmHistory
+          projectId={projectId}
+          target={target}
+          branch={historyOf ?? ok.header.branch}
+          other={historyOf !== null && historyOf !== ok.header.branch}
+          onOwnBranch={() => setHistoryOf(null)}
+          nonce={historyNonce}
+          tabs={leftTabs}
+          revertDisabled={ok.writeBlock ?? (busy !== null ? "Busy" : null)}
+          onRevert={revert}
+        />
+      ) : null}
+      {ok !== null && tab === "changes" && !mergeOpen && left === "changes" ? (
+        // The files and the commit box, the open file's diff beside them (below them when narrow).
+        <div className={SPLIT}>
+          <aside className={ASIDE}>
+            {leftTabs}
+            {writeBlock}
+            {ok.truncated ? <p className="shrink-0 border-b border-sidebar-line px-3.5 py-2 text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
+            <ScmChangeList
+              rows={fileRows}
+              readOnly={readOnly}
+              selected={selected}
+              onSelect={selectRow}
+              onStage={(paths) => void stage(paths)}
+              onUnstage={(paths) => void unstage(paths)}
+              onDiscard={(paths) => setDiscarding(paths)}
+              menu={menu}
+            />
+            <CommitBox
+              message={message}
+              staged={staged}
+              branch={ok.header.branch}
+              author={ok.author ?? ""}
+              blocked={ok.writeBlock !== null}
+              hooksOff={ok.hooks === "off"}
+              readOnly={readOnly}
+              busy={busy}
+              drafting={drafting}
+              onMessage={setMessage}
+              onKey={onMessageKey}
+              onDraft={() => void draft()}
+              onCommit={() => void commit()}
+            />
+          </aside>
           {clean ? (
-            // "Nothing to commit" (VSlackGitEmpty): the whole tab, the Undo list under it.
-            <div data-testid="scm-clean" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3.5 overflow-auto px-6 py-10 text-center">
+            <div data-testid="scm-clean" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3.5 overflow-auto px-6 py-10 text-center">
               <GitEmptyArt />
               <h2 className="text-ui-headline font-bold">Nothing to commit</h2>
               <span className="-mt-1.5 text-ui-sm text-s3-muted">{cleanText(ok.header)}</span>
-              {ok.truncated ? null : (
-                <Button type="button" variant="outline" size="compact" onClick={() => setTab("history")}>
-                  <Icon name="history" size="sm" />
-                  View history
-                </Button>
-              )}
-              {recent === null ? null : <div className="w-full max-w-sm pt-4 text-left">{recent}</div>}
             </div>
-          ) : (
-            // Changes: the files and the commit box, the diff beside them (below them when narrow).
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-5 pt-4 pb-5 @2xl:flex-row @2xl:overflow-hidden">
-              <div className="flex shrink-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:w-82.5 @2xl:overflow-y-auto">
-                {conflicts !== null && conflicts.files.length > 0 ? (
-                  <ConflictBanner conflicts={conflicts} busy={busy !== null} onResolve={(p) => void openConflict(p)} onAskAgent={askAgent} />
+          ) : selected !== null && diff !== null ? (
+            <div data-testid="scm-diff" data-path={diff.file.path} className="flex min-h-80 min-w-0 flex-1 flex-col @2xl:min-h-0">
+              <FileHead path={diff.file.path} note={<Counts additions={diff.file.additions} deletions={diff.file.deletions} />}>
+                {/* Which side shows: said for screen readers; a file picked in part switches between its two halves. */}
+                <span data-testid="scm-diff-side" className="sr-only">
+                  {selected.side === "staged" ? "In the commit" : "Working tree"}
+                </span>
+                {selectedRow?.staged === "some" ? (
+                  <SegmentedControl
+                    size="sm"
+                    aria-label="Which changes"
+                    data-testid="scm-diff-sides"
+                    value={selected.side}
+                    onValueChange={(v) => setSelected({ path: selected.path, side: v as Selected["side"] })}
+                  >
+                    <SegmentedControlItem value="unstaged">Left out</SegmentedControlItem>
+                    <SegmentedControlItem value="staged">In the commit</SegmentedControlItem>
+                  </SegmentedControl>
                 ) : null}
-                {ok.truncated ? <p className="px-2 text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
-                <div className="flex flex-col gap-3 @2xl:min-h-28 @2xl:flex-1 @2xl:overflow-hidden">
-                  <ScmChangeList
-                    rows={fileRows}
-                    readOnly={readOnly}
-                    selected={selected}
-                    onSelect={selectRow}
-                    onStage={(paths) => void stage(paths)}
-                    onUnstage={(paths) => void unstage(paths)}
-                    onDiscard={(paths) => setDiscarding(paths)}
+                <HeadButton icon="splitRight" label="Side by side" data-testid="scm-side-by-side" aria-pressed={diffStyle === "split"} onClick={() => setDiffStyle((d) => (d === "split" ? "unified" : "split"))} />
+                {project ? (
+                  <HeadButton
+                    icon="fileCode"
+                    label="Open file"
+                    data-testid="scm-open-file"
+                    disabled={selectedRow?.change === "deleted"}
+                    onClick={() =>
+                      void openProjectFile(projectId, diff.file.path).then((opened) => {
+                        if (!opened) setNotice({ kind: "error", text: `Could not open ${diff.file.path}` });
+                      })
+                    }
                   />
-                  {recent}
-                </div>
-                <CommitBox
-                  message={message}
-                  staged={staged}
-                  branch={ok.header.branch}
-                  blocked={ok.writeBlock !== null}
-                  hooksOff={ok.hooks === "off"}
+                ) : null}
+                <HeadButton
+                  icon="discard"
+                  label="Discard changes"
+                  data-testid="scm-diff-discard"
+                  disabled={readOnly || selectedRow === undefined || !(selectedRow.groups.includes("changes") || selectedRow.groups.includes("untracked"))}
+                  onClick={() => selectedRow !== undefined && setDiscarding(selectedRow.entry.origPath === undefined ? [selectedRow.entry.path] : [selectedRow.entry.path, selectedRow.entry.origPath])}
+                />
+              </FileHead>
+              <div className="min-h-0 flex-1 overflow-auto">
+                <ScmDiffView
+                  file={diff.file}
+                  side={selected.side}
+                  diffStyle={diffStyle}
+                  parts={parts}
+                  untracked={ok.entries.some((e) => e.path === selected.path && e.kind === "untracked")}
                   readOnly={readOnly}
-                  busy={busy}
-                  drafting={drafting}
-                  onMessage={setMessage}
-                  onKey={onMessageKey}
-                  onDraft={() => void draft()}
-                  onCommit={() => void commit()}
+                  onAction={onLinesAction}
                 />
               </div>
-
-              {conflictSides !== null ? (
-                <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-card bg-surface shadow-hairline">
-                  <Suspense
-                    fallback={
-                      <div className="flex justify-center p-6 text-text-muted">
-                        <Spinner />
-                      </div>
-                    }
-                  >
-                    <ConflictEditor
-                      sides={conflictSides}
-                      operation={conflicts?.operation ?? null}
-                      readOnly={readOnly}
-                      onResolve={(r) => void resolve(conflictSides.path, r)}
-                      onClose={() => setConflictSides(null)}
-                    />
-                  </Suspense>
-                </div>
-              ) : selected !== null && diff !== null ? (
-                <div
-                  data-testid="scm-diff"
-                  data-path={diff.file.path}
-                  className="@container/diff flex min-w-0 flex-col overflow-hidden rounded-card bg-surface shadow-hairline @2xl:min-h-0 @2xl:flex-1"
-                >
-                  <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-2.5 pl-3.5 text-ui-sm">
-                    <span className="min-w-0 flex-1 truncate font-mono text-text" title={diff.file.path}>
-                      {diff.file.path}
-                    </span>
-                    {diff.file.additions !== null ? (
-                      <span className="sr-only shrink-0 font-mono text-s3-muted tabular-nums @md/diff:not-sr-only">
-                        +{diff.file.additions} −{diff.file.deletions ?? 0}
-                      </span>
-                    ) : null}
-                    {/* Which side shows: said for screen readers; a file staged in part switches between its two halves. */}
-                    <span data-testid="scm-diff-side" className="sr-only">
-                      {selected.side === "staged" ? "Staged" : "Working tree"}
-                    </span>
-                    {selectedRow?.staged === "some" ? (
-                      <SegmentedControl
-                        size="sm"
-                        aria-label="Which changes"
-                        data-testid="scm-diff-sides"
-                        value={selected.side}
-                        onValueChange={(v) => setSelected({ path: selected.path, side: v as Selected["side"] })}
-                      >
-                        <SegmentedControlItem value="unstaged">Not staged</SegmentedControlItem>
-                        <SegmentedControlItem value="staged">Staged</SegmentedControlItem>
-                      </SegmentedControl>
-                    ) : null}
-                    <SegmentedControl size="sm" aria-label="Diff layout" value={diffStyle} onValueChange={(v) => setDiffStyle(v as DiffStyle)}>
-                      <SegmentedControlItem value="unified">Unified</SegmentedControlItem>
-                      <SegmentedControlItem value="split">Split</SegmentedControlItem>
-                    </SegmentedControl>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-auto">
-                    <ScmDiffView
-                      file={diff.file}
-                      side={selected.side}
-                      diffStyle={diffStyle}
-                      untracked={ok.entries.some((e) => e.path === selected.path && e.kind === "untracked")}
-                      readOnly={readOnly}
-                      onAction={onLinesAction}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="hidden min-h-0 flex-1 items-center justify-center rounded-card bg-surface text-ui-sm text-s3-muted shadow-hairline @2xl:flex">
-                  {selected === null ? "Pick a file to see its changes." : <Spinner />}
-                </div>
-              )}
             </div>
+          ) : (
+            <div className="hidden min-h-0 flex-1 items-center justify-center text-ui-sm text-s3-muted @2xl:flex">{selected === null ? "Pick a file to see its changes." : <Spinner />}</div>
           )}
-        </>
+        </div>
       ) : null}
 
+      <ConfirmDialog
+        open={cancelling}
+        title={conflicts === null ? "Cancel the merge?" : mergeWords(conflicts).cancelTitle}
+        description="The branch goes back to where it was before. What you resolved here is lost."
+        confirmLabel={(conflicts === null ? null : mergeWords(conflicts).cancel) ?? "Cancel merge"}
+        cancelLabel="Keep going"
+        danger
+        busy={busy === "cancel"}
+        testId="scm-merge-cancel-confirm"
+        onConfirm={() => void cancelMerge()}
+        onCancel={() => setCancelling(false)}
+      />
+      <UndoSyncDialog
+        projectId={projectId}
+        branch={boardGit?.status.state === "branch" ? boardGit.status.branch : "the branch"}
+        open={undoingSync}
+        onClose={() => setUndoingSync(false)}
+        onUndone={() => void refresh()}
+      />
       <ConfirmDialog
         open={discarding !== null}
         title="Discard changes"
@@ -908,408 +1039,6 @@ export function GitPage({
         onConfirm={() => switching !== null && void doSwitch(switching.branch, switching.create)}
         onCancel={() => setSwitching(null)}
       />
-    </div>
-  );
-}
-
-/** A split chip (`.s3-chip` with a caret-up-down segment): the label left, the picker right. */
-function SplitChip({ children, picker }: { readonly children: ReactNode; readonly picker: ReactNode }) {
-  return (
-    <span className="flex h-7 min-w-0 items-center rounded-md bg-s3-fill">
-      {children}
-      <span aria-hidden="true" className="h-4 w-px shrink-0 bg-sidebar-line" />
-      {picker}
-    </span>
-  );
-}
-
-/** The repository chip: every project of the workspace, and the project's card worktrees. */
-function RepoPicker({
-  projects,
-  projectId,
-  projectName,
-  targets,
-  target,
-  cardTitle,
-  onPickProject,
-  onPickTarget,
-}: {
-  readonly projects: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  readonly projectId: string;
-  readonly projectName: string;
-  readonly targets: ReadonlyArray<ScmCardTarget>;
-  readonly target: ScmTarget;
-  readonly cardTitle: string | null;
-  readonly onPickProject: (id: string) => void;
-  readonly onPickTarget: (t: ScmTarget) => void;
-}) {
-  const value = target.kind === "project" ? `project:${projectId}` : `card:${target.cardId}`;
-  const pick = (v: string) => {
-    if (v.startsWith("card:")) onPickTarget({ kind: "card", cardId: v.slice(5) });
-    else {
-      const id = v.slice(8);
-      if (id === projectId) onPickTarget(PROJECT);
-      else onPickProject(id);
-    }
-  };
-  return (
-    <SplitChip
-      picker={
-        <Combobox
-          aria-label="Repositories"
-          align="end"
-          contentClassName="w-72"
-          searchPlaceholder="Find a project or card…"
-          emptyText="No repositories match"
-          value={value}
-          onValueChange={pick}
-          trigger={
-            <Button type="button" variant="ghost" size="icon-compact" data-testid="scm-target" aria-label="Pick a repository" className="h-7 w-6.5 rounded-md text-s3-muted">
-              <Icon name="chevronUpDown" size="sm" />
-            </Button>
-          }
-          options={[
-            ...projects.map((p) => ({
-              value: `project:${p.id}`,
-              label: p.name,
-              icon: "folder" as const,
-              group: targets.length > 0 ? "Projects" : undefined,
-              testId: "git-repo-item",
-              data: { "data-project-id": p.id },
-            })),
-            ...targets.map((t) => ({
-              value: `card:${t.cardId}`,
-              label: t.title,
-              icon: "worktree" as const,
-              description: `${t.column}${t.running ? " · running" : ""}`,
-              group: "Card worktrees",
-              testId: "git-repo-card",
-              data: { "data-card-id": t.cardId },
-            })),
-          ]}
-        />
-      }
-    >
-      <span data-testid="git-repo" className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
-        <Icon name={target.kind === "project" ? "folder" : "worktree"} size="sm" className="text-s3-muted" />
-        <span className="max-w-40 truncate">{projectName}</span>
-        {cardTitle !== null ? <span className="max-w-40 truncate text-s3-muted">· {cardTitle}</span> : null}
-      </span>
-    </SplitChip>
-  );
-}
-
-function Tip({ label, keys, children }: { readonly label: string; readonly keys?: ReadonlyArray<string>; readonly children: ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent className="flex items-center gap-2">
-        {label}
-        {keys === undefined ? null : (
-          <KbdGroup>
-            {keys.map((k) => (
-              <Kbd key={k}>{k}</Kbd>
-            ))}
-          </KbdGroup>
-        )}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** The header's branch chip (switch or create) and Pull, Push / Publish, Fetch and Undo. */
-function HeaderActions({
-  header,
-  project,
-  busy,
-  readOnly,
-  branchOpen,
-  undoLabel,
-  onFetch,
-  onPull,
-  onPush,
-  onUndo,
-  branchMenu,
-  fetched,
-}: {
-  readonly header: ScmBranchHeader;
-  /** The project checkout (branches, fetch, pull and push are its own; a card worktree only commits). */
-  readonly project: boolean;
-  readonly busy: string | null;
-  readonly readOnly: boolean;
-  readonly branchOpen: boolean;
-  readonly undoLabel: string | null;
-  readonly onFetch: () => void;
-  readonly onPull: () => void;
-  readonly onPush: () => void;
-  readonly onUndo: () => void;
-  /** The branch picker around the chip's caret button. */
-  readonly branchMenu: (trigger: ReactElement) => ReactNode;
-  /** "fetched 2 min ago" (the Fetch button's tooltip). */
-  readonly fetched: string | null;
-}) {
-  const branch = header.branch ?? (header.oid === null ? "detached" : `detached ${header.oid.slice(0, 7)}`);
-  const unpublished = header.branch !== null && header.oid !== null && (header.upstream === null || header.upstreamGone);
-  const publish = pushLabel(header) === "Publish";
-  const icon = (name: IconName, on: boolean) => (on ? <Spinner className="size-icon-sm" /> : <Icon name={name} size="sm" />);
-  return (
-    <>
-      <span data-testid="scm-header" className="sr-only">
-        {headerText(header)}
-      </span>
-      {project ? (
-        <SplitChip
-          picker={branchMenu(
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-compact"
-              data-testid="scm-branch-button"
-              data-state={branchOpen ? "on" : "off"}
-              aria-label="Switch or create a branch"
-              disabled={busy !== null}
-              className="h-7 w-6.5 rounded-md text-s3-muted"
-            >
-              <Icon name="chevronUpDown" size="sm" />
-            </Button>,
-          )}
-        >
-          <span className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
-            <Icon name="branch" size="sm" className="text-s3-muted" />
-            <span className="max-w-48 truncate font-mono">{branch}</span>
-          </span>
-        </SplitChip>
-      ) : (
-        <span className="flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-ui-sm text-text">
-          <Icon name="branch" size="sm" className="text-s3-muted" />
-          <span className="max-w-48 truncate font-mono">{branch}</span>
-        </span>
-      )}
-      {unpublished ? (
-        <StatusBadge data-testid="scm-unpublished" tone={header.upstreamGone ? "warning" : "neutral"}>
-          <Icon name={header.upstreamGone ? "cloudOff" : "cloud"} />
-          {header.upstreamGone ? "Upstream gone" : "Not published"}
-        </StatusBadge>
-      ) : null}
-      {project ? (
-        <>
-          <Tip label={header.behind > 0 ? `Pull ${header.behind}` : "Pull"} keys={SCM_KEYS.pull}>
-            <Button type="button" variant="outline" size="compact" data-testid="scm-pull" data-busy={busy === "pull" || undefined} disabled={readOnly} onClick={onPull}>
-              {icon("pull", busy === "pull")}
-              Pull
-              {header.behind > 0 && !unpublished ? (
-                <span data-testid="scm-behind" aria-label={`${header.behind} to pull`} className="tabular-nums">
-                  {header.behind}
-                </span>
-              ) : null}
-            </Button>
-          </Tip>
-          <Tip label={publish ? "Publish the branch" : header.ahead > 0 ? `Push ${header.ahead}` : "Push"} keys={SCM_KEYS.push}>
-            <Button
-              type="button"
-              variant="outline"
-              size="compact"
-              data-testid="scm-push"
-              data-busy={busy === "push" || undefined}
-              disabled={readOnly || header.branch === null || header.oid === null}
-              onClick={onPush}
-            >
-              {icon(publish ? "publish" : "push", busy === "push")}
-              {publish ? "Publish" : "Push"}
-              {header.ahead > 0 && !unpublished ? (
-                <span data-testid="scm-ahead" aria-label={`${header.ahead} to push`} className="tabular-nums">
-                  {header.ahead}
-                </span>
-              ) : null}
-            </Button>
-          </Tip>
-          <Tip label={fetched === null ? "Fetch" : `Fetch · ${fetched}`} keys={SCM_KEYS.fetch}>
-            <Button type="button" variant="quiet" size="icon-compact" data-testid="scm-fetch" data-busy={busy === "fetch" || undefined} aria-label="Fetch" disabled={busy !== null} onClick={onFetch}>
-              {busy === "fetch" ? <Spinner /> : <Icon name="refresh" className="text-s3-muted" />}
-            </Button>
-          </Tip>
-        </>
-      ) : null}
-      {undoLabel === null ? null : (
-      <Tip label={`Undo: ${undoLabel}`}>
-        <Button
-          type="button"
-          variant="quiet"
-          size="icon-compact"
-          data-testid="scm-undo"
-          data-busy={busy === "undo" || undefined}
-          aria-label={undoLabel === null ? "Nothing to undo" : `Undo: ${undoLabel}`}
-          disabled={readOnly || undoLabel === null}
-          onClick={onUndo}
-        >
-          {busy === "undo" ? <Spinner /> : <Icon name="discard" className="text-s3-muted" />}
-        </Button>
-      </Tip>
-      )}
-    </>
-  );
-}
-
-/**
- * The commit box under the files (GitSlack.dc.html): the summary line in weight, the description
- * muted under it, ✨ Draft at the summary's end, and "Commit 3 files to `main`".
- */
-function CommitBox({
-  message,
-  staged,
-  branch,
-  blocked,
-  hooksOff,
-  readOnly,
-  busy,
-  drafting,
-  onMessage,
-  onKey,
-  onDraft,
-  onCommit,
-}: {
-  readonly message: string;
-  readonly staged: number;
-  readonly branch: string | null;
-  readonly blocked: boolean;
-  readonly hooksOff: boolean;
-  readonly readOnly: boolean;
-  readonly busy: string | null;
-  readonly drafting: boolean;
-  readonly onMessage: (m: string) => void;
-  readonly onKey: (e: KeyboardEvent<HTMLElement>) => void;
-  readonly onDraft: () => void;
-  readonly onCommit: () => void;
-}) {
-  const { summary, body } = messageParts(message);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const files = staged === 0 ? "Commit" : `Commit ${staged} ${staged === 1 ? "file" : "files"}`;
-  return (
-    <div data-testid="scm-commit-card" className="flex shrink-0 flex-col gap-2 rounded-xl bg-surface p-3 shadow-hairline">
-      <div className="flex items-center gap-2">
-        <input
-          data-testid="scm-message"
-          aria-label="Commit summary"
-          placeholder={staged > 0 ? `Summary of ${staged} staged file${staged === 1 ? "" : "s"}` : "Summary"}
-          value={summary}
-          disabled={blocked}
-          onChange={(e) => onMessage(joinMessage(e.target.value.replace(/\n/g, " "), body))}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              bodyRef.current?.focus();
-              return;
-            }
-            onKey(e);
-          }}
-          className="h-6 min-w-0 flex-1 rounded-sm bg-transparent text-ui-md font-semibold text-text outline-none placeholder:font-normal placeholder:text-s3-muted focus-visible:ring-2 focus-visible:ring-ring/60"
-        />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="quiet"
-              size="icon-xs"
-              data-testid="scm-draft"
-              aria-label={drafting ? "Drafting…" : "Draft a message"}
-              disabled={blocked || staged === 0 || drafting || busy !== null}
-              onClick={onDraft}
-              className="size-6 text-s3-muted"
-            >
-              {drafting ? <Spinner className="size-icon-sm" /> : <Icon name="ai" size="sm" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{staged === 0 ? "Stage some changes first" : "Draft a message from the staged changes"}</TooltipContent>
-        </Tooltip>
-      </div>
-      <Textarea
-        ref={bodyRef}
-        data-testid="scm-message-body"
-        aria-label="Commit description"
-        placeholder="Description"
-        value={body}
-        disabled={blocked}
-        onChange={(e) => onMessage(joinMessage(summary, e.target.value))}
-        onKeyDown={onKey}
-        rows={3}
-        className="max-h-40 min-h-14 resize-none border-0 bg-transparent p-0 text-ui-sm leading-relaxed text-s3-muted shadow-none focus-visible:ring-0 dark:bg-transparent"
-      />
-      {hooksOff ? <span className="text-ui-sm text-s3-muted">Git hooks don't run in card worktrees.</span> : null}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button type="button" data-testid="scm-commit" className="h-8.5 w-full rounded-lg text-ui-sm font-semibold" disabled={readOnly || staged === 0 || summary.trim() === ""} onClick={onCommit}>
-            {busy === "commit" ? <Spinner className="size-icon-sm" /> : null}
-            <span className="min-w-0 truncate">
-              {busy === "commit" ? (
-                "Committing…"
-              ) : (
-                <>
-                  {files}
-                  {branch === null ? null : (
-                    <>
-                      {" to "}
-                      <span className="font-mono font-medium">{branch}</span>
-                    </>
-                  )}
-                </>
-              )}
-            </span>
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent className="flex items-center gap-2">
-          {staged === 0 ? "Stage some changes first" : "Commit the staged changes"}
-          <KbdGroup>
-            <Kbd>⌘</Kbd>
-            <Kbd>↩</Kbd>
-          </KbdGroup>
-        </TooltipContent>
-      </Tooltip>
-    </div>
-  );
-}
-
-/** Part 2 §S8: what is being merged, each conflicted file with Resolve, and Ask an agent. */
-function ConflictBanner({
-  conflicts,
-  busy,
-  onResolve,
-  onAskAgent,
-}: {
-  readonly conflicts: ScmConflictState;
-  readonly busy: boolean;
-  readonly onResolve: (path: string) => void;
-  readonly onAskAgent: () => void;
-}) {
-  return (
-    <div data-testid="scm-conflict-banner" role="alert" className="flex shrink-0 flex-col gap-2 rounded-xl border border-status-danger-border bg-status-danger-bg p-3">
-      <div className="flex items-center gap-2 text-ui-base font-medium text-status-danger">
-        <TintedIcon name="warning" hue="orange" size="sm" />
-        <span className="min-w-0 flex-1">
-          {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
-          {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
-          {conflicts.files.length === 1 ? "" : "s"}
-        </span>
-      </div>
-      <ul className="flex flex-col">
-        {conflicts.files.map((f) => (
-          <li key={f.path} className="flex items-center gap-2">
-            <ListItem
-              className="px-0 py-1.5"
-              icon={<FileIcon path={f.path} />}
-              title={<FilePath path={f.path} />}
-              trailing={
-                <Button type="button" size="xs" variant="secondary" data-testid="scm-conflict-resolve" data-path={f.path} disabled={busy} onClick={() => onResolve(f.path)}>
-                  Resolve
-                </Button>
-              }
-            />
-          </li>
-        ))}
-      </ul>
-      <Button type="button" size="xs" variant="ghost" data-testid="scm-ask-agent" className="self-start" disabled={busy} onClick={onAskAgent}>
-        <Icon name="ai" size="sm" />
-        Ask an agent to resolve
-      </Button>
     </div>
   );
 }

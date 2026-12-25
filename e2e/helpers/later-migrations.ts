@@ -6,10 +6,12 @@ import { fileURLToPath } from "node:url";
  * The downgrade helpers (phase 4b/5b/9/10/13) bring a database back to an earlier migration by
  * undoing that migration and deleting its ledger rows and every later one. Every later migration
  * then runs again at boot, so its objects must be gone too, or the re-run fails ("table already
- * exists") and the app stops at "Server failed to start". This undoes the migrations added after
+ * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0095_artifacts: `artifact_versions`, then `artifacts` (their indexes go with them);
+ * - 0098_artifacts: `artifact_versions`, then `artifacts` (their indexes go with them);
+ * - 0097_thread_shared: `threads.created_by`, `threads.shared_at`;
+ * - 0095_thread_triage: `threads.triage`;
  * - 0094_thread_handoff: `threads.handoff_pending`;
  * - 0093_thread_effort: `threads.effort`;
  * - 0089_card_acceptance: `cards.acceptance`, `cards.acceptance_gate`;
@@ -124,8 +126,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0095_artifacts`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 95;
+/** The newest migration this helper undoes (`0098_artifacts`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 98;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -140,7 +142,7 @@ const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
 
 export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] } {
   // A migration newer than this helper knows would be re-run over its own objects and stop the
-  // boot with a confusing "Server failed to start": say exactly what to add instead.
+  // boot with a confusing "engine didn’t start": say exactly what to add instead.
   const head = serverHeadMigration();
   if (head !== UNDONE_THROUGH_MIGRATION_ID) {
     throw new Error(
@@ -171,14 +173,20 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
-  // 0095: the versions first, which reference their artifact.
+  // 0098: the versions first, which reference their artifact.
   for (const table of ["artifact_versions", "artifacts"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
   }
-  // 0094, 0093: plain columns (no index names them).
-  dropColumns([["threads", "handoff_pending"], ["threads", "effort"]]);
+  // 0097, 0095, 0094 and 0093.
+  dropColumns([
+    ["threads", "created_by"],
+    ["threads", "shared_at"],
+    ["threads", "triage"],
+    ["threads", "handoff_pending"],
+    ["threads", "effort"],
+  ]);
   // 0092: project-free General workspace (`projects.kind` + partial unique index).
   dropIndexes(["projects_one_general"]);
   dropColumns([["projects", "kind"]]);
@@ -233,7 +241,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   // 0086, 0085: plain columns (no index names them).
   dropColumns([["threads", "archived_at"], ["threads", "pinned_files"], ["cards", "column_def_id"]]);
   // 0084: nothing (a `cards` rebuild its re-run skips).
-  // 0083: the table (its indexes go with it).
+  // 0096 and 0083: the table (its columns and indexes go with it).
   if (hasTable("background_jobs")) {
     db.exec('DROP TABLE "background_jobs"');
     dropped.push("background_jobs");

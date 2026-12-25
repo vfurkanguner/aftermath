@@ -75,7 +75,7 @@ export interface PlanStarter {
   readonly starterAccountId?: string | undefined;
   /** The chat it was asked from (the goal's chat goes under its root); absent: the board. */
   readonly fromThreadId?: string | null | undefined;
-  /** Who asked, for the activity line ("by the owner", "by Claude (chat “…”)"). */
+  /** Who asked, for the activity line ("by the owner", "by Claude (thread “…”)"). */
   readonly by: string;
 }
 
@@ -296,6 +296,7 @@ export const goalPlannerLayer = Layer.effect(
               accountId: goal.accountId,
               parentThreadId,
               hidden: false,
+              shared: true,
             });
             const bound = yield* Cards.setThread(goal.id, thread.id).pipe(withDb);
             if (!bound) return yield* Effect.fail(PLAN_START_FAILED);
@@ -316,7 +317,7 @@ export const goalPlannerLayer = Layer.effect(
               typeof e === "string"
                 ? e
                 : (e as { readonly _tag?: string })._tag === "ThreadBusy"
-                  ? "The goal's chat is busy: wait for its turn to end, then plan again."
+                  ? "The goal's thread is busy: wait for its turn to end, then plan again."
                   : PLAN_START_FAILED,
             ),
           ),

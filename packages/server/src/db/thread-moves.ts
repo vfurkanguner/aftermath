@@ -101,6 +101,15 @@ export const liveOutOf = (threadId: string) =>
     Effect.orDie,
   );
 
+/** The source's finished move of a thread: where it lives now (`peerHostId`, `peerThreadId`), if it left. */
+export const goneOutOf = (threadId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.unsafe<Raw>(`SELECT ${COLUMNS} FROM thread_moves WHERE direction = 'out' AND thread_id = ? AND state IN ('committed', 'done') ORDER BY created_at DESC LIMIT 1`, [threadId]),
+  ).pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : toRow(rows[0]))),
+    Effect.orDie,
+  );
+
 /** The target's move that brought a thread in, if any. */
 export const inOf = (threadId: string) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -209,6 +218,7 @@ export const toView = (r: MoveRow): ThreadMoveView => ({
   bytesDone: r.bytesDone,
   bytesTotal: r.bytesTotal,
   error: r.error,
+  ...(r.direction === "out" && r.peerThreadId !== null ? { peerThreadId: r.peerThreadId } : {}),
 });
 
 const viewState = (r: MoveRow): MoveViewState => {

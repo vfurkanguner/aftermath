@@ -1,3 +1,4 @@
+import { ariaShortcut, formatShortcut } from "@/dock/shortcuts";
 import { suggestionKey } from "./suggestion";
 import "./composer.css";
 import {
@@ -10,7 +11,6 @@ import {
   type AccountKind,
   type AgentInfo,
   type ComposerCommand,
-  type Note,
   type PermissionMode,
   type QueuedMessage,
   effortFor,
@@ -36,7 +36,6 @@ import { createPortal } from "react-dom";
 import {
   PromptInput,
   PromptInputBody,
-  PromptInputHeader,
   PromptInputFooter,
   PromptInputSubmit,
   PromptInputTextarea,
@@ -57,6 +56,7 @@ import {
   setDraftWorktree,
 } from "@/dock/dock-store";
 import { initialsOf } from "@/components/agent-mark";
+import { AgentSwitchStrip } from "./agent-switch-strip";
 import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ProjectChip } from "./composer-controls";
 import { MachinePicker } from "./machine-picker";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -66,6 +66,7 @@ import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
+  sendQueuedNow,
   isGeneralProjectId,
   queueMessage,
   removeQueued,
@@ -87,20 +88,25 @@ import {
 } from "@/data/store";
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { HistoryBanner } from "./history-banner";
-import { AttachmentTag, AttachmentTray } from "./attachment-tray";
-import { fileIconOf } from "./attachment-kind";
+import { getQuote, setQuote, useQuote, withQuote } from "./quote";
+import { QuoteRow } from "./quote-menu";
+import { ThreadRoom } from "./thread-room";
+import { AttachmentTray } from "./attachment-tray";
 import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
-import { BackgroundJobs } from "./background-jobs";
+import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
+import { ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
+import { MentionMenu, type MentionItem, mentionOptionId, mentionText, MentionSearch, NO_HITS } from "./mention-menu";
 import { TagHighlight } from "./tag-highlight";
-import { getDictationView, setDictationSink, subscribeDictation } from "@/voice/dictation";
+import { COUNTDOWN_MS } from "@/voice/auto-send";
+import { getDictationView, setDictationSink, stopDictation, subscribeDictation } from "@/voice/dictation";
 import { noteComposerFocus } from "@/voice/dictation-hotkey";
 import { needsSpaceBefore } from "@/voice/transcript";
-import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
+import { DictationButton, DictationErrorHeader, DictationHeader, LiveWords, useDictationTray, useLiveWords } from "@/voice/dictation-ui";
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-mode";
 import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
@@ -172,7 +178,7 @@ export type ComposerTarget =
     };
 
 
-/** AFT-651: another agent picked on a thread, switched to as its next message goes. */
+/** AFT-651: another agent picked on a thread, switched to as its next message goes. One picked while a turn runs waits on the server instead (`Thread.switchesTo`). */
 interface PendingSwitch {
   readonly threadId: string;
   readonly agent: AgentInfo["id"];
@@ -288,8 +294,8 @@ const AccountPicker = memo(function AccountPicker({
               ? disabledHint
               : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
           }
-          // UI v3 (ComposerSlack): the account's initial on a round soft fill, then the caret.
-          className={cn(CHIP_CLASS, "shrink-0 bg-transparent px-1.5 dark:bg-transparent", removed && current === undefined && "text-warn")}
+          // UI v3 (ComposerSlack): the account's initial on a round soft fill.
+          className={cn(CHIP_CLASS, "shrink-0 px-1.5", removed && current === undefined && "text-warn")}
         >
           {current === undefined ? (
             <Icon name="account" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
@@ -309,7 +315,6 @@ const AccountPicker = memo(function AccountPicker({
           ) : null}
           {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
           <span className="sr-only">{label}</span>
-          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
         </Button>
       }
     />
@@ -318,7 +323,7 @@ const AccountPicker = memo(function AccountPicker({
 
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
-const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this chat";
+const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this thread";
 /** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
 const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
@@ -328,7 +333,7 @@ const WORKTREE_DISABLED_REASON = {
  * Final review I2: a column terminal of the draft runs in the project root; turning the toggle on
  * under it would make the chat a worktree chat whose terminal stays in the wrong checkout.
  */
-const WORKTREE_SIDE_TERMINAL_REASON = "Close this chat's side panel terminals first: they run in the project folder";
+const WORKTREE_SIDE_TERMINAL_REASON = "Close this thread's side panel terminals first: they run in the project folder";
 /** The draft header reads the root head under this same project key; this reuses its entry. */
 const DRAFT_HEAD_REFRESH_KEY = "draft";
 
@@ -370,6 +375,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
           variant="ghost"
           size="sm"
           data-testid="composer-worktree-toggle"
+          aria-keyshortcuts={ariaShortcut("toggle-worktree")}
           aria-pressed={on}
           aria-disabled={disabled}
           // Like the model picker, a very narrow panel drops it while it is off (the New-chat menu
@@ -402,7 +408,6 @@ const WorktreeToggle = memo(function WorktreeToggle({
 });
 
 const SCRIPTED_LABEL = "Scripted";
-const PLACEHOLDER = "Message Claude";
 const SUGGESTION_DESCRIPTION = "Suggested message";
 const SUGGESTION_KEYS_HINT = "Press Tab to use it, Escape to dismiss it.";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
@@ -422,7 +427,6 @@ const MODE_HINT: Readonly<Record<PermissionMode, string>> = {
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
-const MENTION_LABEL = "Mention a file or note";
 /** UI v3 (ComposerSlack `.s3-send`): send and stop, 32 by 30, the text colour's flat fill. */
 const SEND_CLASS =
   "h-7.5 w-8 shrink-0 rounded-md bg-text text-bg hover:bg-text/90 disabled:bg-s3-fill-2 disabled:text-text-muted disabled:opacity-100";
@@ -465,88 +469,8 @@ export function FoldButtonSpot({ anchor, children }: { anchor: HTMLElement | nul
   );
 }
 
-const MENTION_MENU_LABEL = "Attachments";
-const MENTION_MENU_NOTES_LABEL = "Attachments and notes";
 /** The keyCode of a key an IME took (`KeyboardEvent.keyCode` is deprecated, but the only signal WebKit gives). */
 const IME_KEY_CODE = 229;
-/** Ids under the composer's own `useId`: several chat panels show at once. */
-const mentionOptionId = (menuId: string, i: number): string => `${menuId}-${i}`;
-
-/** A row of the `@` menu: an attachment in the tray, or a note of the chat's project (or Global). */
-type MentionItem = { readonly kind: "file"; readonly item: TrayItem } | { readonly kind: "note"; readonly note: Note };
-const mentionKey = (m: MentionItem): string => (m.kind === "file" ? m.item.localId : `note:${m.note.id}`);
-
-/**
- * The `@` menu: the tray's attachments (tag and name), then the notes (attached as a text file
- * when chosen). The input keeps focus throughout (the arrows, Enter and Escape are read there,
- * `aria-activedescendant` names the active row), so a row is chosen on mouse down before the
- * input could blur.
- */
-function MentionMenu({
-  id,
-  items,
-  active,
-  onHover,
-  onChoose,
-}: {
-  id: string;
-  items: ReadonlyArray<MentionItem>;
-  active: number;
-  onHover: (i: number) => void;
-  onChoose: (item: MentionItem) => void;
-}) {
-  const list = useRef<HTMLDivElement>(null);
-  // The list scrolls past `max-h-60`; the arrows must never move the active row out of sight.
-  useEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, items.length]);
-  return (
-    <div
-      ref={list}
-      id={id}
-      role="listbox"
-      aria-label={items.some((m) => m.kind === "note") ? MENTION_MENU_NOTES_LABEL : MENTION_MENU_LABEL}
-      data-testid="mention-menu"
-      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-60 w-72 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
-    >
-      {items.map((m, i) => (
-        <div
-          key={mentionKey(m)}
-          id={mentionOptionId(id, i)}
-          role="option"
-          aria-selected={i === active}
-          data-testid="mention-option"
-          data-kind={m.kind}
-          data-note-id={m.kind === "note" ? m.note.id : undefined}
-          className={cn(
-            "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]",
-            i === active ? "bg-surface-2 text-text" : "text-text-muted",
-          )}
-          onMouseEnter={() => onHover(i)}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onChoose(m);
-          }}
-        >
-          {m.kind === "file" ? (
-            <>
-              <Icon name={fileIconOf(m.item.kind, m.item.name)} size="sm" className="shrink-0" aria-hidden="true" />
-              <AttachmentTag tag={m.item.tag} />
-              <span className="min-w-0 truncate">{m.item.name}</span>
-            </>
-          ) : (
-            <>
-              <Icon name={m.note.pinned ? "pin" : "note"} size="sm" className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">{noteTitleOf(m.note)}</span>
-              <span className="shrink-0 text-ui-xs">{m.note.projectId === null ? "Global note" : "Note"}</span>
-            </>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /** Diagnostics: mounted composers holding unsent text (a count, never the text). */
 let composersWithText = 0;
 export const composerDiagnostics = (): { keptText: number } => ({ keptText: composersWithText });
@@ -596,10 +520,6 @@ const dictatingInto = (panelId: string | null): boolean => {
 };
 
 const ComposerModeControls = memo(function ComposerModeControls({
-  agents,
-  agentId,
-  model,
-  effort,
   mode,
   scripted,
   isDraft,
@@ -611,15 +531,8 @@ const ComposerModeControls = memo(function ComposerModeControls({
   running,
   movable,
   onToggleMode,
-  onDraftModelChange,
-  onThreadModelChange,
-  onEffortChange,
   onDraftWorktreeToggle,
 }: {
-  agents: AgentInfo[];
-  agentId: AgentInfo["id"];
-  model: string;
-  effort: string | null | undefined;
   mode: PermissionMode;
   scripted: boolean;
   isDraft: boolean;
@@ -631,22 +544,27 @@ const ComposerModeControls = memo(function ComposerModeControls({
   running: boolean;
   movable: boolean;
   onToggleMode: () => void;
-  onDraftModelChange: (nextAgent: AgentInfo["id"], nextModel: string) => void;
-  /** AFT-651: a thread's pick; absent while a turn runs (the chip is fixed then). */
-  onThreadModelChange: ((nextAgent: AgentInfo["id"], nextModel: string) => void) | undefined;
-  onEffortChange: (effort: string) => void;
   onDraftWorktreeToggle: () => void;
 }) {
   return (
     <>
-      {/* AFT-642: the mode is its own chip again, the model chip beside it. */}
+      {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
+        <WorktreeToggle
+          projectId={draftProjectId}
+          on={draftWorktree}
+          locked={starting}
+          sideTerminal={draftHasSideTerminal}
+          onToggle={onDraftWorktreeToggle}
+        />
+      ) : null}
       <Button
         type="button"
         variant="ghost"
         size="sm"
         data-testid="permission-toggle"
         data-mode={mode}
-        title={MODE_HINT[mode]}
+        title={`${MODE_HINT[mode]} ${formatShortcut("choose-access")}`}
+        aria-keyshortcuts={ariaShortcut("choose-access")}
         className={cn(CHIP_CLASS, CHIP_QUIET_CLASS, "shrink-0")}
         onClick={onToggleMode}
       >
@@ -660,14 +578,6 @@ const ComposerModeControls = memo(function ComposerModeControls({
           )}
           {MODE_LABEL[mode]}
       </Button>
-      <AgentModelPill
-        agents={agents}
-        agent={agentId}
-        model={model}
-        effort={effort}
-        onChange={isDraft ? onDraftModelChange : onThreadModelChange}
-        onEffortChange={onEffortChange}
-      />
       {!isDraft && movable && threadId !== null ? (
         // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
         // icon alone (the name stays in its label and title); the row wraps rather than clip it.
@@ -683,15 +593,6 @@ const ComposerModeControls = memo(function ComposerModeControls({
         >
           {SCRIPTED_LABEL}
         </span>
-      ) : null}
-      {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
-        <WorktreeToggle
-          projectId={draftProjectId}
-          on={draftWorktree}
-          locked={starting}
-          sideTerminal={draftHasSideTerminal}
-          onToggle={onDraftWorktreeToggle}
-        />
       ) : null}
     </>
   );
@@ -773,6 +674,7 @@ export function Composer({
    */
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const [text, setText] = useState(initial.text);
+  const quote = useQuote(target.kind === "thread" ? target.threadId : null);
   /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const ghost = suggestion !== null && text === "" && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
@@ -821,8 +723,9 @@ export function Composer({
     setMention(null);
   };
   const trayTags = useMemo(() => tray.items.map((i) => i.tag), [tray.items]);
-  /** The ready items whose text looks like it holds a secret, and the set the owner was warned of. */
-  const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0);
+  /** The ready items whose text looks like it holds a secret (none the owner said to send anyway), and the set the owner was warned of. */
+  const [secretsAllowed, setSecretsAllowed] = useState<ReadonlySet<string>>(() => new Set());
+  const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0 && !secretsAllowed.has(i.localId));
   const secretKey = secretItems.map((i) => i.localId).join(" ");
   const [secretAsked, setSecretAsked] = useState<string | null>(null);
   const secretNotice =
@@ -835,15 +738,35 @@ export function Composer({
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
-  const pending =
-    target.kind === "thread" && pendingSwitch !== null && pendingSwitch.threadId === target.threadId && pendingSwitch.agent !== target.agent
-      ? pendingSwitch
-      : null;
   const agent = agents.find((a) => a.id === values.agent);
   // Project-free daily chats are allowed: drafts with `projectId === null` are always sendable.
   const noProject = false;
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
+  const switchesTo = threadMeta?.switchesTo;
+  const pending: PendingSwitch | null =
+    target.kind !== "thread"
+      ? null
+      : pendingSwitch !== null && pendingSwitch.threadId === target.threadId && pendingSwitch.agent !== target.agent
+        ? pendingSwitch
+        : switchesTo !== undefined
+          ? { threadId: target.threadId, ...switchesTo }
+          : null;
+  /** Who gets what is typed now: the picked agent, unless the one at work is still to finish. */
+  const answers = pending === null || running ? agent : agents.find((a) => a.id === pending.agent);
+  /** Moves the thread to the picked agent and model; false when it was refused (the error shows). */
+  const applySwitch = async (to: PendingSwitch): Promise<boolean> => {
+    const switched = await setThreadAgent(to.threadId, {
+      agent: to.agent,
+      model: to.model,
+      effort: lastEffortFor(to.agent, to.model),
+      ...(to.accountId === undefined ? {} : { accountId: to.accountId }),
+    });
+    if (!switched) return false;
+    setPendingSwitch(null);
+    if (to.accountId !== undefined) selectAccount(to.accountId);
+    return true;
+  };
   /** Queued ids this window took back (Edit) or removed: their leaving the queue is no send. */
   const handledQueued = useRef(new Set<string>());
   /** Each queued message seen here: its text and the thread's turn count when it was first seen. */
@@ -910,6 +833,7 @@ export function Composer({
   const notesProjectId = isGeneralProjectId(rawNotesProjectId) ? null : rawNotesProjectId;
   const projectNotes = useNotesWhen(notesProjectId, mention !== null);
   const globalNotes = useNotesWhen(null, mention !== null);
+  const [mentionHits, setMentionHits] = useState(NO_HITS);
   const mentionMatches: MentionItem[] = (() => {
     if (mention === null) return [];
     const q = mention.query.toLowerCase();
@@ -921,7 +845,7 @@ export function Composer({
       .flatMap((s) => s.notes)
       .filter((n) => n.archivedMs === null && noteTitleOf(n).toLowerCase().includes(q))
       .map((note) => ({ kind: "note", note }));
-    return [...files, ...notes];
+    return [...files, ...mentionHits, ...notes];
   })();
   const mentionOpen = mentionMatches.length > 0;
   const activeMention = mentionOpen && mention !== null ? mention.active % mentionMatches.length : 0;
@@ -940,6 +864,10 @@ export function Composer({
     setMention(null);
     if (m.kind === "file") {
       replaceMention(at, query, `${m.item.tag} `);
+      return;
+    }
+    if (m.kind === "hit") {
+      replaceMention(at, query, `${mentionText(m.hit)} `);
       return;
     }
     // A note goes as a markdown file of its text now (unsaved edits included): the agent gets it
@@ -1088,21 +1016,6 @@ export function Composer({
   };
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
-  /** The @ button: types an `@` at the caret (a space first after a word) and opens the menu. */
-  const insertMention = (): void => {
-    const input = inputEl();
-    // A field never focused reports a caret at 0: the last caret it had, else the end of the text.
-    const focused = input !== null && document.activeElement === input;
-    const start = Math.min(focused ? input.selectionStart : (caret.current?.start ?? text.length), text.length);
-    const end = Math.min(focused ? input.selectionEnd : (caret.current?.end ?? start), text.length);
-    const before = text.slice(0, start);
-    const lead = before === "" || /\s$/.test(before) ? "" : " ";
-    const at = start + lead.length;
-    setWalk(null);
-    setText(`${before}${lead}@${text.slice(end)}`);
-    setMention({ at, query: "", active: 0 });
-    pendingCaret.current = at + 1;
-  };
   useLayoutEffect(() => {
     const at = pendingCaret.current;
     // A folded input cannot take focus: the caret waits until it is shown again.
@@ -1195,6 +1108,11 @@ export function Composer({
   };
 
   const submit = async () => {
+    // Sent while still speaking: the dictation ends, its words go in, then this runs again.
+    if (dictatingInto(panelId)) {
+      stopDictation({ send: true });
+      return;
+    }
     const body = text.trim();
     // A running turn no longer blocks: the message is queued instead (below).
     if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
@@ -1208,7 +1126,14 @@ export function Composer({
     // Nothing blocks, so every item is ready and `readyIds` is the tray's order: the tags are
     // renumbered to it, which is all a sent (or queued) message needs to show them again.
     const compacted = compactTags(body, tray.items);
-    const sent = compacted.text;
+    // A command goes bare (it does not run inside a message), so the quote waits for the next one.
+    const quoted = target.kind === "thread" && !body.startsWith("/") ? getQuote(target.threadId) : null;
+    const sent = quoted === null ? compacted.text : withQuote(quoted, compacted.text);
+    if (quoted !== null && target.kind === "thread") setQuote(target.threadId, null);
+    const putBack = (): void => {
+      if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
+      restore(compacted.text);
+    };
     const attachmentIds = tray.readyIds;
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
@@ -1245,7 +1170,7 @@ export function Composer({
       });
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {
-        restore(sent);
+        putBack();
         failed(null);
       } else {
         tray.release(held);
@@ -1258,32 +1183,24 @@ export function Composer({
         // The server holds it now: the tray's ids are no longer this composer's.
         tray.release(held);
       } else {
-        restore(sent);
+        putBack();
         failed(target.threadId);
       }
     } else {
       // AFT-651: the agent picked on the chip takes over as this message goes (with the handoff).
       if (pending !== null) {
-        const switched = await setThreadAgent(target.threadId, {
-          agent: pending.agent,
-          model: pending.model,
-          effort: lastEffortFor(pending.agent, pending.model),
-          ...(pending.accountId === undefined ? {} : { accountId: pending.accountId }),
-        });
-        if (!switched) {
-          restore(sent);
+        if (!(await applySwitch(pending))) {
+          putBack();
           failed(target.threadId);
           return;
         }
-        setPendingSwitch(null);
-        if (pending.accountId !== undefined) selectAccount(pending.accountId);
       }
       // Back to the bottom as the message leaves, so it and the reply are in view.
       announceMessageSent(target.threadId);
       if (await send(target.threadId, sent, attachmentIds)) {
         tray.release(held);
       } else {
-        restore(sent);
+        putBack();
         failed(target.threadId);
       }
     }
@@ -1421,11 +1338,17 @@ export function Composer({
   }, []);
   /**
    * AFT-651: a thread's model pick. The same agent's model applies now (from the next turn, same
-   * session); another agent's waits for the next message, when the handoff goes with it.
+   * session); another agent's waits for the next message, when the handoff goes with it. Picked while
+   * a turn runs, either waits for that turn to end.
    */
   const onThreadModelChange = useCallback((nextAgent: AgentInfo["id"], nextModel: string) => {
     const cur = targetRef.current;
     if (cur.kind !== "thread") return;
+    if (cur.running) {
+      setPendingSwitch(null);
+      void setThreadAgent(cur.threadId, { agent: nextAgent, model: nextModel, effort: lastEffortFor(nextAgent, nextModel), whenDone: true });
+      return;
+    }
     if (nextAgent === cur.agent) {
       setPendingSwitch(null);
       if (nextModel !== cur.model) void setThreadAgent(cur.threadId, { agent: nextAgent, model: nextModel, effort: lastEffortFor(nextAgent, nextModel) });
@@ -1454,6 +1377,39 @@ export function Composer({
     const id = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
     if (id !== undefined) setDraftWorktree(id, !cur.worktree);
   }, []);
+
+  // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.
+  const words = useLiveWords(panelId);
+  let live: { before: string; settled: string; unsure: string; after: string } | null = null;
+  if (words !== null) {
+    const at = caret.current ?? { start: text.length, end: text.length };
+    const before = text.slice(0, at.start);
+    const said = words.settled + words.unsure;
+    live = { ...words, before: said !== "" && needsSpaceBefore(before, said) ? `${before} ` : before, after: text.slice(at.end) };
+  }
+  const shown = live === null ? text : live.before + live.settled + live.unsure + live.after;
+
+  // The tray around the composer: a dictation first, then why one failed, then background work.
+  const dictation = useDictationTray(panelId, COUNTDOWN_MS);
+  const jobs = threadMeta?.backgroundJobs ?? [];
+  const [jobsOpen, setJobsOpen] = useState(false);
+  let trayTone: TrayTone | null = null;
+  let trayHeader: ReactNode = null;
+  if (dictation?.kind === "listening") {
+    trayTone = dictation.left === null ? "dictation" : "sending";
+    trayHeader = (
+      <>
+        <DictationHeader aside={jobs.length === 0 ? null : <JobsCount count={jobs.length} open={jobsOpen} onOpen={setJobsOpen} />} />
+        {jobsOpen && jobs.length > 0 && target.kind === "thread" ? <JobRows threadId={target.threadId} jobs={jobs} /> : null}
+      </>
+    );
+  } else if (dictation?.kind === "error") {
+    trayTone = "blocked";
+    trayHeader = <DictationErrorHeader message={dictation.message} />;
+  } else if (jobs.length > 0 && target.kind === "thread") {
+    trayTone = "jobs";
+    trayHeader = <JobsHeader threadId={target.threadId} jobs={jobs} open={jobsOpen} onOpen={setJobsOpen} />;
+  }
 
   return (
     <div
@@ -1502,13 +1458,13 @@ export function Composer({
           </Tooltip>
         </FoldButtonSpot>
       ) : null}
-      {/* AFT-571: what the agent left running in the background (a board job can be stopped). */}
-      {target.kind === "thread" ? <BackgroundJobs threadId={target.threadId} jobs={threadMeta?.backgroundJobs ?? []} /> : null}
       {target.kind === "thread" ? (
         <QueuedMessages
           threadId={target.threadId}
           queue={queue}
           paused={threadMeta?.queuePaused}
+          resumesAt={threadMeta?.queueResumesAt}
+          canCutIn={running && threadMeta !== undefined && threadMeta.card === undefined}
           onEdit={(message) => void editQueued(message)}
           onRemove={(message) => {
             handledQueued.current.add(message.id);
@@ -1516,6 +1472,20 @@ export function Composer({
               // Not removed (refused, or sent meanwhile): its leaving the queue may still be a send.
               if (!removed) handledQueued.current.delete(message.id);
             });
+          }}
+        />
+      ) : null}
+      {pending !== null && target.kind === "thread" ? (
+        <AgentSwitchStrip
+          agents={agents}
+          from={target}
+          to={pending}
+          whenDone={running && switchesTo !== undefined}
+          // With messages queued, the first of them goes to the new agent.
+          onStop={() => void (queue.length > 0 ? sendQueuedNow(target.threadId, true) : interrupt(target.threadId))}
+          onKeep={() => {
+            setPendingSwitch(null);
+            if (switchesTo !== undefined) void setThreadAgent(target.threadId, { agent: target.agent, model: target.model, whenDone: true });
           }}
         />
       ) : null}
@@ -1533,7 +1503,6 @@ export function Composer({
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
-        <DictationStrip panelId={panelId} />
         {commandOpen ? (
           <CommandMenu
             id={commandMenuId}
@@ -1543,6 +1512,15 @@ export function Composer({
             onChoose={chooseCommand}
           />
         ) : null}
+        {mention === null || mention.query === "" ? null : (
+          <MentionSearch
+            query={mention.query}
+            projectId={notesProjectId}
+            threadId={target.kind === "thread" ? target.threadId : null}
+            worktree={threadMeta?.worktree !== undefined}
+            onHits={setMentionHits}
+          />
+        )}
         {mentionOpen ? (
           <MentionMenu
             id={mentionMenuId}
@@ -1552,19 +1530,24 @@ export function Composer({
             onChoose={chooseMention}
           />
         ) : null}
+        <AttachmentTray
+          tray={tray}
+          asking={secretItems}
+          onRemove={removeAttachment}
+          onAllow={(item) => setSecretsAllowed((s) => new Set(s).add(item.localId))}
+          notice={secretNotice}
+        />
+        <ComposerTray tone={trayTone} left={dictation?.kind === "listening" ? (dictation.left ?? 1) : 1} header={trayHeader}>
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
           // UI v3 (ComposerSlack): the panel's own background, 14 px round, the text at 16 % as its edge.
           className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
-          {tray.items.length > 0 || tray.trayError !== null ? (
-            <PromptInputHeader className="p-0">
-              <AttachmentTray tray={tray} onRemove={removeAttachment} notice={secretNotice} />
-            </PromptInputHeader>
-          ) : null}
+          {quote === null || target.kind !== "thread" ? null : <QuoteRow threadId={target.threadId} quote={quote} />}
           <PromptInputBody>
-            <TagHighlight text={text} tags={trayTags} getInput={inputEl} />
+            <TagHighlight text={shown} tags={trayTags} getInput={inputEl} />
+            {live === null ? null : <LiveWords {...live} getInput={inputEl} />}
           {/* Only while the input still shows what the walk put there: text set some other way
               (dictation, an attachment removed, a queued message taken back) has left the walk. */}
           {historyAt !== null && historyWalk.current !== null && text === shownText(historyWalk.current) ? (
@@ -1578,12 +1561,14 @@ export function Composer({
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
               // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
-              className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
+              className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11", live !== null && "text-transparent caret-transparent")}
               style={{ anchorName: inputAnchor } as CSSProperties}
-              placeholder={ghost === null ? PLACEHOLDER : ""}
+              placeholder={ghost === null ? `Message ${answers?.label ?? "Claude"}` : ""}
               // AFT-530: the ghost text is a description, never the field's value or name.
               aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
-              value={text}
+              value={shown}
+              // Being dictated into: the words come from the voice, and show in the layer above.
+              readOnly={live !== null}
               // While the `@` menu is open the input points at it and at its active row. No
               // `role="combobox"`/`aria-expanded`: a textarea may carry no other role (ARIA in HTML;
               // axe's aria-allowed-role, which the phase-10 audit holds at zero findings), and
@@ -1600,10 +1585,13 @@ export function Composer({
               onChange={(e) => {
                 const input = e.currentTarget;
                 trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
+                caret.current = { start: input.selectionStart, end: input.selectionEnd };
                 setWalk(null);
                 setText(input.value);
               }}
               onSelect={(e) => {
+                // The words land where the caret was when the dictation began.
+                if (live !== null) return;
                 const input = e.currentTarget;
                 caret.current = { start: input.selectionStart, end: input.selectionEnd };
                 // The caret left the `@…` being typed (a click, an arrow key): the menu goes.
@@ -1618,6 +1606,7 @@ export function Composer({
               // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
               // turn runs queues (submit), never blocks.
               onKeyDown={(e) => {
+                if (live !== null) return;
                 if (ghost !== null && !e.nativeEvent.isComposing) {
                   const action = suggestionKey(e);
                   if (action === "accept") {
@@ -1689,9 +1678,9 @@ export function Composer({
             ) : null}
           </PromptInputBody>
           {/*
-            * UI v3 (ComposerSlack.dc.html): one row inside the box, 4 8 8: attach and mention, the
-            * controls (account, the project on a draft, the mode with the model, where it runs,
-            * Worktree on a draft), then the microphone and send. The controls wrap on a narrow
+            * One row inside the box: attach, what the message works on (the project and Worktree on a
+            * draft, the mode, the machine), then at the end who answers (the account, the model with
+            * its effort), the microphone and send. The controls wrap on a narrow
             * panel rather than clip, and the row wraps under them when even one chip cannot fit.
             */}
           <PromptInputFooter className="flex-wrap justify-start gap-1 px-3 pt-1 pb-3">
@@ -1719,23 +1708,33 @@ export function Composer({
             >
               <Icon name="add" size="sm" />
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="composer-mention"
-              aria-label={MENTION_LABEL}
-              title={MENTION_LABEL}
-              disabled={starting || blockedHint !== undefined}
-              className="size-7.5 shrink-0 text-text-muted hover:text-text @max-md/panel:hidden"
-              // Keeps the caret where it was: the input never loses focus to the button.
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={insertMention}
-            >
-              <Icon name="mention" size="sm" />
-            </Button>
             {/* At least 160 px: narrower, the row breaks and the controls take a line of their own. */}
             <div data-testid="composer-controls" className="flex min-w-40 flex-1 flex-wrap items-center gap-1">
+              {target.kind === "draft" ? (
+                <ProjectChip
+                  projectId={target.projectId}
+                  disabled={starting}
+                  onChange={(projectId) => {
+                    if (target.onProject !== undefined) target.onProject(projectId);
+                    else if (panelId !== null) setDraftProject(panelId, projectId);
+                  }}
+                />
+              ) : null}
+              <ComposerModeControls
+                mode={values.mode}
+                scripted={agent?.scripted === true}
+                isDraft={target.kind === "draft"}
+                draftProjectId={target.kind === "draft" ? target.projectId : null}
+                draftWorktree={target.kind === "draft" && target.worktree}
+                draftHasSideTerminal={draftHasSideTerminal}
+                starting={starting}
+                threadId={target.kind === "thread" ? target.threadId : null}
+                running={running}
+                movable={target.kind === "thread" && target.movable === true}
+                onToggleMode={toggleMode}
+                onDraftWorktreeToggle={onDraftWorktreeToggle}
+              />
+              <span aria-hidden="true" className="flex-1" />
               {target.kind === "draft" ? (
                 <AccountPicker
                   accounts={accounts}
@@ -1760,56 +1759,18 @@ export function Composer({
                   onChange={onThreadAccountChange}
                 />
               ) : null}
-              {target.kind === "draft" ? (
-                <ProjectChip
-                  projectId={target.projectId}
-                  disabled={starting}
-                  onChange={(projectId) => {
-                    if (target.onProject !== undefined) target.onProject(projectId);
-                    else if (panelId !== null) setDraftProject(panelId, projectId);
-                  }}
-                />
-              ) : null}
-              <ComposerModeControls
+              <AgentModelPill
                 agents={agents}
-                agentId={pending?.agent ?? values.agent}
+                agent={pending?.agent ?? values.agent}
                 model={pending?.model ?? values.model}
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
-                mode={values.mode}
-                scripted={agent?.scripted === true}
-                isDraft={target.kind === "draft"}
-                draftProjectId={target.kind === "draft" ? target.projectId : null}
-                draftWorktree={target.kind === "draft" && target.worktree}
-                draftHasSideTerminal={draftHasSideTerminal}
-                starting={starting}
-                threadId={target.kind === "thread" ? target.threadId : null}
-                running={running}
-                movable={target.kind === "thread" && target.movable === true}
-                onToggleMode={toggleMode}
-                onDraftModelChange={onDraftModelChange}
-                onThreadModelChange={running || switchingAccount ? undefined : onThreadModelChange}
+                handsOverFrom={target.kind === "draft" ? undefined : target.agent}
+                // AFT-651: a thread's pick applies from its next turn.
+                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount ? undefined : onThreadModelChange}
                 onEffortChange={onEffortChange}
-                onDraftWorktreeToggle={onDraftWorktreeToggle}
               />
-              {pending === null ? null : (
-                <span
-                  data-testid="agent-switch-pending"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-s3-fill-2 px-2 text-ui-sm leading-6 text-text-muted"
-                >
-                  <span>
-                    {agents.find((a) => a.id === pending.agent)?.label ?? pending.agent}: switches on your next message
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="agent-switch-undo"
-                    className="font-medium text-text hover:underline"
-                    onClick={() => setPendingSwitch(null)}
-                  >
-                    Undo
-                  </button>
-                </span>
-              )}
             </div>
+            {target.kind === "thread" ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
             <DictationButton panelId={panelId} disabled={starting} />
             <span aria-hidden="true" className="mx-0.5 h-4.5 w-px shrink-0 bg-sidebar-line" />
             {running ? (
@@ -1821,7 +1782,7 @@ export function Composer({
                       data-testid="composer-send"
                       data-queue="true"
                       aria-label={QUEUE_LABEL}
-                      disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
+                      disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
                       className="shrink-0 rounded-md"
                       variant="ghost"
                     >
@@ -1858,7 +1819,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && text.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1877,7 +1838,7 @@ export function Composer({
                 ) : null}
                 <PromptInputSubmit
                   data-testid="composer-send"
-                  disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
+                  disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
                   // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
                   className={SEND_CLASS}
                 />
@@ -1885,6 +1846,7 @@ export function Composer({
             )}
           </PromptInputFooter>
         </PromptInput>
+        </ComposerTray>
       </div>
     </div>
   );

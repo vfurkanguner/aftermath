@@ -7,6 +7,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from "@play
 import { card, cardDetail, dragCard, drawerTab, readyBoard, rpcMove } from "./board";
 import { closeBoardSettings, openBoardSettings } from "./board-settings";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
+import { showMcpShare } from "./mcp-share";
 import { rawRpc } from "./observe";
 import { showSidebarTab } from "./sidebar-tab";
 import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
@@ -16,6 +17,7 @@ import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./design-system";
 import { expectAgentLogos, scrollSettingsToTop } from "./agent-logos";
+import { openEndedSteps } from "./steps";
 
 /*
  * Phase 10's UI/UX audit (spec R13): the viewports, the screens (each reached from the demo seed),
@@ -76,7 +78,7 @@ export type AuditScreen = {
  * DOM is a hidden Recents row. Chat rows are therefore read from the Recents tab, which lists every
  * chat, shown first (`showRecentRows`).
  */
-const RECENT_ROWS = '[data-testid="sidebar-tab-panel-recents"] [data-testid="thread-row"]';
+const RECENT_ROWS = '[data-testid="sidebar-recent"] [data-testid="thread-row"]';
 const recentRows = (page: Page): Locator => page.locator(RECENT_ROWS);
 const threadRow = (page: Page, threadId: string): Locator => page.locator(`${RECENT_ROWS}[data-thread-id="${threadId}"]`).first();
 async function showRecentRows(page: Page): Promise<Locator> {
@@ -308,7 +310,7 @@ async function openDemoChanges(ctx: AuditContext): Promise<void> {
   await page.getByTestId("changes-refresh").click();
   const row = page.locator('[data-testid="changes-row"][data-path="src/server.ts"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await row.locator("button").first().click();
+  await row.getByTestId("changes-row-open").click();
   await expect(page.getByTestId("changes-file")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
 }
 
@@ -428,6 +430,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const { panel } = await freshThread(ctx, "Tools demo");
       await sendInPanel(panel, "tools-canary tools demo");
       const row = panel.getByTestId("tool-row").first();
+      await openEndedSteps(panel);
       await expect(row).toBeVisible({ timeout: UI_MS });
       await row.getByRole("button").first().click();
       await expect(panel.getByTestId("reasoning").first()).toBeVisible({ timeout: UI_MS });
@@ -619,8 +622,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "test-settings",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
-      // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19).
-      await openBoardSettings(ctx.page, "advanced");
+      // Board settings › Tests (the board's `…` menu is gone, 2026-12-19).
+      await openBoardSettings(ctx.page, "tests");
       await expect(ctx.page.getByTestId("board-test-settings")).toBeVisible({ timeout: UI_MS });
       await expect(ctx.page.getByTestId("test-settings-detected")).toBeVisible({ timeout: UI_MS });
     },
@@ -905,6 +908,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
       await expect(panel).toBeVisible({ timeout: UI_MS });
       await panel.locator('[data-testid="settings-tab"][data-tab="accounts"]').click();
+      // Lab's line shows by itself (its servers could not be shared); Work's is in its menu.
+      await showMcpShare(page, SECOND_ACCOUNT.id);
       await expect(panel.getByTestId("account-mcp-share")).toHaveCount(2, { timeout: UI_MS });
       await panel.getByTestId("account-mcp-share").first().scrollIntoViewIfNeeded();
     },
@@ -1133,9 +1138,9 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           if (kind === "add") {
             const panel = page.locator('[data-testid="settings-panel"]');
             await panel.getByTestId("account-add").click();
-            await panel.getByTestId("account-add-next").click();
-            await panel.getByTestId("account-method-subscription").click();
-            await expect(panel.locator('[data-testid="account-add-panel"][data-step="method"]')).toBeVisible({ timeout: UI_MS });
+            const dialog = page.getByTestId("account-sign-in-dialog");
+            await dialog.getByTestId("account-add-next").click();
+            await expect(dialog).toHaveAttribute("data-step", "method", { timeout: UI_MS });
           }
         },
         leave: async ({ page }) => {

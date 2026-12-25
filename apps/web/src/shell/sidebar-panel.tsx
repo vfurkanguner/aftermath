@@ -1,5 +1,5 @@
 import { ACCOUNT_KIND_INFO, type Account, type AccountKind, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,7 +22,6 @@ import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
 import { type DockState, openBoard, openDocs, openPullRequests, openScm, openSettings } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
-import { lazyComponent } from "@/lib/lazy-component";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
@@ -33,13 +32,13 @@ import { newChatAgentOf, setNewChatAgent, useAgents, useNewChatAgent } from "@/d
 import { AgentLogoMark } from "@/components/agent-logo";
 import { sidebarGitView } from "./project-git-words";
 import { openNewBoardSheet } from "@/board/board-sheets";
+import { askToInvite, openCreateOrganization } from "@/org/org-sheets";
+import { refreshOrganizations } from "@/org/org-sync";
 import { BoardMark } from "@/board/board-mark";
 import { setBoardArchived } from "@/data/board-admin";
 import {
-  PERSONAL_WORKSPACE,
   type Workspace,
   boardCounts,
-  boardWorkspaceOf,
   currentWorkspaceOf,
   selectWorkspace,
   useWorkspaceState,
@@ -56,9 +55,6 @@ import {
   inProgressText,
 } from "./sidebar-panel-words";
 
-const LazyCreateOrgDialog = lazyComponent(() =>
-  import("@/org/create-org-dialog").then((m) => m.CreateOrgDialog),
-);
 
 /*
  * The sidebar panel's parts (UI v3, SidebarSlack.dc.html): the workspace header and its menu, the
@@ -290,7 +286,7 @@ function WorkspaceHeaderView({
   running,
   boards,
   personalName,
-  email,
+  owner,
   actions,
 }: {
   readonly projects: number;
@@ -301,7 +297,8 @@ function WorkspaceHeaderView({
    */
   readonly boards: ReadonlyArray<OrgBoard>;
   readonly personalName: string | null;
-  readonly email: string | null;
+  /** This Mac's owner: opening the menu reads their organizations again. */
+  readonly owner: boolean;
   readonly actions?: ReactNode;
 }) {
   const state = useWorkspaceState();
@@ -311,12 +308,10 @@ function WorkspaceHeaderView({
     state,
     boards.map((b) => b.id),
   );
-  const [creating, setCreating] = useState(false);
-  const localBoards = boards.filter((b) => boardWorkspaceOf(state, b.id).id === PERSONAL_WORKSPACE.id);
   return (
     <div data-testid="sidebar-all-header" className="flex h-13 shrink-0 items-center gap-1 px-2">
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} onOpenChange={(open) => (open && owner ? void refreshOrganizations() : undefined)}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
@@ -369,7 +364,14 @@ function WorkspaceHeaderView({
           <DropdownMenuSeparator />
           {current.organization ? (
             <>
-              <DropdownMenuItem data-testid="sidebar-workspace-invite" icon="accounts" onSelect={() => openSettingsTab("org")}>
+              <DropdownMenuItem
+                data-testid="sidebar-workspace-invite"
+                icon="accounts"
+                onSelect={() => {
+                  askToInvite(current.id);
+                  openSettingsTab("org");
+                }}
+              >
                 Invite people
               </DropdownMenuItem>
               <DropdownMenuItem data-testid="sidebar-workspace-settings" icon="settings" onSelect={() => openSettingsTab("org")}>
@@ -377,36 +379,28 @@ function WorkspaceHeaderView({
               </DropdownMenuItem>
             </>
           ) : null}
-          <DropdownMenuItem data-testid="sidebar-create-organization" icon="organization" onSelect={() => setCreating(true)}>
+          <DropdownMenuItem data-testid="sidebar-create-organization" icon="organization" onSelect={openCreateOrganization}>
             Create an organization
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="flex-1" />
       {actions}
-      {creating ? (
-        <LazyCreateOrgDialog
-          open={creating}
-          onOpenChange={setCreating}
-          me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
-          boards={localBoards}
-        />
-      ) : null}
     </div>
   );
 }
 
 /** The owner's header: Personal's letter and a new organization's "me" are the signed-in person's. */
-function SignedInWorkspaceHeader(props: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "email">) {
+function SignedInWorkspaceHeader(props: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "owner">) {
   const { state } = useSignIn();
-  return <WorkspaceHeaderView {...props} personalName={state.signedIn ? state.name : null} email={state.signedIn ? state.email : null} />;
+  return <WorkspaceHeaderView {...props} personalName={state.signedIn ? state.name : null} owner />;
 }
 
 export function WorkspaceHeader({
   owner,
   ...props
-}: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "email"> & { readonly owner: boolean }) {
-  return owner ? <SignedInWorkspaceHeader {...props} /> : <WorkspaceHeaderView {...props} personalName={null} email={null} />;
+}: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "owner"> & { readonly owner: boolean }) {
+  return owner ? <SignedInWorkspaceHeader {...props} /> : <WorkspaceHeaderView {...props} personalName={null} owner={false} />;
 }
 
 /** A row of the panel's top list: 32 px, 10 px corners and sides, a muted icon slot, its label, its meta. */
@@ -464,9 +458,9 @@ export function NavRow({
 export function NewChatButton({ onClick, menu, shortcut }: { readonly onClick: () => void; readonly menu: ReactNode; readonly shortcut: string }) {
   return (
     <div className="group/new relative">
-      <button type="button" data-testid="new-chat" title={`New chat ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, rowTone(false))}>
+      <button type="button" data-testid="new-chat" title={`New thread ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, rowTone(false))}>
         <RowIcon name="compose" />
-        <span className="min-w-0 flex-1 truncate">New chat</span>
+        <span className="min-w-0 flex-1 truncate">New thread</span>
         <span
           aria-hidden="true"
           className="shrink-0 text-ui-xs text-s3-muted group-hover/new:opacity-0 group-has-[[data-state=open]]/new:opacity-0 group-has-[[data-testid=new-chat-menu]:focus-visible]/new:opacity-0"
@@ -531,7 +525,7 @@ export const boardCardNames = (boardName: string) =>
  * `outline-2` only sets the width, so without it the keyboard ring never draws.
  */
 const BOARD_CARD_PART =
-  "flex text-text outline-none transition-colors hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
+  "flex text-text outline-none transition-colors hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
  * The Board card (UI v3, SidebarSlack.dc.html), under the workspace header: a split control on a

@@ -202,7 +202,7 @@ export const resumeBusyCopy = (reason: CardBusy["reason"]): string => {
     case "queued":
       return "The card already has a run going. Nothing was changed.";
     case "moving":
-      return "The card's chat is moving to another machine; try again once it is there. Nothing was changed.";
+      return "The card's thread is moving to another machine; try again once it is there. Nothing was changed.";
     case "not-in-progress":
       return "The card's errored run cannot be restarted where the card is now (Resume works in In progress, Code Review with the pipeline on, and Test). Nothing was changed.";
     case "not-interrupted":
@@ -222,7 +222,7 @@ const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, s
   "rate-limit": "its account's rate limit",
   "whole-suite": "the whole-suite slot",
   "dispatch-hold": "the app update (the dispatcher is held)",
-  "thread-busy": "its chat's turn to end",
+  "thread-busy": "its thread's turn to end",
   "card-moved": "its card to be back in its run's column",
   dispatcher: "the next dispatch",
   service: "a service its tests need (it is not reachable)",
@@ -234,7 +234,7 @@ export const nothingPausedCopy = (why: BoardCard["waitingFor"]): string =>
 /** `board_stop_card` with `cancel` and a column other than backlog. */
 const CANCEL_GOES_TO_BACKLOG = "A cancelled card goes to backlog: leave column out (or give backlog).";
 
-const forOwnerChat = (agentLabel: string, chatTitle: string): string => `by ${agentLabel} for the owner (chat “${chatTitle}”)`;
+const forOwnerChat = (agentLabel: string, chatTitle: string): string => `by ${agentLabel} for the owner (thread “${chatTitle}”)`;
 /** 2026-12-07: the activity lines of a stop, cancel and Resume now made for the owner from their own chat. */
 export const ownerStopLine = (agentLabel: string, chatTitle: string): string => `Stopped ${forOwnerChat(agentLabel, chatTitle)}`;
 export const ownerCancelLine = (agentLabel: string, chatTitle: string): string =>
@@ -246,7 +246,7 @@ export const ownerResumeLine = (agentLabel: string, chatTitle: string): string =
 
 /** The activity line of a move made for the owner from their own chat that reset the card's rounds. */
 export const ownerMoveLine = (column: BoardColumn, agentLabel: string, chatTitle: string): string =>
-  `Moved to ${BOARD_COLUMN_LABELS[column]} by ${agentLabel} for the owner (chat “${chatTitle}”); automatic rounds reset`;
+  `Moved to ${BOARD_COLUMN_LABELS[column]} by ${agentLabel} for the owner (thread “${chatTitle}”); automatic rounds reset`;
 
 const ok = (value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
 const refused = (text: string): TurnToolResult => ({ text, isError: true });
@@ -424,7 +424,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     const byLine = (caller: Caller, target: ToolCard): string => {
       if (caller.own !== null && caller.own.id === target.id) return `by ${caller.label}`;
       if (caller.own !== null) return `by ${caller.label} (card “${caller.own.title}”)`;
-      return `by ${caller.label} (chat “${caller.thread.title}”)`;
+      return `by ${caller.label} (thread “${caller.thread.title}”)`;
     };
 
     /**
@@ -738,7 +738,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           description: stringArg(input, "body") ?? "",
         });
         if (!prepared.ok) return refused(TITLE_INVALID);
-        const by = caller.own !== null ? `by ${caller.label} (card “${caller.own.title}”)` : `by ${caller.label} (chat “${caller.thread.title}”)`;
+        const by = caller.own !== null ? `by ${caller.label} (card “${caller.own.title}”)` : `by ${caller.label} (thread “${caller.thread.title}”)`;
         const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
         const out = yield* importOne(board, {
           projectId: caller.thread.projectId,
@@ -844,7 +844,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         yield* addActivity(
           name,
           made.card.id,
-          `Created in ${BOARD_COLUMN_LABELS.backlog} by ${caller.label} (chat “${caller.thread.title}”, another project)`,
+          `Created in ${BOARD_COLUMN_LABELS.backlog} by ${caller.label} (thread “${caller.thread.title}”, another project)`,
         );
         return ok({
           project: { id: target.id, name: target.name, ...(target.cardKey === undefined ? {} : { cardKey: target.cardKey }) },

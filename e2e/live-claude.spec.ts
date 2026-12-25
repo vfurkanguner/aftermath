@@ -375,7 +375,7 @@ test("live-hello", async () => {
   // Phase 5b: the footnote shows real tokens, and the stored row is what it shows.
   const footnote = page.getByTestId("turn-usage").last();
   await expect(footnote).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
-  const summary = (await footnote.textContent()) ?? "";
+  const summary = (await footnote.getAttribute("title")) ?? "";
   const tokensShown = /^([\d.]+[kM]?) tokens/.exec(summary)?.[1] ?? "0";
   expect(tokensShown).not.toBe("0");
   const usage = liveUsage(launched.dataDir, threadId ?? "");

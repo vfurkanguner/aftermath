@@ -1,22 +1,29 @@
 import { ACCOUNTS_COPY, ADD_DEVICE_COPY, type LocalNetworkState, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
-import { Section } from "@/components/ui/section";
+import { Section, SectionGroup } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
-import { StatusBadge } from "@/components/ui/status";
-import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
 import { AddDeviceDialog } from "@/remote/add-device-dialog";
-import { type DevicePath, hostStep, PATH_STEPS, timeLeft } from "@/remote/add-device-model";
+import { type DevicePath, timeLeft } from "@/remote/add-device-model";
 import { call, onConnected } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { MachineTile } from "@/machines/machine-card";
 import { reopenPairingPrompt } from "./pairing-prompt";
 import { IphoneNotifications } from "./iphone-notifications";
-import { RemoteAccounts } from "./remote-accounts";
+import { RemoteAudit, RemoteDevices, useRemoteAccounts } from "./remote-accounts";
 import { RowNote } from "./row-note";
+import { selectSettingsTab } from "./settings-store";
+import { startAuth, useSignIn } from "./sign-in-section";
+
+/*
+ * Settings › Remote access (host side). Off: one screen that says what it is for and turns it on
+ * (signing in first when nobody is). On: this Mac's switch, the devices and people that may use it,
+ * and the connection; what few people need is folded under Advanced.
+ */
 
 /**
  * "Reset identity" (Task 10), after a confirmation: the host keeps its id, replaces its key and ends
@@ -58,86 +65,42 @@ function ResetIdentityRow() {
 
 const COUNTDOWN_TICK_MS = 1000;
 
-/**
- * The pairing window (host): `Pair a device` and `Pair a phone` while closed. Open, it shows the
- * same steps the other device walks through (UI 14: Open pairing → Connect → Confirm the code →
- * Done), the time left, Review for a pending request and Stop. A phone window's QR code lives in
- * the Add a device dialog ("Show the code" brings it back).
- */
-/** `onShowCode`: an open phone window's code, so the dialog starts at its scan step. */
-function PairingWindowRow({ host, onPairPhone, onShowCode }: { readonly host: RemoteHostState; readonly onPairPhone: () => void; readonly onShowCode: () => void }) {
+/** An open pairing window: what it waits for, the time left, and Stop. */
+function PairingWindowRow({ pairing, onShowCode }: { readonly pairing: NonNullable<RemoteHostState["pairing"]>; readonly onShowCode: () => void }) {
   const [now, setNow] = useState(() => Date.now());
-  // The account hint only when this build signs in with an Aftermath account (spec 2026-12-11).
-  const [accountSignIn, setAccountSignIn] = useState(false);
   useEffect(() => {
-    let live = true;
-    void call((c) => c.GetSignInOptions({})).then((r) => live && r.ok && setAccountSignIn(r.value.account));
-    return () => {
-      live = false;
-    };
-  }, []);
-  const open = host.pairing !== null;
-  useEffect(() => {
-    if (!open) return;
-    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
     return () => clearInterval(timer);
-  }, [open]);
-  const phoneUrl = host.pairing?.phoneUrl;
-  const step = hostStep(host.pairing);
+  }, []);
+  const phone = pairing.phoneUrl !== undefined;
   return (
-    <>
-      <SettingRow
-        label={PAIRING_COPY.pairADevice}
-        hint={accountSignIn ? PAIRING_COPY.accountSameAccount : undefined}
-        aside={
-          host.pairing === null ? (
-            <>
-              <Button data-testid="remote-pair-phone" variant="secondary" size="sm" onClick={onPairPhone}>
-                <Icon name="phone" size="sm" />
-                {PAIRING_COPY.pairAPhone}
-              </Button>
-              <Button data-testid="remote-pair-open" variant="default" size="sm" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
-                <Icon name="computer" size="sm" />
-                {PAIRING_COPY.pairADevice}
-              </Button>
-            </>
-          ) : (
-            <>
-              {host.pairing.connecting ? (
-                <StatusBadge data-testid="remote-pairing-connecting" tone="running" dot>
-                  {PAIRING_COPY.connectingDevice}
-                </StatusBadge>
-              ) : null}
-              {host.pairing.pending !== null ? (
-                <Button data-testid="remote-pairing-review" variant="default" size="sm" onClick={reopenPairingPrompt}>
-                  {PAIRING_COPY.review}
-                </Button>
-              ) : null}
-              {phoneUrl !== undefined && host.pairing.pending === null ? (
-                <Button data-testid="remote-pair-show-code" variant="secondary" size="sm" onClick={onShowCode}>
-                  {ADD_DEVICE_COPY.phone.qrTitleOnly}
-                </Button>
-              ) : null}
-              <span data-testid="remote-pairing-window" className="text-ui-sm text-text-muted tabular-nums">
-                {pairingCopy(phoneUrl === undefined ? PAIRING_COPY.windowOpen : PAIRING_COPY.phoneWaiting, { time: timeLeft(host.pairing.closesAt, now) })}
-              </span>
-              <Button data-testid="remote-pair-close" variant="secondary" size="sm" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
-                {PAIRING_COPY.stopPairing}
-              </Button>
-            </>
-          )
-        }
-      />
-      {host.pairing === null ? null : (
-        <div data-testid="remote-pairing-steps" data-step={step.current} className="flex flex-col gap-3 px-4 py-3">
-          <Stepper steps={PATH_STEPS.host} current={step.current} done={step.done} />
-          {step.current === "connect" ? (
-            <span className="text-center text-ui-sm text-text-muted">{pairingCopy(ADD_DEVICE_COPY.hostWaitingBody, { hostName: host.hostName })}</span>
-          ) : null}
-        </div>
-      )}
-    </>
+    <div data-testid="remote-pairing" className="flex min-h-15.5 items-center gap-3.5 px-3.5 py-2.5">
+      <MachineTile icon={phone ? "phone" : "monitor"} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span data-testid="remote-pairing-window" className="text-ui-base font-semibold text-text tabular-nums">
+          {pairingCopy(phone ? PAIRING_COPY.phoneWaiting : PAIRING_COPY.windowOpen, { time: timeLeft(pairing.closesAt, now) })}
+        </span>
+        {pairing.connecting ? (
+          <span data-testid="remote-pairing-connecting" className="text-ui-sm text-text-muted">
+            {PAIRING_COPY.connectingDevice}
+          </span>
+        ) : phone ? null : (
+          <span className="text-ui-sm text-text-muted">{PAIRING_COPY.windowHow}</span>
+        )}
+      </span>
+      {pairing.pending !== null ? (
+        <Button data-testid="remote-pairing-review" size="sm" onClick={reopenPairingPrompt}>
+          {PAIRING_COPY.review}
+        </Button>
+      ) : phone ? (
+        <Button data-testid="remote-pair-show-code" variant="secondary" size="sm" onClick={onShowCode}>
+          {ADD_DEVICE_COPY.phone.showCode}
+        </Button>
+      ) : null}
+      <Button data-testid="remote-pair-close" variant="quiet" size="sm" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
+        {PAIRING_COPY.stopPairing}
+      </Button>
+    </div>
   );
 }
 
@@ -151,54 +114,6 @@ const problemCopy = (host: RemoteHostState): string => {
   if (host.problem === "advert-retrying") return REMOTE_COPY.advertRetrying;
   return host.on ? REMOTE_COPY.advertLost : REMOTE_COPY.advertFailed;
 };
-
-/** One path this Mac answers on, as a chip: the lock says whether the network encrypts it. */
-function PathChip({ testId, encrypted, children }: { readonly testId: string; readonly encrypted: boolean; readonly children: string }) {
-  return (
-    <StatusBadge data-testid={testId} tone={encrypted ? "success" : "neutral"}>
-      <Icon name={encrypted ? "lock" : "unlock"} size="sm" />
-      {children}
-    </StatusBadge>
-  );
-}
-
-/**
- * "Reachable on" (Tailscale spec): the paths this Mac answers on now. LAN unless `tailscale-only`;
- * Tailscale (with its address) when a tailnet is up and the reach allows it, else why not.
- */
-function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
-  const lan = host.reach !== "tailscale-only";
-  const tailscaleAllowed = host.reach !== "lan-only";
-  const address = host.tailnet?.dnsName ?? host.tailnet?.addresses[0] ?? null;
-  return (
-    <SettingRow
-      label={TAILNET_COPY.reachableOn}
-      hint={
-        tailscaleAllowed && host.tailnet !== null && address !== null ? (
-          <span data-testid="remote-tailnet-address" className="tabular-nums">
-            {address}
-          </span>
-        ) : tailscaleAllowed && host.tailnet === null ? (
-          <span data-testid="remote-no-tailnet">{TAILNET_COPY.noTailnet}</span>
-        ) : undefined
-      }
-      aside={
-        <span data-testid="remote-reachable-on" className="flex flex-wrap items-center justify-end gap-1.5">
-          {lan ? (
-            <PathChip testId="remote-path-lan" encrypted={false}>
-              {TAILNET_COPY.lanChip}
-            </PathChip>
-          ) : null}
-          {tailscaleAllowed && host.tailnet !== null ? (
-            <PathChip testId="remote-path-tailnet" encrypted>
-              {TAILNET_COPY.chip}
-            </PathChip>
-          ) : null}
-        </span>
-      }
-    />
-  );
-}
 
 /**
  * Local Network (2026-12-11): whether macOS lets Aftermath reach the Macs discovery sees on this
@@ -236,9 +151,8 @@ function LocalNetworkRow() {
 /** How long a reach choice waits for the next one before it is written. */
 const REACH_SAVE_DELAY_MS = 400;
 
-/** Advanced (Tailscale spec): where this Mac is reachable, and the silent same-user check. Folded by default. */
+/** Where this Mac is reachable, and the silent same-user check (Tailscale spec). */
 function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   /**
@@ -274,18 +188,6 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
   };
   return (
     <>
-      <button
-        type="button"
-        data-testid="remote-advanced-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex min-h-13 w-full items-center gap-2 px-4 py-3 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        <Icon name="chevronRight" size="sm" className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")} />
-        {open ? "Hide the network options" : "Show the network options"}
-      </button>
-      {open ? (
-        <>
           <SettingRow label={TAILNET_COPY.reachLabel} hint={host.reachFixed ? TAILNET_COPY.reachFixed : undefined}>
             <SegmentedControl
               data-testid="remote-reach"
@@ -315,24 +217,159 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
               {TAILNET_COPY.reachFailed}
             </RowNote>
           ) : null}
-        </>
+    </>
+  );
+}
+
+/** One way to reach this Mac: used or not, and whether the network encrypts it. */
+function PathRow({ testId, name, off, encrypted }: { readonly testId: string; readonly name: string; readonly off: string | null; readonly encrypted: boolean }) {
+  return (
+    <SettingRow
+      label={name}
+      aside={
+        <span data-testid={testId} data-used={off === null ? "true" : "false"} className="flex items-center gap-2 text-ui-sm text-text-muted">
+          {off === null ? <Icon name={encrypted ? "lock" : "unlock"} size="sm" /> : null}
+          {off ?? (encrypted ? REMOTE_COPY.encrypted : REMOTE_COPY.notEncrypted)}
+        </span>
+      }
+    />
+  );
+}
+
+/** Tailscale, the local network, and Advanced, which folds out the address, the port and who may connect. */
+function ConnectionSection({ host, children }: { readonly host: RemoteHostState; readonly children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const address = host.tailnet?.dnsName ?? host.tailnet?.addresses[0] ?? null;
+  return (
+    <>
+      <Section title={REMOTE_COPY.connection}>
+        <PathRow
+          testId="remote-path-tailnet"
+          name={REMOTE_COPY.tailscale}
+          encrypted
+          off={host.reach === "lan-only" ? REMOTE_COPY.notUsed : host.tailnet === null ? REMOTE_COPY.noTailscale : null}
+        />
+        <PathRow testId="remote-path-lan" name={REMOTE_COPY.localNetwork} encrypted={false} off={host.reach === "tailscale-only" ? REMOTE_COPY.notUsed : null} />
+        <button
+          type="button"
+          data-testid="remote-advanced-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        >
+          {REMOTE_COPY.advanced}
+          <span className="flex-1 text-ui-sm text-text-muted">{REMOTE_COPY.advancedNote}</span>
+          <Icon name="chevronRight" size="sm" className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")} />
+        </button>
+        {open ? (
+          <>
+            {address === null ? null : (
+              <SettingRow
+                label={REMOTE_COPY.addressLabel}
+                aside={
+                  <span data-testid="remote-tailnet-address" className="font-mono text-ui-sm text-text-muted">
+                    {address}
+                  </span>
+                }
+              />
+            )}
+            <SettingRow
+              label={REMOTE_COPY.portLabel}
+              aside={
+                <span data-testid="remote-port" className="font-mono text-ui-sm text-text-muted tabular-nums">
+                  {host.port === null ? REMOTE_COPY.noPortYet : String(host.port)}
+                </span>
+              }
+            />
+            <AdvancedRows host={host} />
+            <LocalNetworkRow />
+            {host.hostId === null ? null : <ResetIdentityRow />}
+          </>
+        ) : null}
+      </Section>
+      {open ? children : null}
+    </>
+  );
+}
+
+/** Off: what remote access gives, and the one button that turns it on. */
+function RemoteOff({ signedIn, busy, children, onTurnOn, onSignIn }: { readonly signedIn: boolean; readonly busy: boolean; readonly children: ReactNode; readonly onTurnOn: () => void; readonly onSignIn: () => void }) {
+  return (
+    <div data-testid="remote-off" className="flex min-h-120 flex-col items-center justify-center text-center">
+      <span aria-hidden="true" className="flex items-center gap-2.5">
+        <span className="flex size-11 items-center justify-center rounded-xl border border-sidebar-line bg-surface text-text">
+          <Icon name="phone" />
+        </span>
+        <span className="w-6.5 border-t border-dashed border-(--control-ring)" />
+        <span className="flex size-14 items-center justify-center rounded-2xl border border-sidebar-line bg-surface-2 text-text">
+          <Icon name="computer" size="lg" />
+        </span>
+        <span className="w-6.5 border-t border-dashed border-(--control-ring)" />
+        <span className="flex size-11 items-center justify-center rounded-xl border border-sidebar-line bg-surface text-text">
+          <Icon name="monitor" />
+        </span>
+      </span>
+      <h3 className="mt-6.5 text-ui-lg font-semibold text-text">{REMOTE_COPY.offTitle}</h3>
+      <p className="mt-2 max-w-85 text-ui-base text-text-muted">{REMOTE_COPY.offBody}</p>
+      {signedIn ? (
+        <Button data-testid="remote-access-switch" data-checked="false" className="mt-5" disabled={busy} onClick={onTurnOn}>
+          {busy ? REMOTE_COPY.turningOn : REMOTE_COPY.turnOn}
+        </Button>
+      ) : (
+        <SignInToTurnOn onAsked={onSignIn} />
+      )}
+      <p className="mt-7 flex items-center gap-2 text-ui-sm text-text-muted">
+        <Icon name="lock" size="sm" />
+        {REMOTE_COPY.offNote}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+/** Signs in in the browser; the section turns remote access on once that is done (`onAsked`). */
+function SignInToTurnOn({ onAsked }: { readonly onAsked: () => void }) {
+  const { attempt } = useSignIn();
+  const [asked, setAsked] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const start = () => {
+    setFailed(null);
+    void call((c) => c.GetSignInOptions({})).then((r) => {
+      // Without an account server this Mac signs in with a passkey, which Accounts walks through.
+      if (r.ok && !r.value.account) return selectSettingsTab("accounts");
+      setAsked(true);
+      onAsked();
+      return startAuth("account", "sign-in").then(setFailed);
+    });
+  };
+  const pending = asked && attempt === "pending" && failed === null;
+  return (
+    <>
+      <Button data-testid="remote-sign-in" className="mt-5" disabled={pending} onClick={start}>
+        {pending ? REMOTE_COPY.finishSignIn : REMOTE_COPY.signInToTurnOn}
+      </Button>
+      {pending ? (
+        <Button variant="quiet" size="sm" className="mt-2" data-testid="remote-sign-in-cancel" onClick={() => void call((c) => c.AuthCancel({}))}>
+          {ACCOUNTS_COPY.cancel}
+        </Button>
+      ) : null}
+      {failed !== null || (asked && (attempt === "expired" || attempt === "refused")) ? (
+        <p data-testid="remote-sign-in-failed" role="alert" className="mt-3 text-ui-sm text-status-danger">
+          {failed ?? REMOTE_COPY.signInFailed}
+        </p>
       ) : null}
     </>
   );
 }
 
-/**
- * Settings → Remote access (host side): On/Off, this Mac's name and its LAN port. On needs this
- * Mac's owner signed in (Settings → Sign-in); a sign-out turns it off on the server, and this row
- * follows `WatchRemoteHost`.
- */
 export function RemoteAccessSection() {
   const [host, setHost] = useState<RemoteHostState | null>(null);
-  const [signedIn, setSignedIn] = useState(false);
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const { accounts, audit } = useRemoteAccounts();
   /** UI 14: the Add a device dialog, open on a path (null: closed). */
-  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null; readonly atScan?: boolean } | null>(null);
+  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null } | null>(null);
   useEffect(
     () =>
       onConnected((client) =>
@@ -361,90 +398,91 @@ export function RemoteAccessSection() {
       .finally(() => setBusy(false));
   };
 
+  // "Sign in to turn on": once the owner is signed in, on it goes (signing in may already have done it).
+  const wanted = useRef(false);
   const on = host?.on === true;
+  useEffect(() => {
+    if (on) wanted.current = false;
+    if (!wanted.current || signedIn !== true || on) return;
+    wanted.current = false;
+    toggle(true);
+  });
+
+  if (host === null || signedIn === null) return <div data-testid="settings-remote" aria-busy="true" />;
+  const notes = (
+    <>
+      {failed !== null ? (
+        <RowNote data-testid="remote-access-failed" tone="danger">
+          {failed}
+        </RowNote>
+      ) : null}
+      {host.problem !== null ? (
+        <RowNote data-testid="remote-access-problem" data-problem={host.problem} tone="danger">
+          {problemCopy(host)}
+        </RowNote>
+      ) : null}
+      {host.notice !== null ? (
+        <div className="flex items-center gap-3 pr-3.5">
+          <RowNote data-testid="remote-access-notice" data-notice={host.notice} tone="danger" className="flex-1">
+            {REMOTE_COPY.identityReset}
+          </RowNote>
+          <Button data-testid="remote-access-notice-dismiss" variant="quiet" size="sm" onClick={() => void call((c) => c.DismissRemoteNotice({}))}>
+            {REMOTE_COPY.dismiss}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
   return (
     <div data-testid="settings-remote" className="flex flex-col gap-8">
-      <Section
-        title={REMOTE_COPY.sectionTitle}
-        description={REMOTE_COPY.sectionNote}
-        actions={
-          <Button data-testid="remote-add-device" variant="default" size="sm" onClick={() => setAdding({ initial: null })}>
-            <Icon name="add" size="sm" />
-            {ADD_DEVICE_COPY.button}
-          </Button>
-        }
-      >
-        <SettingRow label={REMOTE_COPY.switchLabel} hint={on ? "On: this Mac answers paired devices." : "Off: nothing can connect to this Mac."}>
-          <Switch
-            data-testid="remote-access-switch"
-            data-checked={on ? "true" : "false"}
-            checked={on}
-            disabled={busy || host === null || (!signedIn && !on)}
-            onCheckedChange={toggle}
-          />
-        </SettingRow>
-        {!signedIn ? <RowNote data-testid="remote-access-note">{REMOTE_COPY.signInFirst}</RowNote> : null}
-        {failed !== null ? (
-          <RowNote data-testid="remote-access-failed" tone="danger">
-            {failed}
-          </RowNote>
-        ) : null}
-        {host?.problem != null ? (
-          <RowNote data-testid="remote-access-problem" data-problem={host.problem} tone="danger">
-            {problemCopy(host)}
-          </RowNote>
-        ) : null}
-        {host?.notice != null ? (
-          <SettingRow
-            label={
-              <span data-testid="remote-access-notice" data-notice={host.notice} className="text-status-danger">
-                {REMOTE_COPY.identityReset}
+      {host.on ? (
+        <>
+          <SectionGroup>
+            <div className="flex min-h-17 items-center gap-3.5 px-3.5 py-3">
+              <MachineTile icon="computer" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span data-testid="remote-host-name" className="truncate text-ui-base font-semibold text-text">
+                  {pairingCopy(REMOTE_COPY.reachable, { hostName: host.hostName })}
+                </span>
+                <span className="text-ui-sm text-text-muted">{REMOTE_COPY.reachableNote}</span>
               </span>
+              <Switch data-testid="remote-access-switch" data-checked="true" aria-label={REMOTE_COPY.switchLabel} checked disabled={busy} onCheckedChange={toggle} />
+            </div>
+            {notes}
+          </SectionGroup>
+          <Section
+            title={ACCOUNTS_COPY.devices}
+            actions={
+              <>
+                {/* The other Mac's "Add another Mac" asks for this one. */}
+                {host.pairing === null ? (
+                  <Button data-testid="remote-pair-open" variant="quiet" size="compact" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
+                    {PAIRING_COPY.pairADevice}
+                  </Button>
+                ) : null}
+                <Button data-testid="remote-add-device" variant="secondary" size="compact" onClick={() => setAdding({ initial: null })}>
+                  <Icon name="add" size="sm" />
+                  {ADD_DEVICE_COPY.button}
+                </Button>
+              </>
             }
-            aside={
-              <Button data-testid="remote-access-notice-dismiss" variant="secondary" size="sm" onClick={() => void call((c) => c.DismissRemoteNotice({}))}>
-                {REMOTE_COPY.dismiss}
-              </Button>
-            }
-          />
-        ) : null}
-        {host !== null ? <ReachableOnRow host={host} /> : null}
-        <LocalNetworkRow />
-        <SettingRow
-          label={REMOTE_COPY.hostNameLabel}
-          aside={
-            <span data-testid="remote-host-name" className="truncate text-ui-sm text-text-muted">
-              {host?.hostName ?? ""}
-            </span>
-          }
-        />
-        <SettingRow
-          label={REMOTE_COPY.portLabel}
-          aside={
-            <span data-testid="remote-port" className="font-mono text-ui-sm text-text-muted tabular-nums">
-              {host?.port === null || host === null ? REMOTE_COPY.noPortYet : String(host.port)}
-            </span>
-          }
-        />
-      </Section>
-      {on && host !== null ? (
-        <Section title="Pairing">
-          <PairingWindowRow host={host} onPairPhone={() => setAdding({ initial: "phone" })} onShowCode={() => setAdding({ initial: "phone", atScan: true })} />
-        </Section>
-      ) : null}
-      <RemoteAccounts />
-      <IphoneNotifications />
-      {host !== null ? (
-        <Section title={TAILNET_COPY.advanced}>
-          <AdvancedRows host={host} />
-        </Section>
-      ) : null}
-      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} phoneAtScan={adding?.atScan === true} onClose={() => setAdding(null)} />
-      {host?.hostId != null ? (
-        <Section title="Danger zone">
-          <ResetIdentityRow />
-        </Section>
-      ) : null}
+          >
+            {host.pairing === null ? null : <PairingWindowRow pairing={host.pairing} onShowCode={() => setAdding({ initial: "phone" })} />}
+            {accounts === null ? <RowNote role="status">{ACCOUNTS_COPY.loading}</RowNote> : <RemoteDevices accounts={accounts} />}
+          </Section>
+          <ConnectionSection host={host}>
+            <IphoneNotifications />
+            <Section data-testid="remote-audit" title={ACCOUNTS_COPY.auditTitle}>
+              <RemoteAudit audit={audit} />
+            </Section>
+          </ConnectionSection>
+        </>
+      ) : (
+        <RemoteOff signedIn={signedIn} busy={busy} onTurnOn={() => toggle(true)} onSignIn={() => (wanted.current = true)}>
+          <div className="mt-2 max-w-110">{notes}</div>
+        </RemoteOff>
+      )}
+      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
     </div>
   );
 }

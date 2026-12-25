@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
-import type { AgentEvent, BackgroundJob, BackgroundShellSignal } from "@aftermath/contracts";
+import type { AgentEvent, BackgroundJob, BackgroundShellSignal, EndedJob } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Jobs from "../db/background-jobs.js";
@@ -19,8 +19,8 @@ import * as Jobs from "../db/background-jobs.js";
 /** Why a session ended, as a cut job's line says it ("… was cut when <reason>"). */
 export const CUT_REASONS = {
   "app-quit": "the app quit",
-  "chat-closed": "the chat was closed",
-  "chat-moved": "the chat moved to another account",
+  "chat-closed": "the thread was closed",
+  "chat-moved": "the thread moved to another account",
   "card-ended": "the card's run ended",
   "card-stopped": "the card was stopped",
   "card-watchdog": "the board's watchdog stopped the card's run",
@@ -43,6 +43,44 @@ export const shortCommand = (raw: string): string => {
   if (text === "") return "background command";
   return text.length > JOB_COMMAND_MAX ? `${text.slice(0, JOB_COMMAND_MAX - 1)}…` : text;
 };
+
+/** The longest title and note a job is shown with (characters). */
+const JOB_WORDS_MAX = 60;
+
+/** An agent's few words for a job, one line, or undefined when it gave none. */
+export const jobWords = (raw: unknown): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.trim().replace(/\s+/g, " ").replace(/\.$/, "");
+  if (text === "") return undefined;
+  return text.length > JOB_WORDS_MAX ? `${text.slice(0, JOB_WORDS_MAX - 1)}…` : text;
+};
+
+/**
+ * How far a job is, when its output counts: the last "[6/13]", "6/13 tests" or "6 of 13" in it.
+ * Only a count that can be one (from 1 to its total, a total of 2 or more), never a date or a path.
+ */
+export const progressOf = (output: string): string | undefined => {
+  let found: string | undefined;
+  for (const m of output.matchAll(/(?<![\w./-])\[?(\d{1,5})(?:\/| of )(\d{1,5})(?![\w/-]|\.\d)/g)) {
+    const done = Number(m[1]);
+    const total = Number(m[2]);
+    if (total >= 2 && done >= 1 && done <= total) found = `${done} of ${total}`;
+  }
+  return found;
+};
+
+/** The ended job as its line in the chat carries it. */
+export const endedJob = (row: Jobs.JobRow, end: Pick<EndedJob, "state" | "ranMs" | "reason">, output: string): EndedJob => ({
+  id: row.id,
+  kind: row.kind,
+  command: row.command,
+  ...(row.title === null ? {} : { title: row.title }),
+  state: end.state,
+  ranMs: Math.max(0, end.ranMs),
+  ...(end.reason === undefined ? {} : { reason: end.reason }),
+  ...(output === "" ? {} : { output }),
+  ...(row.output_file === null ? {} : { logFile: row.output_file }),
+});
 
 /** "Background job 'npm run build' was cut when the chat was closed." (one notice per session end). */
 export const cutLine = (commands: ReadonlyArray<string>, reason: string): string => {
@@ -90,7 +128,7 @@ export const readLogTail = async (path: string): Promise<string> => {
 export interface BackgroundJobsDeps {
   readonly withDb: <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.Effect<A, E>;
   /** A line in the thread's chat (and its card's activity, for a card's chat). */
-  readonly chatLine: (threadId: string, text: string) => Effect.Effect<void>;
+  readonly chatLine: (threadId: string, text: string, job?: EndedJob) => Effect.Effect<void>;
   /** One notice to the owner (board notice / macOS / iPhone). */
   readonly notify: (threadId: string, text: string) => Effect.Effect<void>;
   /** The threads' views changed (their running jobs). */
@@ -98,6 +136,8 @@ export interface BackgroundJobsDeps {
   readonly log: (line: string) => Effect.Effect<void>;
   readonly now?: () => number;
   readonly readTail?: (path: string) => Promise<string>;
+  /** Stops a task of the thread's agent (a background shell or subagent), by the agent's own id. */
+  readonly stopTask?: (threadId: string, taskId: string) => Effect.Effect<void>;
 }
 
 export interface BackgroundJobs {
@@ -123,6 +163,10 @@ export interface BackgroundJobs {
   readonly count: () => number;
   /** Adds a running board job (board_run_job) to the thread's view. */
   readonly track: (threadId: string, job: BackgroundJob) => Effect.Effect<void>;
+  /** Stops a running shell or subagent job; false when it is not one of the thread's. */
+  readonly stop: (threadId: string, jobId: string) => Effect.Effect<boolean>;
+  /** Reads how far each running job is from the end of its output; the views change only when it moved. */
+  readonly refreshProgress: Effect.Effect<void>;
   /** A job ended some other way (a board job finished or was stopped): out of the running view. */
   readonly untrack: (threadId: string, jobId: string) => Effect.Effect<void>;
   /** The thread is gone. */
@@ -139,6 +183,10 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
   const expected = new Map<string, CutReason>();
   const ended = new Set<string>();
   const iso = () => new Date(now()).toISOString();
+  /** The agent's own task id of a running shell or subagent job, by its tool call. */
+  const tasks = new Map<string, string>();
+  /** Tool calls whose job the owner asked to stop. */
+  const stopping = new Set<string>();
 
   const rememberEnded = (toolCallId: string) => {
     ended.add(toolCallId);
@@ -163,15 +211,15 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
   };
 
   /** Records a running shell or subagent job (once per tool call); its row's id. */
-  const start = (threadId: string, kind: "shell" | "subagent", toolCallId: string, command: string) =>
+  const start = (threadId: string, kind: "shell" | "subagent", toolCallId: string, command: string, title?: string) =>
     Effect.gen(function* () {
       if (ended.has(toolCallId)) return;
       const existing = yield* deps.withDb(Jobs.byToolCall(threadId, toolCallId));
       if (existing !== undefined && existing.state === "running") return;
       const id = randomUUID();
       const startedAt = iso();
-      yield* deps.withDb(Jobs.insert({ id, threadId, kind, toolCallId, command, startedAt }));
-      addLive(threadId, { id, kind, command, startedAt, state: "running" });
+      yield* deps.withDb(Jobs.insert({ id, threadId, kind, toolCallId, command, title, startedAt }));
+      addLive(threadId, { id, kind, command, ...(title === undefined ? {} : { title }), startedAt, state: "running" });
       yield* deps.changed;
     });
 
@@ -185,8 +233,20 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
       rememberEnded(toolCallId);
       const row = yield* deps.withDb(Jobs.byToolCall(threadId, toolCallId));
       if (row === undefined || row.state !== "running") return;
-      yield* deps.withDb(Jobs.end(row.id, { state, at: iso(), outputFile: outputFile ?? null }));
+      const stopped = stopping.delete(toolCallId);
+      tasks.delete(toolCallId);
+      const how = stopped ? "stopped" : state;
+      yield* deps.withDb(Jobs.end(row.id, { state: how, at: iso(), outputFile: outputFile ?? null }));
       if (dropLive(threadId, row.id)) yield* deps.changed;
+      // A subagent's end shows in its own line; a command's is said here, with what it printed.
+      if (row.kind !== "shell") return;
+      const file = outputFile ?? row.output_file;
+      const output = file === null ? "" : yield* Effect.promise(() => readTail(file));
+      const ranMs = now() - Date.parse(row.started_at);
+      const text = `Background job '${row.command}' ${how === "stopped" ? "was stopped" : how === "failed" ? "failed" : "finished"} after ${formatDuration(ranMs)}.`;
+      yield* deps
+        .chatLine(threadId, text, endedJob({ ...row, output_file: file }, { state: how, ranMs }, output))
+        .pipe(Effect.catchCause(() => deps.log(`thread ${threadId} job end line not written`)));
     });
 
   const observe: BackgroundJobs["observe"] = (threadId, event) =>
@@ -201,14 +261,15 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
           // Its task frame came first: the command it lacked.
           if (existing.state === "running" && command.trim() !== "") {
             const named = shortCommand(command);
-            yield* deps.withDb(Jobs.setCommand(existing.id, named));
+            const title = jobWords(input.description);
+            yield* deps.withDb(Jobs.setCommand(existing.id, named, title));
             const list = live.get(threadId);
-            if (list !== undefined) live.set(threadId, list.map((j) => (j.id === existing.id ? { ...j, command: named } : j)));
+            if (list !== undefined) live.set(threadId, list.map((j) => (j.id === existing.id ? { ...j, command: named, ...(title === undefined ? {} : { title }) } : j)));
             yield* deps.changed;
           }
           return;
         }
-        yield* start(threadId, "shell", event.toolCallId, shortCommand(command));
+        yield* start(threadId, "shell", event.toolCallId, shortCommand(command), jobWords(input.description));
         return;
       }
       if (event.type === "tool-result") {
@@ -228,6 +289,7 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
       if (event.type === "subagent") {
         if (!event.background) return;
         if (event.state === "running") {
+          tasks.set(event.toolCallId, event.taskId);
           yield* start(threadId, "subagent", event.toolCallId, shortCommand(event.description || "Subagent"));
           return;
         }
@@ -239,6 +301,7 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     (signal.state === "running"
       ? Effect.gen(function* () {
           // The task frame can come before the turn stored its `Bash` call: its command comes then.
+          tasks.set(signal.toolCallId, signal.taskId);
           const existing = yield* deps.withDb(Jobs.byToolCall(threadId, signal.toolCallId));
           if (existing === undefined) yield* start(threadId, "shell", signal.toolCallId, "background command");
         })
@@ -249,17 +312,29 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     Effect.gen(function* () {
       const rows = (yield* deps.withDb(Jobs.running(threadId))).filter((r) => r.kind !== "board");
       const words = CUT_REASONS[reason];
-      const cutOnes: string[] = [];
+      const cutOnes: Jobs.JobRow[] = [];
       for (const row of rows) {
         const did = yield* deps.withDb(Jobs.end(row.id, { state: "cut", at: iso(), reason: words }));
         dropLive(threadId, row.id);
-        if (did) cutOnes.push(row.command);
+        if (row.tool_call_id !== null) {
+          tasks.delete(row.tool_call_id);
+          stopping.delete(row.tool_call_id);
+        }
+        if (did) cutOnes.push(row);
       }
       if (cutOnes.length === 0) return 0;
       yield* deps.changed;
-      const line = cutLine(cutOnes, words);
+      const line = cutLine(cutOnes.map((r) => r.command), words);
       yield* deps.log(`thread ${threadId} ${cutOnes.length} background job(s) cut (${reason})`);
-      yield* deps.chatLine(threadId, line).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} cut line not written`)));
+      // One line per job, so each can show what it printed; the notice stays one.
+      for (const row of cutOnes) {
+        const file = row.output_file;
+        const output = file === null ? "" : yield* Effect.promise(() => readTail(file));
+        const job = endedJob(row, { state: "cut", ranMs: now() - Date.parse(row.started_at), reason: words }, output);
+        yield* deps
+          .chatLine(threadId, cutLine([row.command], words), job)
+          .pipe(Effect.catchCause(() => deps.log(`thread ${threadId} cut line not written`)));
+      }
       yield* deps.notify(threadId, line).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} cut notice not sent`)));
       return cutOnes.length;
     }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} background jobs not cut`).pipe(Effect.as(0))));
@@ -276,6 +351,35 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     const threads = [...new Set(rows.map((r) => r.thread_id))];
     for (const threadId of threads) yield* cut(threadId, "app-quit");
   }).pipe(Effect.catchCause(() => deps.log("background jobs not recovered at boot")));
+
+  const stop: BackgroundJobs["stop"] = (threadId, jobId) =>
+    Effect.gen(function* () {
+      if (!(live.get(threadId) ?? []).some((j) => j.id === jobId && j.kind !== "board")) return false;
+      const toolCallId = (yield* deps.withDb(Jobs.get(jobId)))?.tool_call_id ?? null;
+      const taskId = toolCallId === null ? undefined : tasks.get(toolCallId);
+      if (toolCallId === null || taskId === undefined || deps.stopTask === undefined) return false;
+      stopping.add(toolCallId);
+      yield* deps.stopTask(threadId, taskId);
+      return true;
+    }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} background job not stopped`).pipe(Effect.as(false))));
+
+  const refreshProgress: BackgroundJobs["refreshProgress"] = Effect.gen(function* () {
+    let moved = false;
+    for (const [threadId, list] of [...live]) {
+      for (const job of list) {
+        if (job.kind === "subagent") continue;
+        const row = yield* deps.withDb(Jobs.get(job.id));
+        const file = row?.output_file ?? null;
+        if (file === null) continue;
+        const progress = progressOf(yield* Effect.promise(() => readTail(file)));
+        if (progress === undefined || progress === job.note) continue;
+        moved = true;
+        const now = live.get(threadId);
+        if (now !== undefined) live.set(threadId, now.map((j) => (j.id === job.id ? { ...j, note: progress } : j)));
+      }
+    }
+    if (moved) yield* deps.changed;
+  }).pipe(Effect.catchCause(() => deps.log("background jobs' progress not read")));
 
   const tailLines = (file: string | null) =>
     Effect.gen(function* () {
@@ -338,6 +442,8 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     sessionEnded,
     cut,
     recoverAtBoot,
+    stop,
+    refreshProgress,
     turnNote,
     running: (threadId) => live.get(threadId) ?? [],
     count: () => [...live.values()].reduce((n, jobs) => n + jobs.length, 0),

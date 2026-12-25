@@ -82,7 +82,7 @@ export const localTokens = (css: string): string[] => {
  * Properties set outside the theme: Radix's positioning variables, Tailwind's internals, Shiki's
  * per-token colours and the ones the app sets inline at run time (`style={{ "--spread": … }}`).
  */
-export const RUNTIME_TOKEN = /^--(?:radix-|tw-|shiki-|spread$|side-dock-inset$)/;
+export const RUNTIME_TOKEN = /^--(?:radix-|tw-|shiki-|spread$|side-dock-inset$|effort-)/;
 
 // ---------------------------------------------------------------- css token resolver
 

@@ -108,7 +108,7 @@ describe("every project RPC needs a project permission", () => {
 describe("the invite's consent screen", () => {
   test("a member's invite says it runs commands, changes files and uses connected accounts, for the projects chosen", () => {
     const { allows, doesNotAllow } = consentLines(expandRole("member"), ["web", "api"]);
-    expect(allows.join("\n")).toMatch(/Read chats.*web, api/);
+    expect(allows.join("\n")).toMatch(/Read cards.*shared threads in: web, api/);
     expect(allows.join("\n")).toMatch(/Run commands and change files.*web, api/);
     expect(allows.join("\n")).toMatch(/connected/);
     expect(doesNotAllow).toContain("See projects you were not given");

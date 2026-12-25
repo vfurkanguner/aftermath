@@ -72,7 +72,7 @@ import {
   UI_MS,
 } from "./helpers/phase14";
 import { addProjectRpc, openSettings } from "./helpers/phase9";
-import { openAddMac } from "./helpers/phase14-pairing";
+import { ensureOn, openAddMac } from "./helpers/phase14-pairing";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { noiseRequest, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
@@ -106,17 +106,16 @@ const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const PAGE_PAIR_VERIFIED = "Your Aftermath account confirmed you";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_DEVICE_CONNECTING = "A device is trying to pair…";
-const COPY_YOU = "You (another Mac)";
-const COPY_ANOTHER_PERSON = "Another person";
-const COPY_VERIFIED = "verified by Aftermath account";
 const COPY_NOT_VERIFIED = "not verified";
 const COPY_NEW_ACCOUNT = "New account";
 const COPY_SAME_AS = (name: string): string => `Same person as ${name}`;
 const COPY_CODES_MATCH = "Codes match";
-const COPY_CODES_DONT_MATCH = "Codes don't match";
+const COPY_CODES_DONT_MATCH = "Codes don’t match";
 const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
-/** The prompt's first line: `{name} · {verification} · {device} · {class}` (spec proof 6). */
-const whoLine = (name: string, verification: string, device: string, kind: string): string => `${name} · ${verification} · ${device} · ${kind}`;
+/** The prompt under the device: the account, and that nobody vouches for it when so (spec proof 6). */
+const notVerified = (who: string): string => `${who} · ${COPY_NOT_VERIFIED}`;
+const COPY_WANTS = (device: string): string => `${device} wants to connect`;
+const COPY_OWNER_SEES_ALL = "This is your own account, so it can use every project.";
 
 /** Task 6's rig: C's device name (`AFTERMATH_TEST_DEVICE_NAME`), and the passkey-only account. */
 const AYSE_DEVICE = "Ayşe's MacBook Air";
@@ -278,10 +277,7 @@ const remoteSection = async (page: Page): Promise<Locator> => {
 /** Settings → Remote access → On; the host as the server reports it (advert registered). */
 const turnOn = async (inst: Instance): Promise<RemoteHost & { hostId: string; hostPub: string; port: number }> => {
   const section = await remoteSection(inst.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await ensureOn(section);
   const host = await remoteHost(inst.page, (h) => h.on);
   return host as RemoteHost & { hostId: string; hostPub: string; port: number };
 };
@@ -298,10 +294,9 @@ const openWindow = async (a: Instance): Promise<{ closesAt: number; openedAt: nu
   return { closesAt: host.pairing!.closesAt, openedAt };
 };
 
-/** B: Settings → Other Macs → the Connect dialog. */
+/** B: Settings → Machines → Add another Mac. */
 const connectDialog = async (inst: Instance): Promise<Locator> => {
   const panel = await openSettings(inst.page, "remote");
-  await expect(panel.getByTestId("settings-paired-hosts")).toBeVisible({ timeout: UI_MS });
   return openAddMac(inst.page, panel);
 };
 
@@ -323,7 +318,7 @@ const reachCode = async (
     const row = dialog.locator(`[data-testid="discovered-host"][data-host-id="${host.hostId}"]`);
     await expect(row).toBeVisible({ timeout: DISCOVERY_MS + UI_MS });
     await screenshot(client.page, t, `${client.name.toLowerCase()}-discovered`);
-    await row.click();
+    await row.getByTestId("discovered-host-connect").click();
   } else {
     await dialog.getByTestId("connect-address").fill(`127.0.0.1:${host.port}`);
     await screenshot(client.page, t, `${client.name.toLowerCase()}-address-typed`);
@@ -347,20 +342,17 @@ const reachCode = async (
   await expect(screen.getByTestId("pairing-match")).toHaveText(COPY_CODES_MATCH);
   const code = (await screen.getByTestId("pairing-code").textContent())?.replace(/\s/g, "") ?? "";
   expect(code).toMatch(CODE);
-  // UI 14: the Add a device stepper follows the pairing (Get it ready, Pick the Mac done).
   await expect(dialog).toHaveAttribute("data-step", "confirm");
-  await expect(dialog.locator('[data-slot="stepper-step"][data-state="done"]')).toHaveCount(2);
   await screenshot(client.page, t, `${client.name.toLowerCase()}-code`);
   return { screen, code };
 };
 
-type PromptView = { who: string; email: string | null; device: string; code: string; projects: { id: string; checked: boolean; disabled: boolean }[] };
+type PromptView = { who: string; device: string; code: string; projects: { id: string; checked: boolean; disabled: boolean }[] };
 
 /** A's prompt as the owner sees it. */
 const readPrompt = async (a: Instance): Promise<{ prompt: Locator; view: PromptView }> => {
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  const email = prompt.getByTestId("pairing-prompt-email");
   const rows = prompt.getByTestId("pairing-prompt-project");
   const projects: PromptView["projects"] = [];
   for (let i = 0; i < (await rows.count()); i++) {
@@ -371,7 +363,6 @@ const readPrompt = async (a: Instance): Promise<{ prompt: Locator; view: PromptV
     prompt,
     view: {
       who: (await prompt.getByTestId("pairing-prompt-who").textContent()) ?? "",
-      email: (await email.count()) === 0 ? null : ((await email.textContent()) ?? ""),
       device: (await prompt.getByTestId("pairing-prompt-device").textContent()) ?? "",
       code: (await prompt.getByTestId("pairing-prompt-code").textContent())?.replace(/\s/g, "") ?? "",
       projects,
@@ -391,12 +382,9 @@ const confirmAndApprove = async (t: string, a: Instance, client: Instance, scree
   await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await expect(prompt.getByTestId("pairing-prompt-waiting")).toHaveCount(0);
-  // UI 14: A's prompt shows the same steps (at "Confirm the code") and the countdown.
-  await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
-  await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
   await screenshot(a.page, t, "a-prompt-confirmed");
   await approve.click();
-  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
+  await expect(client.page.getByTestId("add-device-done")).toBeVisible({ timeout: UI_MS });
   await expect(prompt).toBeHidden({ timeout: UI_MS });
   // UI 14: the client's Add a device dialog ends on Done.
   await expect(client.page.getByTestId("add-device-dialog")).toHaveAttribute("data-step", "done", { timeout: UI_MS });
@@ -415,22 +403,22 @@ const pairOwnerMac = async (
   host: RemoteHost & { hostId: string; port: number },
   pick: "discovered" | "address",
   opts: { expectRevoked?: boolean } = {},
-): Promise<{ codeA: string; codeB: string; who: string; email: string | null; device: string; projects: number; windowAfter: Pairing }> => {
+): Promise<{ codeA: string; codeB: string; who: string; device: string; projects: number; windowAfter: Pairing }> => {
   await openWindow(a);
   await screenshot(a.page, t, "a-window-open");
   const { screen, code: codeB } = await reachCode(t, b, host, pick, "owner");
   const { prompt, view } = await readPrompt(a);
   expect(view.code).toBe(codeB);
-  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.owner.name, COPY_VERIFIED, macNames().computerName, COPY_YOU));
-  expect(view.email).toBe(FAKE_ACCOUNTS.owner.email);
-  expect(view.device).toBe(macNames().computerName);
+  expect(view.who).toBe(FAKE_ACCOUNTS.owner.email);
+  expect(view.device).toBe(COPY_WANTS(macNames().computerName));
+  await expect(prompt.getByTestId("pairing-prompt-owner")).toHaveText(COPY_OWNER_SEES_ALL);
   expect(view.projects).toHaveLength(0);
   await expect(prompt.getByTestId("pairing-prompt-projects")).toHaveCount(0);
   await expect(prompt.getByTestId("pairing-prompt-account-choice")).toHaveCount(0);
   await expect(prompt.getByTestId("pairing-prompt-revoked")).toHaveCount(opts.expectRevoked === true ? 1 : 0);
   await screenshot(a.page, t, "a-prompt");
   const windowAfter = await confirmAndApprove(t, a, b, screen, prompt);
-  return { codeA: view.code, codeB, who: view.who, email: view.email, device: view.device, projects: view.projects.length, windowAfter };
+  return { codeA: view.code, codeB, who: view.who, device: view.device, projects: view.projects.length, windowAfter };
 };
 
 type Row = Record<string, unknown>;
@@ -595,6 +583,7 @@ test("pairing-owner-mac", async () => {
 
   // B lists A as paired.
   await b.page.getByTestId("add-device-close").click();
+  await openSettings(b.page, "remote");
   const paired = b.page.locator(`[data-testid="paired-host-row"][data-host-id="${host.hostId}"]`);
   await expect(paired).toBeVisible({ timeout: UI_MS });
   await expect(paired.getByTestId("paired-host-name")).toHaveText(host.hostName);
@@ -637,7 +626,7 @@ test("pairing-owner-mac", async () => {
   const hits = { A: scanForSecrets(a, workerTokens), B: scanForSecrets(b, workerTokens) };
   evidence(t, {
     codes: { A: result.codeA, B: result.codeB, equal: result.codeA === result.codeB },
-    prompt: { who: result.who, email: result.email, device: result.device, projects: result.projects },
+    prompt: { who: result.who, device: result.device, projects: result.projects },
     windowAfterApprove: result.windowAfter,
     devices: devices.map((d) => ({ ...d, devicePub: "<pub>" })),
     hosts: hosts.map((h) => ({ ...h, hostPub: "<pub>" })),
@@ -775,7 +764,7 @@ test("pairing-other-client-not-owner", async () => {
   expect(claims.aud).toBe(IOS_CLIENT_ID);
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, "C's iPhone", COPY_ANOTHER_PERSON));
+  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(notVerified(FAKE_ACCOUNTS.owner.email));
   await expect(prompt.getByTestId("pairing-prompt-projects")).toBeVisible();
   const pending = await pendingOf(a);
   expect(pending.code).toBe(raw.code);
@@ -1159,10 +1148,8 @@ test("pairing-person-ayse", async () => {
   const { prompt, view } = await readPrompt(a);
   const pending = await pendingOf(a);
   expect(view.code).toBe(code);
-  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.ayse.name, COPY_VERIFIED, AYSE_DEVICE, COPY_ANOTHER_PERSON));
-  expect(view.who).toBe("Ayşe · verified by Aftermath account · Ayşe's MacBook Air · Another person");
-  expect(view.email).toBe(FAKE_ACCOUNTS.ayse.email);
-  expect(view.device).toBe(AYSE_DEVICE);
+  expect(view.who).toBe(FAKE_ACCOUNTS.ayse.email);
+  expect(view.device).toBe(COPY_WANTS(AYSE_DEVICE));
   expect(pending).toMatchObject({ kind: "person", verification: "account", matchedAccountId: null, clientConfirmed: false });
   // The project checklist: every project, none ticked.
   expect(view.projects.map((p) => p.id).sort()).toEqual([alpha, beta].sort());
@@ -1260,8 +1247,7 @@ test("pairing-deniz-not-verified", async () => {
   const { prompt, view } = await readPrompt(a);
   const pending = await pendingOf(a);
   expect(view.code).toBe(code);
-  expect(view.who).toBe(whoLine(DENIZ.name, COPY_NOT_VERIFIED, DENIZ_DEVICE, COPY_ANOTHER_PERSON));
-  expect(view.email).toBe(DENIZ.email);
+  expect(view.who).toBe(notVerified(DENIZ.email));
   expect(pending).toMatchObject({ kind: "person", verification: "none", matchedAccountId: null });
   expect(view.projects.every((p) => !p.checked && !p.disabled)).toBe(true);
   const choice = prompt.getByTestId("pairing-prompt-account-choice");
@@ -1335,7 +1321,7 @@ test("pairing-sniffed-token-replay", async () => {
   await screenshot(a.page, t, "a-prompt-replay");
   expect(pending).toMatchObject({ kind: "person", verification: "none", matchedAccountId: null });
   expect(pending.code).toBe(raw.code);
-  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, "C's MacBook", COPY_ANOTHER_PERSON));
+  expect(view.who).toBe(notVerified(FAKE_ACCOUNTS.owner.email));
   await prompt.getByTestId("pairing-prompt-deny").click();
   const answer = await raw.peer.next();
   const accounts = query(join(a.dataDir, DB_FILE), `SELECT kind FROM remote_accounts`);
@@ -1670,7 +1656,6 @@ test("ui14-unreachable-host-staged-fixes", async () => {
   await signInOwner(b);
   const port = await closedPort();
   const dialog = await connectDialog(b);
-  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
   await dialog.getByTestId("connect-address").fill(`127.0.0.1:${port}`);
   await dialog.getByTestId("connect-address-go").click();
   const screen = b.page.getByTestId("pairing-screen");
@@ -1722,10 +1707,7 @@ test("ui14-machines-connect-unpaired-mac-opens-mac-path", async () => {
   await connect.click();
   const dialog = b.page.getByTestId("add-device-dialog");
   await expect(dialog).toHaveAttribute("data-path", "mac", { timeout: UI_MS });
-  await expect(dialog).toHaveAttribute("data-step", "ready");
-  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
   await screenshot(b.page, t, "b-mac-path-from-machines");
-  await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
   await expect(dialog.getByTestId("connect-address")).toBeVisible();
   await dialog.getByTestId("add-device-close").click();

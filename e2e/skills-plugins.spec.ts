@@ -180,7 +180,8 @@ test("plugins-panel-installed-switch-discover", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("sidebar-plugins").click();
+  await page.getByTestId("sidebar-skills").click();
+  await page.getByTestId("skills-page-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(page.locator('[data-kind="plugins"]').first()).toBeVisible();
@@ -278,7 +279,8 @@ test("plugins-panel-icon-budget", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("sidebar-plugins").click();
+  await page.getByTestId("sidebar-skills").click();
+  await page.getByTestId("skills-page-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
@@ -347,7 +349,8 @@ test("plugins-panel-add-from-repo", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("sidebar-plugins").click();
+  await page.getByTestId("sidebar-skills").click();
+  await page.getByTestId("skills-page-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
   await panel.getByTestId("plugins-add-repo").click();

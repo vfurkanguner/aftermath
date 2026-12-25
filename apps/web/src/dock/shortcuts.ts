@@ -1,122 +1,135 @@
+import { matchesKeyboardEvent, parseHotkey } from "@tanstack/hotkeys";
+
 /*
- * The dock's keys. None of them is a key a macOS text field edits with (⌘A/C/V/X/Z, ⌘⇧Z,
- * ⌘/⌥ + arrows, ⌘⌫), so they fire inside the composer too, the way ⌘W closes a browser tab
- * while you type. Nothing fires during IME composition or on auto-repeat.
- * ⌘J opens or focuses a terminal. ⌘U opens or focuses the Usage panel. ⌘B opens or focuses the
- * active project's board. ⌘, opens the Settings modal (the renderer owns it: the app menu has no
- * Settings item). ⌘K opens the Spotlight (phase 10): its host listens for it itself, so the dock's
- * listener leaves that key alone.
- * ⌘⌥S shows or hides the sidebar and ⌘⌥J the side panel (side panels). On macOS ⌥ changes the
- * character a key types (⌥S types ß), so these two are matched by the physical `code` only.
- * UI 6: ⌘⌥← / ⌘⌥→ move the active tab left / right in its group (by `code` too), and ⇧⌘T
- * reopens the last closed tab (the app menu's File › Reopen Closed Tab shows it, but leaves the
- * key to the page: `apps/desktop/src/menu.ts`).
+ * The app's keys: one table that the listener matches and every label (menus, tooltips, the
+ * Spotlight, the Keyboard shortcuts dialog) reads. TanStack Hotkeys matches the character the
+ * layout types, as macOS menus do, and falls back to the key's place when it types no such
+ * character (Cyrillic, Greek, ⌥, the digit row on AZERTY).
+ *
+ * Rules for a new key:
+ * - It holds ⌘ (or is an F key, or ⌃⇥), so nothing a text field edits with is taken (⌘A/C/V/X/Z,
+ *   ⌘⇧Z, ⌘/⌥ + arrows, ⌘⌫) and the keys work inside the composer too.
+ * - Where another app has the habit, it is the same key: ⌘K, ⌘P, ⌘L, ⌘1…⌘9, ⇧⌘[ and ⇧⌘].
+ * - A place with its own meaning for a key keeps it (`YIELDS`).
+ * - Nothing fires while an input method composes or on auto-repeat.
+ *
+ * ⌘K is matched here but run by the Spotlight's own listener. ⇧⌘T is in the app menu too, which
+ * leaves the key to the page (`apps/desktop/src/menu.ts`).
  */
 
-export type ShortcutId =
-  | "split-right"
-  | "split-down"
-  | "new-tab"
-  | "close-tab"
-  | "terminal"
-  | "usage"
-  | "board"
-  | "settings"
-  | "spotlight"
-  | "toggle-sidebar"
-  | "toggle-side-panel"
-  | "reopen-tab"
-  | "move-tab-left"
-  | "move-tab-right";
+type Keys = readonly [string, ...string[]];
 
+/** The first keys are the ones shown; the rest do the same. */
+const SHORTCUTS = {
+  spotlight: ["Mod+K"],
+  "new-tab": ["Mod+T", "Mod+N"],
+  settings: ["Mod+,"],
+  shortcuts: ["Mod+/"],
+  "toggle-sidebar": ["Mod+Alt+S"],
+  "toggle-side-panel": ["Mod+Alt+J"],
+  "maximise-side-panel": ["Mod+Alt+E"],
+  "next-area": ["F6", "Mod+F6"],
+  "previous-area": ["Shift+F6", "Mod+Shift+F6"],
+
+  "thread-1": ["Mod+1"],
+  "thread-2": ["Mod+2"],
+  "thread-3": ["Mod+3"],
+  "thread-4": ["Mod+4"],
+  "thread-5": ["Mod+5"],
+  "thread-6": ["Mod+6"],
+  "thread-7": ["Mod+7"],
+  "thread-8": ["Mod+8"],
+  "thread-9": ["Mod+9"],
+  "previous-thread": ["Mod+Alt+ArrowUp"],
+  "next-thread": ["Mod+Alt+ArrowDown"],
+  "needs-you": ["Mod+Shift+U"],
+  "rename-thread": ["Mod+Alt+R"],
+  "pin-thread": ["Mod+Shift+P"],
+
+  "focus-composer": ["Mod+L"],
+  "choose-model": ["Mod+Shift+M"],
+  "choose-effort": ["Mod+Shift+E"],
+  "choose-access": ["Mod+Shift+A"],
+  "choose-project": ["Mod+Shift+O"],
+  "toggle-worktree": ["Mod+Shift+X"],
+
+  "close-tab": ["Mod+W"],
+  "reopen-tab": ["Mod+Shift+T"],
+  "next-tab": ["Mod+Shift+]", "Control+Tab"],
+  "previous-tab": ["Mod+Shift+[", "Control+Shift+Tab"],
+  "split-right": ["Mod+\\"],
+  "split-down": ["Mod+Shift+\\"],
+  "move-tab-left": ["Mod+Alt+ArrowLeft"],
+  "move-tab-right": ["Mod+Alt+ArrowRight"],
+
+  board: ["Mod+B"],
+  terminal: ["Mod+J"],
+  usage: ["Mod+U"],
+  git: ["Mod+Shift+G"],
+  changes: ["Mod+D"],
+  "go-to-file": ["Mod+P"],
+  browser: ["Mod+Shift+B"],
+} as const satisfies Record<string, Keys>;
+
+export type ShortcutId = keyof typeof SHORTCUTS;
+
+/** The keys are macOS's wherever the page runs, as the app is. */
+const PLATFORM = "mac";
+const IDS = Object.keys(SHORTCUTS) as ShortcutId[];
+const TABLE = IDS.flatMap((id) => SHORTCUTS[id].map((keys) => ({ id, chord: parseHotkey(keys, PLATFORM) })));
+
+const CODE_EDITOR = ".cm-editor";
 /**
- * One key of the table: the character it types, its physical code (the fallback), ⇧ and ⌥. A key
- * with `alt` is matched by `code` alone.
+ * Where a key already means something else to what has the focus: the code editor's comment (⌘/),
+ * next match (⌘D) and extra cursors (⌥⌘↑/↓), the Git page's push and pull, a terminal program's F6.
  */
-interface ShortcutKey {
-  readonly key: string;
-  readonly code: string;
-  readonly shift: boolean;
-  readonly alt?: true;
-}
+const YIELDS: Partial<Record<ShortcutId, string>> = {
+  shortcuts: CODE_EDITOR,
+  changes: CODE_EDITOR,
+  "previous-thread": `${CODE_EDITOR}, [data-scm-keys]`,
+  "next-thread": `${CODE_EDITOR}, [data-scm-keys]`,
+};
+const TERMINAL = ".xterm";
 
-const BACKSLASH_CODE = "Backslash";
-const BACKSLASH_KEY = "\\";
-/** ⇧\ on US layouts. */
-const PIPE_KEY = "|";
-
-/**
- * The one table both `matchShortcut` and `formatShortcut` read. The split keys are matched by a
- * rule of their own (`\` or `|`, ⇧ picks the direction) but are listed here for their labels.
- */
-const SHORTCUT_KEYS: Readonly<Record<ShortcutId, ShortcutKey>> = {
-  "split-right": { key: BACKSLASH_KEY, code: BACKSLASH_CODE, shift: false },
-  "split-down": { key: BACKSLASH_KEY, code: BACKSLASH_CODE, shift: true },
-  "new-tab": { key: "t", code: "KeyT", shift: false },
-  "close-tab": { key: "w", code: "KeyW", shift: false },
-  terminal: { key: "j", code: "KeyJ", shift: false },
-  usage: { key: "u", code: "KeyU", shift: false },
-  board: { key: "b", code: "KeyB", shift: false },
-  settings: { key: ",", code: "Comma", shift: false },
-  spotlight: { key: "k", code: "KeyK", shift: false },
-  "toggle-sidebar": { key: "s", code: "KeyS", shift: false, alt: true },
-  "toggle-side-panel": { key: "j", code: "KeyJ", shift: false, alt: true },
-  "reopen-tab": { key: "t", code: "KeyT", shift: true },
-  "move-tab-left": { key: "←", code: "ArrowLeft", shift: false, alt: true },
-  "move-tab-right": { key: "→", code: "ArrowRight", shift: false, alt: true },
+const yields = (id: ShortcutId, e: KeyboardEvent): boolean => {
+  const at = e.target instanceof Element ? e.target : null;
+  if (at === null) return false;
+  if ((id === "next-area" || id === "previous-area") && !e.metaKey) return at.closest(TERMINAL) !== null;
+  const places = YIELDS[id];
+  return places !== undefined && at.closest(places) !== null;
 };
 
-/** The ids matched by their key alone (no ⇧, no ⌥, not a split key), in table order. */
-const PLAIN_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
-  (id) =>
-    !SHORTCUT_KEYS[id].shift &&
-    SHORTCUT_KEYS[id].alt !== true &&
-    SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
-);
-/** The ⇧⌘ ids (not the split key): matched by their character, like the plain ones. */
-const SHIFT_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
-  (id) =>
-    SHORTCUT_KEYS[id].shift &&
-    SHORTCUT_KEYS[id].alt !== true &&
-    SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
-);
-/** The ⌘⌥ ids, matched by physical code. */
-const ALT_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
-  (id) => SHORTCUT_KEYS[id].alt === true,
-);
-/** Space through tilde: a key that types one of these is matched by its character only. */
-const PRINTABLE_ASCII = /^[\x20-\x7e]$/;
-export const COMMAND_GLYPH = "⌘";
-const SHIFT_GLYPH = "⇧";
-const OPTION_GLYPH = "⌥";
-
-const split = (e: KeyboardEvent): ShortcutId => (e.shiftKey ? "split-down" : "split-right");
-
-/**
- * Matches the character the layout types, as macOS menus do: on AZERTY the physical `KeyW`
- * types `z`, so ⌘Z must stay undo; on Dvorak ⌘, must not close the tab, and on Turkish-Q the
- * `\` key types `,`, which must not split. The physical code is only a fallback when the key
- * types no printable ASCII character at all (Cyrillic, Greek).
- */
+/** The shortcut `e` is, whatever has the focus. */
 export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
-  if (!e.metaKey || e.ctrlKey || e.repeat || e.isComposing) return null;
-  if (e.altKey) {
-    if (e.shiftKey) return null;
-    return ALT_IDS.find((id) => SHORTCUT_KEYS[id].code === e.code) ?? null;
-  }
-  const key = e.key.length === 1 ? e.key.toLowerCase() : "";
-  if (key === BACKSLASH_KEY || key === PIPE_KEY) return split(e);
-  if (PRINTABLE_ASCII.test(key)) {
-    return (e.shiftKey ? SHIFT_IDS : PLAIN_IDS).find((id) => SHORTCUT_KEYS[id].key === key) ?? null;
-  }
-  if (e.code === BACKSLASH_CODE) return split(e);
-  return (e.shiftKey ? SHIFT_IDS : PLAIN_IDS).find((id) => SHORTCUT_KEYS[id].code === e.code) ?? null;
+  if (e.repeat || e.isComposing) return null;
+  return TABLE.find(({ chord }) => matchesKeyboardEvent(e, chord, PLATFORM))?.id ?? null;
+};
+
+export const COMMAND_GLYPH = "⌘";
+const GLYPHS: Readonly<Record<string, string>> = { Meta: COMMAND_GLYPH, Alt: "⌥", Shift: "⇧", Control: "⌃", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+const glyphs = (id: ShortcutId, order: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const chord = parseHotkey(SHORTCUTS[id][0], PLATFORM);
+  const held = new Set<string>(chord.modifiers);
+  const key = chord.key ?? "";
+  return [...order.filter((m) => held.has(m)), key].map((k) => GLYPHS[k] ?? k.toUpperCase());
 };
 
 /** The keys of `id` as menus and the Spotlight show them: `⌘K`, `⌘⇧\`. */
-export const formatShortcut = (id: ShortcutId): string => {
-  const { key, shift, alt } = SHORTCUT_KEYS[id];
-  return `${COMMAND_GLYPH}${alt === true ? OPTION_GLYPH : ""}${shift ? SHIFT_GLYPH : ""}${key.toUpperCase()}`;
+export const formatShortcut = (id: ShortcutId): string => glyphs(id, ["Meta", "Alt", "Shift", "Control"]).join("");
+
+/** The same keys one by one, in the order the shortcuts dialog draws them: ⇧ ⌘ T, ⌘ ⌥ S. */
+export const shortcutKeys = (id: ShortcutId): ReadonlyArray<string> => glyphs(id, ["Shift", "Meta", "Alt", "Control"]);
+
+/** The keys of `id` for `aria-keyshortcuts`: `Meta+Shift+M`. */
+export const ariaShortcut = (id: ShortcutId): string => {
+  const chord = parseHotkey(SHORTCUTS[id][0], PLATFORM);
+  return [...chord.modifiers, chord.key].join("+");
+};
+
+/** The sidebar row (0-based) that ⌘1…⌘9 opens, or null for any other shortcut. */
+export const threadRowOf = (id: ShortcutId): number | null => {
+  const n = /^thread-(\d)$/.exec(id)?.[1];
+  return n === undefined ? null : Number(n) - 1;
 };
 
 /** The dock's ids: every shortcut but the Spotlight's. */
@@ -124,15 +137,15 @@ export type DockShortcutId = Exclude<ShortcutId, "spotlight">;
 
 /**
  * A capture-phase `keydown` listener on `window`. Returns its disposer. ⌘K is not the dock's: the
- * Spotlight host has its own capture listener on `window`, so this one lets that key through.
+ * Spotlight host has its own capture listener on `window`, so this one lets that key through, and
+ * any key that belongs to what has the focus. `run` answers `false` when the key is not its own now.
  */
-export const installShortcuts = (run: (id: DockShortcutId) => void): (() => void) => {
+export const installShortcuts = (run: (id: DockShortcutId) => boolean | void): (() => void) => {
   const onKeyDown = (e: KeyboardEvent): void => {
     const id = matchShortcut(e);
-    if (id === null || id === "spotlight") return;
+    if (id === null || id === "spotlight" || yields(id, e) || run(id) === false) return;
     e.preventDefault();
     e.stopPropagation();
-    run(id);
   };
   window.addEventListener("keydown", onKeyDown, { capture: true });
   return () => window.removeEventListener("keydown", onKeyDown, { capture: true });

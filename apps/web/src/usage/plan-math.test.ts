@@ -1,7 +1,6 @@
 import type { ExtraUsage, RateLimitStatus } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {
-  NO_MONTHLY_CAP,
   extraLeft,
   extraText,
   hasPlanData,
@@ -12,6 +11,7 @@ import {
   planChip,
   resetText,
   windowLabel,
+  windowLine,
   windowView,
 } from "./plan-math";
 
@@ -194,23 +194,45 @@ describe("no data", () => {
 
 describe("extra usage: never a monthly quota of the plan", () => {
   test("spend and limit when reported", () => {
-    expect(extraText(extra(), null)).toBe("$12.50 of $50.00 spent this month");
+    expect(extraText(extra(), null)).toBe("$12.50 of $50 this month");
     expect(extraLeft(extra())).toBe(75);
   });
 
   test("spend without a limit", () => {
-    expect(extraText(extra({ limit: null }), null)).toBe("$12.50 spent this month, no limit set");
+    expect(extraText(extra({ limit: null }), null)).toBe("$12.50 this month, no limit set");
     expect(extraLeft(extra({ limit: null }))).toBeNull();
   });
 
   test("the overage window's share when that is all there is", () => {
     const overage = windowView(limit({ window: "overage", usedPct: 40 }), NOW);
-    expect(extraText(null, overage)).toBe("60% of the monthly extra-usage limit left");
+    expect(extraText(null, overage)).toBe("This month");
   });
 
   test("nothing reported, or extra usage off: no monthly cap", () => {
-    expect(extraText(null, null)).toBe(NO_MONTHLY_CAP);
-    expect(extraText(extra({ enabled: false }), null)).toBe(`Extra usage off. ${NO_MONTHLY_CAP}`);
+    expect(extraText(null, null)).toBeNull();
+    expect(extraText(extra({ enabled: false }), null)).toBeNull();
     expect(extraLeft(extra({ enabled: false }))).toBeNull();
+  });
+});
+
+describe("the line under a window", () => {
+  const line = (over: Partial<RateLimitStatus>) => {
+    const { warn, text } = windowLine(windowView(limit({ observedAt: iso(NOW), ...over }), NOW), NOW);
+    return [warn, text];
+  };
+  test("when it resets, in words", () => {
+    expect(line({ window: "five_hour", usedPct: 30, resetsAt: iso(NOW + 2 * HOUR + 10 * MIN) })).toEqual([null, "Resets in 2 h 10 m"]);
+    expect(line({ window: "seven_day", usedPct: 10, resetsAt: iso(NOW + 72 * HOUR) })[1]).toMatch(/^Resets [A-Z][a-z]+day \d{2}:\d{2}$/);
+    expect(line({ usedPct: 0, resetsAt: null })).toEqual([null, "Not started"]);
+    expect(line({ usedPct: 50, resetsAt: iso(NOW - MIN) })).toEqual([null, "Reset since last update"]);
+  });
+  test("when it runs out first, at the pace so far", () => {
+    // Four of the seven days gone, 80 % used: the rest lasts one more day.
+    const [warn, text] = line({ window: "seven_day", usedPct: 80, resetsAt: iso(NOW + 72 * HOUR) });
+    expect(warn).toMatch(/^Runs out ([A-Z][a-z]{2}|today)$/);
+    expect(text).toMatch(/^resets [A-Z][a-z]{2}$/);
+    // Low, but the reset comes first; and a window that has just begun.
+    expect(line({ window: "seven_day", usedPct: 80, resetsAt: iso(NOW + 25 * HOUR) })[0]).toBeNull();
+    expect(line({ window: "five_hour", usedPct: 60, resetsAt: iso(NOW + 5 * HOUR - MIN) })[0]).toBeNull();
   });
 });

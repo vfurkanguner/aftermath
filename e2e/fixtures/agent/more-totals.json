@@ -1,0 +1,25 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": {
+        "file_path": "src/totals.ts",
+        "old_string": "1.25",
+        "new_string": "1.26"
+      },
+      "output": "Edited src/totals.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/totals.ts",
+          "text": "export const tax = 1.26;\nexport const more = true;\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Changed it once more."
+    }
+  ]
+}

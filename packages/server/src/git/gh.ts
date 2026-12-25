@@ -162,8 +162,8 @@ const reviewersOf = (requests: unknown, reviews: unknown): string[] => {
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
 
-const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
-const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+export const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+export const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
 /**
  * A PR's `statusCheckRollup` in one word: a check run carries `status` and `conclusion`, a commit
@@ -195,6 +195,7 @@ export const parsePrList = (
     const comments = commentCount(p.comments);
     const reviewers = p.reviewRequests === undefined && p.latestReviews === undefined ? undefined : reviewersOf(p.reviewRequests, p.latestReviews);
     return {
+      ...(str((p.author as Record<string, unknown> | null | undefined)?.name) === "" ? {} : { authorName: str((p.author as Record<string, unknown>).name) }),
       ...(comments === undefined ? {} : { comments }),
       ...(reviewers === undefined ? {} : { reviewers }),
       projectId: project.id,

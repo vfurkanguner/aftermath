@@ -1,5 +1,6 @@
 import type { MediaSource, QueuedAttachment, QueuedMessage, QueuePauseReason } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
+import { resetTime } from "./turn-end";
 import { useMemo } from "react";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
@@ -24,7 +25,7 @@ const preview = (text: string): string => text.split(/\r?\n/).find((l) => l.trim
 
 /** Thumbnails shown per row; the rest is a "+N". */
 const THUMBS_MAX = 3;
-const THUMB_CLASS = "size-6 shrink-0 overflow-hidden rounded-[5px] ring-1 ring-inset ring-border";
+const THUMB_CLASS = "size-6 shrink-0 overflow-hidden rounded-sm ring-1 ring-inset ring-border";
 
 /**
  * One attachment of a queued message, at row height: an image as its thumbnail (granted like any
@@ -64,29 +65,31 @@ function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
   );
 }
 
-const ROW_BUTTON_CLASS =
-  "size-7 shrink-0 text-text-muted opacity-0 transition-opacity hover:text-text focus-visible:opacity-100 group-hover/queued:opacity-100 group-focus-within/queued:opacity-100";
-const UP_NEXT_LABEL = "Up next";
-const UP_NEXT_HINT = "Sends when this turn ends";
+const ROW_BUTTON_CLASS = "shrink-0 text-text-muted hover:text-text";
+const UP_NEXT_LABEL = "Up next, sent when this turn ends";
 
 /**
- * The thread's queue: what waits for the running turn, oldest first, one numbered line each. A
- * tray docked on the composer's top edge (like the pending approvals; above them when both show,
- * one step narrower, so the two read as stacked tabs). Its header says these are up next and when
- * they go; when the queue paused (the turn before it failed or was stopped) the header says that
- * instead, with Send now. Edit takes a message back into the composer (`onEdit`); Remove drops it
- * (`onRemove`); both show on the row's hover or focus.
+ * The thread's queue: what waits for the running turn, oldest first, one numbered line each, in a
+ * card above the composer. Its header says when they go; when the queue paused (the turn before it
+ * failed or was stopped) the header says that instead, with Send now. While a turn runs, the first
+ * one's own Send now stops that turn and sends it (`canCutIn`: the turn is the owner's to stop).
+ * Edit takes a message back into the composer (`onEdit`); Remove drops it (`onRemove`).
  */
 export function QueuedMessages({
   threadId,
   queue,
   paused,
+  resumesAt,
+  canCutIn,
   onEdit,
   onRemove,
 }: {
   threadId: string;
   queue: ReadonlyArray<QueuedMessage>;
   paused: QueuePauseReason | undefined;
+  /** The queue waits until then (ISO). */
+  resumesAt: string | undefined;
+  canCutIn: boolean;
   onEdit: (message: QueuedMessage) => void;
   onRemove: (message: QueuedMessage) => void;
 }) {
@@ -95,47 +98,32 @@ export function QueuedMessages({
     <section
       data-testid="queued-messages"
       aria-label="Queued messages"
-      className="mx-3 flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-border bg-surface/60 [&:has(+[data-testid=pending-approvals])]:mx-6"
+      className="mb-2 flex flex-col overflow-hidden rounded-card border border-sidebar-line bg-surface"
     >
-      <header className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-[12px]">
-        {paused === undefined ? (
-          <>
-            <Icon name="queue" size="sm" aria-hidden="true" className="shrink-0 text-text-muted" />
-            <span className="font-medium text-text">{UP_NEXT_LABEL}</span>
-            <span
-              data-testid="queued-count"
-              className="rounded-full bg-surface-2 px-1.5 text-[11px] leading-[18px] tabular-nums text-text-muted"
-            >
-              {queue.length}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-text-muted">{UP_NEXT_HINT}</span>
-          </>
+      <header className="flex min-h-8.5 shrink-0 items-center gap-2 border-b border-sidebar-line pr-1.5 pl-3.5 text-ui-sm text-text-muted">
+        {resumesAt !== undefined ? (
+          <div data-testid="queue-waits" role="status" className="flex min-w-0 flex-1 items-center gap-2">
+            <Icon name="clock" size="sm" aria-hidden="true" className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{`Goes on at ${resetTime(resumesAt) ?? "its time"}`}</span>
+            <Button type="button" variant="ghost" size="compact" data-testid="queue-send-now" className="shrink-0 text-text" onClick={() => void sendQueuedNow(threadId)}>
+              {SEND_NOW_LABEL}
+            </Button>
+          </div>
+        ) : paused === undefined ? (
+          UP_NEXT_LABEL
         ) : (
-          <div
-            data-testid="queue-paused"
-            data-reason={paused}
-            role="status"
-            className="flex min-w-0 flex-1 items-center gap-2 text-warn"
-          >
+          <div data-testid="queue-paused" data-reason={paused} role="status" className="flex min-w-0 flex-1 items-center gap-2 text-warn">
             <Icon name="pause" size="sm" aria-hidden="true" className="shrink-0" />
             <span title={PAUSED_COPY[paused]} className="min-w-0 flex-1 truncate">
               {PAUSED_COPY[paused]}
             </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="queue-send-now"
-              className="h-6 shrink-0 gap-1 px-2 text-[12px] text-text"
-              onClick={() => void sendQueuedNow(threadId)}
-            >
-              <Icon name="sendNow" size="sm" aria-hidden="true" />
+            <Button type="button" variant="ghost" size="compact" data-testid="queue-send-now" className="shrink-0 text-text" onClick={() => void sendQueuedNow(threadId)}>
               {SEND_NOW_LABEL}
             </Button>
           </div>
         )}
       </header>
-      <ol className="flex flex-col border-t border-border/60 py-1">
+      <ol className="flex flex-col divide-y divide-sidebar-line">
         {queue.map((message, index) => {
           const line = preview(message.text);
           return (
@@ -143,23 +131,12 @@ export function QueuedMessages({
               key={message.id}
               data-testid="queued-message"
               data-queued-id={message.id}
-              className="group/queued flex h-9 items-center gap-2.5 pr-1.5 pl-3 text-[13px]"
+              className="flex h-10 items-center gap-2.5 pr-1.5 pl-3.5 text-ui-base text-text"
             >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums",
-                  // The next to go stands out from the ones behind it.
-                  index === 0 ? "bg-text/90 font-medium text-bg" : "bg-surface-2 text-text-muted",
-                )}
-              >
+              <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
                 {index + 1}
               </span>
-              <span
-                data-testid="queued-message-text"
-                title={message.text}
-                className={line === "" ? "min-w-0 flex-1 truncate text-text-muted" : "min-w-0 flex-1 truncate text-text"}
-              >
+              <span data-testid="queued-message-text" title={message.text} className={cn("min-w-0 flex-1 truncate", line === "" && "text-text-muted")}>
                 {line === "" ? EMPTY_TEXT : line}
               </span>
               {message.attachments.length > 0 ? (
@@ -173,24 +150,27 @@ export function QueuedMessages({
                     <QueuedThumb key={a.id} attachment={a} />
                   ))}
                   {message.attachments.length > THUMBS_MAX ? (
-                    <span className="pl-0.5 text-[12px] tabular-nums text-text-muted">
-                      +{message.attachments.length - THUMBS_MAX}
-                    </span>
+                    <span className="pl-0.5 text-ui-sm tabular-nums text-text-muted">+{message.attachments.length - THUMBS_MAX}</span>
                   ) : null}
                 </span>
               ) : null}
               <div className="flex shrink-0 items-center">
+                {index === 0 && paused === undefined && resumesAt === undefined && canCutIn ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="compact"
+                    data-testid="queued-message-send-now"
+                    title="Stops this turn and sends it now"
+                    className="text-text-muted hover:text-text"
+                    onClick={() => void sendQueuedNow(threadId, true)}
+                  >
+                    {SEND_NOW_LABEL}
+                  </Button>
+                ) : null}
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      data-testid="queued-message-edit"
-                      aria-label="Edit queued message"
-                      className={ROW_BUTTON_CLASS}
-                      onClick={() => onEdit(message)}
-                    >
+                    <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-edit" aria-label="Edit queued message" className={ROW_BUTTON_CLASS} onClick={() => onEdit(message)}>
                       <Icon name="edit" size="sm" />
                     </Button>
                   </TooltipTrigger>
@@ -198,15 +178,7 @@ export function QueuedMessages({
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      data-testid="queued-message-remove"
-                      aria-label="Remove queued message"
-                      className={ROW_BUTTON_CLASS}
-                      onClick={() => onRemove(message)}
-                    >
+                    <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-remove" aria-label="Remove queued message" className={ROW_BUTTON_CLASS} onClick={() => onRemove(message)}>
                       <Icon name="close" size="sm" />
                     </Button>
                   </TooltipTrigger>

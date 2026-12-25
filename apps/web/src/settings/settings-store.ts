@@ -41,6 +41,20 @@ const subscribe = (l: () => void): (() => void) => {
  */
 export const openSettingsTab = (tab?: SettingsTabId): void => set(tab ?? current ?? "general");
 
+/** Set by `openAddAccount` until the Accounts tab opens its "Add account" steps. */
+let adding = false;
+/** Opens Settings on Accounts with the "Add account" steps already open. */
+export const openAddAccount = (): void => {
+  adding = true;
+  set("accounts");
+};
+/** Whether the Accounts tab was asked to add one; asked once. */
+export const takeAddAccount = (): boolean => {
+  const asked = adding;
+  adding = false;
+  return asked;
+};
+
 /** Switches the open modal's tab; a no-op while it is closed. */
 export const selectSettingsTab = (tab: SettingsTabId): void => {
   if (current !== null) set(tab);

@@ -749,8 +749,45 @@ test("browser-download-and-copy", async () => {
   }
 });
 
+test("browser-own-keys", async () => {
+  const { page, launched } = await threadWithBrowser("Browser keys");
+  const address = page.getByTestId("browser-address");
+  await go(page, siteUrl("/second"), "Second");
+  // In the toolbar: ⌘[ goes back, ⌘R loads the page again, ⌘L is the address.
+  await address.focus();
+  await page.keyboard.press("Meta+BracketLeft");
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await page.keyboard.press("Meta+BracketRight");
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  hits.length = 0;
+  await page.getByTestId("browser-reload").focus();
+  await page.keyboard.press("Meta+KeyR");
+  await expect.poll(() => hits, { timeout: UI_MS }).toContain("/second");
+  await page.keyboard.press("Meta+KeyL");
+  await expect(address).toBeFocused();
+  // In the page itself the desktop shell reads them.
+  await page.getByTestId("browser-reload").focus();
+  const inPage = (keyCode: string) =>
+    launched.app.evaluate(
+      ({ webContents }, { url, keyCode, mod }) => {
+        const wc = webContents.getAllWebContents().find((w) => w.getURL() === url);
+        if (wc === undefined) throw new Error("no fixture page");
+        wc.focus();
+        wc.sendInputEvent({ type: "keyDown", keyCode, modifiers: [mod] });
+      },
+      { url: siteUrl("/second"), keyCode, mod: process.platform === "darwin" ? ("meta" as const) : ("control" as const) },
+    );
+  hits.length = 0;
+  await inPage("R");
+  await expect.poll(() => hits, { timeout: UI_MS }).toContain("/second");
+  await inPage("L");
+  await expect(address).toBeFocused({ timeout: UI_MS });
+});
+
 test("browser-views-end-with-chat", async () => {
   const { launched, page } = await setup();
+  // The draft takes the project once the sidebar has it.
+  await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
   await page.keyboard.press("Meta+KeyT");
   const draft = draftPanel(page);
   await expect(draft).toBeVisible({ timeout: UI_MS });

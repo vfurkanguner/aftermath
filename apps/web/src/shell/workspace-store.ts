@@ -110,7 +110,7 @@ export const workspaceLetter = (workspace: Workspace, personalName: string | nul
 
 /** Add project's tooltip: from an organization it says the new board is a local one, in Personal. */
 export const addProjectHint = (inOrganization: boolean): string =>
-  inOrganization ? "Add project (a local board, in Personal)" : "Add project";
+  inOrganization ? "Add project (only on this Mac, in Personal)" : "Add project";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -228,6 +228,53 @@ export const relinkOrganization = (from: string, to: string): void => {
     current: state.current === from ? to : state.current,
     boards,
   });
+};
+
+/** An organization as the cloud lists it for the signed-in account. */
+export interface CloudOrganization {
+  readonly id: string;
+  readonly name: string;
+  readonly members: number;
+  readonly logo?: string;
+}
+
+/**
+ * The account's organizations as the cloud has them: ones this Mac did not know are added (joined on
+ * another Mac, or by an email invite), the others take the cloud's name, member count and logo. One
+ * made on this Mac only, under the same name, is left for "Move to the cloud". None is ever removed.
+ */
+export const syncOrganizations = (cloud: readonly CloudOrganization[]): void => {
+  const known = new Map(state.organizations.map((o) => [o.id, o] as const));
+  const next = state.organizations.map((o): Workspace => {
+    const c = cloud.find((x) => x.id === o.id);
+    if (c === undefined) return o;
+    const { logo: _logo, members: _members, ...rest } = o;
+    return { ...rest, name: c.name.trim() || o.name, ...detailsOf({ members: c.members, logo: c.logo }) };
+  });
+  for (const c of cloud) {
+    const name = c.name.trim();
+    if (known.has(c.id) || name === "" || c.id === PERSONAL_WORKSPACE.id) continue;
+    if (state.organizations.some((o) => o.name === name && !cloud.some((x) => x.id === o.id))) continue;
+    next.push({ id: c.id, name, organization: true, ...detailsOf({ members: c.members, logo: c.logo }) });
+  }
+  if (JSON.stringify(next) !== JSON.stringify(state.organizations)) write({ ...state, organizations: next });
+};
+
+/** Takes an organization off this Mac's list; its projects are Personal again. Unknown ids are ignored. */
+export const removeOrganization = (id: string): void => {
+  if (!state.organizations.some((o) => o.id === id)) return;
+  write({
+    organizations: state.organizations.filter((o) => o.id !== id),
+    current: state.current === id ? PERSONAL_WORKSPACE.id : state.current,
+    boards: Object.fromEntries(Object.entries(state.boards).filter(([, ws]) => ws !== id)),
+  });
+};
+
+/** A project shared to (or joined in) an organization lives there from now on, and the panel follows it. */
+export const followIntoOrganization = (projectId: string, org: { readonly id: string; readonly name: string }): void => {
+  addOrganization(org.name, org.id);
+  moveBoardToWorkspace(projectId, org.id);
+  selectWorkspace(org.id);
 };
 
 /** Moves a board into a workspace (sharing it into an organization, or back to Personal). */

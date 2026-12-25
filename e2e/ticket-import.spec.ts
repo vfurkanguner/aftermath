@@ -53,6 +53,8 @@ test("ticket-import-from-the-import-button-and-reimport-without-duplicates", asy
     await dialog.getByTestId("ticket-import-file").setInputFiles(fixture(name));
     await expect(dialog.getByTestId("ticket-import-format")).toHaveText(expectFormat, { timeout: UI_MS });
     await expect(dialog.getByTestId("ticket-import-row")).toHaveCount(expectRows);
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(tracker === "jira" ? "Import from Jira" : "Import from Linear");
+    await screenshot(page, "ticket-import-from-the-import-button-and-reimport-without-duplicates", `preview-${tracker}`);
     await dialog.getByTestId("ticket-import-submit").click();
     const summary = dialog.getByTestId("ticket-import-summary");
     await expect(summary).toBeVisible({ timeout: UI_MS });
@@ -67,16 +69,18 @@ test("ticket-import-from-the-import-button-and-reimport-without-duplicates", asy
   await expect(page.getByTestId("board-source")).toHaveCount(0);
   await screenshot(page, "ticket-import-from-the-import-button-and-reimport-without-duplicates", "import-button");
 
-  // Jira chosen, a Linear CSV dropped: refused, saying which tracker the file is from.
+  // Where that tracker's export is; a file that is no export is refused, and says so.
   await openImport("jira");
-  await expect(dialog.getByRole("heading")).toHaveText("Import from Jira");
-  await dialog.getByTestId("ticket-import-file").setInputFiles(fixture("linear-export.csv"));
-  await expect(dialog.getByTestId("ticket-import-error")).toContainText("This is a Linear export, not a Jira one", { timeout: UI_MS });
-  await expect(dialog.getByTestId("ticket-import-submit")).toBeDisabled();
+  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Import tickets");
+  await expect(dialog.getByTestId("ticket-import-where")).toHaveText([/Jira.*Issues › Export › CSV/]);
+  await screenshot(page, "ticket-import-from-the-import-button-and-reimport-without-duplicates", "drop");
+  await dialog.getByTestId("ticket-import-file").setInputFiles({ name: "notes.csv", mimeType: "text/csv", buffer: Buffer.from("a,b\n1,2\n") });
+  await expect(dialog.getByTestId("ticket-import-error")).toBeVisible({ timeout: UI_MS });
+  await expect(dialog.getByTestId("ticket-import-submit")).toHaveCount(0);
   await dialog.getByTestId("ticket-import-cancel").click();
   await expect(dialog).toBeHidden({ timeout: UI_MS });
 
-  expect(await importFile("jira", "jira-export.csv", "Jira · 4 tickets", 4)).toBe("4 added, 0 updated, 0 skipped");
+  expect(await importFile("jira", "jira-export.csv", "jira-export.csv, 4 tickets", 4)).toBe("4 added, 0 updated, 0 skipped");
   const login = card(page, "Login button does nothing on Safari");
   await expect(login).toBeVisible({ timeout: UI_MS });
   await expect(login.getByTestId("card-ref")).toHaveText("ATT-101");
@@ -84,14 +88,14 @@ test("ticket-import-from-the-import-button-and-reimport-without-duplicates", asy
   await expect(backlogCards).toHaveCount(4);
 
   // Linear: three more, with their logo and key.
-  expect(await importFile("linear", "linear-export.csv", "Linear · 3 tickets", 3)).toBe("3 added, 0 updated, 0 skipped");
+  expect(await importFile("linear", "linear-export.csv", "linear-export.csv, 3 tickets", 3)).toBe("3 added, 0 updated, 0 skipped");
   const crash = card(page, "Crash when opening an empty board");
   await expect(crash.getByTestId("card-ref")).toHaveText("ENG-42");
   await expect(crash.getByTestId("card-source")).toHaveAttribute("data-source", "linear");
   await expect(backlogCards).toHaveCount(7);
 
   // The same Jira file again: updated, never duplicated.
-  expect(await importFile("jira", "jira-export.csv", "Jira · 4 tickets", 4)).toBe("0 added, 4 updated, 0 skipped");
+  expect(await importFile("jira", "jira-export.csv", "jira-export.csv, 4 tickets", 4)).toBe("0 added, 4 updated, 0 skipped");
   await expect(backlogCards).toHaveCount(7);
   await expect(page.locator('[data-testid="board-card"]').filter({ hasText: "ATT-101" })).toHaveCount(1);
 

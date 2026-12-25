@@ -176,7 +176,7 @@ export function ChatDropOverlay({
             <Icon name="attach" size="lg" aria-hidden />
           </div>
           <p className="font-medium text-lg text-text">Drop to attach</p>
-          <p className="px-4 text-center text-sm text-text-muted">Images and files are added to this chat's message.</p>
+          <p className="px-4 text-center text-sm text-text-muted">Images and files are added to this thread's message.</p>
         </div>
       )}
     </div>,

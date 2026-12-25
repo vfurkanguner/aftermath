@@ -289,8 +289,12 @@ const resultOf = (r: Rig, threadId: string, turnId: string, nth = 1): { isError:
   return e === undefined ? undefined : { isError: e.body.isError === true, output: String(e.body.output ?? "") };
 };
 
-const newThread = (r: Rig, title: string): Promise<{ id: string }> =>
-  localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title });
+/** The owner's, shared with everyone on the project: a thread starts private. */
+const newThread = async (r: Rig, title: string): Promise<{ id: string }> => {
+  const thread = await localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title });
+  await localValue(r.a.page, "SetThreadShared", { threadId: thread.id, shared: true });
+  return thread;
+};
 
 const cardThreadOf = async (r: Rig, cardId: string): Promise<string> => {
   let id: string | null = null;
@@ -669,6 +673,7 @@ const cliRig = async (
   const settingsFile = join(account.configDir, "settings.json");
   writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), ...extra }, null, 2) + "\n");
   const thread = await localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "CLI chat", accountId: account.id });
+  await localValue(r.a.page, "SetThreadShared", { threadId: thread.id, shared: true });
   return { r, c, account, thread: thread.id, serverPid, extra, shimRoot };
 };
 

@@ -8,10 +8,10 @@ import type { PartView, TurnView } from "@/data/thread-view";
 
 /** A reply read aloud stops near this many characters, at a sentence end; the chat holds the rest. */
 export const SPOKEN_REPLY_MAX = 1_200;
-export const SPOKEN_REST = "The rest is in the chat.";
+export const SPOKEN_REST = "The rest is in the thread.";
 /** A reply with nothing to read (tools only) is read as this. */
 export const SPOKEN_EMPTY = "Done.";
-const CODE_SPOKEN = "(code in the chat)";
+const CODE_SPOKEN = "(code in the thread)";
 
 /** What was sent and the last turn before it (null: the thread had none). */
 export interface VoiceSent {

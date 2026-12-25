@@ -35,6 +35,8 @@ export interface MessageQueueDeps {
   readonly ensureThread: (threadId: string) => Effect.Effect<unknown, NotFound>;
   /** A turn holds the thread right now. */
   readonly busy: (threadId: string) => boolean;
+  /** Stops the turn that holds the thread; false when there is none it may stop. */
+  readonly stopTurn: (threadId: string, actor: Actor | undefined) => Effect.Effect<boolean>;
   /**
    * The owner's own send (`ChatService.sendMessage`), as the message's sender. `queuedId`'s row is
    * deleted in the transaction that stores the turn's user message: sent and still queued can
@@ -59,9 +61,12 @@ export interface MessageQueueDeps {
  *
  * A failed or interrupted turn pauses the queue (`queue_pauses`): what was queued was written for
  * the turn that should have completed first, so the owner decides (Send now, Edit or Remove).
+ * A message may also carry a time (`sendAt`: an account's limit opens again): the queue waits for it.
  */
 export const makeMessageQueue = (deps: MessageQueueDeps) => {
   const withDb = Effect.provideService(SqlClient.SqlClient, deps.sql);
+  /** Threads whose running turn was stopped to let the first message go (`sendNow`). */
+  const goingNext = new Set<string>();
   const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
   const gone = (id: string) => new NotFound({ what: "queued message", id });
   const notYours = (threadId: string) => new OwnerOnlySetting({ threadId });
@@ -96,7 +101,7 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
       threadId,
       Effect.gen(function* () {
         if (deps.busy(threadId)) return;
-        if ((yield* Queued.pausedReason(threadId).pipe(withDb)) !== undefined) return;
+        if ((yield* Queued.pauseOf(threadId).pipe(withDb)) !== undefined) return;
         const head = (yield* Queued.list(threadId).pipe(withDb))[0];
         if (head === undefined) return;
         const sent = yield* deps
@@ -110,7 +115,7 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
         } else {
           // The message itself cannot go (an attachment gone or already sent, the project removed):
           // sending it again would fail the same way, so the owner is asked.
-          yield* Queued.pause(threadId, "unsent").pipe(withDb);
+          yield* Queued.pause(threadId, { reason: "unsent" }).pipe(withDb);
           yield* log(`thread ${threadId} queued message not sent (${sent.failure._tag}); queue paused`);
         }
         yield* deps.workspaceChanged;
@@ -127,6 +132,7 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
     attachmentIds: ReadonlyArray<string>,
     actor: Actor | undefined,
     actorIsOwner: boolean,
+    sendAt?: string,
   ): Effect.Effect<{ readonly id: string }, NotFound | AttachmentRejected> =>
     Effect.gen(function* () {
       yield* deps.ensureThread(threadId);
@@ -139,8 +145,15 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
       }
       const id = randomUUID();
       // Under the thread's lock: an append never lands between a send's read and its delete.
-      yield* locked(threadId, Queued.append({ id, threadId, text, attachments: refs, actor, actorIsOwner }).pipe(withDb));
-      yield* log(`thread ${threadId} message queued`);
+      const until = sendAt === undefined ? Number.NaN : Date.parse(sendAt);
+      yield* locked(
+        threadId,
+        Queued.append({ id, threadId, text, attachments: refs, actor, actorIsOwner }).pipe(
+          Effect.andThen(until > Date.now() ? Queued.pause(threadId, { until: new Date(until).toISOString() }) : Effect.void),
+          withDb,
+        ),
+      );
+      yield* log(`thread ${threadId} message queued${until > Date.now() ? " for later" : ""}`);
       yield* deps.workspaceChanged;
       // The turn may have ended between the client's look and this call: an idle, unpaused
       // thread sends it now rather than leaving it to wait for a turn that is not coming.
@@ -183,8 +196,14 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
   /**
    * Send now: lifts the pause and sends the first message if no turn runs. A non-owner may only
    * release a queue whose first message is their own (it runs as theirs, never as another's).
+   * `stopTurn` stops a running turn first: its end then sends the message instead of pausing.
    */
-  const sendNow = (threadId: string, caller: QueueCaller): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
+  const sendNow = (
+    threadId: string,
+    caller: QueueCaller,
+    stopTurn: boolean,
+    actor: Actor | undefined,
+  ): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
     Effect.gen(function* () {
       yield* deps.ensureThread(threadId);
       const lifted = yield* locked(
@@ -192,6 +211,11 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
         Effect.gen(function* () {
           const head = (yield* Queued.list(threadId).pipe(withDb))[0];
           if (head !== undefined && !mayAct(caller, head)) return yield* Effect.fail(notYours(threadId));
+          // Under the lock no send can start a turn, so the one stopped here is never a queued one's.
+          if (stopTurn && head !== undefined && deps.busy(threadId)) {
+            goingNext.add(threadId);
+            if (!(yield* deps.stopTurn(threadId, actor))) goingNext.delete(threadId);
+          }
           return yield* Queued.unpause(threadId).pipe(withDb);
         }),
       );
@@ -205,14 +229,17 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
    * the queue's own banner.
    */
   const afterTurn = (threadId: string, outcome: QueueTurnOutcome): Effect.Effect<void> =>
-    outcome === "completed"
+    goingNext.delete(threadId) || outcome === "completed"
       ? sendNext(threadId)
       : locked(
           threadId,
           Effect.gen(function* () {
             if ((yield* Queued.list(threadId).pipe(withDb)).length === 0) return;
+            // A queue waiting for its own time keeps it, whatever ran in between.
+            const now = yield* Queued.pauseOf(threadId).pipe(withDb);
+            if (now !== undefined && "until" in now) return;
             const reason: QueuePauseReason = outcome;
-            yield* Queued.pause(threadId, reason).pipe(withDb);
+            yield* Queued.pause(threadId, { reason }).pipe(withDb);
             yield* log(`thread ${threadId} queue paused (${reason})`);
             yield* deps.workspaceChanged;
           }),
@@ -221,6 +248,16 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
             Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`thread ${threadId} queue pause failed (database)`),
           ),
         );
+
+  /** Sends on every queue whose time came. Asked again and again, so a sleep or a restart only delays it. */
+  const sendDue: Effect.Effect<void> = Effect.gen(function* () {
+    const due = [...(yield* Queued.pauses().pipe(withDb))].filter(([, p]) => "until" in p && Date.parse(p.until) <= Date.now());
+    for (const [threadId] of due) {
+      yield* locked(threadId, Queued.unpause(threadId).pipe(withDb));
+      yield* deps.workspaceChanged;
+      yield* sendNext(threadId);
+    }
+  }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("due queues not sent (database)"))));
 
   /** Boot, before any turn: every queue left holding messages pauses (see `pauseLeftoverQueues`). */
   const boot = Queued.pauseLeftoverQueues().pipe(
@@ -234,11 +271,18 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
     const pauses = yield* Queued.pauses().pipe(withDb);
     return {
       queue: (threadId: string): ReadonlyArray<QueuedMessage> | undefined => all.get(threadId)?.map(Queued.toQueued),
-      paused: (threadId: string): QueuePauseReason | undefined => (all.has(threadId) ? pauses.get(threadId) : undefined),
+      paused: (threadId: string): QueuePauseReason | undefined => {
+        const pause = all.has(threadId) ? pauses.get(threadId) : undefined;
+        return pause !== undefined && "reason" in pause ? pause.reason : undefined;
+      },
+      resumesAt: (threadId: string): string | undefined => {
+        const pause = all.has(threadId) ? pauses.get(threadId) : undefined;
+        return pause !== undefined && "until" in pause ? pause.until : undefined;
+      },
     };
   });
 
-  return { enqueue, remove, take, sendNow, afterTurn, boot, snapshot };
+  return { enqueue, remove, take, sendNow, afterTurn, sendDue, boot, snapshot };
 };
 
 export type MessageQueue = ReturnType<typeof makeMessageQueue>;

@@ -9,12 +9,12 @@ import { GuestLinkDialog } from "./guest-links";
 import { useIsHostOwner } from "@/remote/remote-config";
 
 const COPY = {
-  menu: "Chat options",
+  menu: "Thread options",
   turnOff: "Turn off sandbox…",
   turnOn: "Turn sandbox on",
   title: "Turn off the sandbox?",
   warning:
-    "Shell commands in this chat can write anywhere on your Mac, without asking in Auto mode. This takes effect from the next turn.",
+    "Shell commands in this thread can write anywhere on your Mac, without asking in Auto mode. This takes effect from the next turn.",
   confirm: "Turn off sandbox",
 } as const;
 
@@ -36,7 +36,7 @@ export function SandboxChip({ threadId }: { threadId: string }) {
   return (
     <span
       data-testid="sandbox-chip"
-      title="Shell commands in this chat are not sandboxed"
+      title="Shell commands in this thread are not sandboxed"
       className="min-w-0 shrink truncate rounded bg-danger/15 px-1.5 py-0.5 text-[11px] text-danger @max-[420px]/panel:max-w-[5.5rem]"
     >
       Unsandboxed

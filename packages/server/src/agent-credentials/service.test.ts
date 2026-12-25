@@ -12,7 +12,7 @@ import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import { healthNotices } from "../machines/health.js";
 import { CREDENTIAL_TURN_ENV_KEYS, invalidField, summarize } from "./credential.js";
-import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, SUBSCRIPTION_HELD_MESSAGE, VERTEX_KEY_FILE } from "./service.js";
+import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, SUBSCRIPTION_HELD_MESSAGE, VERTEX_KEY_FILE, vertexKeyFileOf } from "./service.js";
 
 /** Settings › Agent account: migration 0079, sealing, the turn env, the managed-host switch, the summary. */
 
@@ -460,3 +460,40 @@ test("the Vertex Test exchanges the service account's signed assertion at Google
   expect(unsigned).toEqual({ ok: false, message: "The service account's private key does not sign" });
   expect(none).toEqual([]);
 });
+
+test("an added account's key is its own: apart from the host's, sealed whole, gone when cleared", () =>
+  boot({ status: "needs-login" }, ({ sql, dir, config, svc }) =>
+    Effect.gen(function* () {
+      const inUse: string[] = [];
+      const own = (id: string) =>
+        makeAgentCredentialsService({ ...config, accountId: id, onKeyInUse: (on) => Effect.sync(() => void inUse.push(`${id}:${on}`)) });
+      yield* own("acc-lab").setKey("anthropic", { apiKey: KEY });
+      expect(yield* own("acc-lab").turnEnv).toEqual({ ANTHROPIC_API_KEY: KEY });
+      expect(yield* own("acc-lab").keyInUse).toBe(true);
+      // Neither the host nor another account sees it.
+      expect(yield* svc.turnEnv).toEqual({});
+      expect((yield* svc.get).provider).toBeNull();
+      expect(yield* own("acc-other").turnEnv).toEqual({});
+      const [row] = yield* sql<{ sealed: string }>`SELECT sealed FROM account_api_keys WHERE account_id = 'acc-lab'`;
+      expect(row?.sealed).not.toContain(KEY);
+      expect(row?.sealed).not.toContain("anthropic");
+      const tested = yield* own("acc-lab").test;
+      expect(tested).toMatchObject({ provider: "anthropic", lastTest: { ok: true }, summary: { state: "ready" } });
+      expect(JSON.stringify(tested)).not.toContain(KEY);
+      // Back to the CLI's own login, the key kept; then the key again.
+      yield* own("acc-lab").setMethod("subscription");
+      expect(yield* own("acc-lab").turnEnv).toEqual({});
+      yield* own("acc-lab").setMethod("api-key");
+      expect(yield* own("acc-lab").turnEnv).toEqual({ ANTHROPIC_API_KEY: KEY });
+      // Vertex's file is the account's too.
+      yield* own("acc-lab").setKey("vertex", { projectId: "p", region: "us-east5", serviceAccountJson: SA });
+      const file = join(dir, vertexKeyFileOf("acc-lab"));
+      expect((yield* own("acc-lab").turnEnv).GOOGLE_APPLICATION_CREDENTIALS).toBe(file);
+      expect(existsSync(file)).toBe(true);
+      expect(existsSync(join(dir, VERTEX_KEY_FILE))).toBe(false);
+      yield* own("acc-lab").clearKey;
+      expect(existsSync(file)).toBe(false);
+      expect(yield* sql`SELECT 1 FROM account_api_keys`).toEqual([]);
+      expect(inUse).toEqual(["acc-lab:true", "acc-lab:false", "acc-lab:true", "acc-lab:true", "acc-lab:false"]);
+    }),
+  ));

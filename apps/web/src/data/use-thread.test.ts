@@ -83,7 +83,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("a hidden huge chat (Board ↔ chat)", () => {
+describe("a hidden huge thread (Board ↔ thread)", () => {
   // 2,000 turns of 3,000 characters: about 12 MB as UTF-16, over the 8 MB hidden budget alone.
   test("keeps its whole view while it is the most recently hidden tab", async () => {
     seed("huge", 2_000, 3_000);

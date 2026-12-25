@@ -70,6 +70,8 @@ export const NotifySettings = Schema.Struct({
   boardNeedsYou: Schema.optionalKey(Schema.Boolean),
   /** A board card merged into its base branch. Absent: on. */
   boardMerged: Schema.optionalKey(Schema.Boolean),
+  /** The owner's own phones get theirs too (each phone's switches still decide which). Absent: on. */
+  iphone: Schema.optionalKey(Schema.Boolean),
 });
 export type NotifySettings = typeof NotifySettings.Type;
 

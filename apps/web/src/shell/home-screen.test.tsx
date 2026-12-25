@@ -49,7 +49,7 @@ const thread = (over: Partial<Thread>): Thread =>
   ({
     id: "t1",
     projectId: "p1",
-    title: "A chat",
+    title: "A thread",
     agent: "claude",
     model: "opus",
     permissionMode: "default",
@@ -111,13 +111,13 @@ describe("HomeScreen", () => {
     expect(html).toContain("1 session from your terminal");
   });
 
-  test("shows at most 3 chats to pick up, the newest first", () => {
+  test("shows at most 3 threads to pick up, the newest first", () => {
     const html = render();
     expect(count(html, 'data-testid="home-recent-card"')).toBe(3);
     expect(html).not.toContain("Oldest");
   });
 
-  test("the composer gets the target as given: a draft chat's project and Worktree toggle", () => {
+  test("the composer gets the target as given: a draft thread's project and Worktree toggle", () => {
     const html = render("draft-thread", { projectId: "p9", worktree: true });
     expect(html).toContain('data-project="p9"');
     expect(html).toContain('data-worktree="true"');
@@ -139,7 +139,7 @@ describe("HomeScreen", () => {
     expect(render()).not.toContain("composer-fold-anchor");
   });
 
-  test("no project: the composer stays open for project-free chats and the screen still offers to add one", () => {
+  test("no project: the composer stays open for project-free threads and the screen still offers to add one", () => {
     state.hasProjects = false;
     state.projects = [];
     state.outside = new Map();

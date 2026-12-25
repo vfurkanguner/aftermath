@@ -25,6 +25,7 @@ import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
 import { LOCAL_QUEUE_CALLER, type QueueCaller } from "../chat/message-queue.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import { RemoteAccessRegistry } from "../remote/registry.js";
 import { BoardService } from "../kanban/board-service.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 
@@ -110,6 +111,7 @@ const queueCaller: Effect.Effect<QueueCaller> = Effect.map(currentRemote, (remot
 export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
+    const registry = yield* RemoteAccessRegistry;
     const worktreeChats = yield* WorktreeChatService;
     const board = yield* BoardService;
     const accounts = yield* AccountService;
@@ -148,7 +150,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // Round 4 (R3-2, owner ruling 2026-12-01): a remote non-owner's chat is made asking, whatever
       // mode it asked for (made, not refused: the client's default is `auto`).
       CreateThread: ({ worktree, ...asked }) =>
-        Effect.map(isRemoteNonOwner, (nonOwner) => (nonOwner ? { ...asked, permissionMode: "ask" as const } : asked)).pipe(
+        Effect.map(currentRemote, (caller) => (caller !== undefined && !caller.isOwner ? { ...asked, permissionMode: "ask" as const, startedBy: caller.accountId } : asked)).pipe(
           Effect.flatMap((payload) => {
             const create =
               worktree === true
@@ -176,8 +178,22 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // UI v3 P8d (chat details): the owner's, like pins.
       SetThreadArchived: ({ threadId, archived }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setArchived(threadId, archived)), dbBoundary("SetThreadArchived")),
+      // It is private again there, and its starter may not have that project: what anyone has open of it ends.
       MoveThreadToProject: ({ threadId, projectId }) =>
-        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.moveToProject(threadId, projectId)), dbBoundary("MoveThreadToProject")),
+        ownerOnlyUnless(threadId, false).pipe(
+          Effect.andThen(chat.moveToProject(threadId, projectId)),
+          Effect.tap(() => registry.endThread(threadId)),
+          dbBoundary("MoveThreadToProject"),
+        ),
+      SetThreadTriage: ({ threadId, mark }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setTriage(threadId, mark)), dbBoundary("SetThreadTriage")),
+      // The owner's, or its starter's. Written first, then what other people have open of it ends.
+      SetThreadShared: ({ threadId, shared }) =>
+        currentRemote.pipe(
+          Effect.flatMap((caller) => chat.setShared(threadId, shared, caller === undefined || caller.isOwner ? undefined : caller.accountId)),
+          Effect.tap((thread) => (shared ? Effect.void : registry.endThread(threadId, thread.startedBy?.accountId))),
+          dbBoundary("SetThreadShared"),
+        ),
       SetThreadPinnedFiles: ({ threadId, paths }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinnedFiles(threadId, paths)), dbBoundary("SetThreadPinnedFiles")),
       // A root chat's cards (and their card and review chats) follow it to the new account; a card
@@ -201,8 +217,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ownerOnlyUnless(threadId, true).pipe(Effect.andThen(chat.setEffort(threadId, effort)), dbBoundary("SetThreadEffort")),
       // AFT-651: the same agent's model is a cost choice like the effort (a remote non-owner may
       // change it); another agent or account is whose credentials the chat runs on: the owner's.
-      SetThreadAgent: ({ threadId, agent, model, effort, accountId }) =>
-        Effect.flatMap(isRemoteNonOwner, (remoteNonOwner) => chat.setAgent(threadId, { agent, model, effort, accountId, remoteNonOwner })).pipe(
+      SetThreadAgent: ({ threadId, agent, model, effort, accountId, whenDone }) =>
+        Effect.flatMap(isRemoteNonOwner, (remoteNonOwner) => chat.setAgent(threadId, { agent, model, effort, accountId, whenDone, remoteNonOwner })).pipe(
           dbBoundary("SetThreadAgent"),
         ),
       SetThreadSandbox: ({ threadId, sandbox }) =>
@@ -220,10 +236,18 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
         ),
+      UndoTurn: ({ threadId, turnId }) => chat.undoTurn(threadId, turnId).pipe(dbBoundary("UndoTurn")),
+      EditMessage: ({ threadId, turnId, text, undoChanges }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) => chat.editMessage({ threadId, turnId, text, undoChanges: undoChanges === true }, actor)),
+          dbBoundary("EditMessage"),
+        ),
+      SumUpThread: ({ threadId }) => chat.sumUpThread(threadId).pipe(dbBoundary("SumUpThread")),
+      ForkThread: ({ threadId, turnId }) => chat.forkThread(threadId, turnId).pipe(dbBoundary("ForkThread")),
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
-      QueueMessage: ({ threadId, text, attachmentIds }) =>
+      QueueMessage: ({ threadId, text, attachmentIds, sendAt }) =>
         Effect.all([currentActor, currentRemote]).pipe(
-          Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
+          Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true, sendAt)),
           dbBoundary("QueueMessage"),
         ),
       // A non-owner acts only on what they queued (the turn runs as its sender): the service checks.
@@ -231,8 +255,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         Effect.flatMap(queueCaller, (caller) => chat.removeQueued(threadId, id, caller)).pipe(dbBoundary("RemoveQueuedMessage")),
       TakeQueuedMessage: ({ threadId, id }) =>
         Effect.flatMap(queueCaller, (caller) => chat.takeQueued(threadId, id, caller)).pipe(dbBoundary("TakeQueuedMessage")),
-      SendQueuedNow: ({ threadId }) =>
-        Effect.flatMap(queueCaller, (caller) => chat.sendQueuedNow(threadId, caller)).pipe(dbBoundary("SendQueuedNow")),
+      SendQueuedNow: ({ threadId, stopTurn }) =>
+        Effect.all([queueCaller, currentActor]).pipe(Effect.flatMap(([caller, actor]) => chat.sendQueuedNow(threadId, caller, stopTurn === true, actor))).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
         currentActor.pipe(Effect.flatMap((actor) => board.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       // Whoever may stop the thread's turn may stop one of its subagents.

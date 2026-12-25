@@ -92,7 +92,7 @@ const LONG_PARAGRAPHS = Array.from(
   { length: 30 },
   (_, i) => `Paragraph ${i + 1} of the long reply keeps going so that the conversation overflows its panel.`,
 );
-const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
+const INTERRUPTED_BY_RESTART = "Aftermath restarted while Claude was working";
 const DISCARDED_LOG = "[aftermath] layout discarded";
 const READ_FAILED_LOG = "[aftermath] layout read failed";
 /** The app's database file and its one layout row (the helpers keep these private). */
@@ -307,7 +307,7 @@ async function composerStateIn(panel: Locator): Promise<ComposerState> {
         name: el.querySelector("span.truncate")?.textContent ?? "",
         state: el.getAttribute("data-state"),
         // A `blob:` URL is minted per local upload: a tray rebuilt from anywhere else differs.
-        preview: el.querySelector("img")?.getAttribute("src") ?? null,
+        preview: el.getAttribute("data-preview"),
       })),
     ),
   };
@@ -1532,7 +1532,7 @@ test("layout-restore-prunes-and-flags", async () => {
   await screenshot(p2, "layout-restore-prunes-and-flags", "restored");
 
   await sendIn(panelOf(p2, c), "echo x");
-  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`The session ended with an error: Project folder not found: ${storedRepo2}`, {
+  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`Claude stopped before finishingProject folder not found: ${storedRepo2}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(p2, "layout-restore-prunes-and-flags", "send-fails");
@@ -1566,7 +1566,7 @@ test("layout-corrupt-falls-back", async () => {
 
   writeLayoutBody(dataDir, '{"version":99,"dockview":{}}');
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("sidebar-recent")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(UNREADABLE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(third.page.getByTestId("empty-thread")).toBeVisible();
   await expect(third.page.getByTestId("dock-group")).toHaveCount(0);
@@ -1599,7 +1599,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
   expect(broken.version).toBe(UNDECODABLE_VERSION);
 
   const second = await chatWithRendererLog(dataDir);
-  await expect(second.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(second.page.getByTestId("sidebar-recent")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => second.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(second.page.getByTestId("dock-group")).toHaveCount(0);
   await screenshot(second.page, "layout-read-failure-keeps-saved-layout", "read-failed");
@@ -1614,7 +1614,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
 
   // Positive control: once the owner changes the layout, saving works again.
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("sidebar-recent")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   expect(layoutRow(dataDir)).toEqual(broken);
   await third.page.getByTestId("new-chat").click();
@@ -1708,7 +1708,8 @@ test("server-respawn-with-panels", async () => {
     await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
     threads.push((await panel.getAttribute("data-thread-id"))!);
     await expect
-      .poll(async () => ((await assistantIn(panel).textContent()) ?? "").length, { timeout: UI_TIMEOUT_MS })
+      // Without the working line under it ("Writing2s · Esc to stop").
+      .poll(async () => ((await assistantIn(panel).textContent()) ?? "").replace(/Writing.*$/, "").length, { timeout: UI_TIMEOUT_MS })
       .toBeGreaterThan(MID_STREAM_CHARS);
   }
   const pid = await serverPid(page);
@@ -1728,8 +1729,8 @@ test("server-respawn-with-panels", async () => {
     const interrupted = await panel.getByTestId("turn-interrupted").count();
     expect(interrupted).toBeLessThanOrEqual(1);
     const full = slowReply(prompts[i]!);
-    // A restart's marker is followed by its Retry (turn-end.ts), inside the assistant message.
-    const text = ((await assistantIn(panel).textContent()) ?? "").trim().replace(/Retry$/, "");
+    // A restart's marker is followed by its ways on (turn-end-card.tsx), inside the assistant message.
+    const text = ((await assistantIn(panel).textContent()) ?? "").trim().replace(/(?:ContinueStart over|Try again)$/, "");
     let streamed = text;
     if (interrupted === 1) {
       await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);

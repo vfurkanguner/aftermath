@@ -1,8 +1,8 @@
-import { isHtmlPath } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { call } from "@/data/connection";
 import { getThreadMeta } from "@/data/store";
+import { writtenHtmlPath } from "@/chat/segments";
 import { bridge, openInBrowser } from "@/side/browser/browser-store";
 import { canRender, frameSrc, SandboxedFrame } from "./sandboxed-frame";
 import { Icon } from "@/components/ui/icon";
@@ -20,7 +20,7 @@ const DEFAULT_HEIGHT = HEIGHTS[1];
 const LOADING = "Preparing…";
 const UNAVAILABLE: Record<string, string> = {
   "not-found": "The file is not there any more.",
-  "outside-roots": "That file is outside this chat's folder.",
+  "outside-roots": "That file is outside this thread's folder.",
   "not-html": "That is not an HTML file.",
   "too-large": "Too large to render here.",
 };
@@ -141,17 +141,6 @@ export function HtmlRenderToggle({ threadId, source, ready, label }: { threadId:
     </div>
   );
 }
-
-/** Tools whose `file_path` names a file they wrote. */
-const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit"]);
-
-/** The HTML file a finished, successful write tool call wrote; `null` for any other call. */
-export const writtenHtmlPath = (part: { name: string; input: unknown; output: string | null; isError: boolean }): string | null => {
-  if (!WRITE_TOOLS.has(part.name) || part.output === null || part.isError) return null;
-  if (typeof part.input !== "object" || part.input === null) return null;
-  const path = (part.input as Record<string, unknown>)["file_path"];
-  return typeof path === "string" && isHtmlPath(path) ? path : null;
-};
 
 /** Render under a tool row that wrote an `.html`/`.htm` file (nothing for any other row). */
 export function HtmlFileRender({ threadId, part }: { threadId: string; part: { name: string; input: unknown; output: string | null; isError: boolean } }) {

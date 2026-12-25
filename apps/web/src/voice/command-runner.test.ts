@@ -146,7 +146,7 @@ describe("send, stop, approve: wait for an Undo, then run", () => {
     expect((getVoiceToast() as { aside?: string }).aside).toContain("Didn't catch that");
   });
 
-  test("another chat command during the window is asked to wait", () => {
+  test("another thread command during the window is asked to wait", () => {
     const actions = mount(panel());
     setPendingApprovals("t1", ["r1"]);
     runVoiceCommand("send", "p1");
@@ -312,8 +312,8 @@ describe("no command: never a guess", () => {
     expect(getVoiceToast()?.text).toContain("Not a command");
   });
 
-  test("a chat command with no chat is a note", () => {
+  test("a thread command with no thread is a note", () => {
     runVoiceCommand("send", null);
-    expect(getVoiceToast()).toMatchObject({ kind: "note", text: "Open a chat first." });
+    expect(getVoiceToast()).toMatchObject({ kind: "note", text: "Open a thread first." });
   });
 });

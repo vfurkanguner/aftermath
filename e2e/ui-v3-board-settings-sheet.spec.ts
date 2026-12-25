@@ -57,8 +57,11 @@ test(TITLE, async () => {
   await screenshot(e.page, TITLE, "automations");
   await openBoardSettings(e.page, "sources");
   await screenshot(e.page, TITLE, "sources");
+  await openBoardSettings(e.page, "tests");
+  await expect(sheet.getByTestId("board-test-settings")).toBeVisible();
+  await screenshot(e.page, TITLE, "tests");
   await openBoardSettings(e.page, "advanced");
-  for (const group of ["board-merge-settings", "board-test-settings", "board-agent-settings", "board-worktrees-settings", "board-environment", "board-card-key-settings"]) {
+  for (const group of ["board-merge-settings", "board-agent-settings", "board-worktrees-settings", "board-environment", "board-card-key-settings"]) {
     await sheet.getByTestId(group).scrollIntoViewIfNeeded();
     await screenshot(e.page, TITLE, `advanced-${group}`);
   }

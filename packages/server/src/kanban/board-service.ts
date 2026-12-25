@@ -128,7 +128,7 @@ import type { WorktreeRow } from "../db/worktrees.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
-import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
+import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard, strictHeldForOwner } from "./engine.js";
 import { type CardChatState, type CardState } from "./card-states.js";
 import { decorateWithCardStates } from "./card-states-stream.js";
 import { currentProjectScope } from "../remote/caller.js";
@@ -1037,6 +1037,7 @@ export const boardServiceLayer = (
           title: card.title,
           attention: card.attention,
           ...(card.number > 0 ? { key: card.key } : {}),
+          ...(card.column === "merge" && card.mergeState === null && strictHeldForOwner(card) ? { held: true as const } : {}),
         });
       }
       return states;

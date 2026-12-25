@@ -214,7 +214,8 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
   const openExternally = (projectId: string, target: EditorTarget, path: string, reveal: boolean) =>
     Effect.gen(function* () {
       const p = yield* place(projectId, target);
-      const r = resolveIn(p.checkout, path);
+      // "" shows the checkout's own folder (the project menu's Show in Finder); it is never opened.
+      const r = resolveIn(p.checkout, path, { allowRoot: reveal });
       if (!r.ok) return yield* Effect.fail(refused("bad-path", r.why));
       const args = reveal ? ["-R", r.abs] : [r.abs];
       if (opts.onOpen !== undefined) return opts.onOpen(args);

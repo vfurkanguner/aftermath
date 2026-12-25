@@ -47,10 +47,11 @@ import {
   signInAccount,
   turnOn,
 } from "./helpers/phase14-pairing";
-import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { createSharedThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { target } from "./helpers/target";
+import { openEndedSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -262,7 +263,7 @@ test("attribution-chat-and-approvals", async () => {
   expect(ayse.name).toBe(FAKE_ACCOUNTS.ayse.name);
 
   // An ask thread in alpha, made on A. The owner types once on A itself (a local message: no line).
-  const thread = await createThread(r.a.page, r.alpha, "attribution chat", { permissionMode: "ask" });
+  const thread = await createSharedThread(r.a.page, r.alpha, "attribution chat", { permissionMode: "ask" });
   const localTurn = await sendRpc(r.a.page, thread.id, "echo from A itself");
   await waitTurnEnd(r.a.dataDir, thread.id, localTurn);
 
@@ -323,6 +324,7 @@ test("attribution-chat-and-approvals", async () => {
   const panel = await openThreadById(r.a.page, thread.id);
   await expect(turnOf(panel, approved.turnId).getByTestId("message-actor")).toHaveText(byRemote(ayse.name), { timeout: UI_MS });
   await expect(turnOf(panel, stoppedTurn).getByTestId("message-actor")).toHaveText(byRemote(owner.name), { timeout: UI_MS });
+  await openEndedSteps(panel);
   const approvedCard = turnOf(panel, approved.turnId).getByTestId("approval-card");
   await expect(approvedCard.getByTestId("approval-decision")).toContainText(COPY_APPROVED);
   await expect(approvedCard.getByTestId("approval-actor")).toHaveText(byRemote(ayse.name));
@@ -570,7 +572,7 @@ test("attribution-name-fixed", async () => {
 
   // C acts on A again, through C's own server (its remote window's proxy): A stores and shows the
   // name it approved, not C's new one.
-  const thread = await createThread(r.a.page, r.alpha, "attribution rename", { permissionMode: "auto" });
+  const thread = await createSharedThread(r.a.page, r.alpha, "attribution rename", { permissionMode: "auto" });
   const remote = await openRemoteWindow(r.c, r.host.hostId);
   const proxied = await proxySession(remote, r.host.hostId);
   sessions.push(proxied);
@@ -628,7 +630,7 @@ test("attribution-other-actions", async () => {
   expect(remoteRows("thread_id = ?", createdChat.id).map((x) => x.text)).toEqual([line(LINE.createdThread("ask", true))]);
 
   // A thread's title, mode and sandbox, changed by C; then the same change by A writes nothing.
-  const thread = await createThread(r.a.page, r.alpha, "attribution settings", { permissionMode: "auto" });
+  const thread = await createSharedThread(r.a.page, r.alpha, "attribution settings", { permissionMode: "auto" });
   const renamedTitle = "attribution settings (C)";
   ok(await c.call("RenameThread", { threadId: thread.id, title: renamedTitle }), "RenameThread");
   ok(await c.call("SetPermissionMode", { threadId: thread.id, mode: "ask" }), "SetPermissionMode");
@@ -644,6 +646,7 @@ test("attribution-other-actions", async () => {
   // A worktree chat's worktree, removed and made again by C.
   const chat = await createWorktreeChatRpc(r.a.page, r.alpha, "attribution worktree chat");
   if (!chat.ok) throw new Error(`worktree chat: ${chat.tag}`);
+  await rawRpc(r.a.page, "SetThreadShared", { threadId: chat.id, shared: true });
   const removedChat = ok<{ removed: boolean }>(await c.call("RemoveThreadWorktree", { threadId: chat.id, force: true, deleteBranch: false }), "RemoveThreadWorktree");
   expect(removedChat.removed).toBe(true);
   ok(await c.call("RecreateThreadWorktree", { threadId: chat.id }), "RecreateThreadWorktree");

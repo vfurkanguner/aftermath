@@ -4,22 +4,14 @@
  * below (lower the count here then). The area cards (UI 1-7) take these down to zero.
  */
 export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
-  "chat/approval-card.tsx": 1,
   "chat/attachment-tray.tsx": 2,
   "chat/chat-area.tsx": 1,
-  "chat/chat-header.tsx": 2,
-  "chat/composer.tsx": 14,
-  "chat/plan-card.tsx": 4,
-  "chat/question-card.tsx": 12,
-  "chat/queued-messages.tsx": 8,
+  "chat/chat-header.tsx": 1,
+  "chat/composer.tsx": 13,
   "chat/sandbox-toggle.tsx": 5,
-  "chat/tool-row.tsx": 4,
   "chat/turn-rail/preview-card.tsx": 3,
-  "chat/turn.tsx": 1,
   "chat/worktree-menu.tsx": 3,
   "components/agent-mark.tsx": 1,
-  "components/ai-elements/reasoning.tsx": 2,
-  "components/ai-elements/tool.tsx": 4,
   "components/error-boundary.tsx": 5,
   "components/ui/command.tsx": 1,
   "components/ui/dialog.tsx": 1,
@@ -40,6 +32,6 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "spotlight/result-row.tsx": 1,
   "spotlight/spotlight-dialog.tsx": 4,
   "terminal/terminal-overlays.tsx": 3,
-  "voice/dictation-ui.tsx": 14,
+  "voice/dictation-ui.tsx": 2,
   "voice/voice-command-bar.tsx": 7,
 };

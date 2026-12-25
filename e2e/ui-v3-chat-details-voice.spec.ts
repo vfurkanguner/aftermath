@@ -245,7 +245,7 @@ test("voice-mode-loop", async () => {
   expect(seen).toEqual(["listening", "thinking", "speaking"]);
   const log = await page.evaluate(() => (window as unknown as { __voiceStates: string[] }).__voiceStates);
   expect(log.find((e) => e.startsWith("thinking:"))).toBe("thinking:echo voice works");
-  expect(log.find((e) => e.startsWith("speaking:"))).toBe("speaking:You said: echo voice works");
+  expect(log.find((e) => e.startsWith("speaking:"))?.trim()).toBe("speaking:You said: echo voice works");
   expect(log.at(-1)?.startsWith("listening:")).toBe(true);
 
   // Mute: the microphone closes; nothing more is heard or sent until Unmute.

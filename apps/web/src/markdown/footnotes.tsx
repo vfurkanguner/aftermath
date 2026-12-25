@@ -64,7 +64,7 @@ export const useFootnoteScope = (scopeId: string, text: string): FootnoteScope =
  * Supplied by whoever hosts the message (the conversation lets go of its bottom pin); a message
  * outside a conversation has none. Inverts the old markdown -> chat import (T6 review M6).
  */
-import { ReaderJumpContext } from "./contexts";
+import { ReaderJumpContext, sourceKey, SourceNumbersContext } from "./contexts";
 
 export { ReaderJumpContext };
 
@@ -120,7 +120,26 @@ export function MarkdownLink(props: AnchorProps) {
   const announce = useContext(ReaderJumpContext);
   // rehype-harden marks every link `target="_blank"`; an in-page jump must never open a window.
   const { href, node: _node, children, className: _className, target: _target, rel: _rel, ...rest } = props;
-  if (!isInPage(href)) return <InsideLinkContext.Provider value>{createElement(DefaultAnchor, props)}</InsideLinkContext.Provider>;
+  const cited = useContext(SourceNumbersContext)?.get(href === undefined ? "" : sourceKey(href));
+  if (!isInPage(href)) {
+    const link = <InsideLinkContext.Provider value>{createElement(DefaultAnchor, props)}</InsideLinkContext.Provider>;
+    if (cited === undefined) return link;
+    const number = (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        data-testid="source-number"
+        aria-label={`Source ${cited}`}
+        className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-sm bg-s3-fill px-1 align-baseline text-ui-xs leading-none text-text-muted no-underline tabular-nums hover:text-text"
+      >
+        {cited}
+      </a>
+    );
+    // A link that is only a number or its own address says nothing the source's number does not.
+    const words = typeof children === "string" ? children : Array.isArray(children) && children.length === 1 && typeof children[0] === "string" ? children[0] : null;
+    return words !== null && (/^\[?\d+\]?$/.test(words.trim()) || /^https?:\/\//.test(words)) ? number : <>{link}{number}</>;
+  }
   // A ref points at `…-fn-<label>`; a backref at `…-fnref-<label>`.
   const isRef = "data-footnote-ref" in rest || href.includes(FN_TARGET_MARK);
   return (

@@ -81,14 +81,15 @@ test("claude-chat-switched-to-codex-remembers-an-early-turn", async () => {
   const chip = panel.getByTestId("composer-controls").getByTestId("agent-picker");
   await pickFromModelMenu(e.page, chip, "codex", "Default");
   // Pending until the next message: the thread is still Claude's, the chip says what comes.
-  await expect(panel.getByTestId("agent-switch-pending")).toContainText("switches on your next message", { timeout: UI_MS });
+  await expect(panel.getByTestId("agent-switch-pending")).toContainText("Codex takes over with your next message", { timeout: UI_MS });
   expect(threadRow(e, thread.id).agent).toBe("claude");
   await screenshot(e.page, "claude-chat-switched-to-codex-remembers-an-early-turn", "pending");
 
   await send(e.page, "echo what was the code word?");
+  // The switch goes first: until the new turn starts, the last end is still the old one's.
+  await expect.poll(() => lastTurnStarted(e, thread.id).agent, { timeout: TURN_MS }).toBe("codex");
   const end = await waitTurnEnd(e.dataDir, thread.id, undefined, TURN_MS);
   expect(end.type).toBe("turn-completed");
-  expect(lastTurnStarted(e, thread.id).agent).toBe("codex");
   const row = threadRow(e, thread.id);
   expect(row.agent).toBe("codex");
   expect(row.account_id).toBe("codex-default");
@@ -96,8 +97,9 @@ test("claude-chat-switched-to-codex-remembers-an-early-turn", async () => {
   // The echo agent repeats its whole prompt: the handoff carried the early fact.
   await expect(panel.getByTestId("message-assistant").last()).toContainText("PELICAN", { timeout: UI_MS });
   const divider = panel.getByTestId("agent-switched");
-  await expect(divider).toContainText("Switched from Claude", { timeout: UI_MS });
-  await expect(divider).toContainText("Codex");
+  await expect(divider).toContainText("Codex took over from Claude", { timeout: UI_MS });
+  await divider.getByTestId("agent-switched-toggle").click();
+  await expect(divider.getByTestId("agent-switched-details")).toContainText("The last 12 messages and replies");
   await screenshot(e.page, "claude-chat-switched-to-codex-remembers-an-early-turn", "divider");
   evidence("claude-chat-switched-to-codex-remembers-an-early-turn", { threadId: thread.id, from: claudeSession, to: row.agent_session_id });
 });
@@ -122,6 +124,40 @@ test("same-agent-model-switch-keeps-the-session", async () => {
   expect(threadRow(e, thread.id).agent_session_id).toBe(session);
   await expect(panel.getByTestId("message-assistant").last()).toHaveText("You said: echo after the switch", { timeout: UI_MS });
   await expect(panel.getByTestId("agent-switched")).toHaveCount(0);
+});
+
+// Picked while a turn runs: it waits for the turn's end, and what was queued meanwhile goes to the
+// new agent. "Keep Claude" drops it; "Stop and switch now" ends the turn first.
+test("switch-picked-while-a-turn-runs-takes-over-when-it-ends", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const e = await setup();
+  const thread = await claudeThread(e, "switch later");
+  await sendRpc(e.page, thread.id, "hang");
+  await expect.poll(() => storedEvents(e.dataDir, thread.id).some((ev) => ev.type === "text-delta"), { timeout: TURN_MS }).toBe(true);
+  const panel = await openThread(e, thread.id);
+  const chip = panel.getByTestId("composer-controls").getByTestId("agent-picker");
+  const strip = panel.getByTestId("agent-switch-pending");
+
+  await pickFromModelMenu(e.page, chip, "codex", "Default");
+  await expect(strip).toContainText("Codex takes over when Claude finishes", { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-input")).toHaveAttribute("placeholder", "Message Claude");
+  await strip.getByTestId("agent-switch-undo").click();
+  await expect(strip).toHaveCount(0, { timeout: UI_MS });
+
+  await pickFromModelMenu(e.page, chip, "codex", "Default");
+  await expect(strip).toBeVisible({ timeout: UI_MS });
+  await send(e.page, "echo for the new agent");
+  await expect(panel.getByTestId("queued-message")).toHaveCount(1, { timeout: UI_MS });
+  expect(threadRow(e, thread.id).agent).toBe("claude");
+  await screenshot(e.page, "switch-picked-while-a-turn-runs", "waiting");
+  await strip.getByTestId("agent-switch-now").click();
+
+  await expect.poll(() => lastTurnStarted(e, thread.id).agent, { timeout: TURN_MS }).toBe("codex");
+  await waitTurnEnd(e.dataDir, thread.id, undefined, TURN_MS);
+  expect(threadRow(e, thread.id).agent).toBe("codex");
+  await expect(strip).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.getByTestId("message-assistant").last()).toContainText("for the new agent", { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-input")).toHaveAttribute("placeholder", "Message Codex");
 });
 
 test("switch-refused-while-a-turn-runs", async () => {

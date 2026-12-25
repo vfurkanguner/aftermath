@@ -24,6 +24,7 @@
 // as `paired_hosts` exactly as a pairing stores it (the key sealed with B's own data key) while A
 // holds the matching `paired_devices` row (Task 5's `pairing-seeded-equals-paired` proves seeded
 // rows answer as paired ones). Windows hidden; the Mac-name guard runs after every test.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -70,6 +71,7 @@ import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
+import { openEndedSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p14;
 // In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
@@ -312,6 +314,7 @@ const projectNames = async (page: Page): Promise<string[]> =>
 const expectOnline = async (r: Rig, remote: Page): Promise<void> => {
   await expect(remote.getByTestId("connection-chip")).toHaveText(COPY_CHIP, { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
 };
 
@@ -581,7 +584,7 @@ test("aft-635-remote-folder-picker", async () => {
   });
 
   // Switch sidebar to Projects tab and click Add project -> opens remote ListHostDirectory picker.
-  await remote.getByTestId("sidebar-tab-projects").click();
+  await showSidebarTab(remote, "projects");
   await remote.getByTestId("add-project").first().click();
   const picker = remote.getByTestId("host-folder-picker");
   await expect(picker).toBeVisible({ timeout: UI_MS });
@@ -652,6 +655,8 @@ test("link-owner-does-everything", async () => {
   const r = await rig();
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // The scripted agent only says it edited: a real change in A's tree brings the Changes button.
+  writeFileSync(join(r.a.repo, "changed-by-the-turn.txt"), "one line\n");
 
   // Chat with an approval, in alpha: the scripted reply streams into B's window.
   await newChatIn(remote, r.alpha.id);
@@ -661,6 +666,7 @@ test("link-owner-does-everything", async () => {
   await expect(remote.getByTestId("approval-card")).toBeVisible({ timeout: UI_MS });
   await screenshot(remote, t, "b-approval");
   await remote.getByTestId("approval-approve").click();
+  await openEndedSteps(remote);
   await expect(remote.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await expect(remote.getByText("Done.")).toBeVisible({ timeout: UI_MS });
   const chatPanel = remote.getByTestId("chat-panel").first();
@@ -711,6 +717,7 @@ test("link-owner-does-everything", async () => {
   expect(cardOnA.card.column).not.toBe("todo");
   await expect(r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
+  await openEndedSteps(r.a.page);
   await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");
   evidence(t, { threadId, cardId, cardRuns: runs, spotlightHits, bookmarkOnA: onA, cardColumnOnA: cardOnA.card.column });
@@ -952,6 +959,7 @@ test("link-access-removed-banner", async () => {
   const r = await rig({}, { as: "person" });
   const { remote } = await connect(r);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
   await localValue(r.a.page, "SetGrants", { accountId: r.accountId, projectIds: [] });
   await expect(remote.getByTestId("access-removed-banner")).toContainText(COPY_REMOVED(r.alpha.name), { timeout: UI_MS });
@@ -1056,9 +1064,9 @@ const SOCKETS_PER_DEVICE = 8;
 const FREEZE_MS = 20_000;
 const FILES_ROUTE = "/files";
 const HELLO_ROUTE = "/hello";
-const COPY_RECONNECTING = (host: string): string => `Reconnecting to ${host}…`;
-const COPY_CLOCK = (host: string): string => `This Mac's clock differs from ${host}'s by more than 30 s`;
-const COPY_IDENTITY = (host: string): string => `${host}'s identity changed — pair again`;
+const COPY_RECONNECTING = (host: string): string => `Reconnecting to ${host}`;
+const COPY_CLOCK = (host: string): string => `This Mac and ${host} are more than 30 seconds apart.`;
+const COPY_IDENTITY = (host: string): string => `${host} was reset`;
 const IMAGE_NAME = "replay.png";
 const LARGE_NAME = "large.mp4";
 const LARGE_BYTES = 500 * 1024 * 1024;
@@ -1425,7 +1433,7 @@ test("link-reconnect-restart", async () => {
 
   // Drop 1, mid-run: A's listener restarts (Remote access Off → On).
   await localValue(r.a.page, "SetRemoteAccess", { on: false });
-  for (const w of [bWin, cWin]) await expect(w.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName), { timeout: LINK_MS });
+  for (const w of [bWin, cWin]) await expect(w.getByTestId("link-title")).toHaveText(COPY_RECONNECTING(r.host.hostName), { timeout: LINK_MS });
   await screenshot(bWin, t, "b-reconnecting");
   await screenshot(cWin, t, "c-reconnecting");
   await localValue(r.a.page, "SetRemoteAccess", { on: true });
@@ -1487,6 +1495,7 @@ test("remote-port-taken-on-restart", async () => {
     // B finds the new port by Bonjour and comes back without a re-pair.
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: PORT_RECOVER_MS });
     const recoveredMs = Date.now() - movedAt;
+    await showSidebarTab(remote, "projects");
     await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
     const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
     expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
@@ -1514,7 +1523,7 @@ test("remote-host-frozen", async () => {
   try {
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "reconnecting", { timeout: LINK_DEAD_AFTER_MS + UI_SLACK_MS });
     noticedMs = Date.now() - frozenAt;
-    await expect(remote.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName));
+    await expect(remote.getByTestId("link-title")).toHaveText(COPY_RECONNECTING(r.host.hostName));
     await screenshot(remote, t, "b-reconnecting");
     await sleep(Math.max(0, FREEZE_MS - (Date.now() - frozenAt)));
   } finally {
@@ -1741,6 +1750,7 @@ test("link-repair-unwedges-window", async () => {
   seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
   resealPairedHost(r.b, r.host.hostId, keys.deviceId, keys.deviceKey);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
   await screenshot(remote, t, "b-online-after-repair");
   evidence(t, { before: "removed", after: "online", sameWindow: true });
@@ -2178,6 +2188,12 @@ test("thread-move-pull", async () => {
   await remote.getByTestId("machine-picker").click();
   await screenshot(remote, t, "b-move-menu");
   await remote.getByTestId("thread-move-continue-here").click();
+  // Asked first: what goes with the thread.
+  const ask = remote.getByTestId("thread-move-dialog");
+  await expect(ask).toContainText("Move to This Mac?", { timeout: UI_MS });
+  await expect(ask.locator('[data-part="branch"]')).toContainText(chat.branch);
+  await screenshot(remote, t, "b-move-confirm");
+  await ask.getByTestId("thread-move-confirm").click();
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
   const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
 
@@ -2289,7 +2305,30 @@ test("thread-move-push", async () => {
   await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
-  evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
+
+  // Bring back, before A's first turn: a new copy here with the work, the old one points to it.
+  await r.b.page.getByTestId("thread-move-bring-back").click();
+  await expect(r.b.page.getByTestId("thread-move-open-back")).toBeVisible({ timeout: MOVE_MS });
+  const home = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
+  const homeWt = worktreeOf(r.b.dataDir, home)!;
+  expect(homeWt.branch).toBe(chat.branch);
+  expect(readFileSync(join(homeWt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
+  await screenshot(r.b.page, t, "b-back-banner");
+  await r.b.page.getByTestId("thread-move-open-back").click();
+  await expect(r.b.page.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+
+  // The header's Move: the machines and what they can do now; the confirm says what goes with it.
+  await r.b.page.getByTestId("thread-move-button").click();
+  const menu = r.b.page.getByTestId("move-menu");
+  await expect(menu.getByTestId("move-menu-current")).toContainText("This Mac", { timeout: UI_MS });
+  const toA = menu.locator(`[data-testid="thread-move-to"][data-host-id="${r.host.hostId}"]`);
+  await expect(toA).toContainText("Available", { timeout: UI_MS });
+  await screenshot(r.b.page, t, "b-header-move-menu");
+  await toA.click();
+  await expect(r.b.page.getByTestId("thread-move-dialog").locator('[data-part="changes"]')).toContainText(/file/, { timeout: UI_MS });
+  await screenshot(r.b.page, t, "b-header-move-confirm");
+  await r.b.page.getByTestId("thread-move-dialog-cancel").click();
+  evidence(t, { moveId: started.moveId, arrived, worktree: wt.path, home });
 });
 
 // ---------------------------------------------------------------- the Mac-name guard across workers

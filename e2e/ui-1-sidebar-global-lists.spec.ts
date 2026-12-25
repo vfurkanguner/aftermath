@@ -1,3 +1,4 @@
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { rmSync, utimesSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
@@ -61,11 +62,14 @@ const setup = async () => {
     dirs.push(dirname(repo));
     await addProject(launched, repo);
   }
+  // A project's row shows while the threads are grouped by project.
+  await showSidebarTab(launched.page, "projects");
   const ids: string[] = [];
   for (const repo of repos) {
     const id = await launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${basename(repo)}"]`).getAttribute("data-project-id");
     ids.push(id as string);
   }
+  await showSidebarTab(launched.page, "recents");
   return {
     page: launched.page,
     configDir: join(home, ".claude"),

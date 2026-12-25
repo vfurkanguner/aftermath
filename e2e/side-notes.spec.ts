@@ -228,7 +228,7 @@ test("notes-mention-into-message", async () => {
   await page.keyboard.type("see-attachments @");
   const menu = page.getByTestId("mention-menu");
   await expect(menu).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByRole("listbox", { name: "Attachments and notes" })).toBeVisible();
+  await expect(page.getByRole("listbox", { name: "Mention" })).toBeVisible();
   // This project's live notes and the Global ones; never an archived note.
   const options = page.getByTestId("mention-option");
   await expect(options).toHaveText(["Deploy stepsNote", "Style guideGlobal note"]);

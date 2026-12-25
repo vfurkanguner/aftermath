@@ -27,7 +27,9 @@ const KEY_TARGET: Record<string, (i: number, n: number) => number> = {
 const CLOSE_KEYS = new Set(["Delete", "Backspace"]);
 const CLOSE_KEY_SHORTCUT = "Delete";
 
-/** The most a page's or an artifact's title takes in the strip before it is cut. */
+/** A page's, a thread's or an artifact's title is cut in the strip. */
+const isCut = (tab: SideTab): boolean => tab.kind === "browser" || tab.kind === "thread" || tab.artifactId !== undefined;
+/** The most such a title takes. */
 const LONG_TITLE_CLASS = "max-w-36 truncate";
 
 export function SideTabStrip({ chatKey }: { chatKey: string }) {
@@ -38,7 +40,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
   useArtifactsVersion();
   const titleOf = (tab: SideTab): string => {
     if (tab.kind === "browser") return browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind));
-    return (tab.artifactId === undefined ? null : artifactTitle(tab.artifactId)) ?? tabTitle(tab.kind);
+    return (tab.artifactId === undefined ? null : artifactTitle(tab.artifactId)) ?? tab.title ?? tabTitle(tab.kind);
   };
   const close = (tabId: string): void => {
     closeTab(chatKey, tabId);
@@ -81,7 +83,6 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
               const Badge = kindOf(tab.kind)?.Badge;
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);
-              const longTitle = tab.kind === "browser" || tab.artifactId !== undefined;
               return (
                 <button
                   key={tab.id}
@@ -107,7 +108,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   ) : glyph === undefined ? null : (
                     <Icon name={glyph} size="sm" aria-hidden />
                   )}
-                  <span data-testid="side-tab-title" title={longTitle ? title : undefined} className={longTitle ? LONG_TITLE_CLASS : undefined}>
+                  <span data-testid="side-tab-title" title={isCut(tab) ? title : undefined} className={isCut(tab) ? LONG_TITLE_CLASS : undefined}>
                     {title}
                   </span>
                   {Badge === undefined ? null : <Badge chatKey={chatKey} />}

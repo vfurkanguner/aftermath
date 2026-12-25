@@ -1,7 +1,10 @@
 import type * as React from "react";
+import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/ui/avatar";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import type { PrTone } from "./git-pr-view";
+import { initialOf } from "./scm-view";
 
 /*
  * UI v3 Git page (GitSlack.dc.html): the pieces its tabs share. A tab's bar of filters under the
@@ -9,6 +12,13 @@ import { cn } from "@/lib/utils";
  * `.s3-li`), a quiet label (`.s3-lbl`), a search field (`.s3-field`) and who made something:
  * the agent's mark or the person's initial.
  */
+
+/** The drawing's second button: filled, no ring (with `variant="ghost"`). */
+export const FILLED = "bg-s3-fill enabled:hover:bg-s3-fill-2 disabled:text-s3-muted disabled:opacity-100";
+
+/** The Code tab's two columns (one over the other when the page is narrow) and its left one. */
+export const SPLIT = "flex min-h-0 flex-1 flex-col overflow-auto @2xl:flex-row @2xl:overflow-hidden";
+export const ASIDE = "flex shrink-0 flex-col border-sidebar-line max-@2xl:border-b @2xl:min-h-0 @2xl:w-72.25 @2xl:border-r";
 
 /** The filter bar under the tabs. */
 export function GitBar({ className, ...props }: React.ComponentProps<"div">) {
@@ -89,6 +99,21 @@ export function GitWho({ name, agent }: { readonly name: string; readonly agent?
   );
 }
 
+const INITIAL = { xs: "size-3.75 [&>span]:scale-75", sm: "size-4 [&>span]:scale-75", md: "size-6 [&>span]:scale-85", lg: "size-7" } as const;
+
+/** A person's initial on a quiet disc (the Code tab, a pull request's page). Their name is beside it. */
+export function Initial({ name, size, className, ...props }: React.ComponentProps<"span"> & { readonly name: string; readonly size: keyof typeof INITIAL }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-s3-fill text-ui-xs leading-none font-semibold text-text select-none", INITIAL[size], className)}
+      {...props}
+    >
+      <span>{initialOf(name)}</span>
+    </span>
+  );
+}
+
 /** A tab's centred note: loading, nothing found, or why it could not be read. */
 export function GitNote({ children, className, ...props }: React.ComponentProps<"div">) {
   return (
@@ -97,3 +122,30 @@ export function GitNote({ children, className, ...props }: React.ComponentProps<
     </div>
   );
 }
+
+/** One word of the toolbar: pressed on a soft fill. */
+export function BarButton({ className, ...props }: React.ComponentProps<"button">) {
+  return (
+    <Button
+      type="button"
+      variant="quiet"
+      size="row"
+      className={cn(
+        "px-2.75 text-ui-base hover:bg-transparent aria-pressed:bg-s3-fill aria-pressed:text-text aria-selected:bg-s3-fill aria-selected:text-text",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+const MARK = {
+  good: { name: "check", className: "text-status-success" },
+  bad: { name: "close", className: "text-status-danger" },
+  warn: { name: "warning", className: "text-status-warning" },
+  wait: { name: "clock", className: "text-status-warning" },
+  none: { name: "clock", className: "text-s3-muted" },
+} as const satisfies Record<PrTone, { readonly name: string; readonly className: string }>;
+
+/** A check's or a review's mark. */
+export const ToneMark = ({ tone }: { readonly tone: PrTone }) => <Icon name={MARK[tone].name} size="sm" className={MARK[tone].className} />;

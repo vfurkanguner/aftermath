@@ -123,16 +123,51 @@ export const projectOfThread = (threadId: string) =>
     return one(yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM threads WHERE id = ${threadId}`);
   }).pipe(Effect.orDie);
 
+/*
+ * Which threads of a granted project another account reads (0097): the shared ones and the ones it
+ * started. Any other reads as one that does not exist. Every check of another account goes through these.
+ */
+
+/** SQL: thread row `t` is not for the account bound at `account` (a `?` or `?n`). */
+export const NOT_FOR = (t: string, account: string) => `${t}.shared_at IS NULL AND ${t}.created_by IS NOT ${account}`;
+
+/** Those of `threadIds` that exist and are not for `accountId`. */
+export const hiddenFrom = (accountId: string, threadIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (threadIds.length === 0) return new Set<string>();
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<{ id: string }>(
+      `SELECT t.id FROM threads t WHERE t.id IN (SELECT value FROM json_each(?)) AND ${NOT_FOR("t", "?")}`,
+      [JSON.stringify(threadIds), accountId],
+    );
+    return new Set(rows.map((r) => r.id));
+  }).pipe(Effect.orDie);
+
+export const isHiddenFrom = (accountId: string, threadId: string) => Effect.map(hiddenFrom(accountId, [threadId]), (ids) => ids.size > 0);
+
+/** The thread's project; undefined for a missing thread and for one not for `accountId`. */
+export const projectOfThreadFor = (accountId: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return one(yield* sql.unsafe<{ projectId: string }>(`SELECT t.project_id AS projectId FROM threads t WHERE t.id = ? AND NOT (${NOT_FOR("t", "?")})`, [threadId, accountId]));
+  }).pipe(Effect.orDie);
+
 export const projectOfCard = (cardId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return one(yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM cards WHERE id = ${cardId}`);
   }).pipe(Effect.orDie);
 
-export const projectOfWorktree = (worktreeId: string) =>
+/** The worktree's project; undefined for a missing one and for that of a thread not for `accountId`. */
+export const projectOfWorktreeFor = (accountId: string, worktreeId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    return one(yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM worktrees WHERE id = ${worktreeId}`);
+    return one(
+      yield* sql.unsafe<{ projectId: string }>(
+        `SELECT w.project_id AS projectId FROM worktrees w WHERE w.id = ? AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = w.thread_id AND ${NOT_FOR("t", "?")})`,
+        [worktreeId, accountId],
+      ),
+    );
   }).pipe(Effect.orDie);
 
 /** The projects of `threadIds` that exist, by thread id. */

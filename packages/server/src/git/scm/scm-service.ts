@@ -596,12 +596,40 @@ export const commit = (repo: ScmRepo, message: string, stagedCount: number) =>
     return { ref, sha, parent: parent === "" ? null : parent } satisfies CommitRecord;
   });
 
+/** Whether a remote-tracking branch has `sha`: pushed history is never rewritten. */
+const isPushed = (repo: ScmRepo, sha: string) =>
+  readValue(repo, ["for-each-ref", "--contains", sha, "--format=%(refname)", "refs/remotes/"]).pipe(Effect.map((refs) => refs !== ""));
+
+/**
+ * Amend: the staged changes (and the message, when one is given) go into the last commit, only
+ * while no remote-tracking branch has it. Its record's `parent` is the commit it replaced, so
+ * undoing it (`undoCommit`) brings that commit back with the added changes staged.
+ */
+export const amend = (repo: ScmRepo, message: string, stagedCount: number) =>
+  Effect.gen(function* () {
+    const text = message.trim();
+    if (message.length > SCM_MESSAGE_MAX) return yield* Effect.fail(refused("not-allowed", "The commit message is too long"));
+    const old = yield* readValue(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    if (!FULL_SHA.test(old)) return yield* Effect.fail(refused("not-allowed", "There is no commit to amend yet"));
+    if (stagedCount === 0 && text === "") return yield* Effect.fail(refused("nothing-staged", "Pick some changes or write a new message first"));
+    if (yield* isPushed(repo, old)) return yield* Effect.fail(refused("not-allowed", "The last commit is already pushed; make a new one"));
+    yield* hookedWrite(repo, ["commit", "-q", "--amend", ...(text === "" ? ["--no-edit"] : ["--cleanup=strip", "-F", "-"])], {
+      ...(text === "" ? {} : { stdin: `${text}\n` }),
+      timeoutMs: COMMIT_TIMEOUT_MS,
+    }).pipe(Effect.mapError(toRefused(repo, "git commit failed")));
+    const ref = yield* readValue(repo, ["symbolic-ref", "-q", "HEAD"]);
+    const sha = yield* readValue(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    const subject = yield* readValue(repo, ["log", "-1", "--format=%s"]);
+    return { ref, sha, parent: old, subject } satisfies CommitRecord & { subject: string };
+  });
+
 const firstLine = (message: string): string => {
   const line = message.trim().split("\n")[0] ?? "";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 };
 export const commitLabel = (message: string, ref: string): string =>
   `Commit “${firstLine(message)}”${ref.startsWith("refs/heads/") ? ` on ${ref.slice("refs/heads/".length)}` : ""}`;
+export const amendLabel = (subject: string, ref: string): string => commitLabel(subject, ref).replace(/^Commit/, "Amend");
 export const discardLabel = (files: ReadonlyArray<DiscardedFile>): string =>
   files.length === 1 ? `Discard ${files[0]?.path ?? ""}` : `Discard ${files.length} files`;
 
@@ -620,8 +648,7 @@ export const undoCommit = <E>(repo: ScmRepo, rec: CommitRecord, moves: RefMoveLo
     if (heads.ref !== rec.ref || heads.head !== rec.sha) {
       return yield* Effect.fail(refused("changed", "The branch moved since that commit; nothing was undone"));
     }
-    const pushed = yield* readValue(repo, ["for-each-ref", "--contains", rec.sha, "--format=%(refname)", "refs/remotes/"]);
-    if (pushed !== "") return yield* Effect.fail(refused("not-allowed", "That commit is already pushed; it can't be undone here"));
+    if (yield* isPushed(repo, rec.sha)) return yield* Effect.fail(refused("not-allowed", "That commit is already pushed; it can't be undone here"));
     const moved = yield* moveRef(repo.dir, moves, {
       move: { projectId: repo.projectId, ref: rec.ref, oldSha: rec.sha, newSha: rec.parent, reason: "uncommit" },
       args: ["reset", "--soft", "-q", rec.parent],

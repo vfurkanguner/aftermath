@@ -1,5 +1,5 @@
 import { type DockPanelParams, isGeneralProject, newChatMode } from "@aftermath/contracts";
-import { type ComponentProps, type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
 import { cn } from "@/lib/utils";
@@ -9,17 +9,25 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
-import { lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
+import { interrupt, lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
+import { focusComposerIn } from "@/dock/dock-store";
 import { HomeScreen } from "@/shell/home-screen";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
+import { QuoteMenu } from "./quote-menu";
+import { ThreadFind } from "./thread-find";
 import { MoveBanner } from "./thread-move";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
+
+/** What holds a thread and its composer: a dock panel, or the side panel's thread. */
+const FIND_SCOPE = '[data-testid="chat-panel"], [data-testid="side-thread"]';
+
+const SIDE_INPUT = '[data-testid="side-thread-input"]';
 
 const ChatDetails = lazyComponent(() => import("./chat-details").then((m) => m.ChatDetails));
 
@@ -90,8 +98,19 @@ export function ChatArea({
     accountId: null,
   };
 
+  /** Esc stops the running turn, unless something in the panel (a menu, a field's own Esc) took the key. */
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Escape" || !running || threadId === null) return;
+    if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // A menu or a dialog opened from here sits in a portal: its keys bubble up in React only.
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+    e.preventDefault();
+    void interrupt(threadId);
+  };
+
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col items-center">
+    // Focusable by click only, so Esc reaches the thread the owner last touched.
+    <div tabIndex={-1} onKeyDown={onKeyDown} className="relative flex min-h-0 flex-1 flex-col items-center outline-none">
       <div className="w-full">
         <ChatHeader
           projectId={general ? null : projectId}
@@ -99,7 +118,6 @@ export function ChatArea({
           running={running}
           projectName={general ? "" : (project?.name ?? "")}
           review={general ? null : review}
-          usage={thread?.usage}
           details={threadId === null ? null : details}
         />
       </div>
@@ -134,9 +152,8 @@ export function ChatArea({
             empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
             composerHidden={composerHidden}
           />
-          {thread?.move !== undefined ? (
-            <MoveBanner thread={thread} />
-          ) : (
+          {thread === undefined ? null : <MoveBanner thread={thread} />}
+          {thread?.move !== undefined ? null : (
             <ThreadComposer
               threadId={threadId}
               suggestNext={suggestNext}
@@ -206,7 +223,7 @@ function ThreadComposer({
  * A thread opened with its history already in hand (a kept view) starts at the bottom at once: a
  * smooth start would animate through every turn above it.
  */
-function ThreadConversation({
+export function ThreadConversation({
   threadId,
   visible,
   agentLabel,
@@ -223,6 +240,27 @@ function ThreadConversation({
   // Instant resize pinning prevents smooth-spring lag from losing bottom lock across multi-frame
   // SidePanel/Sidebar width transitions and split pane resizes.
   const stick = useStickToBottom({ initial: "instant", resize: "instant" });
+  const log = useRef<HTMLDivElement>(null);
+  // ⌘F, counted: pressed again, the bar takes the focus back.
+  const [find, setFind] = useState(0);
+  const [finding, setFinding] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey) || (e.metaKey && e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented) return;
+      // This thread's panel has the focus, or nothing has it and this is the group in use.
+      const area = log.current?.closest(FIND_SCOPE);
+      const from = e.target instanceof Element ? e.target : null;
+      const mine = from !== null && area?.contains(from) === true;
+      const loose = from === document.body && area?.closest(".dv-active-group") != null;
+      if (!mine && !loose) return;
+      e.preventDefault();
+      setFinding(true);
+      setFind((n) => n + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible]);
   // The instance's state lives here, and its near-bottom flag is not in the log's context: each
   // flip re-renders this component. The rail and the list are memoised elements, so a flip reaches
   // neither (review R1-M2); state they need comes through their own props or the log's context.
@@ -235,7 +273,7 @@ function ThreadConversation({
         scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden [overflow-anchor:none]`}
         className={cn(
           // UI v3 (ChatSlack), roomier (2026-12-19): a centred 760 px column, 24 px in from its sides.
-          "mx-auto w-full max-w-190 gap-8 px-6 @max-[480px]/panel:px-3",
+          "mx-auto w-full max-w-190 gap-8 px-6 py-7 in-data-[testid=side-thread]:gap-5 in-data-[testid=side-thread]:px-4 in-data-[testid=side-thread]:py-5 group-data-[finding=true]/log:pt-19 @max-[480px]/panel:px-3",
           // The floating button (44 px, 12 px above the column) never covers the last line.
           composerHidden && "pb-20",
         )}
@@ -246,7 +284,20 @@ function ThreadConversation({
     [threadId, agentLabel, visible, empty, composerHidden],
   );
   return (
-    <div className="relative flex w-full min-h-0 flex-1 flex-col">
+    <div ref={log} data-finding={finding} className="group/log relative flex selection:bg-text/20 w-full min-h-0 flex-1 flex-col">
+      {finding ? (
+        <ThreadFind
+          threadId={threadId}
+          log={log}
+          asked={find}
+          onClose={() => {
+            setFinding(false);
+            const area = log.current?.closest<HTMLElement>(FIND_SCOPE);
+            if (area != null && !focusComposerIn(area, { reveal: false })) area.querySelector<HTMLElement>(SIDE_INPUT)?.focus();
+          }}
+        />
+      ) : null}
+      <QuoteMenu threadId={threadId} log={log} />
       {rail}
       <Conversation instance={stick} className="w-full min-h-0 flex-1">
         {content}

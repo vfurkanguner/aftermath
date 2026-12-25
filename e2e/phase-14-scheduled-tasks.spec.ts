@@ -692,8 +692,8 @@ test("main-batch-bisects-to-the-merge", async () => {
   // so (not that it runs on main per batch).
   const testSettingsLine = async () => {
     if (!(await readyBoard(page).isVisible().catch(() => false))) await openBoardViaKey(page);
-    // Board settings › Advanced › Tests › More (the board's `…` menu is gone, 2026-12-19).
-    await openBoardSettings(page, "advanced", { more: "test-settings-more" });
+    // Board settings › Tests › More (the board's `…` menu is gone, 2026-12-19).
+    await openBoardSettings(page, "tests", { more: "test-settings-more" });
     const settings = page.getByTestId("board-test-settings");
     await expect(settings).toBeVisible({ timeout: UI_MS });
     return settings.getByTestId("test-settings-main-batch");

@@ -243,6 +243,8 @@ export class TurnMapper {
   private readonly streamed = new Set<string>();
   private readonly started = new Set<string>();
   private last: TokenUsageBreakdown | null = null;
+  /** The model's context window, as Codex reports it beside the usage. */
+  private window: number | null = null;
   outcome: { readonly status: "completed" | "interrupted" | "failed"; readonly message: string } | null = null;
 
   constructor(
@@ -267,7 +269,10 @@ export class TurnMapper {
         return this.itemCompleted(params["item"]);
       case "thread/tokenUsage/updated": {
         const usage = params["tokenUsage"];
-        if (isRecord(usage) && isRecord(usage["last"])) this.last = usage["last"] as TokenUsageBreakdown;
+        if (isRecord(usage) && isRecord(usage["last"])) {
+          this.last = usage["last"] as TokenUsageBreakdown;
+          this.window = num(usage["modelContextWindow"]) ?? this.window;
+        }
         return [];
       }
       case "account/rateLimits/updated":
@@ -307,6 +312,8 @@ export class TurnMapper {
       cacheCreationTokens: 0,
       ...(this.model === "default" ? {} : { model: this.model.slice(0, 100) }),
       durationMs: Math.max(0, Math.round(durationMs)),
+      // The last request's prompt and its answer: what the next request starts from.
+      ...(this.window === null || this.window <= 0 ? {} : { contextTokens: input + (num(this.last.outputTokens) ?? 0), contextWindow: this.window }),
     };
   }
 

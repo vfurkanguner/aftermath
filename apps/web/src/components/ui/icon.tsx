@@ -25,6 +25,7 @@ import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
 import { AtIcon } from "@phosphor-icons/react/At";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
+import { BinocularsIcon } from "@phosphor-icons/react/Binoculars";
 import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
@@ -69,6 +70,7 @@ import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { FunnelIcon } from "@phosphor-icons/react/Funnel";
+import { FunnelSimpleIcon } from "@phosphor-icons/react/FunnelSimple";
 import { BellIcon } from "@phosphor-icons/react/Bell";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { FigmaLogoIcon } from "@phosphor-icons/react/FigmaLogo";
@@ -254,6 +256,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   link: LinkIcon,
   duplicate: StackIcon,
   search: MagnifyingGlassIcon,
+  noResults: BinocularsIcon,
   send: PaperPlaneTiltIcon,
   sendNow: PaperPlaneRightIcon,
   enter: ArrowElbowDownLeftIcon,
@@ -312,6 +315,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   alarm: AlarmIcon,
   clock: ClockIcon,
   filter: FunnelIcon,
+  viewOptions: FunnelSimpleIcon,
 
   chevronDown: CaretDownIcon,
   chevronUpDown: CaretUpDownIcon,

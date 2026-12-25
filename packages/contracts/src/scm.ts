@@ -52,6 +52,10 @@ export const ScmBranchHeader = Schema.Struct({
 });
 export type ScmBranchHeader = typeof ScmBranchHeader.Type;
 
+/** What git stopped in the middle of. */
+export const ScmOperation = Schema.Literals(["merge", "rebase", "cherry-pick", "revert"]);
+export type ScmOperation = typeof ScmOperation.Type;
+
 export const ScmStatus = Schema.Union([
   Schema.Struct({
     state: Schema.Literal("ok"),
@@ -64,6 +68,10 @@ export const ScmStatus = Schema.Union([
     hooks: Schema.Literals(["owner", "off"]),
     /** Cards queued to land on this branch (C3); the project checkout only, else 0. */
     queuedMerges: NonNegativeInt,
+    /** The merge, rebase, cherry-pick or revert in progress; absent when none is (or from an older server). */
+    operation: Schema.optionalKey(ScmOperation),
+    /** The name git signs commits with here (`user.name`); absent when none is set. */
+    author: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ state: Schema.Literal("no-git") }),
   /** AFT-601: which check of the `.git` failed and the command that fixes it. */
@@ -235,6 +243,8 @@ export const ScmPrListItem = Schema.Struct({
   byAgent: Schema.Boolean,
   /** UI v3: the author's login ("" when gh gives none; absent from a server that does not read it). */
   author: Schema.optionalKey(Schema.String),
+  /** Git page: the author's name on GitHub, when they gave one. */
+  authorName: Schema.optionalKey(Schema.String),
   /** Git page: how many comments it has (absent from a server or gh that does not say). */
   comments: Schema.optionalKey(NonNegativeInt),
   /** Git page: who reviewed it or was asked to, logins (a team by its name); absent when unknown. */
@@ -253,6 +263,98 @@ export const ScmPrList = Schema.Struct({
   unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
 });
 export type ScmPrList = typeof ScmPrList.Type;
+
+/** A login and the name behind it ("" when GitHub gives none). */
+const ScmPerson = { login: Schema.String, name: Schema.String };
+
+export const ScmPrCheck = Schema.Struct({
+  /** "e2e / sign-in". */
+  name: Schema.String,
+  state: Schema.Literals(["passed", "failed", "running", "skipped"]),
+  /** Seconds it ran for, once done. */
+  seconds: Schema.optionalKey(NonNegativeInt),
+  /** Its page ("" when there is none). */
+  url: Schema.String,
+  /** The GitHub Actions run and job, digits only; absent for checks of other services (no log, no rerun). */
+  runId: Schema.optionalKey(Schema.String),
+  jobId: Schema.optionalKey(Schema.String),
+});
+export type ScmPrCheck = typeof ScmPrCheck.Type;
+
+/** What was said on a pull request, oldest first: its description, comments and reviews. */
+export const ScmPrRemark = Schema.Struct({
+  ...ScmPerson,
+  kind: Schema.Literals(["opened", "comment", "review"]),
+  /** A review's: APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED. */
+  review: Schema.optionalKey(Schema.String),
+  body: Schema.String,
+  /** ISO time. */
+  at: Schema.String,
+});
+export type ScmPrRemark = typeof ScmPrRemark.Type;
+
+export const SCM_MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export const ScmMergeMethod = Schema.Literals(SCM_MERGE_METHODS);
+export type ScmMergeMethod = typeof ScmMergeMethod.Type;
+
+/** One pull request, for its page. */
+export const ScmPrDetail = Schema.Struct({
+  number: NonNegativeInt,
+  url: Schema.String,
+  title: Schema.String,
+  ...ScmPerson,
+  head: Schema.String,
+  base: Schema.String,
+  /** The head commit shown: a merge is refused by GitHub once it moved. */
+  headSha: Schema.String,
+  /** The head branch lives in someone's fork (it is never deleted from here). */
+  fork: Schema.Boolean,
+  byAgent: Schema.Boolean,
+  /** OPEN, CLOSED, MERGED. */
+  prState: Schema.String,
+  isDraft: Schema.Boolean,
+  /** MERGEABLE, CONFLICTING, UNKNOWN. */
+  mergeable: Schema.String,
+  /** GitHub refuses the merge for now (a rule of the repository is not met). */
+  blocked: Schema.Boolean,
+  createdAt: Schema.String,
+  remarks: Schema.Array(ScmPrRemark),
+  checks: Schema.Array(ScmPrCheck),
+  /** Each reviewer's latest word: APPROVED, CHANGES_REQUESTED, COMMENTED, or REQUESTED while waited for. */
+  reviewers: Schema.Array(Schema.Struct({ ...ScmPerson, state: Schema.String })),
+  files: NonNegativeInt,
+  commits: Schema.Array(Schema.Struct({ sha: Schema.String, subject: Schema.String, author: Schema.String, at: Schema.String })),
+  /** The ways the repository lets a pull request be merged, the usual one first. */
+  methods: Schema.Array(ScmMergeMethod),
+});
+export type ScmPrDetail = typeof ScmPrDetail.Type;
+
+/** What "New pull request" starts from. */
+export const ScmPrStart = Schema.Struct({
+  head: Schema.String,
+  base: Schema.String,
+  /** The local branches it can come from and the remote's branches it can go into. */
+  heads: Schema.Array(Schema.String),
+  bases: Schema.Array(Schema.String),
+  /** Commits and changed files between the two. */
+  commits: NonNegativeInt,
+  files: NonNegativeInt,
+  /** The newest commit's subject (the title until one is written). */
+  subject: Schema.String,
+  /** Who can be asked for a review; absent when gh could not say. */
+  people: Schema.optionalKey(Schema.Array(Schema.Struct(ScmPerson))),
+  /** An open pull request of this branch, when there is one already. */
+  existing: Schema.optionalKey(NonNegativeInt),
+  /** Why gh cannot open one now. */
+  hint: Schema.optionalKey(Schema.String),
+});
+export type ScmPrStart = typeof ScmPrStart.Type;
+
+/** A check's log is cut to its last this many characters. */
+export const SCM_CHECK_LOG_MAX = 200_000;
+/** A pull request's title and text are at most this long. */
+export const SCM_PR_TITLE_MAX = 256;
+export const SCM_PR_BODY_MAX = 60_000;
 
 /** UI v3 Issues: which of a repository's issues the screen lists. */
 export const ScmIssueListState = Schema.Literals(["open", "closed"]);
@@ -379,13 +481,18 @@ export const ScmCommitDetail = Schema.Struct({
 export type ScmCommitDetail = typeof ScmCommitDetail.Type;
 
 export const ScmConflictState = Schema.Struct({
-  operation: Schema.NullOr(Schema.Literals(["merge", "rebase", "cherry-pick", "revert"])),
+  operation: Schema.NullOr(ScmOperation),
   /** The commit being brought in (MERGE_HEAD and friends), when one is. */
   otherSha: Schema.NullOr(Schema.String),
   /** "Merge branch 'feature'", from MERGE_MSG's first line; else the short sha. */
   otherLabel: Schema.NullOr(Schema.String),
   branch: Schema.NullOr(Schema.String),
-  files: Schema.Array(Schema.Struct({ path: Schema.String, x: Schema.String, y: Schema.String })),
+  /** `conflicts`: how many the file still has (0: all edited out). */
+  files: Schema.Array(Schema.Struct({ path: Schema.String, x: Schema.String, y: Schema.String, conflicts: Schema.optionalKey(NonNegativeInt) })),
+  /** Files that had conflicts and have none any more. */
+  done: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The other side's branch ("feature/login"; in a rebase, the branch the commits go on top of). */
+  theirs: Schema.optionalKey(Schema.String),
 });
 export type ScmConflictState = typeof ScmConflictState.Type;
 
@@ -409,6 +516,10 @@ export const ScmResolution = Schema.Union([
 ]);
 export type ScmResolution = typeof ScmResolution.Type;
 
+/** How a step that can stop at conflicts ended. */
+export const ScmFlowResult = Schema.Struct({ outcome: Schema.Literals(["done", "conflicts"]), message: Schema.String });
+export type ScmFlowResult = typeof ScmFlowResult.Type;
+
 const Paths = Schema.Array(Schema.String).check(Schema.isMaxLength(SCM_MAX_PATHS));
 const Errors = Schema.Union([ScmRefused, NotFound, DbError]);
 const Base = { projectId: Schema.String, target: ScmTarget };
@@ -425,8 +536,9 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmUnstage", { payload: { ...Base, paths: Paths }, error: Errors }),
   /** Snapshot first (undoable), then back to the index; untracked files go to the Trash. */
   Rpc.make("ScmDiscard", { payload: { ...Base, paths: Paths }, error: Errors }),
+  /** `amend`: into the last commit instead (an empty message keeps that commit's own). */
   Rpc.make("ScmCommit", {
-    payload: { ...Base, message: Schema.String },
+    payload: { ...Base, message: Schema.String, amend: Schema.optionalKey(Schema.Boolean) },
     success: Schema.Struct({ sha: Schema.String }),
     error: Errors,
   }),
@@ -443,6 +555,15 @@ export const ScmRpcs = RpcGroup.make(
   /** Fetch, then fast-forward only. */
   Rpc.make("ScmPull", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   Rpc.make("ScmFetch", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
+  /**
+   * "Pull and push": fetch, put the branch's own commits on top of the remote's, then (with `push`)
+   * push. Stops at conflicts without pushing; never forced.
+   */
+  Rpc.make("ScmPullRebase", { payload: { ...Base, push: Schema.Boolean }, success: ScmFlowResult, error: Errors }),
+  /** "Finish merge": commits it (a rebase goes on, and may stop at the next conflict). Never pushes. */
+  Rpc.make("ScmFinishMerge", { payload: Base, success: ScmFlowResult, error: Errors }),
+  /** "Cancel merge": back to before it started. */
+  Rpc.make("ScmCancelMerge", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   /** S4: stage / unstage / discard the selected lines of one file, if its diff still has `patchHash`. */
   Rpc.make("ScmApplySelection", {
     payload: {
@@ -464,6 +585,58 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmPrList", {
     payload: { state: ScmPrListState, projectId: Schema.optionalKey(Schema.String), author: Schema.optionalKey(ScmPrAuthor) },
     success: ScmPrList,
+    error: Errors,
+  }),
+  /** One pull request with its conversation, checks, reviews, commits and merge methods. */
+  Rpc.make("ScmPrView", { payload: { projectId: Schema.String, number: NonNegativeInt }, success: ScmPrDetail, error: Errors }),
+  /** Its changed files as diffs. */
+  Rpc.make("ScmPrFiles", {
+    payload: { projectId: Schema.String, number: NonNegativeInt },
+    success: Schema.Struct({ files: Schema.Array(DiffFile), truncated: Schema.Boolean }),
+    error: Errors,
+  }),
+  /** Merges it on GitHub, only while its head is still `headSha`; `deleteBranch` also deletes the branch there. */
+  Rpc.make("ScmPrMerge", {
+    payload: { projectId: Schema.String, number: NonNegativeInt, headSha: Schema.String, method: ScmMergeMethod, deleteBranch: Schema.Boolean },
+    success: Schema.Struct({ message: Schema.String }),
+    error: Errors,
+  }),
+  /** The failed steps' log of a GitHub Actions job. */
+  Rpc.make("ScmPrCheckLog", {
+    payload: { projectId: Schema.String, runId: Schema.String, jobId: Schema.optionalKey(Schema.String) },
+    success: Schema.Struct({ log: Schema.String, truncated: Schema.Boolean }),
+    error: Errors,
+  }),
+  /** "Run again": the failed jobs of these GitHub Actions runs. */
+  Rpc.make("ScmPrRerun", {
+    payload: { projectId: Schema.String, runIds: Schema.Array(Schema.String).check(Schema.isMaxLength(20)) },
+    success: Schema.Struct({ message: Schema.String }),
+    error: Errors,
+  }),
+  /** What a new pull request would hold; reads only. */
+  Rpc.make("ScmPrStart", {
+    payload: { projectId: Schema.String, head: Schema.optionalKey(Schema.String), base: Schema.optionalKey(Schema.String) },
+    success: ScmPrStart,
+    error: Errors,
+  }),
+  /** "Write it for me": a title and text drafted from the branch's commits and diff by a fast model with no tools. */
+  Rpc.make("ScmPrDraftText", {
+    payload: { projectId: Schema.String, head: Schema.String, base: Schema.String },
+    success: Schema.Struct({ title: Schema.String, body: Schema.String }),
+    error: Errors,
+  }),
+  /** "Push and open": pushes the branch (never forced), then opens the pull request. */
+  Rpc.make("ScmPrCreate", {
+    payload: {
+      projectId: Schema.String,
+      head: Schema.String,
+      base: Schema.String,
+      title: Schema.String.check(Schema.isMaxLength(SCM_PR_TITLE_MAX)),
+      body: Schema.String.check(Schema.isMaxLength(SCM_PR_BODY_MAX)),
+      reviewers: Schema.Array(Schema.String).check(Schema.isMaxLength(50)),
+      draft: Schema.Boolean,
+    },
+    success: Schema.Struct({ number: NonNegativeInt, url: Schema.String }),
     error: Errors,
   }),
   /** UI v3 Issues: every project's (or `projectId`'s) issues in `state`, everyone's (or the owner's: `filter`), newest first. */

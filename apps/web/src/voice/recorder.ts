@@ -61,14 +61,29 @@ export const startFakeRecorder = (onChunk: (pcm: Uint8Array) => void, onLevel: (
   };
 };
 
+/** The microphones this Mac has now, by name (none are named before the first permission). */
+export const microphones = async (): Promise<readonly { readonly id: string; readonly label: string }[]> => {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((d) => d.kind === "audioinput" && d.label !== "" && d.deviceId !== "default" && d.deviceId !== "communications")
+      .map((d) => ({ id: d.deviceId, label: d.label }));
+  } catch {
+    return [];
+  }
+};
+
+/** `microphone`: the chosen one's name ("" is the system's); one that is unplugged falls back to the system's. */
 export const startRecorder = async (
   onChunk: (pcm: Uint8Array) => void,
   onLevel: (level: number) => void,
+  microphone = "",
 ): Promise<Recorder> => {
   let stream: MediaStream;
   try {
+    const chosen = microphone === "" ? undefined : (await microphones()).find((m) => m.label === microphone);
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { ...(chosen === undefined ? {} : { deviceId: { ideal: chosen.id } }), channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch (error) {
     const name = error instanceof DOMException ? error.name : "";

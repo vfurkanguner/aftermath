@@ -61,7 +61,7 @@ test("the hover line names the title, status, agent, account and time", () => {
   expect(chatHoverText(thread({ status: "running", model: "" }), NOW)).toBe("Fix the login · Running · Claude · 5 min ago");
 });
 
-test("activity counts shown chats only, and the lamp puts needs-you first", () => {
+test("activity counts shown threads only, and the lamp puts needs-you first", () => {
   const a = activityOf([
     thread({ status: "running" }),
     thread({ status: "running" }),
@@ -77,7 +77,7 @@ test("activity counts shown chats only, and the lamp puts needs-you first", () =
   expect(activityText({ running: 0, needsYou: 0 })).toBe("");
 });
 
-test("Needs you walks every project's waiting chats in order, wrapping around", () => {
+test("Needs you walks every project's waiting threads in order, wrapping around", () => {
   const chats = needsYouChats([
     { threads: [thread({ id: "a", status: "awaiting-approval" }), thread({ id: "b" })] },
     { threads: [thread({ id: "c", status: "awaiting-approval" }), thread({ id: "d", status: "awaiting-approval", hidden: true })] },

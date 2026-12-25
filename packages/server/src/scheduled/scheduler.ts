@@ -198,7 +198,7 @@ const RESTART_COPY = "Aftermath restarted during the run.";
 const STOPPED_COPY = "The run was stopped before it finished.";
 const OVERLAP_COPY = "The previous run of this task is still going.";
 const RUNS_DEFAULT = 50;
-const LOOP_GONE_COPY = "Its chat was deleted or archived.";
+const LOOP_GONE_COPY = "Its thread was deleted or archived.";
 const LOOP_EXPIRED_COPY = "It expired 30 days after it was started.";
 /** Metrics 2: how often projects without a report task are looked for (besides the boot). */
 export const REPORT_SEED_EVERY_MS = 3_600_000;
@@ -702,7 +702,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             .pipe(Effect.result);
           if (thread._tag === "Failure") {
             yield* deps.engine.releaseSlot(run.id);
-            yield* finish(run.id, task.projectId, { status: "failed", error: `The chat could not be opened: ${errorText(thread.failure)}` });
+            yield* finish(run.id, task.projectId, { status: "failed", error: `The thread could not be opened: ${errorText(thread.failure)}` });
             return;
           }
           threadId = thread.success.id;
@@ -1052,7 +1052,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const prompt = command.kind === "interval" ? command.prompt : (command.prompt ?? LOOP_AUTONOMOUS_PROMPT);
         if (prompt.length > SCHEDULE_PROMPT_MAX) return yield* invalid(`At most ${SCHEDULE_PROMPT_MAX} characters.`);
         const nowMs = deps.now();
-        const label = command.kind === "self" && command.prompt === null ? "this chat's task" : prompt.replace(/\s+/g, " ");
+        const label = command.kind === "self" && command.prompt === null ? "this thread's task" : prompt.replace(/\s+/g, " ");
         const title = `Loop: ${label}`.slice(0, SCHEDULE_TITLE_MAX);
         const interval = command.kind === "interval";
         const slotFields = { trigger: interval ? ("cron" as const) : ("manual" as const), cron: interval ? command.cron : null, runAt: null, timezone };
@@ -1084,7 +1084,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const ends = `${dateIn(nowMs + LOOP_EXPIRY_MS, timezone)}`;
         yield* deps.loop.chatLine(
           threadId,
-          `${LOOP_NOTICE_PREFIX} started: ${interval ? taskWords(task).toLowerCase() : "self-paced"} · ${prompt === LOOP_AUTONOMOUS_PROMPT ? "this chat's task" : `“${label.slice(0, 80)}”`} · ends ${ends}`,
+          `${LOOP_NOTICE_PREFIX} started: ${interval ? taskWords(task).toLowerCase() : "self-paced"} · ${prompt === LOOP_AUTONOMOUS_PROMPT ? "this thread's task" : `“${label.slice(0, 80)}”`} · ends ${ends}`,
         );
         // Claude Code's /loop runs the prompt at once, then on its schedule.
         yield* lock.withPermits(1)(Store.claimManual(task, nowMs, "schedule").pipe(withDb, Effect.andThen(pump)));
@@ -1109,9 +1109,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             {
               name: LOOP_NEXT_TOOL,
               description:
-                "This turn is a run of the chat's /loop, which Aftermath runs (it survives the session). For a self-paced loop: says when the " +
+                "This turn is a run of the thread's /loop, which Aftermath runs (it survives the session). For a self-paced loop: says when the " +
                 "next run should be (delaySeconds, 60–3600; none named: 20 minutes) and why in one short line; noChange true when this run " +
-                "found nothing new (such runs collapse in the chat). For a loop on a fixed interval only noChange counts.",
+                "found nothing new (such runs collapse in the thread). For a loop on a fixed interval only noChange counts.",
               params: [
                 { name: "delaySeconds", description: "Seconds until the next run (60–3600).", required: false, type: "number" },
                 { name: "reason", description: "One short line: why that time.", required: true },
@@ -1136,7 +1136,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             {
               name: LOOP_STOP_TOOL,
               description:
-                "Stops this chat's /loop for good (the task is done, or further runs cannot help), with the reason in one line. The owner is told.",
+                "Stops this thread's /loop for good (the task is done, or further runs cannot help), with the reason in one line. The owner is told.",
               params: [{ name: "reason", description: "One short line: why the loop stops.", required: true }],
               call: (input) =>
                 Effect.gen(function* () {
@@ -1160,10 +1160,10 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       if (found === null) return null;
       const tools = `mcp__${LOOP_SERVER_NAME}__${LOOP_NEXT_TOOL}`;
       return found.loop.mode === "self-paced"
-        ? `This turn is a run of this chat's self-paced /loop, run by Aftermath. Before you end it, call ${tools} with when the next run ` +
+        ? `This turn is a run of this thread's self-paced /loop, run by Aftermath. Before you end it, call ${tools} with when the next run ` +
             `should be (60–3600 s) and a one-line reason (noChange true when nothing changed), or mcp__${LOOP_SERVER_NAME}__${LOOP_STOP_TOOL} ` +
             "when the work is done or more runs cannot help. Naming no time: the next run is in 20 minutes."
-        : `This turn is a run of this chat's /loop on a fixed interval, run by Aftermath. When this run found nothing new, call ${tools} ` +
+        : `This turn is a run of this thread's /loop on a fixed interval, run by Aftermath. When this run found nothing new, call ${tools} ` +
             `with noChange true (and a reason); call mcp__${LOOP_SERVER_NAME}__${LOOP_STOP_TOOL} when the work is done.`;
     };
 

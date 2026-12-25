@@ -1,5 +1,5 @@
 import type { ScmBranch, ScmBranchDetail, ScmBranchDetails } from "@aftermath/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -11,10 +11,12 @@ import { GitBar, GitCell, GitLabel, GitList, GitNote, GitRow, GitRowText, GitSea
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { copyText, GitRowMenu } from "./git-row-menu";
 import { aheadBehindText, type BranchPr, branchOrder, branchTrack, homePath, prHeadOf, prsByBranch } from "./git-view";
+import { GitWorktrees } from "./git-worktrees";
 import { agoText, errorText } from "./scm-view";
 
 /*
- * UI v3 Git page, Branches (VSlackGitBranches): the checkout's local or remote branches
+ * The Git page's Branches tab: the checkout's local or remote branches, and its worktrees
+ * (`GitWorktrees`, the third segment). The branches:
  * (`ScmBranchDetails`), the current one first and labelled; each with its tip commit (subject,
  * author, when), ahead/behind against its upstream and against the base branch, and its pull
  * request (from `ScmPrList`, open then merged). The base branch first, then the current one. One
@@ -24,7 +26,7 @@ import { agoText, errorText } from "./scm-view";
  * header's branch menu does).
  */
 
-type Side = "local" | "remote";
+type Side = "local" | "remote" | "worktrees";
 
 export function GitBranches({
   projectId,
@@ -35,7 +37,8 @@ export function GitBranches({
   onSwitch,
   onPull,
   onPush,
-  onCounts,
+  onHistory,
+  worktrees,
 }: {
   readonly projectId: string;
   /** The local branches (`ScmBranches`), for New branch's "made" check. */
@@ -47,8 +50,10 @@ export function GitBranches({
   readonly onSwitch: (branch: string, create: boolean) => void;
   readonly onPull: () => void;
   readonly onPush: () => void;
-  /** The local and remote counts once read (the page's tab count is the local one). */
-  readonly onCounts?: (counts: { readonly local: number; readonly remote: number }) => void;
+  /** Shows the branch's commits in the Code tab. */
+  readonly onHistory: (branch: string) => void;
+  /** The Worktrees segment's own props. */
+  readonly worktrees: Omit<ComponentProps<typeof GitWorktrees>, "projectId" | "bar">;
 }) {
   const [filter, setFilter] = useState("");
   const [side, setSide] = useState<Side>("local");
@@ -57,6 +62,8 @@ export function GitBranches({
   const [details, setDetails] = useState<ScmBranchDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prs, setPrs] = useState<ReadonlyMap<string, BranchPr> | null>(null);
+  /** Where the Worktrees segment puts its own words and buttons: this bar. */
+  const [bar, setBar] = useState<HTMLElement | null>(null);
   const now = useNow();
 
   const load = useCallback(async () => {
@@ -88,11 +95,8 @@ export function GitBranches({
   const all = details?.branches ?? [];
   const local = all.filter((b) => !b.remote);
   const remote = all.filter((b) => b.remote);
-  useEffect(() => {
-    if (details !== null) onCounts?.({ local: local.length, remote: remote.length });
-  }, [details, local.length, remote.length, onCounts]);
   const q = filter.trim().toLowerCase();
-  const shown = (side === "local" ? local : remote)
+  const shown = (side === "remote" ? remote : local)
     .filter((b) => q === "" || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
   const ordered = branchOrder(shown, details?.base ?? null);
   const trimmed = name.trim();
@@ -111,17 +115,20 @@ export function GitBranches({
   return (
     <div data-testid="git-branches" data-side={side} className="flex min-h-0 flex-1 flex-col">
       <GitBar>
-        <SegmentedControl size="sm" aria-label="Local or remote branches" value={side} onValueChange={(v) => setSide(v as Side)}>
+        <SegmentedControl size="sm" aria-label="Which branches" value={side} onValueChange={(v) => setSide(v as Side)}>
           <SegmentedControlItem value="local" data-testid="git-branches-local" className="flex-none">
             Local · {details === null ? branches.length : local.length}
           </SegmentedControlItem>
           <SegmentedControlItem value="remote" data-testid="git-branches-remote" className="flex-none">
             Remote · {remote.length}
           </SegmentedControlItem>
+          <SegmentedControlItem value="worktrees" data-testid="git-branches-worktrees" className="flex-none">
+            Worktrees · {worktrees.worktrees?.length ?? 0}
+          </SegmentedControlItem>
         </SegmentedControl>
-        <GitSearch value={filter} onChange={setFilter} placeholder="Filter branches" className="w-55" />
-        <span className="flex-1" />
-        {creating ? (
+        {side === "worktrees" ? null : <GitSearch value={filter} onChange={setFilter} placeholder="Filter branches" className="w-55" />}
+        {side === "worktrees" ? <span ref={setBar} className="flex min-w-0 flex-1 items-center gap-2" /> : <span className="flex-1" />}
+        {side === "worktrees" ? null : creating ? (
           <>
             <Input
               data-testid="git-branch-new"
@@ -150,12 +157,13 @@ export function GitBranches({
           </Button>
         )}
       </GitBar>
-      {error !== null ? (
+      {side === "worktrees" ? <GitWorktrees projectId={projectId} bar={bar} {...worktrees} /> : null}
+      {side !== "worktrees" && error !== null ? (
         <p role="alert" className="px-5 py-2 text-ui-sm text-status-danger">
           {error}
         </p>
       ) : null}
-      {details === null ? (
+      {side === "worktrees" ? null : details === null ? (
         error === null ? <GitNote>Reading branches…</GitNote> : null
       ) : shown.length === 0 ? (
         <GitNote>{q !== "" ? "No branch matches the filter." : side === "remote" ? "No remote branches. Fetch to read them." : "No branches yet."}</GitNote>
@@ -172,11 +180,12 @@ export function GitBranches({
               onSwitch={onSwitch}
               onPull={onPull}
               onPush={onPush}
+              onHistory={onHistory}
             />
           ))}
         </GitList>
       )}
-      {details?.truncated === true ? <GitNote>Only the newest branches are listed.</GitNote> : null}
+      {side !== "worktrees" && details?.truncated === true ? <GitNote>Only the newest branches are listed.</GitNote> : null}
     </div>
   );
 }
@@ -190,7 +199,9 @@ function BranchRow({
   onSwitch,
   onPull,
   onPush,
+  onHistory,
 }: {
+  readonly onHistory: (branch: string) => void;
   readonly branch: ScmBranchDetail;
   readonly base: string | null;
   /** undefined: not read yet; null: none. */
@@ -328,6 +339,10 @@ function BranchRow({
             Open pull request
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem data-testid="git-branch-history" onSelect={() => onHistory(b.name)}>
+          <Icon name="history" size="sm" />
+          Show its commits
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => copyText(b.name)}>
           <Icon name="copy" size="sm" />
           Copy branch name

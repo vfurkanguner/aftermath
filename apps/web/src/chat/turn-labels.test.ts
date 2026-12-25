@@ -22,7 +22,7 @@ const turn = (agent: TurnView["agent"], model: string | null, accountId: string 
   accountId,
 });
 
-describe("turnLabels (UI v3 chat labels)", () => {
+describe("turnLabels (UI v3 thread labels)", () => {
   test("the first turn names neither: the header and composer already do", () => {
     expect(turnLabels([turn("claude", "opus", "a1")], 0)).toEqual({ agent: false, account: false });
   });

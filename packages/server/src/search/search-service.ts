@@ -10,7 +10,7 @@ import {
 import { Cause, Context, Duration, Effect, Exit, Layer, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { ChatService } from "../chat/chat-service.js";
-import { currentProjectScope } from "../remote/caller.js";
+import { currentProjectScope, currentRemote } from "../remote/caller.js";
 import { makeTimingRing } from "../chat/hub.js";
 import { makeFileIndex } from "./file-index.js";
 import { indexChunk, queuePending, skipPoisonChunk } from "./indexer.js";
@@ -187,13 +187,14 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
           const kinds = new Set(req.kinds);
           // Remote access: a person's search covers only its granted projects, before any limit.
           const scope = yield* currentProjectScope;
+          const person = scope === undefined ? undefined : (yield* currentRemote)?.accountId;
           const match = buildMatchQuery(req.query);
           const hits: Array<SearchHit> = [];
           let filesTruncated = false;
           const wantedTextKinds = SEARCH_KINDS.filter((k): k is TextKind => kinds.has(k) && TEXT_KINDS.includes(k as TextKind));
           const textByKind =
             match !== null && wantedTextKinds.length > 0
-              ? yield* textHitsByKinds(wantedTextKinds, match, req.projectId, scope).pipe(withDb)
+              ? yield* textHitsByKinds(wantedTextKinds, match, req.projectId, scope, person).pipe(withDb)
               : new Map<TextKind, SearchHit[]>();
           // Hits are returned in `SEARCH_KINDS` order.
           for (const kind of SEARCH_KINDS) {

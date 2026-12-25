@@ -14,7 +14,7 @@ import {
 import { Context, Deferred, Duration, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
-import { projectOfThread, projectsOfCards, projectsOfThreads } from "../db/remote-grants.js";
+import { hiddenFrom, projectOfThreadFor, projectsOfCards, projectsOfThreads } from "../db/remote-grants.js";
 import { ServerStartError } from "../config.js";
 import { currentRemote, ProjectScope } from "./caller.js";
 import { RemoteAccessRegistry, type RemoteAccessRegistryShape } from "./registry.js";
@@ -44,7 +44,21 @@ const ZERO: UsageTotals = {
   cacheHitRatio: null,
 };
 
-const workspace = (w: Workspace, g: Grants): Workspace => ({ projects: w.projects.filter((p) => g.has(p.project.id)) });
+/** Granted projects, without the threads not shared with `accountId` (a card's chat under one stands on its own). */
+export const workspaceFor = (w: Workspace, g: Grants, accountId: string): Workspace => ({
+  projects: w.projects
+    .filter((p) => g.has(p.project.id))
+    .map((p) => {
+      const hidden = new Set(p.threads.filter((t) => t.private === true && t.startedBy?.accountId !== accountId).map((t) => t.id));
+      if (hidden.size === 0) return p;
+      return {
+        ...p,
+        threads: p.threads
+          .filter((t) => !hidden.has(t.id))
+          .map((t) => (t.parentThreadId !== null && hidden.has(t.parentThreadId) ? { ...t, parentThreadId: null } : t)),
+      };
+    }),
+});
 
 /**
  * Per-project rows of granted projects; the cross-project totals (tiles, days, models, accounts,
@@ -114,10 +128,20 @@ export const narrowPresence = (
 const makeFilters = (deps: FilterDeps) => {
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
   const grants = (person: RemoteCaller) => deps.registry.grants(person.accountId, false);
-  const threadGranted = (threadId: string, g: Grants) =>
-    withSql(projectOfThread(threadId)).pipe(
+  const threadGranted = (person: RemoteCaller, threadId: string, g: Grants) =>
+    withSql(projectOfThreadFor(person.accountId, threadId)).pipe(
       Effect.flatMap((p) => (p !== undefined && g.has(p) ? Effect.void : Effect.fail(new NotFound({ what: "thread", id: threadId })))),
     );
+
+  /** `rows` without those of threads not shared with `person` (the last fence, whatever the query did). */
+  const shared = <A>(person: RemoteCaller, rows: ReadonlyArray<A>, threadOf: (row: A) => string | null) =>
+    withSql(hiddenFrom(person.accountId, rows.flatMap((r) => threadOf(r) ?? []))).pipe(
+      Effect.map((hidden) => (hidden.size === 0 ? rows : rows.filter((r) => !hidden.has(threadOf(r) ?? "")))),
+    );
+  const usageFor = (person: RemoteCaller) => (u: UsageSummary, g: Grants) => {
+    const narrowed = usage(u, g);
+    return Effect.map(shared(person, narrowed.topThreads, (t) => t.threadId), (topThreads): UsageSummary => ({ ...narrowed, topThreads }));
+  };
 
   /**
    * The handler re-run on every grant change, its query scoped to the grants (so a limit inside it
@@ -126,7 +150,7 @@ const makeFilters = (deps: FilterDeps) => {
    * replay their current state first); when a project was taken away, the old one is dropped at
    * once, so nothing of that project is served after the ungrant.
    */
-  const scopedStream = <A>(person: RemoteCaller, make: (g: Grants) => Stream.Stream<A, unknown, unknown>, f: (a: A, g: Grants) => A) =>
+  const scopedStream = <A>(person: RemoteCaller, make: (g: Grants) => Stream.Stream<A, unknown, unknown>, f: (a: A, g: Grants) => Effect.Effect<A>) =>
     Stream.suspend(() => {
       /** Subscriptions still running, oldest first (more than one only while a newer one has not emitted). */
       const live: Array<{ readonly grants: Grants; readonly superseded: Deferred.Deferred<void> }> = [];
@@ -168,7 +192,7 @@ const makeFilters = (deps: FilterDeps) => {
                 let handedOver = live.length === 1;
                 return make(g).pipe(
                   Stream.provideService(ProjectScope, [...g]),
-                  Stream.map((a) => f(a, g)),
+                  Stream.mapEffect((a) => f(a, g)),
                   // The grants only grew: the older ones end once this one has emitted.
                   Stream.tap(() => {
                     if (handedOver) return Effect.void;
@@ -196,16 +220,16 @@ const makeFilters = (deps: FilterDeps) => {
       case "workspace":
         // Scoped like usage: the card chats' states are read for granted projects only, and a
         // board change elsewhere sends no frame; the filter below is a second fence.
-        return scopedStream(person, () => original(payload, options) as Stream.Stream<Workspace, unknown, unknown>, workspace);
+        return scopedStream(person, () => original(payload, options) as Stream.Stream<Workspace, unknown, unknown>, (w, g) => Effect.succeed(workspaceFor(w, g, person.accountId)));
       case "usage":
         return isStream
-          ? scopedStream(person, () => original(payload, options) as Stream.Stream<UsageSummary, unknown, unknown>, usage)
+          ? scopedStream(person, () => original(payload, options) as Stream.Stream<UsageSummary, unknown, unknown>, usageFor(person))
           : Effect.gen(function* () {
               const g = yield* grants(person);
               const u = (yield* (original(payload, options) as Effect.Effect<UsageSummary, unknown, unknown>).pipe(
                 Effect.provideService(ProjectScope, [...g]),
               )) as UsageSummary;
-              return usage(u, g);
+              return yield* usageFor(person)(u, g);
             });
       case "agent-starts": {
         // Re-subscribed on every grant change: a newly granted project's starts appear, an
@@ -214,7 +238,7 @@ const makeFilters = (deps: FilterDeps) => {
         return scopedStream(
           person,
           (g) => original({ ...payload, projectIds: asked.filter((id) => g.has(id)) }, options) as Stream.Stream<AgentStart, unknown, unknown>,
-          (start) => start,
+          (start) => Effect.succeed(start),
         );
       }
       case "search":
@@ -222,20 +246,20 @@ const makeFilters = (deps: FilterDeps) => {
           const g = yield* grants(person);
           const projectId = payload.projectId;
           if (typeof projectId === "string" && !g.has(projectId)) return yield* new NotFound({ what: "project", id: projectId });
-          if (typeof payload.worktreeThreadId === "string") yield* threadGranted(payload.worktreeThreadId, g);
+          if (typeof payload.worktreeThreadId === "string") yield* threadGranted(person, payload.worktreeThreadId, g);
           // The query itself is scoped (before its per-kind limit); the filter below is a second fence.
           const result = (yield* (original(payload, options) as Effect.Effect<SearchResult, unknown, unknown>).pipe(
             Effect.provideService(ProjectScope, [...g]),
           )) as SearchResult;
           // The indexing backlog is host-wide: not a person's to see.
-          return { ...result, hits: result.hits.filter((h) => g.has(h.projectId)), indexPending: 0 };
+          return { ...result, hits: yield* shared(person, result.hits.filter((h) => g.has(h.projectId)), (h) => h.threadId), indexPending: 0 };
         });
       case "bookmarks":
         return Effect.gen(function* () {
           const g = yield* grants(person);
-          if (typeof payload.threadId === "string") yield* threadGranted(payload.threadId, g);
+          if (typeof payload.threadId === "string") yield* threadGranted(person, payload.threadId, g);
           const list = (yield* (original(payload, options) as Effect.Effect<ReadonlyArray<Bookmark>, unknown, unknown>)) as ReadonlyArray<Bookmark>;
-          return list.filter((b) => g.has(b.projectId));
+          return yield* shared(person, list.filter((b) => g.has(b.projectId)), (b) => b.threadId);
         });
       case "terminals":
         // Remote final wave I3 (owner ruling): every terminal is the owner's unsandboxed shell, and
@@ -245,6 +269,7 @@ const makeFilters = (deps: FilterDeps) => {
         return Effect.gen(function* () {
           const g = yield* grants(person);
           const threadProjects = yield* withSql(projectsOfThreads(stringList(payload.visibleThreadIds)));
+          for (const id of yield* withSql(hiddenFrom(person.accountId, [...threadProjects.keys()]))) threadProjects.delete(id);
           const cardProjects = yield* withSql(projectsOfCards(stringList(payload.visibleCardIds)));
           const narrowed = narrowPresence(payload, g, threadProjects, cardProjects);
           return yield* (original(narrowed, options) as Effect.Effect<unknown, unknown, unknown>);

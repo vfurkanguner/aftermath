@@ -292,8 +292,8 @@ function MenuShowcase() {
           <DropdownMenuItem icon="organization" description="6 members · 3 projects" onSelect={() => setPicked("acme")}>
             Acme
           </DropdownMenuItem>
-          <DropdownMenuItem icon="compose" shortcut="⌘N" onSelect={() => setPicked("new chat")}>
-            New chat
+          <DropdownMenuItem icon="compose" shortcut="⌘N" onSelect={() => setPicked("new thread")}>
+            New thread
           </DropdownMenuItem>
           <DropdownMenuItem icon="board" meta="12 open" onSelect={() => setPicked("board")}>
             Open board

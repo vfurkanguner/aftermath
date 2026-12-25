@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Reading the schema."
+    },
+    {
+      "type": "fail",
+      "message": "You've hit your limit"
+    }
+  ],
+  "rateLimits": [
+    {
+      "window": "five_hour",
+      "status": "rejected",
+      "usedPct": 100,
+      "resetsAt": "2099-01-01T15:40:00.000Z"
+    }
+  ]
+}

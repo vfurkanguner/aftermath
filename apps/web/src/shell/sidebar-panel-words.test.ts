@@ -43,7 +43,7 @@ const thread = (over: Partial<Thread> = {}): Thread =>
 
 const card = (id: string, column: string) => ({ id, title: id, column, attention: null }) as NonNullable<Thread["card"]>;
 
-test("inProgressCount counts each In progress card once, from its chats", () => {
+test("inProgressCount counts each In progress card once, from its threads", () => {
   const threads = [
     thread({ id: "a", card: card("c1", "in_progress") }),
     // The same card's review chat: still one card.
@@ -61,7 +61,7 @@ test("inProgressText reads N in progress, and nothing at zero", () => {
   expect(inProgressText(0)).toBe("");
 });
 
-test("runningChats holds running and waiting chats across projects, waiting first, newest first", () => {
+test("runningChats holds running and waiting threads across projects, waiting first, newest first", () => {
   const projects = [
     {
       threads: [
@@ -101,7 +101,7 @@ test("chatActivity reads the newest running subagent's task, else waiting, else 
   expect(chatActivity(thread({ status: "awaiting-approval" }))).toBe("Waiting for you");
 });
 
-test("allProjectsText counts projects and running chats", () => {
+test("allProjectsText counts projects and running threads", () => {
   expect(allProjectsText(3, 4)).toBe("3 projects · 4 running");
   expect(allProjectsText(1, 0)).toBe("1 project");
 });
@@ -121,7 +121,7 @@ test("the panel lists every project of the workspace (no rail pick): Recents joi
   expect(recentChats([{ threads: [a] }, { threads: [b] }, { threads: [c] }]).map((t) => t.projectId)).toEqual(["p1", "p2", "p3"]);
 });
 
-test("splitPinned: pinned top-level chats and their card chats go to Pinned; a card chat's own pin is ignored", () => {
+test("splitPinned: pinned top-level threads and their card threads go to Pinned; a card thread's own pin is ignored", () => {
   const pin = thread({ id: "pin", pinnedAt: "2026-12-01T00:00:00Z" });
   const child = thread({ id: "child", parentThreadId: "pin" });
   const plain = thread({ id: "plain" });
@@ -137,7 +137,7 @@ test("splitPinned: pinned top-level chats and their card chats go to Pinned; a c
 
 const item = (id: string, at: number, rank = 2): RecentItem => ({ id, at, rank });
 
-test("recentOrder: chats of the same state by their newest activity", () => {
+test("recentOrder: threads of the same state by their newest activity", () => {
   const items = [item("old", 1), item("mid", 5), item("new", 9), item("newer", 12)];
   expect(recentOrder(items)).toEqual(["newer", "new", "mid", "old"]);
   expect(recentOrder([])).toEqual([]);
@@ -165,7 +165,7 @@ test("Recents mixes projects: failed and waiting first, then running, then the r
   expect(recentOrder(recent.map((x) => chatRecentItem(x, [])))).toEqual(["c-failed", "b-run", "b-new", "a-old"]);
 });
 
-test("Pinned groups its chats with their card chats, newest first, and counts top-level chats only", () => {
+test("Pinned groups its threads with their card threads, newest first, and counts top-level threads only", () => {
   const pinA = thread({ id: "pinA", updatedAt: "2026-12-10T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
   const cardOfA = thread({ id: "cardA", parentThreadId: "pinA", updatedAt: "2026-12-12T12:00:00Z" });
   const pinB = thread({ id: "pinB", projectId: "p2", updatedAt: "2026-12-11T09:00:00Z", pinnedAt: "2026-12-02T00:00:00Z" });
@@ -178,7 +178,7 @@ test("Pinned groups its chats with their card chats, newest first, and counts to
   expect(recentOrder([chatRecentItem(pinA, [cardOfA]), chatRecentItem(pinB, [])])).toEqual(["pinA", "pinB"]);
 });
 
-test("chatRecentItem: at the newest activity of the chat and its card chats", () => {
+test("chatRecentItem: at the newest activity of the thread and its card threads", () => {
   const root = thread({ id: "r", updatedAt: "2026-12-12T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
   expect(chatRecentItem(root, [])).toEqual({ id: "r", at: Date.parse("2026-12-12T09:00:00Z"), rank: 2 });
   const child = thread({ id: "c", parentThreadId: "r", updatedAt: "2026-12-12T10:00:00Z" });

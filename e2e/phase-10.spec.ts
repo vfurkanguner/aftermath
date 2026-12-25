@@ -40,6 +40,7 @@ import {
   mcpEchoTurn,
   mcpShareDiag,
   mcpShareRow,
+  showMcpShare,
   removeSharedMcp,
   siblingsOf,
   writeSharedMcp,
@@ -117,6 +118,7 @@ import {
   type SearchKind,
 } from "./helpers/phase10";
 import { deniedProbe, FAKE_API_KEY, FAKE_CLAUDE_AUTH, openSettings, rpcDetailed, securityShim, sendRpc } from "./helpers/phase9";
+import { openEndedSteps } from "./helpers/steps";
 import {
   BRANCH_PREFIX,
   chatSlug,
@@ -140,7 +142,7 @@ import {
   WORKTREES_DIR,
   worktreePathFor,
 } from "./helpers/worktree-chat";
-import { repoName, newChatIn, projectTile } from "./helpers/project";
+import { repoName, newChatIn } from "./helpers/project";
 import { terminals } from "./helpers/terminal";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import {
@@ -169,10 +171,11 @@ const LONG_TEST_MS = 300_000;
 const SETTLE_MS = 400;
 /**
  * Shift+Tab presses allowed from the composer to the rail: every rendered turn control on the way,
- * each turn's two copy actions (the message's and the response's) included. Measured at 297 on
- * this 60-turn thread; the margin absorbs the virtualiser's range.
+ * each turn's message actions (edit, copy) and response actions (copy, try again, fork) included.
+ * It was 297 on this 60-turn thread with the two copies alone; three more a turn, and a margin
+ * for the virtualiser's range.
  */
-const BACKWARD_TAB_LIMIT = 380;
+const BACKWARD_TAB_LIMIT = 620;
 /** A window short enough that a 60-turn rail overflows (review M4: the sweep and the resize path). */
 const RAIL_SHORT_WINDOW_PX = 600;
 /** A scroll up from the bottom past stick-to-bottom's 70 px near-bottom threshold, inside the last reply (review R1-M2). */
@@ -874,7 +877,7 @@ test("search-files", async () => {
   writeFileSync(join(repo, "node_modules/ignored-needle.txt"), "x\n");
   const projectId = await addProjectRpc(launched.page, repo);
   const e: P10Env = { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
-  await expect(projectTile(e.page, e.project)).toBeAttached({ timeout: UI_MS });
+  await expect(e.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_MS });
   const c = await chat(e, "File target");
   // A nested file by a path substring.
   await openSpotlight(e.page);
@@ -1178,6 +1181,7 @@ async function interactionWalk(e: P10Env, railThreadId: string, railTurnIds: str
   await c.panel.getByTestId("chat-menu").click();
   await page.keyboard.press("Escape");
   await sendAndWait(page, e.dataDir, c.panel, c.id, "tools-canary walk");
+  await openEndedSteps(c.panel);
   await c.panel.getByTestId("tool-row").first().getByRole("button").first().click();
   await page.keyboard.press("Meta+KeyB");
   const board = page.locator('[data-testid="board-panel"][data-state="ready"]');
@@ -1206,6 +1210,7 @@ test("motion-tokens", async () => {
   const e = await setupP10(tr);
   const c = await chat(e, "Motion tokens");
   await sendAndWait(e.page, e.dataDir, c.panel, c.id, "tools-canary go");
+  await openEndedSteps(c.panel);
   const durationOf = async (l: Locator) => Math.max(await transitionMs(l), await animationMs(l));
   const measure = async () => {
     await openSpotlight(e.page);
@@ -1886,11 +1891,13 @@ test("mcp-share-non-default", async () => {
   expect(def).toBeNull();
   // Review M3: the line exists only after the account's first turn (just run).
   const settings = await openSettings(e.page, "accounts");
-  const row = mcpShareRow(e.page, b.accountId);
+  const row = await showMcpShare(e.page, b.accountId);
   await expect(row).toHaveText(/Uses 2 MCP servers from your default account/, { timeout: UI_MS });
   await expect(row).toHaveAttribute("data-count", "2");
   expect(await row.getAttribute("data-reason")).toBeNull();
-  await expect(settings.getByTestId("account-row-claude-default").getByTestId("account-mcp-share")).toHaveCount(0);
+  await settings.getByTestId("account-more-claude-default").click();
+  await expect(e.page.getByTestId("account-setup-claude-default")).toHaveCount(0);
+  await e.page.keyboard.press("Escape");
   await shot(e.page, t, "settings");
   // An unchanged file adds no read; an edited one shows in the next echo.
   const reads0 = (await mcpShareDiag(e.page)).fileReads;
@@ -1924,7 +1931,7 @@ test("mcp-share-local-wins", async () => {
   expect(echo?.names).toEqual(["beta"]);
   expect(echo?.digest).toBe(mcpDigest({ beta: shared.beta }));
   await openSettings(e.page, "accounts");
-  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
+  await expect(await showMcpShare(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
   await shot(e.page, t, "own-wins");
   await closeApp(tr, e);
   // Fake-API tier (review I6): the real bundled CLI on the same account offers the model the tools
@@ -1976,6 +1983,7 @@ test("mcp-share-parse-failure", async () => {
     c.write();
     const echo = await mcpEchoTurn(e, b.threadId);
     expect(echo, `${c.reason}: the turn has no mcp option`).toBeNull();
+    if (i === 0) await showMcpShare(e.page, b.accountId);
     await expect(row).toHaveAttribute("data-reason", c.reason, { timeout: UI_MS });
     const logLine = e.launched.output().split("\n").reverse().find((l) => MCP_LOG(c.reason).test(l)) ?? "";
     expect(logLine, `${c.reason}: logged`).not.toBe("");
@@ -2033,7 +2041,7 @@ test("mcp-share-no-leak", { tag: PERF_TAG }, async () => {
   const echo = await mcpEchoTurn(e, b.threadId);
   expect(echo?.names).toEqual(["secretHttp", "secretStdio"]);
   await openSettings(e.page, "accounts");
-  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
+  await expect(await showMcpShare(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
   await shot(e.page, t, "settings");
   const diag1 = JSON.stringify(await p10Diag(e.page));
   const out1 = e.launched.output();

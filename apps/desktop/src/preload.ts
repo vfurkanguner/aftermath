@@ -31,6 +31,7 @@ import {
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
   DICTATION_EVENT_CHANNEL,
+  DICTATION_OPEN_PRIVACY_CHANNEL,
   DICTATION_PREPARE_CHANNEL,
   DICTATION_START_CHANNEL,
   DICTATION_STOP_CHANNEL,
@@ -41,6 +42,7 @@ import {
   OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL,
   OPEN_MAIL_APP_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
+  SHOW_MAIN_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
   REMOTE_NOTIFY_CHANNEL,
   REMOTE_NOTIFY_CLICK_CHANNEL,
@@ -54,12 +56,12 @@ import {
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
 
-/** A link event as the main sends it, re-checked (only the three kinds; a join's token a short plain string). */
+/** A link event as the main sends it, re-checked (only the known kinds; a join's token a short plain string). */
 const checkedAppLink = (event: unknown): AppLinkEvent | null => {
   if (typeof event !== "object" || event === null) return null;
   const { kind, token } = event as { kind?: unknown; token?: unknown };
   if (kind === "join") return typeof token === "string" && /^[A-Za-z0-9_.-]{1,160}$/.test(token) ? { kind, token } : null;
-  return kind === "invalid-join" || kind === "unsupported" ? { kind } : null;
+  return kind === "invalid-join" || kind === "unsupported" || kind === "add-mac" ? { kind } : null;
 };
 
 // Asked over IPC, not argv: a renderer's argv is visible to every local account via `ps`.
@@ -113,6 +115,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   windowShown: (): boolean => windowShown,
   /** Settings → Other Macs → Connect: opens (or focuses) the paired host's window; `false` when refused. */
   openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
+  /** A host's window: this Mac's own window comes to the front; `addMac` opens "Add another Mac" there. */
+  showMainWindow: (addMac: boolean): Promise<boolean> => ipcRenderer.invoke(SHOW_MAIN_WINDOW_CHANNEL, { addMac }),
   /** Opens System Settings › Privacy & Security › Local Network; `false` when refused. */
   openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL),
   /** Opens the Mail app (sign-in, "Check your email"); `false` when refused. */
@@ -256,6 +260,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
     audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
     stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
     cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
+    /** System Settings, where macOS keeps the refused permission. */
+    openPrivacySettings: (kind: "microphone" | "speech"): Promise<boolean> => ipcRenderer.invoke(DICTATION_OPEN_PRIVACY_CHANNEL, kind),
     onEvent: (listener: (event: DictationEvent) => void): (() => void) => {
       const handler = (_event: unknown, payload: DictationEvent): void => listener(payload);
       ipcRenderer.on(DICTATION_EVENT_CHANNEL, handler);

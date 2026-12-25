@@ -47,6 +47,8 @@ export const APP_LINK_TAKE_CHANNEL = "aftermath:app-link-take";
 
 /** What the page learns of a link: an invite link's token (its shape checked), or that one came. */
 export type AppLinkEvent =
+  /** Not a link: a host's window that lost its access asks for it here ("Add another Mac"). */
+  | { readonly kind: "add-mac" }
   | { readonly kind: "join"; readonly token: string }
   | { readonly kind: "invalid-join" }
   | { readonly kind: "unsupported" };
@@ -91,6 +93,12 @@ export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
 export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
 
 /**
+ * Renderer → main, from a paired host's window that lost its access: brings this Mac's own window to
+ * the front; payload `{ addMac: true }` also opens "Add another Mac" there. Resolves `false` when refused.
+ */
+export const SHOW_MAIN_WINDOW_CHANNEL = "aftermath:show-main-window";
+
+/**
  * Renderer → main (pairing failed, Settings › Remote access): open System Settings › Privacy &
  * Security › Local Network. No payload: the URL is fixed in main. Resolves `false` when refused.
  */
@@ -121,6 +129,12 @@ export const DICTATION_STOP_CHANNEL = "aftermath:dictation-stop";
 
 /** Renderer → main, send: `{ id }`, drop the dictation; `done` comes back with `cancelled`. */
 export const DICTATION_CANCEL_CHANNEL = "aftermath:dictation-cancel";
+
+/**
+ * Renderer → main, invoke: `"microphone"` or `"speech"`, opens System Settings where macOS keeps
+ * that permission (the URL is fixed in main). Resolves `false` when refused.
+ */
+export const DICTATION_OPEN_PRIVACY_CHANNEL = "aftermath:dictation-open-privacy";
 
 /** Main → renderer: a `DictationEvent` for the dictation this window started. */
 export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
@@ -243,7 +257,7 @@ export type BrowserEvent =
   /** The agent (or a foreground open) selected a browser tab of the chat. */
   | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
   /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
-  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
   /** A page of the tab downloaded a file into ~/Downloads: sent when it starts and when it ends. */
   | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
 

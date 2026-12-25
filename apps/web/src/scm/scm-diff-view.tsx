@@ -21,7 +21,10 @@ export function ScmDiffView({
   readOnly,
   onAction,
   diffStyle = "unified",
+  parts = false,
 }: {
+  /** Shows each hunk with its own actions ("Pick parts of the file"). */
+  parts?: boolean;
   /** UI v3: the Git page's Unified / Split switch. */
   diffStyle?: DiffStyle;
   file: DiffFile;
@@ -52,7 +55,7 @@ export function ScmDiffView({
       data-testid="scm-diff-view"
       className="[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text"
     >
-      {selectable ? (
+      {selectable && (parts || pickedCount > 0) ? (
         // UI 11: the lines bar and each hunk on even 28 px rows, 12 px from the edges, actions at the end.
         <div className="flex flex-col gap-1 border-b border-sidebar-line px-3 py-2">
           {/* Shown once lines are picked (drag across the diff); the hunks' own actions are below. */}
@@ -85,7 +88,7 @@ export function ScmDiffView({
               </>
           </div>
           ) : null}
-          {parsed.hunks.map((h, i) => (
+          {(parts ? parsed.hunks : []).map((h, i) => (
             <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex h-7 items-center gap-2 text-ui-sm">
               <span
                 className="min-w-0 flex-1 truncate font-mono text-text-muted"
@@ -116,7 +119,7 @@ export function ScmDiffView({
           ))}
         </div>
       ) : null}
-      <FileDiffBody file={file} diffStyle={diffStyle} {...(selection === undefined ? {} : { selection })} />
+      <FileDiffBody file={file} diffStyle={diffStyle} signs {...(selection === undefined ? {} : { selection })} />
     </div>
   );
 }

@@ -32,7 +32,7 @@ const COPY = {
   dirty: "This worktree has uncommitted changes. Remove it anyway? They will be lost.",
   dirtyConfirm: "Remove anyway",
   locked: "The worktree is locked, so it was not removed.",
-  terminalOpen: "Close this chat's terminals (in the dock or the side panel) first.",
+  terminalOpen: "Close this thread's terminals (in the dock or the side panel) first.",
   closeAndRemove: "Close terminals and remove",
   closeAndRecreate: "Close terminals and recreate",
   running: "Wait for the turn to finish, then remove the worktree.",
@@ -44,7 +44,7 @@ const COPY = {
   removed: "Worktree removed.",
   recreateFailed: "Couldn't recreate the worktree.",
   staleFolder: "A folder is in the way of the worktree. Move it away, then recreate.",
-  branchMissing: "The chat's branch is gone, so its worktree cannot be recreated.",
+  branchMissing: "The thread's branch is gone, so its worktree cannot be recreated.",
   failed: "Couldn't remove the worktree.",
 } as const;
 

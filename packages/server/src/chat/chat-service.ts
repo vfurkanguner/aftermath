@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { diskCommands, type FillInRunner, makeCommandsRegistry, makeFillIns } from "./composer-commands.js";
 import { lstat, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   childEnvFor,
@@ -15,6 +15,7 @@ import {
 import {
   type AccountContext,
   type BackgroundJob,
+  type EndedJob,
   type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
@@ -26,6 +27,8 @@ import {
   InvalidPinnedFiles,
   PINNED_FILES_MAX,
   ThreadActionRefused,
+  TurnUndoRefused,
+  rewoundTurnIds,
   validPinnedFile,
   NotFound,
   NotGitRepo,
@@ -71,6 +74,7 @@ import {
   type QuestionAnswers,
   type SubagentRun,
   type Thread,
+  type ThreadWaiting,
   type ThreadEvent,
   type TurnContext,
   type TurnFailureReason,
@@ -89,8 +93,8 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
-import { after as eventsAfter, lastTurnOf } from "../db/events.js";
-import { buildHandoff, handoffTurnsFromEvents, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
+import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
+import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -140,6 +144,7 @@ import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
+import { makeCheckpoints } from "./checkpoints.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
   unpromptedLostNotice,
@@ -242,11 +247,11 @@ export const NESTED_REPO_REFUSED_MESSAGE =
  * cause, not the sandbox. `unreadable` keeps the generic sandbox copy.
  */
 export const GIT_LINKED_CHECKOUT_MESSAGE =
-  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this chat, or open the main checkout.";
+  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this thread, or open the main checkout.";
 export const GIT_CONFIG_REDIRECT_MESSAGE =
-  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
+  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this thread.";
 export const GIT_WORKTREE_LINK_MESSAGE =
-  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
+  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this thread.";
 const GIT_ISSUE_MESSAGES: Readonly<Record<ProjectGitIssue, string>> = {
   unreadable: SANDBOX_UNAVAILABLE_MESSAGE,
   "git-dir-not-a-directory": GIT_LINKED_CHECKOUT_MESSAGE,
@@ -270,7 +275,7 @@ export const gitRefusedMessage = (check: { readonly issue: ProjectGitIssue; read
  * Settings shows the reason on its row.
  */
 export const extraPathRefusedMessage = (path: string): string =>
-  `The extra write folder ${shownPath(path)} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this chat.`;
+  `The extra write folder ${shownPath(path)} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this thread.`;
 /** A path in a message: at most this many characters (a planted entry can be any length). */
 const SHOWN_PATH_MAX = 200;
 const EMPTY_PATH_SHOWN = "(empty)";
@@ -433,12 +438,50 @@ interface RunningTurn {
 }
 
 
-/** A thread's queue as the workspace shows it: its messages (none: absent) and its pause. */
+/** The file paths a tool call's input names (`file_path`, `notebook_path`, Codex's `paths`). */
+const pathsInInput = (input: unknown): string[] => {
+  if (typeof input !== "object" || input === null) return [];
+  const { file_path, notebook_path, paths } = input as Record<string, unknown>;
+  return [file_path, notebook_path, ...(Array.isArray(paths) ? paths : [])].filter((p): p is string => typeof p === "string" && p !== "");
+};
+
+/** After the owner's next message, once: the agent's own view of those files is out of date. */
+const undoneNote = (files: number): string =>
+  `\n\n(Note from Aftermath: the user undid file changes you made (${files} ${files === 1 ? "file is" : "files are"} back as before). Read the files again before you edit them.)`;
+
+const forkTitle = (title: string): string => {
+  const suffix = " (copy)";
+  return title.endsWith(suffix) ? title : `${title.slice(0, TITLE_MAX - suffix.length)}${suffix}`;
+};
+
+/** What a fork keeps of an event; null for what belongs to the original's own runs (its session, its cost). */
+const forkedBody = (body: EventBody): EventBody | null => {
+  switch (body.type) {
+    case "session":
+    case "usage":
+    case "suggestion":
+    case "mcp-app":
+    case "turns-rewound":
+    case "thread-summed-up":
+      return null;
+    case "turn-changes":
+      return { ...body, undo: false };
+    default:
+      return body;
+  }
+};
+
+/** How often the queues that wait for a time are looked at. */
+const QUEUE_DUE_EVERY = "10 seconds";
+
+/** What waits for a thread's turn to end, as the workspace shows it: its messages, their pause, another agent. */
 interface ThreadQueueView {
   readonly queue: ReadonlyArray<QueuedMessage> | undefined;
   readonly paused: QueuePauseReason | undefined;
+  readonly resumesAt: string | undefined;
+  readonly switchesTo?: Thread["switchesTo"];
 }
-const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined };
+const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined, resumesAt: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
 export const toThread = (
@@ -448,6 +491,7 @@ export const toThread = (
   queue: ThreadQueueView = NO_QUEUE,
   subagents: ReadonlyArray<SubagentRun> = [],
   backgroundJobs: ReadonlyArray<BackgroundJob> = [],
+  waiting?: ThreadWaiting,
 ): Thread => ({
   id: row.id,
   projectId: row.projectId,
@@ -457,6 +501,7 @@ export const toThread = (
   ...(row.effort === undefined ? {} : { effort: row.effort }),
   permissionMode: row.permissionMode,
   status,
+  ...(waiting === undefined || status !== "awaiting-approval" ? {} : { waiting }),
   accountId: row.accountId,
   sandbox: row.sandbox,
   createdAt: row.createdAt,
@@ -468,6 +513,8 @@ export const toThread = (
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
+  ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),
+  ...(queue.switchesTo === undefined ? {} : { switchesTo: queue.switchesTo }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(subagents.length === 0 ? {} : { subagents }),
   ...(backgroundJobs.length === 0 ? {} : { backgroundJobs }),
@@ -484,6 +531,10 @@ export const toThread = (
   // UI v3 P8d (chat details): archived, and the pinned files.
   ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
   ...(row.pinnedFiles === undefined ? {} : { pinnedFiles: row.pinnedFiles }),
+  ...(row.triage === undefined ? {} : { triage: row.triage }),
+  // 0097: who reads it besides the owner.
+  ...(row.private === true ? { private: true as const } : {}),
+  ...(row.startedBy === undefined ? {} : { startedBy: row.startedBy }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -590,6 +641,8 @@ export interface ChatServiceShape {
     readonly permissionMode: PermissionMode;
     readonly title: string;
     readonly accountId?: string | undefined;
+    /** The remote account that starts it; absent: the owner. */
+    readonly startedBy?: string | undefined;
   }) => Effect.Effect<Thread, NotFound | InvalidTitle | AccountNotFound | AccountInvalid>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly renameThread: (
@@ -598,6 +651,18 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Thread, NotFound | InvalidTitle | ThreadBusy>;
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
+  /** The owner's Later or Done mark (`SetThreadTriage`); null clears it. */
+  readonly setTriage: (
+    threadId: string,
+    mark: { readonly state: "done" | "later"; readonly until?: string | undefined } | null,
+  ) => Effect.Effect<Thread, NotFound>;
+  /** Everyone on the project reads it, or only the owner and its starter (`SetThreadShared`). */
+  readonly setShared: (
+    threadId: string,
+    shared: boolean,
+    /** The person asking: only for a thread they started. Absent: the owner. */
+    person?: string,
+  ) => Effect.Effect<Thread, NotFound | ThreadActionRefused | OwnerOnlySetting>;
   /** UI v3 P8d: archives or unarchives an idle root chat that is no card's (`SetThreadArchived`). */
   readonly setArchived: (threadId: string, archived: boolean) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
   /** UI v3 P8d: moves an idle root chat to another project (null: project-free General workspace). */
@@ -624,7 +689,20 @@ export interface ChatServiceShape {
    * Deletes an idle thread (`ThreadBusy` while a turn runs) that is no active card's chat
    * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
    */
+  /** Nothing runs, waits or is held in the thread. */
+  readonly isIdle: (threadId: string) => boolean;
   readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
+  /** Puts back the files a finished turn changed (`UndoTurn`); see `checkpoints.ts`. */
+  readonly undoTurn: (threadId: string, turnId: string) => Effect.Effect<void, NotFound | TurnUndoRefused>;
+  /** Sends `text` in the place of the message that opened `turnId` (`EditMessage`). */
+  readonly editMessage: (
+    p: { readonly threadId: string; readonly turnId: string; readonly text: string; readonly undoChanges: boolean },
+    actor?: Actor,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected | ThreadActionRefused | TurnUndoRefused>;
+  /** A new thread that starts with this one's turns up to `turnId` (`ForkThread`). */
+  readonly forkThread: (threadId: string, turnId: string) => Effect.Effect<Thread, NotFound>;
+  /** Ends the agent's session; the next message hands a new one the turns summed up (`SumUpThread`). */
+  readonly sumUpThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly setPermissionMode: (
     threadId: string,
@@ -644,6 +722,8 @@ export interface ChatServiceShape {
       readonly model: string;
       readonly effort?: string | null | undefined;
       readonly accountId?: string | undefined;
+      /** Under a running turn: waits for its end instead of being refused. */
+      readonly whenDone?: boolean | undefined;
       /**
        * A remote non-owner asks: only the same agent's model may change (an agent or account
        * change picks whose credentials the chat runs on, the owner's choice: `OwnerOnlySetting`).
@@ -676,6 +756,8 @@ export interface ChatServiceShape {
     attachmentIds: ReadonlyArray<string>,
     actor?: Actor,
     actorIsOwner?: boolean,
+    /** The queue waits until then (ISO). */
+    sendAt?: string,
   ) => Effect.Effect<{ readonly id: string }, NotFound | AttachmentRejected>;
   /** Drops a queued message and discards its attachments. */
   /**
@@ -690,7 +772,7 @@ export interface ChatServiceShape {
     caller?: QueueCaller,
   ) => Effect.Effect<QueuedMessage, NotFound | OwnerOnlySetting>;
   /** Lifts the queue's pause and sends its first message if no turn runs. */
-  readonly sendQueuedNow: (threadId: string, caller?: QueueCaller) => Effect.Effect<void, NotFound | OwnerOnlySetting>;
+  readonly sendQueuedNow: (threadId: string, caller?: QueueCaller, stopTurn?: boolean, actor?: Actor) => Effect.Effect<void, NotFound | OwnerOnlySetting>;
   /**
    * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
    * call asked a running turn to stop; false when there was none, or it was already stopping or
@@ -825,11 +907,11 @@ export interface ChatServiceShape {
   /**
    * Internal (Settings › Agent account): the host's agent credential env every turn gets
    * (`TurnContext.agentCredentialEnv`, asked on each attempt; empty when the host uses the CLI's
-   * own login). Set once by the server; none before. `hold`: why a default-account turn may not run
+   * own login), or an added Claude account's own. Set once by the server; none before. `hold`: why a default-account turn may not run
    * (a managed host with Claude sign-in off and no key), asked before each attempt's adapter call.
    */
   readonly setAgentCredentialEnv: (
-    provider: Effect.Effect<Readonly<Record<string, string>>>,
+    provider: (accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>,
     hold?: Effect.Effect<string | null>,
   ) => void;
   /**
@@ -908,6 +990,9 @@ export interface ChatServiceShape {
      * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
      */
     readonly ownerChat?: boolean | undefined;
+    /** A chat of the board (a card's, a review's): everyone on the project reads it. Default: unshared. */
+    readonly shared?: boolean | undefined;
+    readonly startedBy?: string | undefined;
     /**
      * Scheduled tasks: a run's chat. It runs unattended (the card-turn profile, `maxTurns` per
      * turn) until the owner's own message in it is accepted (`sendMessage`). Start it with `ownerChat` false: sandboxed.
@@ -1011,21 +1096,22 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let jobsQuitting = false;
     const jobs = makeBackgroundJobs({
       withDb,
-      chatLine: (threadId, text) =>
+      chatLine: (threadId, text, job) =>
         Effect.gen(function* () {
           const last = yield* lastTurnOf(threadId).pipe(withDb);
-          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text, ...(job === undefined ? {} : { job }) });
           const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
           if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text).pipe(withDb);
         }),
       notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
       changed: Effect.suspend(() => hub.workspaceChanged),
+      stopTask: (threadId, taskId) => Effect.suspend(() => background.stopTask(threadId, taskId)),
       log,
     });
-    const jobChatLine = (threadId: string, text: string) =>
+    const jobChatLine = (threadId: string, text: string, job?: EndedJob) =>
       Effect.gen(function* () {
         const last = yield* lastTurnOf(threadId).pipe(withDb);
-        yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+        yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text, ...(job === undefined ? {} : { job }) });
         const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
         if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text.split("\n")[0] ?? text).pipe(withDb);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job line not written`)));
@@ -1114,7 +1200,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           {
             name: THREAD_READ_TOOL,
             description:
-              "Reads this chat's earlier turns, as stored by Aftermath (whichever agent ran them). Without `turn`: lists the turns, " +
+              "Reads this thread's earlier turns, as stored by Aftermath (whichever agent ran them). Without `turn`: lists the turns, " +
               "numbered from 1, one line each (`offset`: the first turn to list). With `turn`: that turn's whole text, the user's " +
               "message then the reply, a page at a time from character `offset`. Use it for details a context handoff summarized.",
             params: [
@@ -1134,7 +1220,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     offset: offset !== undefined && Number.isFinite(offset) ? offset : undefined,
                   });
                 }),
-                Effect.catchCause(() => Effect.succeed({ text: "The chat's history could not be read.", isError: true })),
+                Effect.catchCause(() => Effect.succeed({ text: "The thread's history could not be read.", isError: true })),
               ),
           },
         ],
@@ -1163,7 +1249,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
-    let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
+    let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
     let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
     let modelAllowed: ((model: string) => boolean) | null = null;
@@ -1193,6 +1279,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const publishActivity = (activity: ThreadActivity) =>
       PubSub.publish(activityHub, activity).pipe(Effect.asVoid);
     let shuttingDown = false;
+    /** Each turn's changed files, and their undo. */
+    const checkpoints = makeCheckpoints(join(opts.dataDir, "checkpoints"), log);
     // Created before the shutdown finalizer, so (finalizers run in reverse) the flag is
     // set before the set interrupts the turns: a turn cut by shutdown writes nothing,
     // and boot recovery ends it as `app-restart` next time.
@@ -1242,6 +1330,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       attachments,
       ensureThread: (threadId) => getThread(threadId),
       busy: (threadId) => turns.has(threadId),
+      // A board run is the board's to stop (its Stop writes the run's end too): it is left alone.
+      stopTurn: (threadId, actor) =>
+        Effect.suspend(() => {
+          const turn = turns.get(threadId);
+          return turn === undefined || turn.origin === "board" ? Effect.succeed(false) : interruptTurn(threadId, actor, undefined, turn.turnId);
+        }),
       // Defined below; only called once the service runs.
       send: (threadId, text, attachmentIds, actor, actorIsOwner, queuedId) =>
         sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner, undefined, undefined, queuedId),
@@ -1249,17 +1343,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     });
     // Before any turn can start: a queue the last run left behind waits for the owner.
     yield* queue.boot.pipe(Effect.catchCause(() => log("leftover queues not paused (database)")));
+    yield* queue.sendDue.pipe(Effect.delay(QUEUE_DUE_EVERY), Effect.forever, Effect.forkScoped);
 
+    /** Switches that wait for a turn's end (`whenDone`), by thread. A restart drops them with the turn. */
+    const switchesTo = new Map<string, Parameters<ChatServiceShape["setAgent"]>[1]>();
+    const switchView = (threadId: string): Pick<ThreadQueueView, "switchesTo"> => {
+      const to = switchesTo.get(threadId);
+      return to === undefined ? {} : { switchesTo: { agent: to.agent, model: to.model } };
+    };
     const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => ({
       queue: snapshot.queue(threadId),
       paused: snapshot.paused(threadId),
+      resumesAt: snapshot.resumesAt(threadId),
+      ...switchView(threadId),
     });
 
     const threadView = (threadId: string) =>
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId), gate.waiting(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -1274,7 +1377,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           list = [];
           byProject.set(row.projectId, list);
         }
-        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id)));
+        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id), gate.waiting(row.id)));
       }
       return {
         projects: projects.map((project) => ({
@@ -1347,6 +1450,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       /** Scheduled tasks §2: an unattended scheduled chat (no card); its turn cap, if any. */
       let unattendedChat = false;
       let turnMaxTurns: number | null = null;
+      /** Set once the turn is in its folder (`checkpoints.begin`). */
+      let turnCwd: string | null = null;
+      /** The files its calls named: whose changes they are when another turn shared the folder. */
+      const editedPaths = new Set<string>();
       let terminalWritten = false;
       let released = false;
       /** Set once the agent wrote text, reasoning or a tool call in this turn. */
@@ -1729,6 +1836,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const chat = Option.isSome(row) && row.value.origin === "chat";
           return failed(chat ? WORKTREE_MISSING_MESSAGE : WORKTREE_REMOVED_MESSAGE);
         }
+        yield* checkpoints.begin({ threadId, turnId, folder: { root: project.path, cwd }, keep: turn.origin !== "board" });
+        turnCwd = cwd;
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
         // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
@@ -1876,9 +1985,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             // Settings › Agent account: the host's key, for every turn on the default agent account
-            // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
+            // (its owner pays for them). A Claude account added in Settings › Accounts has its own key, or its own login.
             const agentCredentialEnv =
-              agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+              agentCredentialEnvOf === null || (ready.account.configDir !== null && ready.account.kind !== "claude")
+                ? {}
+                : yield* agentCredentialEnvOf(ready.account.configDir === null ? undefined : ready.account.id);
             // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
             // rest of the owner's user config (read on the turn's account, afresh each attempt). A
             // runner machine's chat for another Mac's card run too (its turn prompt says `boardRun`).
@@ -1994,7 +2105,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     Effect.catchCause(() => log("mcp app result not stored (database)")),
                   );
                 }
-                if (event.type === "tool-call") toolInputs.set(event.toolCallId, event.input);
+                if (event.type === "tool-call") {
+                  toolInputs.set(event.toolCallId, event.input);
+                  for (const path of pathsInInput(event.input)) editedPaths.add(path);
+                }
                 const persisted = hub.append(threadId, turnId, event);
                 if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
                   agentSpoke = true;
@@ -2150,8 +2264,19 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return until === null ? body : { ...body, resetsAt: until };
       };
 
+      /** What the turn changed on disk goes in the thread, just before its end. */
+      const noteChanges = Effect.suspend(() => {
+        if (shuttingDown || turnCwd === null) return Effect.void;
+        const cwd = turnCwd;
+        const named = new Set([...editedPaths].map((path) => relative(cwd, resolve(cwd, path))));
+        return checkpoints
+          .end({ turnId, named })
+          .pipe(Effect.flatMap((changes) => (changes === null ? Effect.void : hub.append(threadId, turnId, changes))));
+      });
+
       return produce.pipe(
         Effect.map(withLimitReset),
+        Effect.tap(() => noteChanges),
         Effect.tap(() => (shuttingDown ? Effect.void : checkNestedRepos)),
         // An unprompted turn the agent streamed nothing for: say so, rather than leave a turn whose
         // notice claims work was picked up.
@@ -2177,12 +2302,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
         Effect.ensuring(
           Effect.suspend(() => {
+            const left = checkpoints.leave(threadId, turnId);
             // Whatever the path (a DB defect skips `markAccount`): the registry never keeps this
             // turn's credential warning (taking it again after `markAccount` is a no-op).
             registry.takeCredentialWarning(turnId);
             if (shuttingDown) {
               if (turns.get(threadId) === turn) turns.delete(threadId);
-              return Effect.void;
+              return left;
             }
             const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
             // An unprompted turn the agent never streamed (refused before the adapter ran, or its
@@ -2194,7 +2320,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // AFT-651: a handoff is delivered once its turn completed; a failed or stopped one
             // leaves it pending, so the next message carries it again.
             const delivered = handoffTurns.delete(turnId) && body.type === "turn-completed";
-            return (delivered ? Threads.clearHandoffPending(threadId).pipe(withDb) : Effect.void).pipe(
+            return left.pipe(
+              Effect.andThen(delivered ? Threads.clearHandoffPending(threadId).pipe(withDb) : Effect.void),
               Effect.andThen(publishEnd),
               Effect.andThen(release),
               // A card's chat whose card moved to another account during the turn (its root chat
@@ -2204,10 +2331,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // Its move publishes no `thread-idle`: this turn end publishes the one, below.
                 followCardAccount(threadId, false).pipe(
                   Effect.catchCause((cause) =>
-                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card chat not moved to its card's account`),
+                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card thread not moved to its card's account`),
                   ),
                 ),
               ),
+              // Another agent picked meanwhile takes over first, so what is queued goes to it.
+              Effect.andThen(applySwitch(threadId)),
               // The owner's queue goes before the engine hears the thread is free: a message the
               // owner queued behind this turn is the next thing they asked for (a card run that
               // then finds the thread busy waits for the next `thread-idle`).
@@ -2250,6 +2379,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       scheduled = false,
       /** AFT-573: an internal harness-initiated turn (e.g. reporting a finished board_run_job): sent to the agent without storing a fake owner `user-message` in the transcript. */
       internalPrompt = false,
+      /** An edited message (`editMessage`): the turn it takes the place of, and its attachments, which go again. */
+      rewind?: { readonly fromTurnId: string; readonly attachments: ReadonlySet<string> },
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -2259,8 +2390,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (!unprompted) {
           yield* followCardAccount(threadId).pipe(
             Effect.catchTags({
-              AccountNotFound: () => log(`card chat ${threadId} not moved: its card's account is gone`),
-              AccountInvalid: () => log(`card chat ${threadId} not moved: its card's account cannot be used`),
+              AccountNotFound: () => log(`card thread ${threadId} not moved: its card's account is gone`),
+              AccountInvalid: () => log(`card thread ${threadId} not moved: its card's account cannot be used`),
             }),
           );
         }
@@ -2308,7 +2439,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             return yield* Effect.fail(new NotFound({ what: "project", id: thread.projectId }));
           }
           // Before anything is written: a rejected binding appends nothing.
-          const turnAttachments = yield* attachments.bindForTurn(attachmentIds, threadId, turn.turnId);
+          const turnAttachments = yield* attachments.bindForTurn(attachmentIds, threadId, turn.turnId, rewind?.attachments);
           bound = turnAttachments.length > 0;
           const refs = turnAttachments.map(({ id, name, mime, kind, size }) => ({
             id,
@@ -2322,8 +2453,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // UI v3: `thread` is read after a card chat followed its card's account: the account
           // `runTurn` runs on.
           const started = turnStartedBody(thread);
+          if (rewind !== undefined) {
+            // The agent's session remembers what is being taken back: it ends, and a new one is
+            // handed the turns before the edited one.
+            commandsRegistry.forget(threadId);
+            background.closeThread(threadId, registry.get(thread.agent));
+            yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
+          }
           // AFT-651: the first message on an agent the chat switched to carries the handoff.
-          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, text);
+          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, text, rewind?.fromTurnId);
+          const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
           // One transaction: a user message never exists without its turn. An unprompted turn has
           // none: a notice says why the agent speaks. An internal harness turn (job report) has no
@@ -2340,6 +2479,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                       ? { type: "user-message", text }
                       : { type: "user-message", text, attachments: refs },
                     started,
+                    ...(rewind === undefined ? [] : [{ type: "turns-rewound" as const, fromTurnId: rewind.fromTurnId }]),
                     ...(handoff?.event == null ? [] : [handoff.event]),
                   ],
             actor,
@@ -2357,14 +2497,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             fibers,
             Effect.interruptible(
               runTurn(
-                thread,
+                rewind === undefined ? thread : { ...thread, agentSessionId: null },
                 project.value,
                 // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote
                 // non-owner's turn: the context is the owner's, and the reply goes to that person.
                 {
                   text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner"
-                    ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? text}`
+                    ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? text}${undone === 0 || isSlashCommand(text) ? "" : undoneNote(undone)}`
                     : (handoff?.prompt ?? text),
                   attachments: turnAttachments,
                 },
@@ -2605,6 +2745,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(p.scheduled === undefined ? {} : { scheduled: p.scheduled }),
           ...(p.unattended === true ? { unattended: true } : {}),
+          ...(p.shared === true ? { shared: true } : {}),
+          ...(p.startedBy === undefined ? {} : { startedBy: p.startedBy }),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
@@ -2673,10 +2815,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setTriage: ChatServiceShape["setTriage"] = (threadId, mark) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* Threads.setTriage(threadId, mark).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const isIdle: ChatServiceShape["isIdle"] = (threadId) =>
+      !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle";
+
     /** A turn, a hold or a thread move on it: archive and move-to-project wait. */
     const claimIdle = (threadId: string) =>
       Effect.suspend(() => {
-        if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") {
+        if (!isIdle(threadId)) {
           return Effect.fail(new ThreadBusy({ threadId }));
         }
         held.add(threadId);
@@ -2689,6 +2842,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (thread.parentThreadId !== null) return "sub-chat" as const;
         if (thread.card !== undefined || (yield* Threads.isCardThread(thread.id).pipe(withDb))) return "card" as const;
         return null;
+      });
+
+    const setShared: ChatServiceShape["setShared"] = (threadId, shared, person) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        if (person !== undefined && thread.startedBy?.accountId !== person) return yield* Effect.fail(new OwnerOnlySetting({ threadId }));
+        const refusal = shared ? null : yield* rootChatRefusal(thread);
+        if (refusal !== null) return yield* Effect.fail(new ThreadActionRefused({ threadId, reason: refusal }));
+        yield* Threads.setShared(threadId, shared).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
       });
 
     const setArchived: ChatServiceShape["setArchived"] = (threadId, archived) =>
@@ -2830,7 +2994,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const thread = yield* getThread(threadId);
         if (thread.accountId === card.value.accountId) return;
         yield* moveAccount(threadId, card.value.accountId, true, announceIdle);
-        yield* log(`card chat ${threadId} moved to its card's account`);
+        yield* log(`card thread ${threadId} moved to its card's account`);
       });
 
     const claimForMove: ChatServiceShape["claimForMove"] = (threadIds) =>
@@ -2939,12 +3103,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (agentChanges && (thread.card !== undefined || (yield* Threads.isCardThread(threadId).pipe(withDb)))) {
           return yield* refuse(
             "card-run",
-            `A card's chat runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
+            `A card's thread runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
           );
+        }
+        if (p.whenDone === true && turns.has(threadId)) {
+          if (agentChanges || p.model !== thread.model) switchesTo.set(threadId, { ...p, whenDone: false });
+          else switchesTo.delete(threadId);
+          yield* hub.workspaceChanged;
+          return yield* threadView(threadId);
         }
         // Like a send's claim: checked and held in one synchronous step.
         yield* Effect.suspend(() => {
-          if (moveHeld.has(threadId)) return refuse("moving", "This chat is moving to another machine. Switch once it has arrived.");
+          if (moveHeld.has(threadId)) return refuse("moving", "This thread is moving to another machine. Switch once it has arrived.");
           if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
             return refuse("busy", "A turn is running. Stop the turn (or wait for it to end), then switch.");
           }
@@ -2954,7 +3124,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if ((agentChanges || p.model !== thread.model) && running > 0) {
             return refuse(
               "background",
-              `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this chat; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
+              `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this thread; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
             );
           }
           held.add(threadId);
@@ -2983,27 +3153,44 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }).pipe(withDb);
           yield* log(`thread ${threadId} switched from ${thread.agent} to ${p.agent}; context handoff pending`);
         }).pipe(Effect.ensuring(releaseHold(threadId)));
+        switchesTo.delete(threadId);
         yield* hub.workspaceChanged;
         yield* publishActivity({ type: "thread-idle", threadId });
         return yield* threadView(threadId);
       });
+    /** The switch that waited for the turn just ended; one refused (a background job runs) goes on waiting, for the next message. */
+    const applySwitch = (threadId: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const to = switchesTo.get(threadId);
+        return to === undefined ? Effect.void : setAgent(threadId, to).pipe(Effect.asVoid);
+      }).pipe(
+        Effect.catch(() => log(`thread ${threadId} not switched after its turn`)),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`thread ${threadId} not switched after its turn`),
+        ),
+      );
 
     /**
      * AFT-651: the context handoff a turn's message carries when the chat switched agent and the
      * new agent has not had it yet: the prompt with it, and the divider's event. Null when none
      * waits, or for a slash command (it goes bare; the handoff waits for the next message).
      */
-    const pendingHandoff = (thread: ThreadRow, text: string) =>
+    const pendingHandoff = (thread: ThreadRow, text: string, beforeTurnId?: string) =>
       Effect.gen(function* () {
         const pending = yield* Threads.handoffPendingOf(thread.id).pipe(withDb);
         if (pending === null) return null;
-        const events = yield* allEvents(thread.id);
+        const all = yield* allEvents(thread.id);
+        const cut = beforeTurnId === undefined ? -1 : all.findIndex((e) => e.turnId === beforeTurnId);
+        const events = cut === -1 ? all : all.slice(0, cut);
+        const turnsSoFar = handoffTurnsFromEvents(events);
+        // Nothing was said before: a new session needs no handoff.
+        if (turnsSoFar.length === 0 && pending.fromAgent === thread.agent) return null;
         const side = (agent: AgentId, model: string) => {
           const info = registry.get(agent).info;
           return { agent, agentLabel: info.label, modelLabel: info.models.find((m) => m.id === model)?.label ?? model };
         };
         const h = buildHandoff({
-          turns: handoffTurnsFromEvents(events),
+          turns: turnsSoFar,
           from: side(pending.fromAgent, pending.fromModel),
           to: side(thread.agent, thread.model),
         });
@@ -3019,7 +3206,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           summarizedTurns: h.summarizedTurns,
           summary: h.summary,
         };
-        return { prompt, event: switchAnnounced(events, thread.agent) ? null : event };
+        return { prompt, event: pending.fromAgent === thread.agent || switchAnnounced(events, thread.agent) ? null : event };
       });
 
     const setSandbox = (threadId: string, mode: SandboxMode) =>
@@ -3030,6 +3217,112 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* Threads.setSandbox(threadId, mode).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
+      });
+
+    /** The folder a thread's turns work in; null when it has none on disk. */
+    const folderOf = (thread: ThreadRow) =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(thread.projectId).pipe(withDb);
+        const workdir = yield* workdirFor(thread.projectId, thread.id).pipe(withDb, Effect.option);
+        if (Option.isNone(project) || Option.isNone(workdir)) return null;
+        return { root: project.value.path, cwd: workdir.value.path };
+      });
+
+    /** Under the thread's hold: the files go back, and the thread says so. */
+    const undoHeld = (thread: ThreadRow, turnId: string) =>
+      Effect.gen(function* () {
+        const folder = yield* folderOf(thread);
+        if (folder === null) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+        // Once the files moved, the record follows whatever happens to the caller.
+        yield* Effect.uninterruptible(
+          checkpoints
+            .undo({ threadId: thread.id, turnId, folder })
+            .pipe(Effect.flatMap((files) => hub.append(thread.id, turnId, { type: "turn-undone", files }))),
+        );
+        yield* log(`thread ${thread.id} turn ${turnId} changes undone`);
+      });
+
+    const undoTurn: ChatServiceShape["undoTurn"] = (threadId, turnId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        yield* claimIdle(threadId).pipe(Effect.mapError(() => new TurnUndoRefused({ reason: "busy" })));
+        yield* undoHeld(thread, turnId).pipe(Effect.ensuring(releaseHold(threadId)));
+      });
+
+    const editMessage: ChatServiceShape["editMessage"] = (p, actor) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(p.threadId);
+        // A card's chat is its runs' record: the board reads it.
+        if (thread.card !== undefined || (yield* Threads.isCardThread(p.threadId).pipe(withDb))) {
+          return yield* Effect.fail(new ThreadActionRefused({ threadId: p.threadId, reason: "card" }));
+        }
+        const events = yield* allEvents(p.threadId);
+        const gone = rewoundTurnIds(events);
+        const edited = events.find((e) => e.turnId === p.turnId && e.body.type === "user-message")?.body;
+        if (edited?.type !== "user-message" || gone.has(p.turnId)) return yield* Effect.fail(new NotFound({ what: "message", id: p.turnId }));
+        if (p.undoChanges) {
+          const from = events.findIndex((e) => e.turnId === p.turnId);
+          const undone = new Set(events.filter((e) => e.body.type === "turn-undone").map((e) => e.turnId));
+          const changed = events.slice(from).filter((e) => e.body.type === "turn-changes" && !undone.has(e.turnId) && !gone.has(e.turnId));
+          // One that cannot be undone stops it before any file moves.
+          if (changed.some((e) => e.body.type === "turn-changes" && !e.body.undo)) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+          yield* claimIdle(p.threadId);
+          yield* Effect.forEach(changed.reverse(), (e) => undoHeld(thread, e.turnId), { discard: true }).pipe(Effect.ensuring(releaseHold(p.threadId)));
+        }
+        const ids = (edited.attachments ?? []).map((a) => a.id);
+        return yield* sendMessage(p.threadId, p.text, ids, "owner", undefined, actor, true, undefined, undefined, undefined, false, false, false, {
+          fromTurnId: p.turnId,
+          attachments: new Set(ids),
+        });
+      });
+
+    const forkThread: ChatServiceShape["forkThread"] = (threadId, turnId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        const all = yield* allEvents(threadId);
+        const end = all.findLastIndex((e) => e.turnId === turnId);
+        if (end === -1) return yield* Effect.fail(new NotFound({ what: "turn", id: turnId }));
+        const kept = all.slice(0, end + 1);
+        const gone = rewoundTurnIds(kept);
+        const fork = yield* insertThread(
+          { projectId: thread.projectId, agent: thread.agent, model: thread.model, permissionMode: thread.permissionMode, accountId: thread.accountId, title: thread.title, ...(thread.effort === undefined ? {} : { effort: thread.effort }) },
+          forkTitle(thread.title),
+          thread.sandbox,
+        ).pipe(
+          Effect.catchTags({
+            AccountNotFound: () => Effect.fail(new NotFound({ what: "account", id: thread.accountId })),
+            AccountInvalid: () => Effect.fail(new NotFound({ what: "account", id: thread.accountId })),
+          }),
+        );
+        const turnIds = new Map<string, string>();
+        for (const e of kept) {
+          if (gone.has(e.turnId)) continue;
+          const body = forkedBody(e.body);
+          if (body === null) continue;
+          let id = turnIds.get(e.turnId);
+          if (id === undefined) turnIds.set(e.turnId, (id = randomUUID()));
+          yield* hub.append(fork.id, id, body, e.actor);
+        }
+        yield* Threads.restartSession(fork.id, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(fork.id);
+      });
+
+    const sumUpThread: ChatServiceShape["sumUpThread"] = (threadId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        yield* claimIdle(threadId);
+        yield* Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          if (last === null) return;
+          // Its background work runs in the session that would end.
+          if (jobs.running(threadId).length + hub.subagents(threadId).length > 0) return yield* Effect.fail(new ThreadBusy({ threadId }));
+          jobs.expectEnd(threadId, "chat-moved");
+          commandsRegistry.forget(threadId);
+          background.closeThread(threadId, registry.get(thread.agent));
+          yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
+          yield* hub.append(threadId, last.turnId, { type: "thread-summed-up" });
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
       });
 
     const subscribeThread = (threadId: string, afterSeq: number) =>
@@ -3126,13 +3419,20 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
       setPinned,
+      setTriage,
+      setShared,
+      isIdle,
       setArchived,
       moveToProject,
       setPinnedFiles,
       setAccount,
       moveCardThreadAccount,
       setAgent,
-      deleteThread,
+      deleteThread: (threadId) => deleteThread(threadId).pipe(Effect.tap(() => checkpoints.forget(threadId))),
+      undoTurn,
+      editMessage,
+      forkThread,
+      sumUpThread,
       setPermissionMode,
       setEffort,
       setSandbox,
@@ -3144,16 +3444,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
           { turnId: "" },
         ),
-      queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
+      queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner, sendAt) =>
         fillIns.route(
           { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
           agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
-          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
+          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
           { id: "" },
         ),
       removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),
       takeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.take(threadId, id, caller),
-      sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER) => queue.sendNow(threadId, caller),
+      sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER, stopTurn = false, actor) => queue.sendNow(threadId, caller, stopTurn, actor),
       sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller, starterAccountId) =>
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller, starterAccountId),
       createThreadInternal,
@@ -3172,7 +3472,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       backgroundJobs: jobs,
       boardJobs,
-      stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
+      stopBackgroundJob: (threadId, jobId) =>
+        boardJobs.stop(threadId, jobId).pipe(Effect.flatMap((did) => (did ? Effect.succeed(true) : jobs.stop(threadId, jobId)))),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       composerCommands: (threadId) =>
         agentCommandsOf(threadId).pipe(

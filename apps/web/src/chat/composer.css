@@ -51,3 +51,249 @@
     display: none;
   }
 }
+
+/*
+ * The composer's tray (`composer-tray.tsx`): a rim around the composer with a header row. The rim
+ * reaches 7 px outside the composer, so the input stays exactly where it was.
+ */
+@property --tray-turn {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 210deg;
+}
+/* The dictation options' chevron: there once the pointer or the caret is in the composer. */
+.am-dictation-options {
+  width: 1.5rem;
+  margin-left: -0.5rem;
+}
+.am-composer-frame:not(:hover, :focus-within) .am-dictation-options:not([data-state="open"]),
+.am-dictation-options:disabled {
+  width: 0;
+  margin-left: 0;
+  overflow: hidden;
+}
+/* The panel's own edge carries the focus: the input inside keeps its plain hairline. */
+.am-tray .am-composer-frame:focus-within {
+  border-color: var(--control-ring);
+  box-shadow: none;
+}
+
+.am-tray {
+  --tray-left: 360deg;
+  position: relative;
+  isolation: isolate;
+  margin: 0 -7px -7px;
+  padding: 7px;
+  border-radius: 19px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--sidebar-line);
+}
+.am-tray[data-tray="blocked"] {
+  background:
+    linear-gradient(color-mix(in srgb, var(--warn) 9%, transparent), color-mix(in srgb, var(--warn) 9%, transparent)), var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.am-tray[data-tray="dictation"],
+.am-tray[data-tray="sending"] {
+  background: none;
+  box-shadow: none;
+}
+/* The rim: warm to cool round the edge, fading into the plain hairline. */
+.am-tray[data-tray="dictation"]::before,
+.am-tray[data-tray="sending"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: 19px;
+  opacity: 0.7;
+  --tray-edge: color-mix(in srgb, var(--text) 13%, transparent);
+}
+.am-tray[data-tray="dictation"]::before {
+  background: conic-gradient(
+    from var(--tray-turn),
+    #c99a80,
+    #d8c6b8 14%,
+    #d9d9d6 26%,
+    #a3b6cc 42%,
+    #7089b5 54%,
+    var(--tray-edge) 68%,
+    var(--tray-edge) 84%,
+    #c99a80
+  );
+}
+/* Sending: the coloured part of the rim is the time left. */
+.am-tray[data-tray="sending"]::before {
+  background: conic-gradient(
+    #d8c6b8,
+    #d9d9d6 calc(var(--tray-left) * 0.47),
+    #a3b6cc calc(var(--tray-left) * 0.87),
+    #7089b5 var(--tray-left),
+    var(--tray-edge) calc(var(--tray-left) + 2deg),
+    var(--tray-edge)
+  );
+}
+.am-tray-aura {
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--surface);
+}
+.am-tray-aura > i {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(40px);
+}
+.am-tray-aura > i:nth-child(1) {
+  left: -8%;
+  top: -60px;
+  width: 340px;
+  height: 120px;
+  background: #5673ab;
+  opacity: 0.32;
+}
+.am-tray-aura > i:nth-child(2) {
+  left: 30%;
+  top: -80px;
+  width: 280px;
+  height: 110px;
+  background: #8fa3bd;
+  opacity: 0.14;
+}
+.am-tray-aura > i:nth-child(3) {
+  left: 66%;
+  top: -64px;
+  width: 320px;
+  height: 112px;
+  background: #b87a5e;
+  opacity: 0.22;
+}
+.am-tray[data-tray="sending"] .am-tray-aura > i {
+  opacity: 0.14;
+}
+
+/* The listening orb: a slow turn, and a halo that breathes with the voice (`--orb`, 0…1). */
+.am-orb {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.am-orb > i {
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+}
+.am-orb > i:nth-child(1),
+.am-orb > i:nth-child(2) {
+  background: conic-gradient(from var(--tray-turn), #c4886c, #dcc3b2, #e6e2dc, #aebfd3, #6480b3, #8a9fc4, #c4886c);
+}
+.am-orb > i:nth-child(1) {
+  inset: -5px;
+  filter: blur(10px);
+  opacity: 0.28;
+  transform: scale(calc(0.86 + 0.34 * var(--orb, 0)));
+  transition: transform 120ms ease-out;
+}
+.am-orb > i:nth-child(2) {
+  filter: blur(2.5px);
+}
+.am-orb > i:nth-child(3) {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 16%),
+    inset 0 2px 5px rgb(255 255 255 / 18%);
+}
+
+.am-dictation-wave {
+  mask-image: linear-gradient(90deg, transparent, #000 45%);
+}
+/* The caret at the end of what is being said. */
+.am-live-caret {
+  display: inline-block;
+  width: 1px;
+  height: 17px;
+  margin-right: -1px;
+  background: var(--text);
+  vertical-align: -3px;
+}
+/* The microphone, struck through. */
+.am-mic-tile {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+
+.am-running-dots {
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: 4px 4px;
+  gap: 3px;
+}
+.am-running-dots > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text);
+  opacity: 0.35;
+}
+.am-running-dots > i:nth-child(1) {
+  opacity: 1;
+}
+.am-running-dots > i:nth-child(3) {
+  opacity: 0.55;
+}
+.am-running-dots > i:nth-child(4) {
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .am-tray[data-tray="dictation"] {
+    animation: am-tray-turn 9s linear infinite;
+  }
+  .am-tray[data-tray="dictation"] .am-tray-aura > i {
+    animation: am-tray-drift 2.6s ease-in-out infinite;
+  }
+  .am-tray[data-tray="dictation"] .am-tray-aura > i:nth-child(2) {
+    animation: am-tray-drift 3.1s ease-in-out infinite reverse;
+  }
+  /* The four dots light up in turn, round the square. */
+  .am-running-dots > i {
+    animation: am-dot-turn 1.6s linear infinite;
+  }
+  .am-running-dots > i:nth-child(2) {
+    animation-delay: -1.2s;
+  }
+  .am-running-dots > i:nth-child(4) {
+    animation-delay: -0.8s;
+  }
+  .am-running-dots > i:nth-child(3) {
+    animation-delay: -0.4s;
+  }
+}
+@keyframes am-tray-turn {
+  to {
+    --tray-turn: 570deg;
+  }
+}
+@keyframes am-tray-drift {
+  0%,
+  100% {
+    transform: translate(0, 14px) scale(1, 0.8);
+  }
+  40% {
+    transform: translate(46px, -10px) scale(1.12, 1.25);
+  }
+  70% {
+    transform: translate(18px, 4px) scale(0.96, 0.95);
+  }
+}
+@keyframes am-dot-turn {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}

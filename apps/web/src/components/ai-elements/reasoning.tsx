@@ -102,7 +102,7 @@ export const Reasoning = memo(
         value={{ isStreaming, isOpen, setIsOpen, duration }}
       >
         <Collapsible
-          className={cn("not-prose mb-4", className)}
+          className={cn("not-prose", className)}
           onOpenChange={handleOpenChange}
           open={isOpen}
           {...props}
@@ -128,7 +128,7 @@ const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
   }
   return (
     <span>
-      Thought for <span className="font-mono text-[12.5px] tabular-nums">{duration}s</span>
+      Thought for <span className="tabular-nums">{duration}s</span>
     </span>
   );
 };
@@ -140,20 +140,20 @@ export const ReasoningTrigger = memo(
     return (
       <CollapsibleTrigger
         className={cn(
-          "-my-0.5 flex min-h-6 w-fit items-center gap-2 rounded-sm px-[13px] text-muted-foreground text-sm outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
+          "flex min-h-8 w-fit items-center gap-3 rounded-md text-muted-foreground text-ui-md outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
           className
         )}
         {...props}
       >
         {children ?? (
           <>
-            {/* Same column and turn as a tool row's chevron, so the two read as one list. */}
+            {/* In the column of the steps' marks, so the two read as one list. */}
             <Icon
               name="chevronRight"
               size="auto"
               aria-hidden
               className={cn(
-                "size-3.5 shrink-0 transition-transform duration-[var(--motion-fast)]",
+                "mx-px size-3.5 shrink-0 transition-transform duration-[var(--motion-fast)]",
                 isOpen ? "rotate-90" : "rotate-0"
               )}
             />
@@ -181,7 +181,7 @@ export const ReasoningContent = memo(
   ({ className, children, scopeId, streaming, holdDiagrams, ...props }: ReasoningContentProps) => (
     <CollapsibleContent
       className={cn(
-        "mt-2 ml-5 border-border border-l pl-3 text-sm",
+        "mt-1 mb-3 ml-7 text-ui-base",
         "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
         className
       )}

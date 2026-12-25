@@ -19,10 +19,12 @@ const { screenshot, record, writeReport } = createReporter("chat-turn-error");
 
 const UI_TIMEOUT_MS = 10_000;
 /** Mirrors `SESSION_ERROR_COPY` / `NO_REPLY_COPY` in apps/web/src/chat/turn-end.ts. */
-const SESSION_ERROR = "The session ended with an error";
-const NO_REPLY = "The session ended without a reply";
+const SESSION_ERROR = "Claude stopped before finishing";
+const NO_REPLY = "Claude ended without a reply";
 /** e2e/fixtures/agent/turn-fail-once.json: fails mid-turn the first time, answers on the retry. */
 const FAIL_PROMPT = "turn-fail-once";
+/** The same, in plain words, as the card says it. */
+const FAIL_REASON = "The service had a problem.";
 const FAIL_MESSAGE = "API Error: 500 Internal server error";
 const RECOVERED = "Recovered: the tabs are in.";
 
@@ -63,7 +65,10 @@ test("chat-turn-error-shows-reason-and-retry", async () => {
   await send(page, FAIL_PROMPT);
   // The reason, in place under the owner's message, and Retry.
   const error = page.getByTestId("turn-error");
-  await expect(error).toHaveText(`${SESSION_ERROR}: ${FAIL_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(error).toHaveText(`${SESSION_ERROR}${FAIL_REASON}`, { timeout: UI_TIMEOUT_MS });
+  // The agent's own words are one click away.
+  await page.getByTestId("turn-error-details-toggle").click();
+  await expect(page.getByTestId("turn-error-details")).toContainText(FAIL_MESSAGE);
   await expect(error).toHaveAttribute("data-kind", "failed");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
   await expect(page.getByTestId("message-user-text")).toHaveText(FAIL_PROMPT);
@@ -84,6 +89,26 @@ test("chat-turn-error-shows-reason-and-retry", async () => {
   await expect(page.getByTestId("turn-retry")).toHaveCount(0);
   await expect(failedGlyph(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "chat-turn-error-shows-reason-and-retry", "retried");
+});
+
+// The limit's own card: which limit, and a Continue that waits for it to open (the queue holds it,
+// `message-queue.test.ts` has the waiting itself). Send now goes before the time.
+test("chat-limit-reached-continues-when-it-opens", async () => {
+  const page = await chatWithProject();
+  await send(page, "turn-limit");
+  await expect(page.getByTestId("turn-end-title")).toContainText("has reached its 5-hour limit", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-end-text")).toContainText("It opens again at");
+  await expect(page.getByTestId("turn-continue")).toHaveCount(0);
+  await screenshot(page, "chat-limit-reached-continues-when-it-opens", "card");
+  await page.getByTestId("turn-continue-at").click();
+  await expect(page.getByTestId("queue-waits")).toContainText("Goes on at", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("queued-message-text")).toHaveText("Continue where you left off.");
+  await expect(page.getByTestId("turn-continue-at")).toHaveCount(0);
+  await expect(page.getByTestId("message-user-text")).toHaveCount(1);
+  await screenshot(page, "chat-limit-reached-continues-when-it-opens", "waiting");
+  await page.getByTestId("queue-send-now").click();
+  await expect(page.getByTestId("message-user-text")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
 });
 
 test("chat-turn-without-reply-says-so", async () => {

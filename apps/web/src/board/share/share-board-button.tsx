@@ -1,5 +1,7 @@
 import type { TeamRequestFailed } from "@aftermath/contracts";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { waitForSignIn } from "@/org/org-sheets";
+import { syncTeams } from "@/org/org-sync";
 import { shareBoard, useBoardSharing } from "@/data/board-sharing";
 import { call } from "@/data/connection";
 import { pushNoticeToast } from "@/board/toast-store";
@@ -40,6 +42,7 @@ export const loadShareWorkspaces = async (): Promise<Loaded> => {
     return { signedIn: true, workspaces: PERSONAL_ONLY, notice: SHARE_BUTTON_COPY.teamsFailed(why.replace(/\.$/, "")) };
   }
   if (r.value === null) return { signedIn: false, workspaces: PERSONAL_ONLY, notice: null };
+  syncTeams(r.value.teams);
   const email = r.value.email ?? undefined;
   return {
     signedIn: true,
@@ -65,7 +68,23 @@ export const shareRequestOf = (plan: SharePlan, made: ReadonlyMap<string, string
   options: { openToOrg: plan.openToOrg, agentPickup: plan.agentPickup, mergeApprovers: plan.mergeApprovers },
 });
 
-export function ShareBoardButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
+/**
+ * `signal` opens it from a menu; `openAtOnce` when it is mounted to be open (Share a project from an
+ * organization), with `orgId` the organization it starts on. `onClosed` runs when it has closed.
+ */
+export function ShareBoardButton({
+  projectId,
+  signal,
+  openAtOnce = false,
+  orgId,
+  onClosed,
+}: {
+  projectId: string;
+  signal: OpenSignal;
+  openAtOnce?: boolean;
+  orgId?: string;
+  onClosed?: () => void;
+}) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [open, setOpen] = useState(false);
   const sharing = useBoardSharing(projectId);
@@ -73,7 +92,7 @@ export function ShareBoardButton({ projectId, signal }: { projectId: string; sig
   const opening = useRef(0);
   /** New organizations a failed share already made, by name: a retry shares to them. */
   const made = useRef(new Map<string, string>());
-  useOpenSignal(signal, () => {
+  const openIt = (): void => {
     opening.current += 1;
     const mine = opening.current;
     setLoaded(null);
@@ -81,10 +100,14 @@ export function ShareBoardButton({ projectId, signal }: { projectId: string; sig
     void loadShareWorkspaces().then((l) => {
       if (mine === opening.current) setLoaded(l);
     });
-  });
+  };
+  useOpenSignal(signal, openIt);
+  const atOnce = useRef(openAtOnce ? openIt : null);
+  useEffect(() => atOnce.current?.(), []);
   const onOpenChange = (next: boolean): void => {
     if (!next) opening.current += 1;
     setOpen(next);
+    if (!next) onClosed?.();
   };
   const shared = sharing?.mode === "shared" && sharing.board !== null ? sharing.board : null;
   const onShare = async (plan: SharePlan): Promise<ShareResult> => {
@@ -103,9 +126,13 @@ export function ShareBoardButton({ projectId, signal }: { projectId: string; sig
       loading={loaded === null}
       workspaces={loaded?.workspaces ?? PERSONAL_ONLY}
       signedIn={loaded?.signedIn ?? false}
-      onSignIn={() => openSettingsTab("accounts")}
+      onSignIn={() => {
+        waitForSignIn({ kind: "share", projectId, ...(orgId === undefined ? {} : { orgId }) });
+        openSettingsTab("accounts");
+      }}
       notice={loaded?.notice ?? null}
       onShare={onShare}
+      {...(orgId === undefined ? {} : { startOn: orgId })}
       {...(loaded?.me === undefined ? {} : { me: loaded.me })}
       {...(shared === null ? {} : { repo: shared.remote, initial: initialFromShared(shared.orgId, sharing?.options) })}
     />

@@ -66,7 +66,7 @@ test("the APNs key is checked, sealed and reported; no key, no push", () =>
       expect(yield* refusal("ABCDE12345", "team", P8)).toBe("team-id");
       expect(yield* refusal("ABCDE12345", "TEAM123456", `${KEY_HEADER}\nxx`)).toBe("p8");
       yield* push.setKey("ABCDE12345", "TEAM123456", P8);
-      expect(yield* push.status).toEqual({ configured: true, keyId: "ABCDE12345", teamId: "TEAM123456", bundleId: "ai.example.app", registered: 1, relay: false });
+      expect(yield* push.status).toEqual({ configured: true, keyId: "ABCDE12345", teamId: "TEAM123456", bundleId: "ai.example.app", registered: 1, phones: ["d1"], relay: false });
       const sql = yield* SqlClient.SqlClient;
       const stored = yield* sql<{ value: string }>`SELECT value FROM settings WHERE key = 'push.apnsKey'`;
       expect(stored[0]!.value).not.toContain("PRIVATE KEY");

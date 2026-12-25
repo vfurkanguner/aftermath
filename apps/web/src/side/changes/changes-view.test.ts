@@ -1,6 +1,6 @@
 import type { ScmEntry } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { badgeLabel, badgeText, baseText, DISCARD_CONFIRM_TEXT, emptyText, firstChangedLine, inStatus, writesOf } from "./changes-view";
+import { badgeLabel, badgeText, baseText, canDiscard, discardConfirmText, emptyText, firstChangedLine, inStatus } from "./changes-view";
 
 const patch = (hunk: string) => `diff --git a/f b/f\n--- a/f\n+++ b/f\n${hunk}`;
 
@@ -24,16 +24,12 @@ test("firstChangedLine: no patch or no hunk is null", () => {
 
 const entry = (over: Partial<ScmEntry>): ScmEntry => ({ path: "a.ts", x: ".", y: "M", kind: "ordinary", submodule: false, ...over });
 
-test("writesOf: unstaged and untracked changes can be staged and discarded", () => {
-  expect(writesOf([entry({})], "a.ts")).toEqual({ stage: true, discard: true });
-  expect(writesOf([entry({ kind: "untracked", x: "?", y: "?" })], "a.ts")).toEqual({ stage: true, discard: true });
-});
-
-test("writesOf: staged-only, committed-only, conflicted and submodule files get neither", () => {
-  expect(writesOf([entry({ x: "M", y: "." })], "a.ts")).toEqual({ stage: false, discard: false });
-  expect(writesOf([], "a.ts")).toEqual({ stage: false, discard: false });
-  expect(writesOf([entry({ kind: "unmerged", x: "U", y: "U" })], "a.ts")).toEqual({ stage: false, discard: false });
-  expect(writesOf([entry({ submodule: true })], "a.ts")).toEqual({ stage: false, discard: false });
+test("canDiscard: any change but a conflict and a submodule", () => {
+  expect(canDiscard(entry({}))).toBe(true);
+  expect(canDiscard(entry({ x: "M", y: "." }))).toBe(true);
+  expect(canDiscard(entry({ kind: "untracked", x: "?", y: "?" }))).toBe(true);
+  expect(canDiscard(entry({ kind: "unmerged", x: "U", y: "U" }))).toBe(false);
+  expect(canDiscard(entry({ submodule: true }))).toBe(false);
 });
 
 test("baseText and emptyText", () => {
@@ -64,6 +60,7 @@ test("inStatus: Source Control lists only uncommitted paths", () => {
   expect(inStatus(entries, "src/committed.ts")).toBe(false);
 });
 
-test("the Discard confirm points at Source Control for the undo", () => {
-  expect(DISCARD_CONFIRM_TEXT).toContain("Source Control");
+test("the Discard confirm says how many files, and that the Git page undoes it", () => {
+  expect(discardConfirmText(1)).toBe("Discard the changes to this file? You can undo this from the Git page's “…” menu.");
+  expect(discardConfirmText(3)).toContain("these 3 files");
 });

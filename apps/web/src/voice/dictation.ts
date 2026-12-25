@@ -46,6 +46,8 @@ export interface DictationView {
   readonly level: number;
   /** The language it listens in (a BCP-47 tag). */
   readonly locale: string;
+  /** When it began to listen (epoch ms), for the time shown; `null` until then. */
+  readonly startedAt: number | null;
   /** The auto-send countdown after a silence, while it runs. */
   readonly countdown: { readonly remainingMs: number; readonly totalMs: number } | null;
   /** Finishing to send (not only to insert). */
@@ -66,6 +68,7 @@ const IDLE: DictationView = {
   volatile: "",
   level: 0,
   locale: "",
+  startedAt: null,
   countdown: null,
   sending: false,
   error: null,
@@ -101,15 +104,24 @@ export const DICTATION_MESSAGES = {
   "mic-restricted": "The microphone is restricted on this Mac.",
   "mic-missing": "No microphone was found.",
   "mic-failed": "The microphone couldn't be opened.",
-  "unsupported-locale": "On-device dictation doesn't support this language. Choose another in Settings › Dictation.",
+  "unsupported-locale": "On-device dictation doesn't support this language. Choose another in Settings › Voice.",
   "locale-unavailable":
-    "This Mac doesn't offer an on-device speech model for this language. Choose another in Settings › Dictation.",
+    "This Mac doesn't offer an on-device speech model for this language. Choose another in Settings › Voice.",
   assets: "The speech model for this language couldn't be downloaded. Check the connection and try again.",
   "speech-denied":
     "Aftermath can't use speech recognition. Allow it in System Settings › Privacy & Security › Speech Recognition.",
   analyzer: "Speech recognition failed. Try again.",
   nothingHeard: "Nothing was heard to send. Try again.",
 } as const;
+
+/** The macOS permission a failure names, when that is what stopped it. */
+export const blockedPermission = (message: string): "microphone" | "speech" | null =>
+  message === DICTATION_MESSAGES["mic-denied"] ? "microphone" : message === DICTATION_MESSAGES["speech-denied"] ? "speech" : null;
+
+/** Opens System Settings at that permission. */
+export const openPrivacySettings = (kind: "microphone" | "speech"): void => {
+  void bridge()?.openPrivacySettings?.(kind).catch(() => false);
+};
 
 type MessageKey = keyof typeof DICTATION_MESSAGES;
 const messageFor = (reason: string): string =>
@@ -157,6 +169,7 @@ let sink: ((panelId: string, text: string, submit: boolean) => void) | null = nu
 
 const set = (patch: Partial<DictationView>): void => {
   view = { ...view, ...patch };
+  if (view.phase === "listening" && view.startedAt === null) view = { ...view, startedAt: Date.now() };
   for (const l of listeners) l();
 };
 
@@ -214,6 +227,11 @@ const showError = (panelId: string | null, message: string, purpose: DictationPu
     errorTimer = null;
     set({ error: null });
   }, ERROR_SHOWN_MS);
+  // A refused permission waits for the owner: what to do about it doesn't go away by itself.
+  if (blockedPermission(message) !== null) {
+    clearTimeout(errorTimer);
+    errorTimer = null;
+  }
 };
 
 export const dismissDictationError = (): void => {
@@ -383,7 +401,7 @@ export const startDictation = async (
       s.endpointer = endpointLevel(s.endpointer, level, Date.now());
       set({ level });
     };
-    s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel);
+    s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel, prefs.microphone);
   } catch (error) {
     api.cancel(s.id);
     const kind = error instanceof MicrophoneError ? error.kind : "failed";

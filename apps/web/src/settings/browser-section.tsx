@@ -20,13 +20,13 @@ import { BrowserSessionsSection } from "./browser-sessions-section";
 /** Spec copy (2026-12-07 §1). */
 const LABEL = "Let Claude use the browser";
 const HINT =
-  "In your own chats, Claude can open pages in the chat's Browser tab, read them, click, type and take screenshots. Off, the tab still works by hand.";
+  "In your own threads, Claude can open pages in the thread's Browser tab, read them, click, type and take screenshots. Off, the tab still works by hand.";
 const ALLOWLIST_LABEL = "Agent allowlist";
 const ALLOWLIST_HINT =
   "Empty: Claude may open any http(s) address. Otherwise only these hosts, one per line: localhost, *.example.com, 127.0.0.1:3000. Your own typing is never limited.";
-const TABS_LABEL = "Browser tabs per chat";
+const TABS_LABEL = "Browser tabs per thread";
 const TABS_HINT =
-  "The most browser tabs one chat keeps open, yours and Claude's. Hidden tabs are slowed down, and a tab unused for 30 minutes is unloaded until you show it again.";
+  "The most browser tabs one thread keeps open, yours and Claude's. Hidden tabs are slowed down, and a tab unused for 30 minutes is unloaded until you show it again.";
 const TABS_INVALID = `Enter a whole number from ${BROWSER_TAB_CAP_MIN} to ${BROWSER_TAB_CAP_MAX}.`;
 const SAVE = "Save";
 const UPDATE_FAILED = "Could not save the change. Try again.";

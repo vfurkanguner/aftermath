@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { git, rpcCard, rpcMove } from "./helpers/board";
-import { openScmFromSidebar, projectGitLine, showBoardTab, showProjectInSidebar } from "./helpers/scm";
+import { openScmFromSidebar, pickScmMenu, projectGitLine, scmMenuText, showBoardTab, showProjectInSidebar } from "./helpers/scm";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, START_UNDO_MS, setupP13, sleep, waitColumn } from "./helpers/phase13";
 import { pipelineDetail } from "./helpers/pipeline";
@@ -296,13 +296,13 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   const header = panel.getByTestId("scm-header");
   const note = panel.getByTestId("scm-sync-note");
   await expect(header).toHaveText("main → origin/main", { timeout: SYNC_MS });
-  await expect(panel.getByTestId("scm-sync-undo")).toHaveCount(0);
+  expect(await scmMenuText(page, "scm-sync-undo")).toBeNull();
 
   // The remote moves on; Fetch fetches and fast-forwards; the panel says in sync, fetched just now.
   const next = pushCommit("remote-1.txt");
   await panel.getByTestId("scm-fetch").click();
   await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
-  await expect(panel.getByTestId("scm-sync-line")).toHaveText("fetched just now", { timeout: SYNC_MS });
+  await expect(panel.getByTestId("scm-sync-line")).toHaveText("Fetched just now", { timeout: SYNC_MS });
   await expect(header).toHaveText("main → origin/main", { timeout: SYNC_MS });
   await expect(note).toHaveCount(0);
   await screenshot(page, "git-sync-source-control-fetch-now-undo-and-stale-base", "synced");
@@ -312,7 +312,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
 
   // Undo last sync from the panel: the confirmation says started cards keep their base; HEAD goes back.
   await openScmFromSidebar(page, e.projectId, SYNC_MS);
-  await panel.getByTestId("scm-sync-undo").click();
+  await pickScmMenu(page, "scm-sync-undo");
   await expect(page.getByTestId("scm-sync-undo-confirm-text")).toContainText("Cards started since keep their base.");
   await page.getByTestId("scm-sync-undo-confirm-confirm").click();
   await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(before);
@@ -320,7 +320,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   await expect(header).toHaveText("main → origin/main ↓1", { timeout: SYNC_MS });
   await expect(panel.getByTestId("scm-behind")).toHaveText("1");
   await expect(note).toHaveText("last sync was undone", { timeout: SYNC_MS });
-  await expect(panel.getByTestId("scm-sync-undo")).toHaveCount(0);
+  expect(await scmMenuText(page, "scm-sync-undo")).toBeNull();
   // The sidebar's line says it too.
   await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId).getByTestId("project-git-behind")).toHaveText("1", { timeout: SYNC_MS });
@@ -330,12 +330,16 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   const worktree = (await pipelineDetail(e, a.id)).worktree!;
   expect(git(e.repo, "rev-parse", worktree.branch)).toBe(before);
 
-  // A local change, the remote one more ahead: Fetch fetches but does not move; the panel says why.
+  // A local change, the remote one more ahead: Fetch fetches but does not move; the header offers Pull.
   writeFileSync(join(e.repo, "src/app.ts"), "export const a = 2; // owner's edit\n");
   const third = pushCommit("remote-2.txt");
   await openScmFromSidebar(page, e.projectId, SYNC_MS);
-  await panel.getByTestId("scm-fetch").click();
-  await expect(note).toHaveText("2 behind — local changes", { timeout: SYNC_MS });
+  // Behind, the header's button pulls; the list's "…" still fetches.
+  await expect(panel.getByTestId("scm-pull")).toBeVisible({ timeout: SYNC_MS });
+  await pickScmMenu(page, "scm-menu-fetch");
+  await expect(panel.getByTestId("scm-behind")).toHaveText("2", { timeout: SYNC_MS });
+  // The header says it; no second line repeats it.
+  await expect(note).toHaveCount(0);
   await expect(header).toHaveText("main → origin/main ↓2", { timeout: SYNC_MS });
   await expect(panel.locator('[data-testid="scm-row"][data-group~="changes"][data-path="src/app.ts"]')).toBeVisible({ timeout: SYNC_MS });
   await showProjectInSidebar(page, e.projectId);
@@ -399,7 +403,7 @@ test("git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", a
   await expect.poll(async () => (await pipelineDetail(e, a.id)).worktree?.baseSha, { timeout: SYNC_MS, ...POLL }).toBe(next);
   await expect(cardEl.getByTestId("card-stale-base")).toHaveCount(0, { timeout: SYNC_MS });
   await openScmFromSidebar(page, e.projectId, SYNC_MS);
-  await expect(panel.getByTestId("scm-sync-undo")).toBeVisible({ timeout: SYNC_MS });
+  await expect.poll(() => scmMenuText(page, "scm-sync-undo"), { timeout: SYNC_MS }).toBe("Undo last sync");
 
   await screenshot(page, "git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", "board");
   evidence("git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", {

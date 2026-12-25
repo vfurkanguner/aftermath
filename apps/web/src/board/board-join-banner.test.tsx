@@ -42,12 +42,12 @@ test("an offer, as the design has it: the organization, the repo, people, the lo
   expect(html).toContain('data-board-id="b-1"');
   expect(html).toContain('role="status"');
   expect(textOf(html, "board-join-org")).toBe("A");
-  expect(textOf(html, "board-join-title")).toBe("Acme shares a board for this repo");
+  expect(textOf(html, "board-join-title")).toBe("Acme shares a project for this repo");
   expect(textOf(html, "board-join-body")).toBe("github.com/acme/aftermath · 4 people · Your 4 local cards come along");
   expect(html).toMatch(/data-testid="board-join-remote" class="[^"]*font-mono/);
   expect(html.match(/data-slot="avatar"/g)).toHaveLength(4);
   expect(textOf(html, "board-join-keep-local")).toBe("Keep local");
-  expect(textOf(html, "board-join-join")).toBe("Join board");
+  expect(textOf(html, "board-join-join")).toBe("Join project");
   expect(html).not.toContain('disabled=""');
 });
 

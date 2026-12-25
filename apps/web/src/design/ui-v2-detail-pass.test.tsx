@@ -140,6 +140,6 @@ describe("ui v2 detail pass: shared pieces", () => {
 
   test("a picker's tooltip is its value in full, then why it is locked", () => {
     expect(pickerTitle("Claude", null)).toBe("Claude");
-    expect(pickerTitle("Muhasebe", "Locked: the card's chat has started")).toBe("Muhasebe · Locked: the card's chat has started");
+    expect(pickerTitle("Muhasebe", "Locked: the card's thread has started")).toBe("Muhasebe · Locked: the card's thread has started");
   });
 });

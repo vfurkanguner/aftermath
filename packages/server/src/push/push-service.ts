@@ -12,6 +12,7 @@ import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import {
   countRegistered,
+  ownerPhoneNames,
   deleteRegistration,
   deleteRegistrationToken,
   type PushTarget,
@@ -148,9 +149,10 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
 
       const status: PushServiceShape["status"] = Effect.gen(function* () {
         const registered = yield* withSql(countRegistered);
+        const phones = yield* withSql(ownerPhoneNames);
         const ready = yield* relayReady;
         // `configured`: the owner's key is set (Settings' key row); `relay`: signed in, pushes go through the account.
-        return { configured: key !== undefined, keyId: stored?.keyId ?? null, teamId: stored?.teamId ?? null, bundleId, registered, relay: ready };
+        return { configured: key !== undefined, keyId: stored?.keyId ?? null, teamId: stored?.teamId ?? null, bundleId, registered, phones, relay: ready };
       });
 
       const deliver: PushServiceShape["deliver"] = (target, message) =>

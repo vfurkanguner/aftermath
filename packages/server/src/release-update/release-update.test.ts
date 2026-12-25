@@ -146,16 +146,18 @@ describe("install", () => {
   test("nothing without an update: no download", async () => {
     const w = world({ releases: [] });
     await w.updater.check();
+    await w.updater.download();
     await w.updater.install();
     expect(w.fetched.filter((u) => u.endsWith(".zip"))).toEqual([]);
     expect(w.swaps).toEqual([]);
   });
 
-  test("consent: downloads, verifies the signature against the Developer ID requirement, holds the board, swaps", async () => {
+  test("downloads by itself and verifies the signature against the Developer ID requirement, then on the owner's Restart holds the board and swaps", async () => {
     const w = world();
     await w.updater.check();
+    await w.updater.download();
     await w.updater.install();
-    expect(w.views.map((v) => v.state)).toEqual(["available", "downloading", "installing"]);
+    expect(w.views.map((v) => v.state)).toEqual(["available", "downloading", "available", "installing"]);
     expect(w.tools.calls).toContainEqual(expect.stringContaining(`codesign --verify --deep --strict -R =${DEVELOPER_ID_REQUIREMENT}`));
     expect(w.holds).toEqual([true]);
     expect(w.swaps).toHaveLength(1);
@@ -169,6 +171,7 @@ describe("install", () => {
     const live = { runs: 1 };
     const w = world({ live });
     await w.updater.check();
+    await w.updater.download();
     const done = w.updater.install();
     await expect.poll(() => w.updater.view().state).toBe("waiting");
     expect(w.swaps).toEqual([]);
@@ -182,30 +185,54 @@ describe("install", () => {
   test("a tampered download (its SHA-256 differs) is refused: failed, nothing installed", async () => {
     const w = world({ zip: Buffer.from("tampered bytes") });
     await w.updater.check();
-    await w.updater.install();
-    expect(w.updater.view()).toMatchObject({ state: "failed", version: "0.2.0", message: expect.stringContaining("SHA-256") });
+    await w.updater.download();
+    expect(w.updater.view()).toMatchObject({ state: "failed", version: "0.2.0", cause: "verify", message: expect.stringContaining("SHA-256") });
     expect(w.swaps).toEqual([]);
     expect(w.holds).toEqual([]);
     expect(existsSync(join(dir, "release-update/0.2.0"))).toBe(false);
   });
 
-  test("a wrong signature (not Aftermath's Developer ID) is refused", async () => {
+  test("a wrong signature (not Aftermath's Developer ID) is refused, and a check leaves it so", async () => {
     const w = world({ tools: tools({ verifyCode: 3 }) });
     await w.updater.check();
-    await w.updater.install();
+    await w.updater.download();
     expect(w.updater.view()).toMatchObject({ state: "failed", message: expect.stringContaining("Developer ID") });
+    await w.updater.check();
+    expect(w.updater.view().state).toBe("failed");
     expect(w.swaps).toEqual([]);
   });
 
-  test("a failed install can be retried with another click", async () => {
+  test("Try again after a failure downloads; it restarts only on the next click", async () => {
     const t = tools({ verifyCode: 3 });
     const w = world({ tools: t });
     await w.updater.check();
-    await w.updater.install();
-    expect(w.updater.view().state).toBe("failed");
+    await w.updater.download();
     t.verifyCode = 0;
     await w.updater.install();
+    expect(w.updater.view()).toMatchObject({ state: "available", downloaded: true });
+    expect(w.swaps).toEqual([]);
+    await w.updater.install();
     expect(w.swaps).toHaveLength(1);
+  });
+
+  test("a download from an earlier launch is verified again, not fetched; another version's is removed", async () => {
+    const first = world();
+    await first.updater.check();
+    await first.updater.download();
+    mkdirSync(join(dir, "release-update/0.1.5"));
+    const next = world();
+    await next.updater.check();
+    await next.updater.download();
+    expect(next.updater.view()).toEqual({ state: "available", version: "0.2.0", checkedAt: 1_000, downloaded: true });
+    expect(next.fetched).toEqual([RELEASES_URL]);
+    expect(existsSync(join(dir, "release-update/0.1.5"))).toBe(false);
+    // Changed on disk since: fetched again.
+    writeFileSync(join(dir, "release-update/0.2.0", zipNameOf("0.2.0")), "changed");
+    const third = world();
+    await third.updater.check();
+    await third.updater.download();
+    expect(third.fetched).toHaveLength(3);
+    expect(third.updater.view().downloaded).toBe(true);
   });
 });
 

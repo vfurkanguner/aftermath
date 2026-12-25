@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { appSettingsNow, useAppSettings } from "@/data/accounts";
 import { onWorkspace } from "@/data/store";
 import { getSideLayout, toggleRight } from "../side-layout-store";
+import { SIDE_PANEL_ID } from "../ids";
 import { refocusColumn } from "../side-keys";
 import {
   activateTab,
@@ -126,7 +127,7 @@ export const useBrowserTabRoom = (chatKey: string): { readonly count: number; re
   return { count: tabs.filter((t) => t.kind === BROWSER).length, cap: clampBrowserTabCap(settings?.browser.tabCap) };
 };
 
-export const atCapNote = (cap: number): string => `${cap} browser tabs open, the most per chat (Settings › Browser)`;
+export const atCapNote = (cap: number): string => `${cap} browser tabs open, the most per thread (Settings › Browser)`;
 
 /** Focuses a browser tab's address field once it has rendered. */
 const focusAddress = (tabId: string): void => {
@@ -366,6 +367,10 @@ const onEvent = (event: BrowserEvent): void => {
     case "shortcut": {
       if (event.id === "new-tab") {
         newBrowserTab(event.chatKey);
+        return;
+      }
+      if (event.id === "address") {
+        document.querySelector<HTMLInputElement>(`#${SIDE_PANEL_ID} [data-testid="browser-address"]`)?.focus();
         return;
       }
       if (sideTabsOf(event.chatKey).some((t) => t.id === event.tabId)) closeTab(event.chatKey, event.tabId);

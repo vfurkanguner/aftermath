@@ -8,12 +8,12 @@ const step = (text: string) => {
 
 describe("activityStep: each kind of line gets its icon and its tone (UI 15)", () => {
   test.each([
-    ["Created in To do by Claude (chat “x”)", "created", "add", "neutral"],
+    ["Created in To do by Claude (thread “x”)", "created", "add", "neutral"],
     ["Moved to Review by Claude", "moved", "review", "neutral"],
     ["Moved to Code Review by Claude (card “p”)", "moved", "review", "neutral"],
     ["Moved to In progress", "run", "inProgress", "running"],
     ["Started by the dispatcher", "run", "play", "running"],
-    ["Resumed now by Claude for the owner (chat “Limits back”)", "run", "play", "running"],
+    ["Resumed now by Claude for the owner (thread “Limits back”)", "run", "play", "running"],
     ["Review approved → Test (e2e)", "review", "approve", "success"],
     ["Review approved with 1 minor/nit finding → follow-up card", "review", "approve", "success"],
     ["Review requested changes → fix run 1/3", "review", "review", "warning"],
@@ -34,7 +34,7 @@ describe("activityStep: each kind of line gets its icon and its tone (UI 15)", (
     ["Gave up after 3 retries: API Error: Connection lost", "failure", "error", "danger"],
     ["Edited by Claude", "edit", "edit", "neutral"],
     ["Archived by the owner: it is not started or merged until the owner restores it.", "edit", "archive", "accent"],
-    ["Stopped by Claude for the owner (chat “c”)", "run", "stop", "accent"],
+    ["Stopped by Claude for the owner (thread “c”)", "run", "stop", "accent"],
     ["Something new the server says", "other", "history", "neutral"],
   ] as const)("%s", (text, kind, icon, tone) => {
     expect(step(text)).toEqual({ kind, icon, tone });
@@ -63,7 +63,7 @@ describe("activityStep: each kind of line gets its icon and its tone (UI 15)", (
     expect(activityStep(notStarted)).toEqual({ kind: "attention", icon: "warning", tone: "warning", actor: "automatic" });
     expect(activityActor(ruleFiles)).toBeNull();
     expect(activityActor("Harness error (x) → no round spent, waiting for the owner")).not.toBe("owner");
-    expect(activityActor("Moved to Code Review by Claude for the owner (chat “c”); automatic rounds reset")).toBe("owner");
+    expect(activityActor("Moved to Code Review by Claude for the owner (thread “c”); automatic rounds reset")).toBe("owner");
     expect(activityActor("Let through by the owner")).toBe("owner");
   });
 });

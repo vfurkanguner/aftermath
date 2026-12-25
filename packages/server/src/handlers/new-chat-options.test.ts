@@ -42,7 +42,7 @@ describe("GetNewChatOptions (iPhone new chat, contract 1.2)", () => {
     );
     expect(out.accounts).toEqual([
       { id: "a", kind: "claude", label: "Default", isDefault: true, status: "ok" },
-      { id: "b", kind: "claude", label: "w@example.com", isDefault: false, status: "needs-login" },
+      { id: "b", kind: "claude", label: "Work", isDefault: false, status: "needs-login" },
     ]);
     expect(JSON.stringify(out)).not.toContain("/secret/path");
   });

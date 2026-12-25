@@ -283,6 +283,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RenameThread: project("thread"),
   // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
   SetThreadPinned: project("thread"),
+  SetThreadTriage: project("thread"),
+  SetThreadShared: project("thread"),
   SetThreadAccount: project("thread"),
   // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
   SetThreadArchived: project("thread"),
@@ -303,6 +305,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   TakeQueuedMessage: project("thread"),
   SendQueuedNow: project("thread"),
   InterruptTurn: project("thread"),
+  EditMessage: OWNER_REMOTE,
+  ForkThread: OWNER_REMOTE,
+  SumUpThread: OWNER_REMOTE,
+  // Writes the owner's files with no agent and no approval in between.
+  UndoTurn: OWNER_REMOTE,
   StopSubagent: project("thread"),
   StopBackgroundJob: project("thread"),
   RespondToApproval: project("approval"),
@@ -438,6 +445,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CancelBoardSetupAgent: OWNER_REMOTE,
   // UI v3 P8a: archiving, the icon, duplicating and the dry run (it runs the setup) are the owner's.
   SetBoardArchived: OWNER_REMOTE,
+  RemoveProject: OWNER_REMOTE,
   SetBoardIcon: OWNER_REMOTE,
   DuplicateBoard: OWNER_REMOTE,
   DryRunBoardSetup: OWNER_REMOTE,
@@ -648,6 +656,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmApplySelection: OWNER_REMOTE,
   ScmDraftMessage: OWNER_REMOTE,
   ScmPrList: OWNER_REMOTE,
+  ScmPrView: OWNER_REMOTE,
+  ScmPrFiles: OWNER_REMOTE,
+  ScmPrMerge: OWNER_REMOTE,
+  ScmPrCheckLog: OWNER_REMOTE,
+  ScmPrRerun: OWNER_REMOTE,
+  ScmPrStart: OWNER_REMOTE,
+  ScmPrDraftText: OWNER_REMOTE,
+  ScmPrCreate: OWNER_REMOTE,
   ScmIssueList: OWNER_REMOTE,
   ScmWorktreeList: OWNER_REMOTE,
   ScmBranchDetails: OWNER_REMOTE,
@@ -666,6 +682,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmPush: OWNER_REMOTE,
   ScmPull: OWNER_REMOTE,
   ScmFetch: OWNER_REMOTE,
+  ScmPullRebase: OWNER_REMOTE,
+  ScmFinishMerge: OWNER_REMOTE,
+  ScmCancelMerge: OWNER_REMOTE,
   // Editor (side panel): the owner's files, as the git panel's.
   EditorTargets: OWNER_REMOTE,
   EditorListDir: OWNER_REMOTE,
@@ -696,6 +715,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.
   MoveThreadTo: HOST_ONLY,
+  BringThreadBack: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
   StartAgentSignIn: HOST_ONLY,

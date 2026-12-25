@@ -59,13 +59,13 @@ export interface SharePlan {
 
 /** What moves to the cloud with the board, and what stays on each machine. */
 export const MOVES = [
-  { icon: "board", text: "Cards and goals" },
+  { icon: "board", text: "Board, cards and goals" },
   { icon: "accounts", text: "Who owns each card" },
   { icon: "external", text: "Jira and Linear links" },
   { icon: "history", text: "Card activity" },
 ] as const;
 export const STAYS = [
-  { icon: "chat", text: "Chats" },
+  { icon: "chat", text: "Threads, until you share one" },
   { icon: "worktree", text: "Worktrees and code" },
   { icon: "key", text: "Your accounts and keys" },
   { icon: "terminal", text: "Terminal sessions" },
@@ -141,14 +141,14 @@ export const removeInvite = (invites: readonly ShareInvite[], email: string): re
 
 /** Why step 1 cannot go on yet, or null. */
 export const whereProblem = (where: ShareWhere | null, workspaces: readonly Workspace[]): string | null => {
-  if (where === null) return "Pick where the board lives.";
+  if (where === null) return "Pick where the project lives.";
   if (where.kind === "new") {
     const name = where.name.trim();
     if (name === "") return "Name the organization.";
     if (name.length > ORG_NAME_MAX) return `Up to ${ORG_NAME_MAX} characters.`;
     return null;
   }
-  if (where.kind === "org" && !workspaces.some((w) => w.kind === "org" && w.id === where.id)) return "Pick where the board lives.";
+  if (where.kind === "org" && !workspaces.some((w) => w.kind === "org" && w.id === where.id)) return "Pick where the project lives.";
   return null;
 };
 
@@ -163,9 +163,9 @@ export const whereName = (where: ShareWhere, workspaces: readonly Workspace[]): 
 /** Whether "Everyone in <org> can join" applies (Personal has no one else to let in). */
 export const isOrg = (where: ShareWhere): boolean => where.kind !== "personal";
 
-/** The default choice: the first organization when there is one, else Personal. */
-export const defaultWhere = (workspaces: readonly Workspace[]): ShareWhere => {
-  const org = workspaces.find((w) => w.kind === "org");
+/** The default choice: the organization asked from, else the first one, else Personal. */
+export const defaultWhere = (workspaces: readonly Workspace[], startOn?: string): ShareWhere => {
+  const org = workspaces.find((w) => w.kind === "org" && w.id === startOn) ?? workspaces.find((w) => w.kind === "org");
   return org?.kind === "org" ? { kind: "org", id: org.id } : { kind: "personal" };
 };
 

@@ -1,4 +1,6 @@
 import { Icon } from "@/components/ui/icon";
+import { switchSkillsPage } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
 
 /* What the Skills and Plugins panels share: the search field and the error line's text. */
 
@@ -39,3 +41,26 @@ export const rpcErrorText = (error: unknown): string => {
   }
   return "Something went wrong.";
 };
+
+/** The page's title is its switch: Skills and Plugins are two sides of one page. */
+export function SkillsPageTitle({ current }: { readonly current: "skills" | "plugins" }) {
+  return (
+    <span className="flex items-center gap-4">
+      {(["skills", "plugins"] as const).map((side) => (
+        <button
+          key={side}
+          type="button"
+          data-testid={`skills-page-${side}`}
+          aria-current={side === current ? "page" : undefined}
+          onClick={side === current ? undefined : () => switchSkillsPage(side)}
+          className={cn(
+            "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            side === current ? "cursor-default text-text" : "font-medium text-text-muted hover:text-text",
+          )}
+        >
+          {side === "skills" ? "Skills" : "Plugins"}
+        </button>
+      ))}
+    </span>
+  );
+}

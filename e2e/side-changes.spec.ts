@@ -9,7 +9,7 @@
 // - the badge does not count the changed files, or does not say which base it counts;
 // - Open in Editor opens the file at line 1 instead of its first change;
 // - Stage or Discard act on a card's worktree, or are offered while its agent runs.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { card, cardDetail, git, rpcCard, rpcMove } from "./helpers/board";
@@ -72,7 +72,9 @@ test("changes-root-chat-list-diff-editor-stage-discard", async () => {
 
   // Nothing changed yet: the empty state; a root chat has no branch point to compare with.
   await expect(page.getByTestId("changes-empty")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("changes-base-branch")).toBeDisabled();
+  await page.getByTestId("changes-base").click();
+  await expect(page.getByTestId("changes-base-branch")).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
   await expect(badge(page)).toHaveCount(0);
 
   // A modified file and a new one: listed with M/A, counts, and the badge says 2.
@@ -81,15 +83,15 @@ test("changes-root-chat-list-diff-editor-stage-discard", async () => {
   await page.getByTestId("changes-refresh").click();
   await expect(row(page, "src/app.ts")).toHaveAttribute("data-status", "M", { timeout: UI_MS });
   await expect(row(page, "notes.md")).toHaveAttribute("data-status", "A");
-  await expect(row(page, "src/app.ts").getByTestId("changes-row-counts")).toContainText("+1");
   await expect(badge(page)).toHaveText("2", { timeout: UI_MS });
   // A root chat's badge counts what is uncommitted, and says so.
   await expect(badge(page)).toHaveAttribute("aria-label", "2 files uncommitted");
 
   // Selecting a file shows its diff; the split/unified choice is remembered.
-  await row(page, "src/app.ts").locator("button").first().click();
+  await row(page, "src/app.ts").getByTestId("changes-row-open").click();
   const file = page.getByTestId("changes-file");
   await expect(file).toHaveAttribute("data-path", "src/app.ts");
+  await expect(page.getByTestId("changes-file-counts")).toHaveText("+1−1");
   await expect
     .poll(() => file.locator("diffs-container").evaluateAll((hs) => hs.some((h) => h.shadowRoot?.querySelector("[data-line]") !== null)), { timeout: UI_MS })
     .toBe(true);
@@ -102,27 +104,101 @@ test("changes-root-chat-list-diff-editor-stage-discard", async () => {
   await screenshot(page, "changes-root-chat-list-diff-editor-stage-discard", "listed");
 
   // Open in Editor: the Editor tab, at the first changed line.
-  await page.getByTestId("changes-open-editor").click();
+  await row(page, "src/app.ts").getByTestId("changes-open-editor").click();
   await expect(page.getByTestId("editor-code")).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
   await expect(page.locator('[data-testid="editor-code"] .cm-activeLine')).toHaveText("export const b = 20;", { timeout: UI_MS });
 
   // Back on Changes: the selection was kept. Stage the new file (the project checkout allows it).
   await openChanges(page);
   await expect(file).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
-  await row(page, "notes.md").locator("button").first().click();
-  await page.getByTestId("changes-stage").click();
+  await row(page, "notes.md").getByTestId("changes-row-stage").click();
   await expect.poll(() => git(e.repo, "status", "--porcelain").includes("A  notes.md"), { timeout: UI_MS }).toBe(true);
 
-  // Discard the modification, after the confirm.
-  await row(page, "src/app.ts").locator("button").first().click();
-  await page.getByTestId("changes-discard").click();
+  // Discard the modification, picked for the commit or not, after the confirm.
+  await row(page, "src/app.ts").getByTestId("changes-row-open").click();
+  await row(page, "src/app.ts").getByTestId("changes-row-stage").click();
+  await expect(row(page, "src/app.ts")).toHaveAttribute("data-staged", "all", { timeout: UI_MS });
+  await row(page, "src/app.ts").getByTestId("changes-discard").click();
   // The undo is in the Source Control panel, not in this tab: the confirm says where.
-  await expect(page.getByTestId("changes-discard-confirm-text")).toContainText("Source Control");
+  await expect(page.getByTestId("changes-discard-confirm-text")).toContainText("Git page");
   await page.getByTestId("changes-discard-confirm").getByRole("button", { name: "Discard" }).click();
   await expect.poll(() => readFileSync(join(e.repo, "src/app.ts"), "utf8"), { timeout: UI_MS }).toBe(APP_TS);
   await expect(row(page, "src/app.ts")).toHaveCount(0, { timeout: UI_MS });
   await expect(badge(page)).toHaveText("1", { timeout: UI_MS });
   await expect(tab).toBeVisible();
+});
+
+test("changes-commits-the-picked-files-pushes-and-amends", async () => {
+  test.setTimeout(120_000);
+  const e: P10Env = await setupP10(tr);
+  mkdirSync(join(e.repo, "src/lib"), { recursive: true });
+  const server = ["import { createServer } from \"node:http\";", "", "const port = 8080;", "", "createServer(app).listen(port, () => {", "  console.log(\"ready\");", "});", ""];
+  writeFileSync(join(e.repo, "src/server.ts"), server.join("\n"));
+  writeFileSync(join(e.repo, "src/lib/config.ts"), "export const port = 8080;\n");
+  writeFileSync(join(e.repo, "src/lib/old-port.ts"), "export const oldPort = 80;\n");
+  git(e.repo, "add", ".");
+  git(e.repo, "commit", "-q", "-m", "commit fixtures");
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const thread = await threadOf(e.page, e.projectId, "changes commit");
+  await openThreadPanel(e.page, thread);
+  const page = e.page;
+  await openChanges(page);
+  writeFileSync(join(e.repo, "src/server.ts"), server.join("\n").replace("8080", "Number(env.PORT ?? 8082)").replace("\"ready\"", "`ready on ${port}`"));
+  writeFileSync(join(e.repo, "src/lib/config.ts"), "export const port = 8082;\n");
+  rmSync(join(e.repo, "src/lib/old-port.ts"));
+  writeFileSync(join(e.repo, "NOTES.md"), "notes\n");
+  await page.getByTestId("changes-refresh").click();
+  await expect(page.getByTestId("changes-row")).toHaveCount(4, { timeout: UI_MS });
+  await expect(row(page, "src/lib/old-port.ts")).toHaveAttribute("data-status", "D");
+
+  // Every file at once, then one left out: the button counts what goes in, and waits for a message.
+  const button = page.getByTestId("changes-commit-button");
+  await expect(button).toHaveText("Commit");
+  await page.getByTestId("changes-stage-all").click();
+  await expect(button).toHaveText("Commit 4 files", { timeout: UI_MS });
+  await row(page, "NOTES.md").getByTestId("changes-row-stage").click();
+  await expect(button).toHaveText("Commit 3 files", { timeout: UI_MS });
+  await expect(page.getByTestId("changes-stage-all")).toHaveAttribute("aria-checked", "mixed");
+  await expect(button).toBeDisabled();
+  await page.getByTestId("changes-message").fill("Read the port from the environment");
+  await expect(button).toBeEnabled();
+  await row(page, "src/server.ts").getByTestId("changes-row-open").click();
+  await screenshot(page, "changes-commits-the-picked-files-pushes-and-amends", "picked");
+
+  // By folder: the folder once, its files under it without it.
+  await page.getByTestId("changes-tree").click();
+  await expect(page.getByTestId("changes-tab").getByTestId("git-dir")).toHaveText(["src", "src/lib"]);
+  await screenshot(page, "changes-commits-the-picked-files-pushes-and-amends", "tree");
+  await page.getByTestId("changes-tree").click();
+
+  await page.getByTestId("changes-message").press("ControlOrMeta+Enter");
+  await expect(page.getByTestId("changes-notice")).toContainText("Committed", { timeout: UI_MS });
+  await expect(page.getByTestId("changes-message")).toHaveValue("");
+  await expect(page.getByTestId("changes-row")).toHaveCount(1, { timeout: UI_MS });
+  expect(git(e.repo, "log", "-1", "--format=%s").trim()).toBe("Read the port from the environment");
+  expect(git(e.repo, "show", "--format=", "--name-only", "HEAD").trim().split("\n")).toEqual(["src/lib/config.ts", "src/lib/old-port.ts", "src/server.ts"]);
+
+  // The file left out goes into the last commit, which keeps its message.
+  await row(page, "NOTES.md").getByTestId("changes-row-stage").click();
+  await expect(button).toHaveText("Commit 1 file", { timeout: UI_MS });
+  await page.getByTestId("changes-commit-more").click();
+  await expect(page.getByTestId("changes-commit-push")).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("changes-commit-amend").click();
+  await expect(page.getByTestId("changes-notice")).toContainText("The last commit is now", { timeout: UI_MS });
+  expect(git(e.repo, "log", "-1", "--format=%s").trim()).toBe("Read the port from the environment");
+  expect(git(e.repo, "show", "--format=", "--name-only", "HEAD")).toContain("NOTES.md");
+  await expect(page.getByTestId("changes-empty")).toBeVisible({ timeout: UI_MS });
+
+  // Commit and push, here with nowhere to push: the commit stays, and the tab says both.
+  writeFileSync(join(e.repo, "NOTES.md"), "more notes\n");
+  await page.getByTestId("changes-refresh").click();
+  await row(page, "NOTES.md").getByTestId("changes-row-stage").click();
+  await page.getByTestId("changes-message").fill("More notes");
+  await expect(button).toBeEnabled({ timeout: UI_MS });
+  await page.getByTestId("changes-commit-more").click();
+  await page.getByTestId("changes-commit-push").click();
+  await expect(page.getByTestId("changes-notice")).toContainText(/Committed \w{7}, but not pushed/, { timeout: UI_MS });
+  expect(git(e.repo, "log", "-1", "--format=%s").trim()).toBe("More notes");
 });
 
 test("changes-worktree-chat-base-switch-and-live-refresh", async () => {
@@ -150,17 +226,20 @@ test("changes-worktree-chat-base-switch-and-live-refresh", async () => {
   await expect(badge(page)).toHaveAttribute("title", "1 file changed on this branch");
   // A chat worktree is not a card's: no Source Control target, no stage or discard.
   await expect(page.getByTestId("changes-open-scm")).toHaveCount(0);
-  await expect(page.getByTestId("changes-stage")).toHaveCount(0);
+  await expect(page.getByTestId("changes-row-stage")).toHaveCount(0);
+  await expect(page.getByTestId("changes-commit")).toHaveCount(0);
 
   // Committed in the worktree: gone from Uncommitted, still on the Branch.
   const wt = worktreeOfThread(e.dataDir, id);
   expect(wt).toBeDefined();
   git(wt!.path, "add", "wt-note.txt");
   git(wt!.path, "commit", "-q", "-m", "note");
+  await page.getByTestId("changes-base").click();
   await page.getByTestId("changes-base-head").click();
   await expect(page.getByTestId("changes-tab")).toHaveAttribute("data-base", "head");
   await expect(page.getByTestId("changes-empty")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("changes-base-text")).toHaveAttribute("data-kind", "head");
+  await page.getByTestId("changes-base").click();
   await page.getByTestId("changes-base-branch").click();
   await expect(row(page, "wt-note.txt")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("changes-base-text")).toHaveAttribute("data-kind", "branch-point");
@@ -207,7 +286,8 @@ test("changes-read-only-in-running-card-worktree", async () => {
 
   await expect(row(page, "src/app.ts")).toHaveAttribute("data-status", "M", { timeout: UI_MS });
   await expect(page.getByTestId("changes-readonly")).toContainText("An agent is running on this card", { timeout: UI_MS });
-  await expect(page.getByTestId("changes-stage")).toHaveCount(0);
+  await expect(page.getByTestId("changes-row-stage")).toHaveCount(0);
+  await expect(page.getByTestId("changes-commit")).toHaveCount(0);
   await expect(page.getByTestId("changes-discard")).toHaveCount(0);
   await screenshot(page, "changes-read-only-in-running-card-worktree", "read-only");
 

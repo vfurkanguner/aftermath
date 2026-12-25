@@ -42,7 +42,7 @@ const COPY = {
   /** After the progress's "2/6". */
   done: "done",
   /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
-  board: "Local board",
+  board: "Local project",
   owner: (agent: string, owner: string | null) => (owner !== null ? `${agent} for ${owner}` : agent),
   cards: "Cards",
   noCards: "No cards yet",

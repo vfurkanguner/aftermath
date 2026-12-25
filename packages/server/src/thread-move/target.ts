@@ -316,11 +316,11 @@ export const importBundle = (
               const rows = messages.get(t.id) ?? [];
               const handoff = handoffOf(rows);
               yield* sql`INSERT INTO threads (id, project_id, title, agent, model, effort, permission_mode, agent_session_id, always_allowed_tools,
-                  account_id, sandbox, created_at, updated_at, pinned_at, parent_thread_id, hidden_at, origin, move_state, moved_to, agent_note)
+                  account_id, sandbox, created_at, updated_at, pinned_at, parent_thread_id, hidden_at, origin, shared_at, move_state, moved_to, agent_note)
                 VALUES (${id}, ${projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.effort ?? null}, ${t.permissionMode}, ${t.sessionId},
                   ${JSON.stringify(t.alwaysAllowedTools)}, ${accountOf.get(t.id)!}, ${t.sandbox}, ${t.createdAt}, ${now},
                   ${t.pinned ? now : null}, ${t.parentId === null ? null : threadIds.get(t.parentId)!}, ${t.hidden ? Date.now() : null},
-                  ${t.origin ?? "aftermath"}, 'arriving', ${JSON.stringify(peer)}, ${agentNote(handoff)})`;
+                  ${t.origin ?? "aftermath"}, ${t.shared === true ? now : null}, 'arriving', ${JSON.stringify(peer)}, ${agentNote(handoff)})`;
               let seq = 0;
               for (const m of rows) {
                 seq = m.seq;
@@ -378,6 +378,11 @@ export const importBundle = (
             }
             if (applied !== null && manifest.git !== null) {
               const done = applied as Applied;
+              // A thread that comes back lands on the folder it left: the read-only link here still
+              // names it, though its worktree is gone. That row lets the path go (it is UNIQUE).
+              yield* sql`UPDATE worktrees SET path = path || '#released:' || id
+                WHERE path = ${done.path} AND state = 'removed'
+                  AND (thread_id IS NULL OR thread_id IN (SELECT id FROM threads WHERE move_state = 'moved'))`;
               yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, origin)
                 VALUES (${randomUUID()}, ${projectId}, ${cardId}, ${threadIds.get(root.id)!}, ${done.path}, ${done.branch}, NULL,
                   ${manifest.git.baseSha}, ${manifest.git.baseDirty ? 1 : 0}, 'active', ${now}, ${cardEntry === null ? manifest.git.origin : "card"})`;

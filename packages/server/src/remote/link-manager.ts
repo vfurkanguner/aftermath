@@ -299,6 +299,8 @@ export interface HostLink {
    * and the routes failing now (`kind|address|port`).
    */
   readonly via: () => RouteKind | undefined;
+  /** What a window shows of it now: every published value has this shape. */
+  readonly view: () => RemoteLink;
   readonly activity: () => ObservedActivity | undefined;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
@@ -307,6 +309,8 @@ export interface HostLink {
   /** AFT-627: asks the host again now (no-op while it is not online). */
   readonly refreshCapabilities: () => void;
   readonly failingRoutes: () => ReadonlySet<string>;
+  /** "Try now" in the host's window: dials at once instead of waiting out the backoff (no-op while online or ended). */
+  readonly dialNow: () => void;
 }
 
 type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
@@ -789,6 +793,18 @@ const makeLink = (
     });
   };
 
+  /** Ends the wait between two dials; undefined while none is waiting. */
+  let wake: (() => void) | undefined;
+  const wait = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => wake?.(), ms);
+      wake = () => {
+        clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      };
+    });
+
   const loop = async () => {
     running = true;
     let attempt = 0;
@@ -811,7 +827,7 @@ const makeLink = (
       if (outcome.skew === true) setState("clock-skew");
       else if (state !== "connecting" || outcome.wasOnline) setState("reconnecting");
       if (outcome.skew !== true && failed >= LINK_RESET_HINT_AFTER_DIALS) setHint("maybe-reset");
-      await sleep(jittered(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!));
+      await wait(jittered(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!));
       attempt += 1;
     }
     running = false;
@@ -900,6 +916,7 @@ const makeLink = (
       return () => downs.delete(listener);
     },
     via: () => (state === "online" ? via : undefined),
+    view,
     activity: () => (state === "online" ? observed : undefined),
     health: () => (state === "online" ? hostHealth : undefined),
     capabilities: () => hostCapabilities,
@@ -907,6 +924,7 @@ const makeLink = (
       if (state === "online" && control !== undefined) askCapabilities(control);
     },
     failingRoutes: () => failover.failing(),
+    dialNow: () => wake?.(),
     stop,
   };
 };
@@ -1010,7 +1028,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
               Effect.acquireRelease(
                 Effect.sync(() => {
                   const release = l.acquire();
-                  Queue.offerUnsafe(queue, { hostId: l.hostId, hostName: l.hostName, state: l.current() });
+                  Queue.offerUnsafe(queue, l.view());
                   const unsubscribe = l.subscribe(
                     (v) => Queue.offerUnsafe(queue, v),
                     () => Queue.endUnsafe(queue),

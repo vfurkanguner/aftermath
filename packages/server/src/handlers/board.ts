@@ -2,6 +2,8 @@ import {
   type Actor,
   actorActivityLine,
   BoardDuplicateRefused,
+  isGeneralProject,
+  ProjectRemoveRefused,
   BoardRpcs,
   DryRunBusy,
   type CardCommentAuthor,
@@ -38,6 +40,8 @@ import { gitRoot } from "../chat/git.js";
 import { createWorktree, removeWorktree, repoFacts } from "../git/worktree.js";
 import { dryRunBoardSetup } from "../kanban/board-dry-run.js";
 import { duplicateBoard } from "../kanban/board-duplicate.js";
+import { BOARD_SHARED_KEY_PREFIX, parseJoined } from "../kanban/board-sharing.js";
+import { removeProject } from "../kanban/remove-project.js";
 import { readTestSettings } from "../kanban/e2e-config.js";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -69,6 +73,7 @@ import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import { RemoteAccessRegistry } from "../remote/registry.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
@@ -102,6 +107,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const setupAgent = yield* BoardSetupAgent;
     // Card keys: a new project key reaches every window through the workspace (its projects).
     const chat = yield* Effect.serviceOption(ChatService);
+    const registry = yield* Effect.serviceOption(RemoteAccessRegistry);
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -568,6 +574,34 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (!archived) yield* engine.requestDispatch();
           return yield* Effect.fromOption(yield* Projects.get(projectId).pipe(Effect.provideContext(db))).pipe(Effect.orDie);
         }).pipe(dbBoundary("SetBoardArchived")),
+      RemoveProject: ({ projectId, keepThreads }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
+          if (project === null || isGeneralProject(project) || Option.isNone(chat)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          // A shared board's cards are the organization's too: it is left there, not deleted from here.
+          const shared = yield* Settings.get(projectKey(BOARD_SHARED_KEY_PREFIX, projectId)).pipe(Effect.provideContext(db));
+          if (parseJoined(shared) !== null) return yield* Effect.fail(new ProjectRemoveRefused({ reason: "shared" }));
+          const wasArchived = project.archivedAt !== undefined;
+          // Archived first, so the dispatcher starts none of its cards meanwhile; undone when refused.
+          yield* Projects.setArchived(projectId, true).pipe(Effect.provideContext(db));
+          const service = chat.value;
+          return yield* removeProject({
+            projectId,
+            keepThreads,
+            board,
+            engine,
+            chat: {
+              deleteThread: service.deleteThread,
+              isIdle: service.isIdle,
+              // As `MoveThreadToProject`: private again, so what others have open of it ends.
+              moveToProject: (id, to) => service.moveToProject(id, to).pipe(Effect.tap(() => (Option.isSome(registry) ? registry.value.endThread(id) : Effect.void))),
+            },
+          }).pipe(
+            Effect.provideContext(db),
+            Effect.tapError(() => (wasArchived ? Effect.void : Projects.setArchived(projectId, false).pipe(Effect.provideContext(db)))),
+            Effect.ensuring(chat.value.workspaceChanged),
+          );
+        }).pipe(dbBoundary("RemoveProject")),
       SetBoardIcon: ({ projectId, icon }) =>
         Effect.gen(function* () {
           yield* requireProject(projectId);

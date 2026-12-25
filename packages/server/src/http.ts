@@ -4,7 +4,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkText } from "@aftermath/contracts";
-import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, DEFAULT_CLAUDE_ACCOUNT_ID, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
+import { type Account, AgentCredentialFailed, ATTACHMENT_DEFAULTS, type AttachmentPrefs, DEFAULT_CLAUDE_ACCOUNT_ID, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
@@ -65,6 +65,7 @@ import { makeRemoteDialer } from "./remote/dialer.js";
 import { nodeDirectNet } from "./remote/direct/net.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
+import { isHiddenFrom } from "./db/remote-grants.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
 import * as Events from "./db/events.js";
@@ -170,8 +171,8 @@ import { guestHandlersLayer } from "./remote/guest-handlers.js";
 import { guestRoutes, isGuestPath } from "./remote/guest-route.js";
 import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
 import { makeEnvironmentsService } from "./environments/service.js";
-import { AgentCredentials, agentCredentialHandlersLayer } from "./agent-credentials/handlers.js";
-import { makeAgentCredentialsService, makeKeyTester } from "./agent-credentials/service.js";
+import { AgentCredentials, agentCredentialHandlersLayer, type AgentCredentialsByAccount } from "./agent-credentials/handlers.js";
+import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester } from "./agent-credentials/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { sessionSearchHandlersLayer } from "./session-search/handlers.js";
 import { SessionSearchService, sessionSearchLayer } from "./session-search/service.js";
@@ -863,7 +864,7 @@ export const startServer = (
     const defaultClaude = accountService.get(DEFAULT_CLAUDE_ACCOUNT_ID).pipe(
       Effect.catchTag("AccountNotFound", () => accountService.defaultFor("claude")),
     );
-    const agentCredentials = makeAgentCredentialsService({
+    const credentialsConfig: AgentCredentialsConfig = {
       sql: Context.get(db, SqlClient.SqlClient),
       sealer: opts.secrets?.sealer,
       // E2E (`testManagedHost`): managed, with no control answer, so the switch reads off.
@@ -899,8 +900,41 @@ export const startServer = (
             },
       ),
       dataDir: opts.dataDir,
-    });
-    chatService.setAgentCredentialEnv(agentCredentials.turnEnv, agentCredentials.turnHold);
+      onKeyInUse: (inUse) => accountService.markApiKey(DEFAULT_CLAUDE_ACCOUNT_ID, inUse),
+    };
+    const agentCredentials = makeAgentCredentialsService(credentialsConfig);
+    /** An added Claude account's own key, apart from the host's. */
+    const accountCredentials = (id: string) => {
+      const statusOf = (account: Effect.Effect<Account, unknown>) =>
+        account.pipe(
+          Effect.map((a) => a.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
+      return makeAgentCredentialsService({
+        ...credentialsConfig,
+        accountId: id,
+        subscriptionStatus: () => statusOf(accountService.get(id)),
+        checkSubscription: () => statusOf(accountService.checkLogin(id)),
+        onKeyInUse: (inUse) => accountService.markApiKey(id, inUse),
+      });
+    };
+    const credentialsByAccount: AgentCredentialsByAccount = {
+      host: agentCredentials,
+      of: (id) =>
+        id === undefined || id === DEFAULT_CLAUDE_ACCOUNT_ID
+          ? Effect.succeed(agentCredentials)
+          : accountService.contextFor(id).pipe(
+              Effect.mapError(() => new AgentCredentialFailed({ reason: "no-account" })),
+              Effect.flatMap((a) => (a.kind === "claude" ? Effect.succeed(accountCredentials(id)) : Effect.fail(new AgentCredentialFailed({ reason: "no-account" })))),
+            ),
+    };
+    chatService.setAgentCredentialEnv((id) => (id === undefined ? agentCredentials : accountCredentials(id)).turnEnv, agentCredentials.turnHold);
+    // Which accounts run on a stored key, before anything reads their status.
+    for (const account of yield* accountService.list()) {
+      if (account.kind !== "claude") continue;
+      const service = account.id === DEFAULT_CLAUDE_ACCOUNT_ID ? agentCredentials : accountCredentials(account.id);
+      if (yield* service.keyInUse) yield* accountService.markApiKey(account.id, true);
+    }
 
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(
@@ -1047,6 +1081,7 @@ export const startServer = (
           handleRpcOnce(
             {
               projectOfThread,
+              hiddenFrom: (accountId, threadId) => withDb(isHiddenFrom(accountId, threadId)),
               granted: registry.isGranted,
               pendingTool: chatService.pendingApprovalTool,
               respond: (threadId, requestId, decision, actor, isOwner) => chatService.respondToApproval(threadId, requestId, decision, actor, isOwner),
@@ -1073,6 +1108,7 @@ export const startServer = (
           deliver: pushService.deliver,
           granted: registry.isGranted,
           isWatching: watchers.isWatching,
+          ownerPhones: () => settingsService.get().notify.iphone !== false,
           threadInfo: (threadId) =>
             withDb(
               Effect.gen(function* () {
@@ -1080,7 +1116,7 @@ export const startServer = (
                 if (Option.isNone(thread)) return undefined;
                 const card = Option.getOrUndefined(yield* Cards.byThread(threadId));
                 const project = Option.getOrUndefined(yield* Projects.get(thread.value.projectId));
-                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id };
+                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id, isPrivate: thread.value.private === true, startedBy: thread.value.startedBy?.accountId };
               }),
             ),
           flaggedCards: () =>
@@ -1465,6 +1501,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(worktreeChats)),
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(access)),
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
@@ -1536,7 +1573,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
       environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
-      agentCredentialHandlersLayer.pipe(Layer.provide(Layer.succeed(AgentCredentials, agentCredentials))),
+      agentCredentialHandlersLayer.pipe(Layer.provide(Layer.succeed(AgentCredentials, credentialsByAccount))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),

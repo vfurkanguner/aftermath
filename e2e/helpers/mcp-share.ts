@@ -92,6 +92,15 @@ export async function mcpEchoTurn(e: P10Env, threadId: string): Promise<McpEcho>
   return echo.mcp ?? null;
 }
 
+/** Opens the account's MCP servers line from its menu (a second open would close it). */
+export const showMcpShare = async (page: Page, accountId: string): Promise<Locator> => {
+  const row = mcpShareRow(page, accountId);
+  if ((await row.count()) === 0) {
+    await page.getByTestId(`account-more-${accountId}`).click();
+    await page.getByTestId(`account-setup-${accountId}`).click();
+  }
+  return row;
+};
 export const mcpShareRow = (page: Page, accountId: string): Locator => page.getByTestId(`account-row-${accountId}`).getByTestId("account-mcp-share");
 
 export type McpShareDiag = { fileReads: number; resolveMs: Timing };

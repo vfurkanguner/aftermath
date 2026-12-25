@@ -17,7 +17,7 @@ import { recentCardWords, recentChats, statusPillParts, terminalRowDetail, termi
 import { activityOf, needsYouChats, nextNeedsYou, shortAgo } from "./sidebar-details";
 
 export const HOME_TITLE = "What should we build?";
-const NO_PROJECT_LINE = "Start chatting right away, or add a git project.";
+const NO_PROJECT_LINE = "Start a thread right away, or add a git project.";
 const ADD_PROJECT = "Add a project";
 const PICK_UP = "Pick up where you left off";
 const SEE_ALL = "See all";

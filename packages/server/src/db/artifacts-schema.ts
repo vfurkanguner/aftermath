@@ -32,7 +32,7 @@ export const ARTIFACTS_DDL: ReadonlyArray<string> = [
   )`,
 ];
 
-/** Migration `0095_artifacts`. Idempotent. */
+/** Migration `0098_artifacts`. Idempotent. */
 export const artifactsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of ARTIFACTS_DDL) yield* sql.unsafe(statement);

@@ -17,7 +17,7 @@ import { git } from "./helpers/board";
 import { expectCssInEveryTheme } from "./helpers/design-system";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
-import { openScmFromSidebar } from "./helpers/scm";
+import { openScmFromSidebar, pickScmMenu } from "./helpers/scm";
 
 const { screenshot, record, writeReport } = p14;
 const tr = newP13Tracker();
@@ -68,6 +68,7 @@ async function openPanel(page: Page, projectId: string) {
 
 const row = (page: Page, group: string, path: string) =>
   page.locator(`[data-testid="scm-row"][data-group~="${group}"][data-path="${path}"]`);
+const conflictFile = (page: Page, path: string) => page.locator(`[data-testid="scm-conflict-file"][data-path="${path}"]`);
 const idle = (page: Page) => expect(page.getByTestId("scm-panel")).not.toHaveAttribute("data-busy", /.+/, { timeout: UI_MS });
 
 test("git-panel-2-hunk-stage-and-draft", async () => {
@@ -80,6 +81,10 @@ test("git-panel-2-hunk-stage-and-draft", async () => {
   const page = e.page;
   await openPanel(page, e.projectId);
   await row(page, "changes", "src/app.ts").getByTestId("scm-row-open").click();
+  // The diff reads plain; its parts can be picked one by one once asked for.
+  await expect(page.getByTestId("scm-diff")).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
+  await expect(page.getByTestId("scm-hunk")).toHaveCount(0);
+  await pickScmMenu(page, "scm-parts");
   await expect(page.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
 
   // Stage only the first hunk.
@@ -122,7 +127,7 @@ test("git-panel-2-history-graph", async () => {
   });
   const page = e.page;
   await openPanel(page, e.projectId);
-  await page.getByTestId("scm-tab-history").click();
+  await page.getByTestId("scm-left-history").click();
   const rows = page.getByTestId("scm-log-row");
   await expect(rows).toHaveCount(4, { timeout: UI_MS });
   await expect(rows.first()).toContainText("merge side");
@@ -155,22 +160,21 @@ test("git-panel-2-conflict-take-theirs", async () => {
   });
   const page = e.page;
   await openPanel(page, e.projectId);
-  await expect(page.getByTestId("scm-conflict-banner")).toContainText("Merge branch 'theirs'", { timeout: UI_MS });
-  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
+  await expect(page.getByTestId("scm-merge")).toContainText("Merging theirs", { timeout: UI_MS });
+  await expect(page.getByTestId("scm-merge-left")).toHaveText("1 of 1 file needs you");
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
   await expect(editor.getByTestId("scm-conflict-region")).toHaveCount(1);
-  // Picking Theirs in the region shows the result; Save stays off while markers remain.
-  await expect(editor.getByTestId("scm-conflict-save")).toBeDisabled();
+  // Finish stays off while a conflict is left; choosing the file's last one saves it.
+  await expect(page.getByTestId("scm-merge-finish")).toBeDisabled();
   await editor.getByTestId("scm-region-theirs").click();
-  await expect(editor.getByTestId("scm-conflict-result")).toHaveValue("export const theirs = true;\n");
-  await editor.getByTestId("scm-conflict-save").click();
   await idle(page);
   await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
   expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const theirs = true;\n");
-  await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
+  await expect(conflictFile(page, "src/app.ts")).not.toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(page.getByTestId("scm-merge-finish")).toBeEnabled({ timeout: UI_MS });
   // The resolve is in the Undo stack.
-  await expect(page.getByTestId("scm-undo-item").first()).toContainText("Resolve src/app.ts (edited)");
+  await expect(page.getByTestId("scm-undo")).toHaveAccessibleName("Undo: Resolve src/app.ts (edited)");
 });
 
 /** A merge of `theirs` into `main` that conflicts on `src/app.ts`. */
@@ -197,26 +201,26 @@ test("git-panel-2-conflict-undo-reopens-the-conflict", async () => {
   const e = await setupP13(tr, ENV, conflictedMergeRepo);
   const page = e.page;
   await openPanel(page, e.projectId);
-  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
+  await conflictFile(page, "src/app.ts").click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
-  await editor.getByTestId("scm-conflict-theirs").click();
+  await editor.getByTestId("scm-region-theirs").click();
   await idle(page);
   await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
-  await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("scm-undo-item").first()).toContainText("Resolve src/app.ts (theirs)");
+  await expect(conflictFile(page, "src/app.ts")).not.toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(page.getByTestId("scm-undo")).toHaveAccessibleName("Undo: Resolve src/app.ts (edited)");
 
   await page.getByTestId("scm-undo").click();
   await idle(page);
   // The file is a conflict again: markers on disk and the three stages back in the index.
   await expect.poll(() => git(e.repo, "ls-files", "-u", "--", "src/app.ts").split("\n").length, { timeout: UI_MS }).toBe(3);
   expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toContain("<<<<<<<");
-  await expect(row(page, "conflicts", "src/app.ts")).toBeVisible({ timeout: UI_MS });
-  await expect(row(page, "staged", "src/app.ts")).toHaveCount(0);
+  await expect(conflictFile(page, "src/app.ts")).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(editor.getByTestId("scm-conflict-region")).toHaveCount(1, { timeout: UI_MS });
 });
 
-// Follow-ups D: during a rebase git's ours is the upstream and theirs is the owner's commit, so the
-// buttons say which is which instead of "Take ours / Take theirs".
+// Follow-ups D: during a rebase git's ours is the upstream and theirs is the owner's commit, so
+// "Yours" is the owner's commit there too.
 test("git-panel-2-rebase-conflict-names-its-sides", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, ENV, () => {
@@ -236,15 +240,16 @@ test("git-panel-2-rebase-conflict-names-its-sides", async () => {
   });
   const page = e.page;
   await openPanel(page, e.projectId);
-  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
+  await conflictFile(page, "src/app.ts").click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
-  await expect(editor.getByTestId("scm-conflict-ours")).toHaveText("Keep upstream");
-  await expect(editor.getByTestId("scm-conflict-theirs")).toHaveText("Keep my commit");
-  await expect(editor.getByTestId("scm-region-ours")).toHaveText("Upstream");
-  await expect(editor.getByTestId("scm-region-theirs")).toHaveText("My commit");
-  // "Keep my commit" keeps the owner's change (git's theirs during a rebase).
-  await editor.getByTestId("scm-conflict-theirs").click();
+  const mine = editor.locator('[data-side="theirs"]');
+  await expect(mine).toContainText("Yours");
+  await expect(mine).toContainText("export const mine = true;");
+  await expect(editor.locator('[data-side="ours"]')).toContainText("Theirs");
+  await expect(editor.locator('[data-side="ours"]')).toContainText("export const upstream = true;");
+  // Yours keeps the owner's change (git's theirs during a rebase).
+  await editor.getByTestId("scm-region-theirs").click();
   await idle(page);
   await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
   expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const mine = true;\n");
@@ -305,15 +310,12 @@ esac
   // Newest first.
   await expect(rows.first()).toHaveAttribute("data-number", "2");
   await expect(rows.first().getByTestId("pull-requests-review")).toHaveText("Approved");
-  await expect(rows.nth(1).getByTestId("pull-requests-checks")).toHaveText("1 check failing");
-  // UI v3 Git page (GitSlack.dc.html): the list runs the page's width, a row's status column 170,
-  // in every theme.
-  await expectCssInEveryTheme(page, [[rows.first().getByTestId("pull-requests-checks").locator(".."), "width", "170px"]]);
-  await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Needs your review");
+  await expect(rows.nth(1).getByTestId("pull-requests-checks")).toHaveText("1 check failed");
+  // The drawing's columns, in every theme: a 62 px row.
+  await expectCssInEveryTheme(page, [[rows.first(), "height", "62px"]]);
+  await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Waiting for review");
   await expect(rows.nth(1).getByTestId("pull-requests-link")).toHaveAttribute("href", "https://github.com/o/r/pull/1");
-  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 waits for your review");
-  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 has failing checks");
-  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
+  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open 2");
 
   // Filter: Approved keeps #2 and counts one filter; a filter nothing passes says so and clears.
   const filter = screen.getByTestId("pull-requests-filter");
@@ -324,14 +326,14 @@ esac
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveAttribute("data-number", "2");
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
-  // What the list asks of the owner still counts every open pull request.
-  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
+  // The tab still counts every open pull request.
+  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open 2");
   await filter.click();
   await page.locator('[data-testid="pull-requests-filter-checks"][data-value="pending"]').click();
   await page.keyboard.press("Escape");
   await expect(screen.getByTestId("pull-requests-filtered-empty")).toBeVisible();
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("2");
-  await screen.getByTestId("pull-requests-filtered-empty").getByRole("button", { name: "Clear filter" }).click();
+  await screen.getByTestId("pull-requests-filtered-empty").getByRole("button", { name: "Clear" }).click();
   await expect(rows).toHaveCount(2);
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
 
@@ -361,12 +363,12 @@ esac
   await page.keyboard.press("Escape");
   await expect(page.evaluate(() => window.localStorage.getItem("aftermath.pullRequests.view"))).resolves.toBe("{}");
 
-  // UI v3: everyone's pull requests by default; "Created by me" asks gh for the owner's own.
+  // Everyone's pull requests by default; "Mine" asks gh for the owner's own, and pressed again gives everyone's back.
   expect(readFileSync(seen, "utf8")).toContain("pr list --state open");
   await screen.getByTestId("pull-requests-scope-mine").click();
   await expect.poll(() => readFileSync(seen, "utf8"), { timeout: UI_MS }).toContain("pr list --author @me --state open");
   await expect(rows).toHaveCount(2, { timeout: UI_MS });
-  await screen.getByTestId("pull-requests-scope-everyone").click();
+  await screen.getByTestId("pull-requests-scope-mine").click();
 
   await screen.getByTestId("pull-requests-merged").click();
   await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: UI_MS });

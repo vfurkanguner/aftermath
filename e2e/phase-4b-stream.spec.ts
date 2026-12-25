@@ -16,6 +16,7 @@ import {
   serverDiagnostics,
 } from "./helpers/perf";
 import { FIXTURES_DIR, addProject, makeGitRepo, send } from "./helpers/project";
+import { openSteps } from "./helpers/steps";
 import { createReporter, PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers/seed";
 
@@ -298,6 +299,7 @@ test("interleaved-parts-keep-order", async () => {
   await idle(page);
   const reply = assistantOf(page, threadId);
   await expect(reply).toContainText("Charlie part closes the reply.", { timeout: UI_TIMEOUT_MS });
+  await openSteps(reply);
 
   // DOM order of the five parts, by document position.
   const domOrder = await reply.evaluate((root) => {
@@ -435,7 +437,7 @@ test("stream-failure-keeps-text", async () => {
   const threadId = await firstThreadId(page);
   await idle(page);
   const live = assistantOf(page, threadId);
-  await expect(live.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(live.getByTestId("turn-error")).toHaveText(`Claude stopped before finishing${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(live).toContainText(CRASH_TAIL);
   const liveText = await live.innerText();
   await screenshot(page, "stream-failure-keeps-text", "failed");
@@ -454,7 +456,7 @@ test("stream-failure-keeps-text", async () => {
 
   await reopen(page, threadId);
   const replayed = assistantOf(page, threadId);
-  await expect(replayed.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(replayed.getByTestId("turn-error")).toHaveText(`Claude stopped before finishing${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(replayed).toHaveText(liveText, { useInnerText: true });
   await screenshot(page, "stream-failure-keeps-text", "replayed");
 

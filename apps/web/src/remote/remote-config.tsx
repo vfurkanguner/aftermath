@@ -102,20 +102,25 @@ export function useIsHostOwner(): boolean {
 
 /** `useIsHostOwner`, with null while a host's window has not heard `WatchRemoteSelf` yet. */
 export function useHostOwner(): boolean | null {
-  const [owner, setOwner] = useState<boolean | null>(() => (isRemoteWindow() ? null : true));
+  return useHostSelf()?.isOwner ?? null;
+}
+
+/** Who this window's caller is on the host (`accountId` null: this Mac's own window); null while a host's window has not heard it yet. */
+export function useHostSelf(): { readonly accountId: string | null; readonly isOwner: boolean } | null {
+  const [self, setSelf] = useState<{ readonly accountId: string | null; readonly isOwner: boolean } | null>(() => (isRemoteWindow() ? null : { accountId: null, isOwner: true }));
   useEffect(() => {
     if (!isRemoteWindow()) return;
     return onConnected((client) =>
       client.WatchRemoteSelf({}).pipe(
         Stream.runForEach((event) =>
           Effect.sync(() => {
-            if (event.type === "self") setOwner(event.isOwner);
+            if (event.type === "self") setSelf({ accountId: event.accountId, isOwner: event.isOwner });
           }),
         ),
       ),
     );
   }, []);
-  return owner;
+  return self;
 }
 
 /**

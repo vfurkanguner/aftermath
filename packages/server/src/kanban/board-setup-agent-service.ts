@@ -265,7 +265,7 @@ export const boardSetupAgentLayer = Layer.effect(
               Effect.map((t) => t.id),
               Effect.catch(() => Effect.succeed(null)),
             ));
-        if (threadId === null) return yield* unavailable("start-failed", "The setup chat could not be made, so this is what we detected.");
+        if (threadId === null) return yield* unavailable("start-failed", "The setup thread could not be made, so this is what we detected.");
         if (reuse === null) yield* chat.workspaceChanged;
         setupThreads.set(threadId, projectId);
         yield* writeStored(projectId, { threadId, agent });
@@ -297,7 +297,7 @@ export const boardSetupAgentLayer = Layer.effect(
           if (live.get(projectId) === l) live.delete(projectId);
           return yield* unavailable(
             "start-failed",
-            sent.failed === "busy" ? "The setup chat is busy: wait for its turn to end." : "The agent could not start, so this is what we detected.",
+            sent.failed === "busy" ? "The setup thread is busy: wait for its turn to end." : "The agent could not start, so this is what we detected.",
           );
         }
         yield* beginTurn(l, sent);

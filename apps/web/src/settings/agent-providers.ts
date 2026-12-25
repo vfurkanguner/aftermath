@@ -5,19 +5,18 @@ import type { AccountIdentity, AccountKind } from "@aftermath/contracts";
  * one entry here (and its account kind on the server), never a new layout: the Add account flow
  * and the account cards read this table.
  *
- * Every method signs in with the agent's OWN login in a terminal, and Aftermath never reads an
- * agent's credential files. One exception keeps a secret: a Codex account's OpenAI API key, set on
- * its card, sealed with the data key and handed only to Codex (`SetAccountApiKey`); likewise an
- * Antigravity account's Gemini API key or Vertex AI project (`SetAntigravitySignIn`), handed only to agy.
+ * An agent's own login opens in a terminal, and Aftermath never reads its credential files. A key is
+ * typed in the sign-in dialog once, sealed with the data key and handed only to that agent.
  */
 
 export type ProviderId = AccountKind | "codex" | "antigravity";
-export type SignInMethodId = "subscription" | "api-key" | "vertex";
+/** `code`: the agent's own login, finished with a code. */
+export type SignInMethodId = "subscription" | "code" | "api-key" | "vertex";
 
 export interface SignInMethod {
   readonly id: SignInMethodId;
   readonly label: string;
-  /** What it is and which option to pick in the agent's own login. */
+  /** What happens, in a line. */
   readonly hint: string;
 }
 
@@ -27,6 +26,8 @@ export interface AgentProvider {
   readonly description: string;
   /** The account kind it creates; `null` while the provider is still coming. */
   readonly kind: AccountKind | null;
+  /** What to know before signing in, in place of "Stays on this Mac". */
+  readonly note?: string;
   readonly methods: ReadonlyArray<SignInMethod>;
 }
 
@@ -37,75 +38,42 @@ export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [
     description: "Anthropic's Claude Code",
     kind: "claude",
     methods: [
-      {
-        id: "subscription",
-        label: "Claude subscription",
-        hint: "Pro, Max, Team or Enterprise. In Claude's login, choose your Claude account.",
-      },
-      {
-        id: "api-key",
-        label: "API key",
-        hint: "Billed to an Anthropic Console account. In Claude's login, choose the Console account: Claude makes and keeps the key.",
-      },
+      { id: "subscription", label: "Claude subscription", hint: "Opens Anthropic's sign-in in your browser" },
+      { id: "api-key", label: "API key", hint: "Anthropic, Amazon Bedrock or Google Vertex AI" },
     ],
   },
   {
     id: "codex",
     label: "Codex",
-    description: "OpenAI's Codex CLI",
+    description: "OpenAI's Codex",
     kind: "codex",
     methods: [
-      {
-        id: "subscription",
-        label: "ChatGPT sign-in",
-        hint: "Plus, Pro, Business or Enterprise. In Codex's login, sign in with ChatGPT: in the browser, or with a device code on another device.",
-      },
-      {
-        id: "api-key",
-        label: "OpenAI API key",
-        hint: "Billed to an OpenAI API account. Set the key on this account's card after adding it: Aftermath keeps it sealed and hands it only to Codex.",
-      },
-    ],
-  },
-  {
-    id: "muse",
-    label: "Muse",
-    description: "Meta's Muse CLI",
-    kind: "muse",
-    methods: [
-      {
-        id: "subscription",
-        label: "Meta account",
-        hint: "Sign in with your Meta account: Muse's own login shows a code to approve in your browser.",
-      },
+      { id: "subscription", label: "ChatGPT sign-in", hint: "Opens OpenAI's sign-in in your browser" },
+      { id: "api-key", label: "API key", hint: "Billed to your OpenAI API account" },
     ],
   },
   {
     id: "antigravity",
     label: "Antigravity",
-    description: "Google's Antigravity CLI (agy)",
+    description: "Google's Antigravity",
     kind: "antigravity",
+    // Its own rules come before Aftermath's approvals, which the owner should know before signing in.
+    note: "Antigravity's own permission rules and MCP servers come before Aftermath's approvals. It runs cards and reviews only with the sandbox on.",
     methods: [
-      {
-        id: "subscription",
-        label: "Google account",
-        hint: "Free, Google AI Pro or Ultra, or Gemini Enterprise. Antigravity's own login opens Google in the browser; on a remote server, sign in with a code from Google's page.",
-      },
-      {
-        id: "api-key",
-        label: "Gemini API key",
-        hint: "Billed to a Gemini API account. Set the key on this account's card after adding it: Aftermath keeps it sealed and hands it only to Antigravity.",
-      },
-      {
-        id: "vertex",
-        label: "Vertex AI",
-        hint: "Gemini Enterprise Agent Platform: a Google Cloud project and location, with Application Default Credentials or a key. Set them on this account's card after adding it.",
-      },
+      { id: "subscription", label: "Google account", hint: "Opens Google's sign-in in your browser" },
+      { id: "code", label: "Google account, with a code", hint: "For a server, or a browser on another device" },
+      { id: "api-key", label: "Gemini API key", hint: "Billed to your Gemini API account" },
+      { id: "vertex", label: "Vertex AI", hint: "A Google Cloud project and location" },
     ],
   },
+  {
+    id: "muse",
+    label: "Muse",
+    description: "Meta's Muse",
+    kind: "muse",
+    methods: [{ id: "subscription", label: "Meta account", hint: "Shows a code to approve in your browser" }],
+  },
 ];
-
-export const COMING_SOON = "Coming soon";
 
 /** How a signed-in account signs in, from what the agent reports (`auth status`). */
 export const methodLabel = (identity: AccountIdentity | null): string | null => {

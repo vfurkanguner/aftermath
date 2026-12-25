@@ -28,15 +28,15 @@ describe("formatBytes", () => {
 
 describe("rejectionCopy", () => {
   it("keeps the image and video copy", () => {
-    expect(rejectionCopy("too-large", "image", "")).toBe("Too large — images up to 3.75 MB");
-    expect(rejectionCopy("too-large", "video", "")).toBe("Too large — videos up to 100 MB");
+    expect(rejectionCopy("too-large", "image", "")).toBe("Too large, 3.75 MB at most");
+    expect(rejectionCopy("too-large", "video", "")).toBe("Too large, 100 MB at most");
   });
   it("names the cap the server reported for any other kind", () => {
-    expect(rejectionCopy("too-large", "pdf", "", 26_214_400)).toBe("Too large — PDFs up to 25 MB");
-    expect(rejectionCopy("too-large", "file", "", 104_857_600)).toBe("Too large — files up to 100 MB");
-    expect(rejectionCopy("too-large", "text", "", 104_857_600)).toBe("Too large — text files up to 100 MB");
+    expect(rejectionCopy("too-large", "pdf", "", 26_214_400)).toBe("Too large, 25 MB at most");
+    expect(rejectionCopy("too-large", "file", "", 104_857_600)).toBe("Too large, 100 MB at most");
+    expect(rejectionCopy("too-large", "text", "", 104_857_600)).toBe("Too large, 100 MB at most");
     // No judged kind: the declared one, from the file's type and name.
-    expect(rejectionCopy("too-large", null, "", 1_048_576, "a.pdf")).toBe("Too large — PDFs up to 1 MB");
+    expect(rejectionCopy("too-large", null, "", 1_048_576, "a.pdf")).toBe("Too large, 1 MB at most");
   });
 });
 

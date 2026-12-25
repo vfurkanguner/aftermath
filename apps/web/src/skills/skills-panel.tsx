@@ -17,7 +17,7 @@ import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { SKILL_FILTERS, type SkillFilter, filterSkills, skillSourceLabel, skillUsesLabel } from "./skills-view";
-import { SearchBox, rpcErrorText } from "./shared";
+import { SearchBox, SkillsPageTitle, rpcErrorText } from "./shared";
 
 /*
  * Skills (UI v3, design `SkillsSlack`): every skill the agent can load, read from disk
@@ -77,7 +77,7 @@ export function SkillsPanel() {
 
   return (
     <div data-testid="skills-panel" className="flex h-full min-h-0 flex-col bg-bg">
-      <PageHeader icon="skills" title="Skills">
+      <PageHeader title={<SkillsPageTitle current="skills" />}>
         <SegmentedControl size="sm" className="h-7.5" aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
           {SKILL_FILTERS.map((f) => (
             <SegmentedControlItem key={f.value} value={f.value} data-testid={`skills-filter-${f.value}`} className="h-6.5 flex-none px-2.5">

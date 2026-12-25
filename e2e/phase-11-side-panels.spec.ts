@@ -41,7 +41,6 @@ import {
   getStored,
   innerWidth,
   KEYS,
-  NEW_TAB_PAGE_HEADING,
   newTracker,
   openColumn,
   openThreadPanel,
@@ -74,6 +73,7 @@ import {
   xOf,
   type P10Env,
 } from "./helpers/phase11";
+import { openSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p11;
 /** The `window.name` value that arms the blocked-store init script for one navigation. */
@@ -533,7 +533,6 @@ test("side-tabs-follow-chat", async () => {
   // First tab: New tab page, then the Terminal card turns it into a terminal tab in place.
   await e.page.getByTestId("side-new-tab").click();
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
-  await expect(e.page.getByTestId("side-new-tab-page").getByRole("heading")).toHaveText(NEW_TAB_PAGE_HEADING);
   await screenshot(e.page, t, "a-new-tab-page");
   await kindCard(e, "terminal").click();
   await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
@@ -1920,7 +1919,7 @@ test("side-panel-overlay-drag-no-app-render", async () => {
 // ------------------------------------------------------------------ Tasks: the agent's task list
 
 /** `TASKS_EMPTY_COPY` (apps/web/src/side/tasks/tasks-tab.tsx). */
-const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this chat yet.";
+const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this thread yet.";
 /** `STREAM_RELEASE_DELAY_MS` (apps/web/src/data/use-thread.ts): a hidden panel's stream is let go after this. */
 const STREAM_RELEASE_DELAY_MS = 10_000;
 /** The Tasks tests that run several turns or wait out a stream release: past the default 30 s. */
@@ -1935,7 +1934,10 @@ const taskRows = (page: Page): Promise<string[]> =>
   );
 
 /** The tool rows' header lines of a chat panel. */
-const toolRowTexts = (panel: Locator): Promise<string[]> => panel.getByTestId("tool-row").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+const toolRowTexts = async (panel: Locator): Promise<string[]> => {
+  await openSteps(panel);
+  return panel.getByTestId("tool-row").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+};
 
 test("side-tasks-launcher-empty", async () => {
   const t = "side-tasks-launcher-empty";

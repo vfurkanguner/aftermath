@@ -66,6 +66,8 @@ export const ApnsStatus = Schema.Struct({
   bundleId: Schema.String,
   /** The host's own Settings only: phones registered for push (never their tokens). */
   registered: Schema.Number,
+  /** The names of the owner's own phones among them. Absent from an older server. */
+  phones: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Signed in to an account: pushes go through the account's auth Worker (no key needed here). */
   relay: Schema.optional(Schema.Boolean),
 });

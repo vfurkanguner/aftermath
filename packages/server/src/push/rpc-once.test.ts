@@ -7,7 +7,8 @@ const PERSON = { deviceId: "d-person", accountId: "a-person", name: "Ada", isOwn
 const ok = { tag: "RespondToApproval", payload: { threadId: "t1", requestId: "r1", decision: "approve" } };
 
 const deps = (calls: unknown[], granted = new Set<string>(["p1"])): RpcOnceDeps => ({
-  projectOfThread: (threadId) => Effect.succeed(threadId === "t1" ? "p1" : threadId === "t2" ? "p2" : undefined),
+  projectOfThread: (threadId) => Effect.succeed(threadId === "t1" ? "p1" : threadId === "t2" ? "p2" : threadId === "t3" ? "p1" : undefined),
+  hiddenFrom: (_accountId, threadId) => Effect.succeed(threadId === "t3"),
   granted: (_accountId, isOwner, projectId) => Effect.succeed(isOwner || granted.has(projectId)),
   pendingTool: (_threadId, requestId) => (requestId === "plan" ? "ExitPlanMode" : requestId === "question" ? "AskUserQuestion" : requestId === "gone" ? undefined : "Bash"),
   respond: (threadId, requestId, decision, actor, isOwner) =>
@@ -32,6 +33,14 @@ test("an allowed call answers the approval as the signed caller", async () => {
   const calls: unknown[] = [];
   expect(await Effect.runPromise(handleRpcOnce(deps(calls), OWNER, ok))).toEqual({ status: 200, body: { ok: true } });
   expect(calls).toEqual([{ threadId: "t1", requestId: "r1", decision: "approve", actor: { accountId: "a-owner", name: "Owner", remote: true }, isOwner: true }]);
+});
+
+test("a thread not shared with the person is NotFound; the owner answers it", async () => {
+  const calls: unknown[] = [];
+  const body = { ...ok, payload: { ...ok.payload, threadId: "t3" } };
+  expect((await Effect.runPromise(handleRpcOnce(deps(calls), PERSON, body))).status).toBe(404);
+  expect(calls).toEqual([]);
+  expect((await Effect.runPromise(handleRpcOnce(deps(calls), OWNER, body))).status).toBe(200);
 });
 
 test("a refused tag is a 400; an ungranted or unknown thread is NotFound; a stale request its own tag", async () => {

@@ -89,8 +89,8 @@ export const doneSummary = (name: string, invited: number, boards: number): stri
   const people = invited === 0 ? "" : `${plural(invited, "person", "people")} invited. `;
   const pick =
     boards === 0
-      ? `There are no local boards to move. New boards start local; share one into ${name} from its board.`
-      : `Pick the boards that should live in ${name}. The rest stay local on this Mac`;
+      ? `You have no projects to move yet. Add one, then share it with ${name}.`
+      : `Pick the projects to keep under ${name} on this Mac. Your team sees a project once you share it`;
   return `${people}${pick}`;
 };
 

@@ -1,16 +1,24 @@
-import { ACCOUNT_KIND_INFO, ACCOUNT_NAME_MAX, type Account, type AccountKind } from "@aftermath/contracts";
-import { type ReactNode, useRef, useState } from "react";
-import { AgentMark } from "@/components/agent-mark";
-import { Button } from "@/components/ui/button";
-import { Card, CardBody, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Icon } from "@/components/ui/icon";
-import { cn } from "@/lib/utils";
-import { StatusBadge } from "@/components/ui/status";
-import { Stepper } from "@/components/ui/stepper";
+import { ACCOUNT_KIND_INFO, ACCOUNT_NAME_MAX, type Account, type AccountInvalidReason, type AccountKind } from "@aftermath/contracts";
+import { useRef, useState } from "react";
 import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
-import { failureCopy } from "./account-row";
-import { AGENT_PROVIDERS, type AgentProvider, COMING_SOON, type SignInMethodId } from "./agent-providers";
+
+const INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
+  name: "Use a name of 1 to 40 characters that no other account has.",
+  limit: "The account limit is reached. Remove one first.",
+  "config-dir": "That config folder cannot be used (it must be an absolute, unused folder outside ~/.claude).",
+  kind: "That account is not for this agent.",
+  removed: "This account was removed.",
+  "in-use": "This account is in use and cannot be changed that way.",
+  "api-key": "That API key cannot be stored (no spaces; it needs Aftermath's data key).",
+};
+const FAILED_COPY = "That did not work. Check that Aftermath is connected, then try again.";
+
+/** Copy for a failed account call: the server's reason when it gave one. */
+export const failureCopy = (error: unknown): string => {
+  const e = error as { _tag?: unknown; reason?: AccountInvalidReason } | null;
+  return (e?._tag === "AccountInvalid" && e.reason !== undefined ? INVALID_COPY[e.reason] : undefined) ?? FAILED_COPY;
+};
 
 /**
  * A stored name no live account of `kind` has yet ("Claude 2", "Claude 3", …). It is only the
@@ -37,8 +45,8 @@ export function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account
   // click must not pick the same name again.
   const created = useRef<Account[]>([]);
 
-  /** Resolves to whether the account was made (and its login terminal opened). */
-  const add = async (): Promise<boolean> => {
+  /** The new account, not signed in yet; `null` when it could not be made (`error` says why). */
+  const create = async (): Promise<Account | null> => {
     setBusy(true);
     setError(null);
     const known = [...accounts, ...created.current.filter((c) => !accounts.some((a) => a.id === c.id))];
@@ -46,168 +54,16 @@ export function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account
     setBusy(false);
     if (!r.ok) {
       setError(failureCopy(r.error));
-      return false;
+      return null;
     }
     created.current = [...created.current, r.value];
-    openAccountTerminal(r.value.id, "login");
-    return true;
+    return r.value;
   };
-  return { add, busy, error };
-}
-
-/*
- * UI 13: Add account, one flow: pick the agent, pick how it signs in, then its own login opens in a
- * terminal. A provider still coming (Codex, Antigravity) is listed and cannot be picked yet; adding
- * it later is one entry in `AGENT_PROVIDERS`, not a new screen.
- */
-
-const STEPS = [
-  { id: "provider", label: "Agent" },
-  { id: "method", label: "Sign-in method" },
-  { id: "login", label: "Sign in" },
-] as const;
-const NO_SECRETS_NOTE = "Sign-in happens in the agent's own login. Aftermath never asks for or keeps a password or key.";
-
-type Step = "provider" | "method";
-
-/** One choice in a list: a radio button row with a check when picked. */
-function Choice({
-  testId,
-  selected,
-  disabled = false,
-  icon,
-  title,
-  meta,
-  badge,
-  onSelect,
-}: {
-  readonly testId: string;
-  readonly selected: boolean;
-  readonly disabled?: boolean;
-  readonly icon?: ReactNode;
-  readonly title: string;
-  readonly meta: string;
-  readonly badge?: ReactNode;
-  readonly onSelect: () => void;
-}) {
-  // Not a `ListItem`: its meta line truncates, and a method's hint must be read whole.
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      data-testid={testId}
-      disabled={disabled}
-      onClick={onSelect}
-      className={cn(
-        "flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60",
-        selected ? "border-tint bg-tint/10" : "border-border hover:bg-control-hover",
-      )}
-    >
-      {icon === undefined ? null : <span className="flex shrink-0 items-center text-text-muted">{icon}</span>}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-ui-base font-medium text-text">{title}</span>
-        <span className="text-ui-sm text-text-muted">{meta}</span>
-      </span>
-      <span className="flex shrink-0 items-center">
-        {badge ?? (selected ? <Icon name="check" size="md" className="text-tint" /> : null)}
-      </span>
-    </button>
-  );
-}
-
-export function AddAccountPanel({
-  accounts,
-  onClose,
-}: {
-  readonly accounts: ReadonlyArray<Account>;
-  readonly onClose: () => void;
-}) {
-  const [step, setStep] = useState<Step>("provider");
-  const [provider, setProvider] = useState<AgentProvider>(AGENT_PROVIDERS[0]!);
-  const [method, setMethod] = useState<SignInMethodId | null>(null);
-  // Only live providers reach the method step, so `kind` is set there.
-  const adder = useAddAccount(provider.kind ?? "claude", accounts);
-
-  const start = async (): Promise<void> => {
-    if (await adder.add()) onClose();
+  /** Resolves to whether the account was made (and its login terminal opened). */
+  const add = async (): Promise<boolean> => {
+    const account = await create();
+    if (account !== null) openAccountTerminal(account.id, "login");
+    return account !== null;
   };
-
-  return (
-    <Card data-testid="account-add-panel" data-step={step} className="gap-0">
-      <CardHeader>
-        <CardTitle>Add an agent account</CardTitle>
-      </CardHeader>
-      <CardBody className="gap-4">
-        <Stepper steps={STEPS} current={step} done={step === "method" ? ["provider"] : []} />
-        {step === "provider" ? (
-          <div role="radiogroup" aria-label="Agent" className="flex flex-col gap-2">
-            {AGENT_PROVIDERS.map((p) => (
-              <Choice
-                key={p.id}
-                testId={p.kind === null ? `account-upcoming-${p.id}` : `account-provider-${p.id}`}
-                selected={provider.id === p.id}
-                disabled={p.kind === null}
-                icon={<AgentMark kind={p.id} className="size-8" />}
-                title={p.label}
-                meta={p.description}
-                badge={p.kind === null ? <StatusBadge tone="neutral">{COMING_SOON}</StatusBadge> : undefined}
-                onSelect={() => {
-                  setProvider(p);
-                  setMethod(null);
-                }}
-              />
-            ))}
-          </div>
-        ) : (
-          <div role="radiogroup" aria-label="Sign-in method" className="flex flex-col gap-2">
-            {provider.methods.map((m) => (
-              <Choice
-                key={m.id}
-                testId={`account-method-${m.id}`}
-                selected={method === m.id}
-                icon={<Icon name={m.id === "api-key" ? "key" : "account"} size="md" />}
-                title={m.label}
-                meta={m.hint}
-                onSelect={() => setMethod(m.id)}
-              />
-            ))}
-          </div>
-        )}
-        <p className="text-ui-sm text-text-muted">{NO_SECRETS_NOTE}</p>
-        {adder.error === null ? null : (
-          <p data-testid="account-create-error" role="alert" className="text-ui-sm text-status-danger">
-            {adder.error}
-          </p>
-        )}
-      </CardBody>
-      <CardFooter className="justify-end gap-2">
-        {step === "provider" ? (
-          <>
-            <Button data-testid="account-add-cancel" variant="secondary" size="sm" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button data-testid="account-add-next" variant="default" size="sm" disabled={provider.kind === null} onClick={() => setStep("method")}>
-              Continue
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button data-testid="account-add-back" variant="secondary" size="sm" onClick={() => setStep("provider")}>
-              Back
-            </Button>
-            <Button
-              data-testid="account-add-start"
-              variant="default"
-              size="sm"
-              disabled={method === null || adder.busy}
-              onClick={() => void start()}
-            >
-              {adder.busy ? "Adding…" : `Open ${provider.label} login`}
-            </Button>
-          </>
-        )}
-      </CardFooter>
-    </Card>
-  );
+  return { add, create, busy, error };
 }
