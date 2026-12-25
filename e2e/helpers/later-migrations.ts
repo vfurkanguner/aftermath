@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0099_design_comments: `design_comment_messages`, `design_comments`, `design_followers` (their
+ *   indexes go with them);
  * - 0098_artifacts: `artifact_versions`, then `artifacts` (their indexes go with them);
  * - 0097_thread_shared: `threads.created_by`, `threads.shared_at`;
  * - 0095_thread_triage: `threads.triage`;
@@ -126,8 +128,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0098_artifacts`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 98;
+/** The newest migration this helper undoes (`0099_design_comments`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 99;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -173,8 +175,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
-  // 0098: the versions first, which reference their artifact.
-  for (const table of ["artifact_versions", "artifacts"]) {
+  // 0099, then 0098: each table before the one it references.
+  for (const table of ["design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);

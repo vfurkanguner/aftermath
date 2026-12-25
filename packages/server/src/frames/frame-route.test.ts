@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import { artifactCsp, contentTypeOf, frameCsp, frameHandler, parseFramePath } from "./frame-route.js";
+import { PICKER } from "./design-picker.js";
 import { makeRenderStore } from "./html-renders.js";
 
 const HOST = "127.0.0.1:4321";
@@ -141,4 +142,15 @@ test("an artifact's files are served with no way to the network", async () => {
   expect(page.csp).not.toContain("https:");
   expect(page.csp).toContain("frame-src 'none'");
   expect((await serve(store, `/frame/${cap}/style.css`)).status).toBe(200);
+});
+
+test("a design's pages carry the picker, with their length and the closed CSP; its other files do not", async () => {
+  const store = makeRenderStore();
+  const dir = join(root, "site");
+  const entry = { kind: "file", dir, entry: "index.html", confinement: { roots: [dir], excluded: [] }, projectId: "p", closed: true } as const;
+  const page = await serve(store, `/frame/${store.put({ ...entry, pick: true })}/index.html`);
+  const plain = await serve(store, `/frame/${store.put(entry)}/index.html`);
+  expect(page.body).toBe(plain.body + Buffer.from(PICKER).toString("utf8"));
+  expect(page.csp).not.toContain("https:");
+  expect((await serve(store, `/frame/${store.put({ ...entry, pick: true })}/style.css`)).body).not.toContain("aftermath");
 });

@@ -1,15 +1,17 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID } from "@aftermath/contracts";
+import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, ThreadBusy } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
+import type { ThreadActivity } from "../chat/chat-service.js";
+import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
 import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
@@ -30,6 +32,9 @@ afterEach(() => {
 
 interface Env {
   readonly artifacts: ArtifactsShape;
+  readonly comments: DesignCommentsShape;
+  /** What the chat was asked: agent switches and messages, in order. */
+  readonly chat: { readonly calls: string[]; busy: boolean; down: boolean; readonly ended: PubSub.PubSub<ThreadActivity> };
   readonly projectId: string;
   readonly sql: SqlClient.SqlClient;
   readonly granted: { projectId: string; dir: string; entry: string }[];
@@ -49,11 +54,24 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
         sql,
         renders: { grantArtifact: (p, dir, entry) => (granted.push({ projectId: p, dir, entry }), "/frame/x/index.html") },
       });
+      const chat: Env["chat"] = { calls: [], busy: false, down: false, ended: yield* PubSub.unbounded<ThreadActivity>() };
+      const comments = yield* makeDesignComments({
+        sql,
+        artifacts,
+        chat: {
+          getAgents: () => [{ id: "codex", models: [{ id: "gpt" }] }] as never,
+          activity: Stream.fromPubSub(chat.ended),
+          setAgent: (_id, p) => (chat.calls.push(`agent ${p.agent}`), Threads.setModel("t1", p.model, null).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.as({} as never))),
+          sendMessage: (threadId, text) =>
+            chat.down ? Effect.fail(new NotFound({ what: "thread", id: threadId })) : chat.busy ? Effect.fail(new ThreadBusy({ threadId })) : Effect.sync(() => (chat.calls.push(text), { turnId: "x" })),
+          queueMessage: (_id, text) => Effect.sync(() => (chat.calls.push(`queued ${text}`), { id: "q" })),
+        },
+      });
       const tool: Env["tool"] = (name, input, p = projectId, turnId = "turn-1") => {
         const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
-        return artifactToolsProvider(artifacts)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
+        return artifactToolsProvider(artifacts, comments)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
-      return yield* body({ artifacts, projectId, sql, granted, tool });
+      return yield* body({ artifacts, comments, chat, projectId, sql, granted, tool });
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
@@ -229,9 +247,9 @@ test("a deleted chat leaves its artifacts; a removed project takes them, and the
   ));
 
 test("owner chats get the tools, with every agent; a card's turn and a remote non-owner do not", () =>
-  run(({ artifacts, tool, sql, projectId }) =>
+  run(({ artifacts, comments, tool, sql, projectId }) =>
     Effect.gen(function* () {
-      const provider = artifactToolsProvider(artifacts);
+      const provider = artifactToolsProvider(artifacts, comments);
       const turn: ArtifactToolsTurn = { threadId: "t1", turnId: "turn-1", projectId, caller: "local", cardTurn: false };
       expect(provider(turn).map((s) => s.name)).toEqual(["aftermath-artifacts"]);
       expect(provider({ ...turn, cardTurn: true })).toEqual([]);
@@ -334,5 +352,89 @@ test("a design refuses what it cannot draw, and nothing changes", () =>
       expect((yield* artifacts.get(id)).artifact).toEqual(before);
       expect(yield* Effect.flip(artifacts.grant(id, 1))).toMatchObject({ reason: "not-found" });
       expect(yield* Effect.flip(artifacts.screens(page, 1))).toMatchObject({ reason: "not-found" });
+    }),
+  ));
+
+const designWithCart = (tool: Env["tool"]) =>
+  Effect.gen(function* () {
+    const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Checkout", screens: "Cart" })).text)!;
+    yield* tool("design_screen", { design: id, screen: "Cart", html: "<h1>Cart</h1>" });
+    return id;
+  });
+/** A turn as the chat stores it: the owner's message, who ran it and what it said. */
+const turnRows = (sql: SqlClient.SqlClient, turnId: string, text: string, reply: string) =>
+  Effect.forEach(
+    [
+      { type: "user-message", text },
+      { type: "turn-started", agent: "claude", model: "m", permissionMode: "ask" },
+      { type: "text-delta", partId: "p", text: reply },
+    ],
+    (body, i) => sql`INSERT INTO messages (thread_id, turn_id, seq, type, body, at) VALUES ('t1', ${turnId}, ${Number(turnId.slice(1)) * 10 + i}, ${body.type}, ${JSON.stringify(body)}, '2026-01-01')`,
+  );
+
+test("a comment goes to the follower in the design's chat, and the turn's last words come back under it", () =>
+  run(({ artifacts, comments, chat, tool, sql }) =>
+    Effect.gen(function* () {
+      yield* Effect.forkChild(comments.follow);
+      const id = yield* designWithCart(tool);
+      expect(yield* comments.list(id)).toEqual({ follower: "claude", comments: [] });
+      const target = { label: "Pay", kind: "button" as const, selector: "button" };
+      const first = yield* comments.add({ id, screenId: "cart", x: 9999, y: 12, target, text: " Shorter " });
+      expect(designNoteOf(chat.calls[0]!)).toEqual({ artifactId: id, screenId: "cart", commentId: first, selector: "button", label: "Comment 1 on Cart, “Pay” button", text: "Shorter" });
+      expect((yield* comments.list(id)).comments[0]).toMatchObject({ number: 1, x: 390, y: 12, target, sent: true, resolved: false });
+
+      yield* turnRows(sql, "t1", chat.calls[0]!, "It is shorter.");
+      yield* tool("design_edit", { design: id, screen: "cart", old_text: "Cart", new_text: "C" }, undefined, "t1");
+      yield* PubSub.publish(chat.ended, { type: "turn-ended", threadId: "t1", turnId: "t1", outcome: "completed" } as ThreadActivity);
+      yield* Effect.sleep(50);
+      expect((yield* comments.list(id)).comments[0]!.messages.map((m) => [m.agent, m.text, m.version])).toEqual([[null, "Shorter", null], ["claude", "It is shorter.", 2]]);
+      // Someone else's turn, or one that ended badly, writes nothing.
+      yield* comments.reply(first, null, "Still long");
+      yield* turnRows(sql, "t2", chat.calls[1]!, "half");
+      yield* PubSub.publish(chat.ended, { type: "turn-ended", threadId: "t1", turnId: "t2", outcome: "interrupted" } as ThreadActivity);
+      yield* Effect.sleep(50);
+      expect((yield* comments.list(id)).comments[0]).toMatchObject({ sent: false, messages: { length: 3 } });
+      expect((yield* artifacts.get(id)).artifact.version).toBe(2);
+    }),
+  ));
+
+test("another follower switches the chat, a busy chat queues, nobody sends nothing, and a failed send can go again", () =>
+  run(({ comments, chat, tool }) =>
+    Effect.gen(function* () {
+      const id = yield* designWithCart(tool);
+      const add = (text: string) => comments.add({ id, screenId: "cart", x: 1, y: 1, target: null, text });
+      yield* comments.setFollower(id, "nobody");
+      const kept = yield* add("a");
+      expect(chat.calls).toEqual([]);
+      yield* comments.setFollower(id, "codex");
+      chat.busy = true;
+      yield* comments.send(kept);
+      expect(chat.calls[0]).toBe("agent codex");
+      expect(chat.calls[1]).toMatch(/^queued \[design-comment:/);
+      chat.busy = false;
+      chat.down = true;
+      const lost = yield* add("b");
+      expect((yield* comments.list(id)).comments.map((c) => [c.number, c.sent])).toEqual([[1, true], [2, false]]);
+      expect(yield* Effect.flip(comments.send(lost))).toMatchObject({ reason: "not-sent" });
+      expect(yield* Effect.flip(comments.add({ id, screenId: "gone", x: 1, y: 1, target: null, text: "c" }))).toMatchObject({ reason: "not-found" });
+    }),
+  ));
+
+test("agents list, answer and resolve comments; an earlier version is restored as the newest", () =>
+  run(({ artifacts, comments, tool }) =>
+    Effect.gen(function* () {
+      const id = yield* designWithCart(tool);
+      yield* comments.add({ id, screenId: "cart", x: 1, y: 1, target: null, text: "Why?" });
+      expect((yield* tool("design_comments", { design: id })).text).toContain("1. Cart\n   owner: Why?");
+      expect((yield* tool("design_comments", { design: id }, "other")).isError).toBe(true);
+      expect((yield* tool("design_comment_update", { design: id, comment: 7, reply: "x" })).isError).toBe(true);
+      expect((yield* tool("design_comment_update", { design: id, comment: "1", reply: "Because.", resolved: true })).isError).toBe(false);
+      expect((yield* comments.list(id)).comments[0]).toMatchObject({ resolved: true, messages: [{ agent: null }, { agent: "claude", text: "Because." }] });
+
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<h1>Two</h1>" }, undefined, "later");
+      expect((yield* artifacts.restore(id, 1)).version).toBe(3);
+      expect(readFileSync(at(id, "v3", "cart.html"), "utf8")).toBe("<h1>Cart</h1>");
+      expect((yield* artifacts.get(id)).versions[0]!.note).toBe("Restored version 1");
+      expect(yield* Effect.flip(artifacts.restore(id, 9))).toMatchObject({ reason: "not-found" });
     }),
   ));

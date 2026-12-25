@@ -1,11 +1,12 @@
 import { open } from "node:fs/promises";
 import { extname, sep } from "node:path";
 import { FRAME_PATH, HTML_BLOCK_FILE, MCP_APP_VIEW_FILE, mcpAppCsp } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeStream } from "@effect/platform-node";
 import { isInsideDir } from "../fs/physical-path.js";
 import { OPEN_FLAGS, provenAt } from "../media/grants.js";
+import { PICKER } from "./design-picker.js";
 import { HtmlRenders, type RenderEntry } from "./html-renders.js";
 
 /*
@@ -151,15 +152,17 @@ const serveFile = (entry: Extract<RenderEntry, { kind: "file" }>, segments: stri
     // The opened inode sits at this exact, symlink-free path, inside the thread's confinement.
     if (provenAt(target, stats, entry.confinement) !== "ok") return notFound();
     if (stats.size > FRAME_FILE_MAX_BYTES) return HttpServerResponse.empty({ status: HTTP_TOO_LARGE });
+    const picker = entry.pick === true && contentTypeOf(target).startsWith("text/html") ? PICKER : null;
+    const size = stats.size + (picker?.byteLength ?? 0);
     const headers = {
       ...headersFor(self, contentTypeOf(target), entry.closed === true ? artifactCsp(self) : frameCsp(self)),
       // A `<link rel=dns-prefetch>` is a request no CSP covers.
       ...(entry.closed === true ? { "x-dns-prefetch-control": "off" } : {}),
-      "content-length": String(stats.size),
+      "content-length": String(size),
     };
-    if (head || stats.size === 0) return HttpServerResponse.empty({ status: 200, headers });
+    if (head || size === 0) return HttpServerResponse.empty({ status: 200, headers });
     const body = NodeStream.fromReadable({ evaluate: () => handle.createReadStream({ autoClose: false }) });
-    return HttpServerResponse.stream(body, { status: 200, contentLength: stats.size, headers });
+    return HttpServerResponse.stream(picker === null ? body : Stream.concat(body, Stream.succeed(picker)), { status: 200, contentLength: size, headers });
   });
 
 export const frameHandler = (renders: HtmlRenders["Service"]) => (request: HttpServerRequest.HttpServerRequest) =>

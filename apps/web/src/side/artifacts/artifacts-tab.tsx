@@ -14,14 +14,18 @@ import { ListItem } from "@/components/ui/list-item";
 import { Spinner } from "@/components/ui/spinner";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { loadArtifact, loadArtifacts, useArtifact, useArtifacts } from "@/data/artifacts";
+import { pushNoticeToast } from "@/board/toast-store";
+import { artifactPublished, loadArtifact, loadArtifacts, useArtifact, useArtifacts } from "@/data/artifacts";
 import { call } from "@/data/connection";
+import { useDesignComments } from "@/data/design-comments";
 import type { ActiveChat } from "@/dock/dock-store";
 import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
+import { cn } from "@/lib/utils";
 import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
-import { DesignCanvas, useCanvas, useDesign, ZoomControls } from "./design-canvas";
+import { CommentsPanel } from "./design-notes";
+import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
 
 /*
  * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
@@ -133,6 +137,20 @@ function ArtifactView({
   const isDesign = detail?.artifact.kind === "design";
   const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
   const canvas = useCanvas(design.screens);
+  const tools = useDesignTools();
+  const old = newest !== undefined && version !== newest;
+  const notes = useDesignComments(isDesign && renders ? id : undefined);
+  const [restoring, setRestoring] = useState(false);
+  const restore = async (): Promise<void> => {
+    if (version === undefined) return;
+    setRestoring(true);
+    const r = await call((c) => c.RestoreArtifact({ id, version }));
+    if (r.ok) {
+      await artifactPublished(id);
+      onPick(undefined);
+    } else pushNoticeToast("Couldn't restore this version.");
+    setRestoring(false);
+  };
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
   useEffect(() => {
@@ -154,7 +172,16 @@ function ArtifactView({
   else if (isDesign) {
     if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
     else if (design.screens === null) body = <Loading />;
-    else body = <DesignCanvas artifact={detail.artifact} newest={picked === undefined || picked === newest} screens={design.screens} canvas={canvas} />;
+    else {
+      body = (
+        <div className="flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
+          <DesignCanvas artifact={detail.artifact} newest={!old} screens={design.screens} canvas={canvas} tools={old ? null : tools} notes={notes} />
+          {tools.mode === "comment" && !old && notes !== null ? (
+            <CommentsPanel artifact={detail.artifact} notes={notes} selected={tools.comment} onSelect={tools.openComment} onVersion={(v) => onPick(v === newest ? undefined : v)} />
+          ) : null}
+        </div>
+      );
+    }
   } else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {
@@ -165,22 +192,28 @@ function ArtifactView({
     );
   }
   return (
-    <div data-testid="artifact-view" data-artifact-id={id} data-version={version} className="flex h-full min-h-0 flex-col">
+    <div data-testid="artifact-view" data-artifact-id={id} data-version={version} className="@container/design flex h-full min-h-0 flex-col">
       <Toolbar aria-label="Artifact" className="border-b border-border">
         <ToolbarGroup>
           <Action label="All artifacts" icon="arrowLeft" testId="artifact-back" onClick={onBack} />
         </ToolbarGroup>
         {detail === null || version === undefined ? null : (
           <>
-            <span className="min-w-0 truncate text-ui-base text-text" title={detail.artifact.title}>
+            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @xl/design:inline")} title={detail.artifact.title}>
               {detail.artifact.title}
             </span>
             <ToolbarGroup align="end">
+              {isDesign && renders && !old ? <ModeButtons tools={tools} /> : null}
               {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
               <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
               {renders ? <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} /> : null}
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
+              ) : null}
+              {old ? (
+                <ToolbarButton data-testid="artifact-restore" disabled={restoring} title="Make this the newest version" onClick={() => void restore()}>
+                  Restore
+                </ToolbarButton>
               ) : null}
             </ToolbarGroup>
           </>

@@ -6,15 +6,17 @@ import {
   ARTIFACT_NOTE_MAX,
   ARTIFACT_TITLE_MAX,
   artifactChangedMarker,
-  type ArtifactFailed,
+  ArtifactFailed,
   artifactMarker,
   ARTIFACTS_SERVER_NAME,
+  targetText,
   type TurnToolResult,
   type TurnToolServer,
   withSideRevealParam,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { TurnCaller } from "../chat/chat-service.js";
+import type { DesignCommentsShape } from "./comments.js";
 import type { DesignChange } from "./design.js";
 import type { ArtifactsShape, DesignChanged } from "./service.js";
 
@@ -56,6 +58,9 @@ export const ARTIFACT_TOOL_COPY = {
   notFound: "There is no such artifact or version in this project. artifact_list lists them.",
   failed: "Aftermath could not reach its artifacts; try again.",
   noFile: (file: string, files: ReadonlyArray<string>) => `No file ${file} in this version. Its files: ${files.join(", ")}`,
+  noComments: "This design has no comments.",
+  noComment: "There is no comment with that number on this design. design_comments lists them.",
+  commented: (id: string, n: number) => `${artifactChangedMarker(id)} Updated comment ${n}.`,
   notText: (file: string) => `${file} is not a text file.`,
 } as const;
 
@@ -105,7 +110,7 @@ const NOTE_PARAM = { name: "note", description: `What this turn changes, in a fe
 
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : ARTIFACT_TOOL_COPY.failed));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename" | "remove">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
   const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
     const title = textOf(input, "title");
@@ -126,6 +131,13 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         Effect.catch((e) => Effect.succeed(refused(e.message))),
       );
   };
+  /** The comments of one of this project's designs. */
+  const commentsOf = (input: Readonly<Record<string, unknown>>) =>
+    Effect.gen(function* () {
+      const id = textOf(input, "design")?.trim() ?? "";
+      if (!(yield* artifacts.list(turn.projectId)).some((a) => a.id === id && a.kind === "design")) return yield* Effect.fail(new ArtifactFailed({ reason: "not-found" }));
+      return { id, comments: (yield* comments.list(id)).comments };
+    });
   return {
     name: ARTIFACTS_SERVER_NAME,
     tools: withSideRevealParam(ARTIFACTS_SERVER_NAME, [
@@ -322,11 +334,50 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
       ],
       call: (input) => draw(textOf(input, "design"), input, { do: "remove", screen: textOf(input, "screen") ?? "" }, "Removed the screen."),
     },
+    {
+      name: "design_comments",
+      description: "List a design's comments: number, screen, what each points at, every message, and whether it is resolved.",
+      params: [{ name: "design", description: "The design's id.", required: true }],
+      call: (input) =>
+        commentsOf(input).pipe(
+          Effect.map(({ comments: all }) =>
+            ok(
+              all.length === 0
+                ? ARTIFACT_TOOL_COPY.noComments
+                : all
+                    .map((c) => `${c.number}. ${c.screenName}${c.target === null ? "" : `, ${targetText(c.target)}`}${c.resolved ? " (resolved)" : ""}\n${c.messages.map((m) => `   ${m.agent ?? "owner"}: ${m.text}`).join("\n")}`)
+                    .join("\n"),
+            ),
+          ),
+          Effect.catch(failure),
+        ),
+    },
+    {
+      name: "design_comment_update",
+      description: "Reply under a comment on a design, or resolve or reopen it. A turn that a comment started needs no reply here: its last message is the reply. Resolve only what the owner asked you to resolve.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "comment", description: "The comment's number.", required: true },
+        { name: "reply", description: "What to say under it.", required: false },
+        { name: "resolved", description: "true resolves it, false reopens it.", required: false, values: ["true", "false"] },
+      ],
+      call: (input) =>
+        Effect.gen(function* () {
+          const { id, comments: all } = yield* commentsOf(input);
+          const comment = all.find((c) => c.number === wholeOf(input, "comment", 1));
+          if (comment === undefined) return refused(ARTIFACT_TOOL_COPY.noComment);
+          const reply = textOf(input, "reply");
+          const resolved = String(input["resolved"] ?? "");
+          if (reply !== undefined) yield* comments.reply(comment.id, yield* comments.agentOf(turn.threadId), reply);
+          if (resolved === "true" || resolved === "false") yield* comments.resolve(comment.id, resolved === "true");
+          return ok(ARTIFACT_TOOL_COPY.commented(id, comment.number));
+        }).pipe(Effect.catch(failure)),
+    },
     ]),
   };
 };
 
 export const artifactToolsProvider =
-  (artifacts: ArtifactsShape) =>
+  (artifacts: ArtifactsShape, comments: DesignCommentsShape) =>
   (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> =>
-    artifactToolsAllowedFor(turn) ? [artifactToolServer(artifacts, turn)] : [];
+    artifactToolsAllowedFor(turn) ? [artifactToolServer(artifacts, comments, turn)] : [];

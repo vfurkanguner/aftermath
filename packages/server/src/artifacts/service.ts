@@ -106,6 +106,10 @@ export interface ArtifactsShape {
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;
   /** One version of a design, each drawn screen with its frame URL. */
   readonly screens: (id: string, version: number) => Effect.Effect<ReadonlyArray<GrantedScreen>, ArtifactFailed>;
+  /** The version a turn drew in a design, when it was the last to change it; else null. */
+  readonly drawnIn: (id: string, turnId: string) => number | null;
+  /** The owner's: an earlier version's files, published again as the newest. */
+  readonly restore: (id: string, version: number) => Effect.Effect<Artifact, ArtifactFailed>;
   /** Sets the title. */
   readonly rename: (projectId: string, id: string, title: string) => Effect.Effect<Artifact, ArtifactFailed>;
   /** Deletes the artifact, every version of it and their files. */
@@ -359,7 +363,7 @@ export const makeArtifacts = (opts: {
         catch: () => new ArtifactFailed({ reason: "storage" }),
       });
       // One capability for the version's folder, whatever the number of screens.
-      const url = opts.renders.grantArtifact(found.artifact.projectId, dir, DESIGN_CANVAS_FILE);
+      const url = opts.renders.grantArtifact(found.artifact.projectId, dir, DESIGN_CANVAS_FILE, true);
       const folder = url.slice(0, url.lastIndexOf("/") + 1);
       return canvas.screens.map((s): GrantedScreen => ({ ...s, url: s.rev === null ? null : `${folder}${encodeURIComponent(screenFile(s.id))}` }));
     });
@@ -376,6 +380,23 @@ export const makeArtifacts = (opts: {
       yield* db(store.setTitle(id, clean));
       return { ...artifact, title: clean };
     }).pipe(publishing.withPermits(1));
+
+  const restore: ArtifactsShape["restore"] = (id, version) =>
+    Effect.gen(function* () {
+      const { artifact, dir } = yield* versionOf(id, version);
+      const next: Artifact = { ...artifact, version: artifact.version + 1, updatedMs: yield* Clock.currentTimeMillis };
+      yield* Effect.tryPromise(() => filesOf(dir)).pipe(
+        Effect.flatMap((files) => storeVersion(next, files, `Restored version ${version}`)),
+        provide,
+        Effect.catchCause(() => log("a restore failed").pipe(Effect.andThen(fail("storage")))),
+      );
+      return next;
+    }).pipe(Effect.uninterruptible, publishing.withPermits(1));
+
+  const drawnIn: ArtifactsShape["drawnIn"] = (id, turnId) => {
+    const last = drawing.get(id);
+    return last?.turnId === turnId ? last.version : null;
+  };
 
   const remove: ArtifactsShape["remove"] = (projectId, id) =>
     Effect.gen(function* () {
@@ -397,5 +418,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, screens, list: (projectId) => db(store.list(projectId)), get, read, grant, rename: retitle, remove, sweep };
+  return { publish, design, screens, list: (projectId) => db(store.list(projectId)), get, read, grant, drawnIn, restore, rename: retitle, remove, sweep };
 };

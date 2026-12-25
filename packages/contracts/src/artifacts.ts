@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId } from "./domain.js";
 import { HtmlRenderGrant } from "./browser.js";
+import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js";
 
 /*
  * Artifacts: what an agent makes for the owner to look at, kept in Aftermath's data folder (never in
@@ -80,7 +81,7 @@ export const ArtifactDetail = Schema.Struct({
 });
 export type ArtifactDetail = typeof ArtifactDetail.Type;
 
-export const ARTIFACT_FAILURE_REASONS = ["db", "not-found", "storage"] as const;
+export const ARTIFACT_FAILURE_REASONS = ["db", "not-found", "storage", "not-sent"] as const;
 export type ArtifactFailureReason = (typeof ARTIFACT_FAILURE_REASONS)[number];
 
 export class ArtifactFailed extends Schema.TaggedError<ArtifactFailed>()("ArtifactFailed", {
@@ -112,12 +113,33 @@ export const ArtifactRpcs = RpcGroup.make(
     success: Schema.Array(GrantedScreen),
     error: ArtifactFailed,
   }),
+  /** Publishes an earlier version again, as the newest. */
+  Rpc.make("RestoreArtifact", { payload: { id: Schema.String, version: Schema.Number }, success: Artifact, error: ArtifactFailed }),
+  /** A design's comments and who follows them, now and as they change. */
+  Rpc.make("WatchDesignComments", { payload: { id: Schema.String }, success: DesignComments, error: ArtifactFailed, stream: true }),
+  Rpc.make("SetDesignFollower", { payload: { id: Schema.String, follower: DesignFollower }, success: Schema.Void, error: ArtifactFailed }),
+  /** Stored, then sent to the follower in the design's chat; its id. */
+  Rpc.make("AddDesignComment", {
+    payload: { id: Schema.String, screenId: Schema.String, x: Schema.Number, y: Schema.Number, target: Schema.NullOr(DesignTarget), text: Schema.String },
+    success: Schema.String,
+    error: ArtifactFailed,
+  }),
+  Rpc.make("ReplyDesignComment", { payload: { commentId: Schema.String, text: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
+  Rpc.make("ResolveDesignComment", { payload: { commentId: Schema.String, resolved: Schema.Boolean }, success: Schema.Void, error: ArtifactFailed }),
+  /** Sends a comment that no agent answered to the follower (again): `not-sent` when that failed. */
+  Rpc.make("SendDesignComment", { payload: { commentId: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
+  /** A request about a picked element, to the design's chat. */
+  Rpc.make("SendDesignRequest", {
+    payload: { id: Schema.String, screenId: Schema.String, target: Schema.NullOr(DesignTarget), text: Schema.String },
+    success: Schema.Void,
+    error: ArtifactFailed,
+  }),
 );
 
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "design_create", "design_screen", "design_edit", "design_remove_screen"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_comments", "design_comment_update"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;

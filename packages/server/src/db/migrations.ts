@@ -17,6 +17,7 @@ import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { artifactsMigration } from "./artifacts-schema.js";
+import { designCommentsMigration } from "./design-comments-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
@@ -1812,4 +1813,5 @@ export const migrations = {
   "0096_background_job_titles": backgroundJobTitlesMigration,
   "0097_thread_shared": threadSharedMigration,
   "0098_artifacts": artifactsMigration,
+  "0099_design_comments": designCommentsMigration,
 };

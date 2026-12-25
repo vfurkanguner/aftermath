@@ -137,6 +137,7 @@ import { MonitorIcon } from "@phosphor-icons/react/Monitor";
 import { HardDrivesIcon } from "@phosphor-icons/react/HardDrives";
 import { MoonIcon } from "@phosphor-icons/react/Moon";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
+import { CursorClickIcon } from "@phosphor-icons/react/CursorClick";
 import { PaletteIcon } from "@phosphor-icons/react/Palette";
 import { PaperPlaneRightIcon } from "@phosphor-icons/react/PaperPlaneRight";
 import { PaperPlaneTiltIcon } from "@phosphor-icons/react/PaperPlaneTilt";
@@ -307,6 +308,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   artifact: BrowsersIcon,
   // A design: an artifact that is a canvas of screens.
   design: PaletteIcon,
+  select: CursorClickIcon,
   bookmark: BookmarkSimpleIcon,
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,

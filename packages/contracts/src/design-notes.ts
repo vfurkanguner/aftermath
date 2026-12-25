@@ -1,0 +1,126 @@
+import { Schema } from "effect";
+import { AgentId } from "./domain.js";
+
+/*
+ * What the owner says about a design from its canvas: a comment pinned to a screen, or a request
+ * about a picked element. Either goes to the design's chat as an owner message whose first line is
+ * a marker and a label (`[design-comment:…] Comment 2 on Payment`): the chat draws the label, the
+ * agent gets `designNotePrompt` in its place. Browser-safe.
+ */
+
+export const DESIGN_NOTE_MAX = 10_000;
+const LABEL_MAX = 60;
+
+/** What was under the pointer, as the screen's own page told it: text to point with, nothing more. */
+export const DESIGN_TARGET_KINDS = ["button", "link", "field", "heading", "image", "text", "area"] as const;
+export const DesignTarget = Schema.Struct({
+  /** Its words; empty when it has none. */
+  label: Schema.String,
+  kind: Schema.Literals(DESIGN_TARGET_KINDS),
+  /** Its CSS path in the screen's page. */
+  selector: Schema.String,
+});
+export type DesignTarget = typeof DesignTarget.Type;
+
+export const DESIGN_NOBODY = "nobody";
+export const DesignFollower = Schema.Union([AgentId, Schema.Literal(DESIGN_NOBODY)]);
+export type DesignFollower = typeof DesignFollower.Type;
+
+export const DesignCommentMessage = Schema.Struct({
+  id: Schema.String,
+  /** The agent that wrote it; null: the owner. */
+  agent: Schema.NullOr(AgentId),
+  text: Schema.String,
+  /** The version an agent's reply made; null when it changed nothing. */
+  version: Schema.NullOr(Schema.Number),
+  createdMs: Schema.Number,
+});
+export type DesignCommentMessage = typeof DesignCommentMessage.Type;
+
+export const DesignComment = Schema.Struct({
+  id: Schema.String,
+  /** 1, 2, 3… within the design. */
+  number: Schema.Number,
+  screenId: Schema.String,
+  screenName: Schema.String,
+  /** Its place in the screen, in the screen's CSS pixels. */
+  x: Schema.Number,
+  y: Schema.Number,
+  target: Schema.NullOr(DesignTarget),
+  /** Its last message went to an agent. */
+  sent: Schema.Boolean,
+  resolved: Schema.Boolean,
+  /** Oldest first; the first is the comment. */
+  messages: Schema.Array(DesignCommentMessage),
+});
+export type DesignComment = typeof DesignComment.Type;
+
+export const DesignComments = Schema.Struct({
+  /** Who edits what is commented; `nobody` when the design's chat was deleted. */
+  follower: DesignFollower,
+  /** Oldest first. */
+  comments: Schema.Array(DesignComment),
+});
+export type DesignComments = typeof DesignComments.Type;
+
+/** An agent's answer is still to come. */
+export const awaitsReply = (c: DesignComment): boolean => !c.resolved && c.messages.at(-1)?.agent === null;
+
+const SELECTOR = /^[a-zA-Z0-9 >:()_#-]{0,400}$/;
+/** A target as told by a page (untrusted): cut and checked. */
+export const cleanTarget = (t: DesignTarget): DesignTarget => ({
+  label: Array.from(t.label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX).join(""),
+  kind: t.kind,
+  selector: SELECTOR.test(t.selector) ? t.selector : "",
+});
+
+/** `“Pay $84” button`, or `area` when it has no words. */
+export const targetText = (t: DesignTarget): string => (t.label === "" ? t.kind : `“${t.label}” ${t.kind}`);
+
+export interface DesignNote {
+  readonly artifactId: string;
+  readonly screenId: string;
+  readonly selector: string;
+  /** The comment it is; absent: a request about a picked element. */
+  readonly commentId?: string;
+  readonly label: string;
+  readonly text: string;
+}
+
+export const designNoteText = (n: DesignNote): string =>
+  `[design-${n.commentId === undefined ? "select" : "comment"}:${[n.artifactId, n.screenId, ...(n.commentId === undefined ? [] : [n.commentId])].join("/")}#${n.selector}] ${n.label.replace(/\s+/g, " ").trim()}\n\n${n.text}`;
+
+const NOTE = /^\[design-(select|comment):([A-Za-z0-9-]{1,64})\/([a-z0-9-]{1,64})(?:\/([A-Za-z0-9-]{1,64}))?#([a-zA-Z0-9 >:()_#-]{0,400})\] ([^\n]*)\n\n/;
+/** The note a message is, or null. */
+export const designNoteOf = (message: string): DesignNote | null => {
+  const m = NOTE.exec(message);
+  if (m === null || (m[1] === "comment") !== (m[4] !== undefined)) return null;
+  return {
+    artifactId: m[2]!,
+    screenId: m[3]!,
+    selector: m[5]!,
+    ...(m[4] === undefined ? {} : { commentId: m[4] }),
+    label: m[6]!,
+    text: message.slice(m[0].length),
+  };
+};
+
+/** A message as one reads it in a list: a note without its marker. */
+export const withoutNoteMarker = (message: string): string => {
+  const note = designNoteOf(message);
+  return note === null ? message : `${note.label}: ${note.text}`;
+};
+
+/** What the agent gets for a note. */
+export const designNotePrompt = (n: DesignNote): string =>
+  [
+    `${n.commentId === undefined ? "The owner picked something on" : "The owner commented on"} the design you draw on the canvas, screen ${n.screenId}: ${n.label}.${n.selector === "" ? "" : ` Its CSS path in the screen: ${n.selector}`}`,
+    n.text,
+    [
+      `Do it in the design, with the design_ tools (aftermath-artifacts): read the screen first (artifact_read, file ${n.screenId}.html), then design_edit, or design_screen for a larger change. Change only what was asked, not the project's files.`,
+      n.commentId === undefined
+        ? "End with one line on what changed."
+        : "Your last message of this turn is shown as your reply under the comment: say in a line or two what changed, or ask there if you need a decision. design_comments shows what was said under it before.",
+    ].join("\n"),
+    `The design's id: ${n.artifactId}`,
+  ].join("\n\n");

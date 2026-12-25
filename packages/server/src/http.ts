@@ -185,6 +185,7 @@ import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { artifactHandlersLayer } from "./artifacts/handlers.js";
+import { makeDesignComments } from "./artifacts/comments.js";
 import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
 import { makeArtifacts } from "./artifacts/service.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
@@ -852,7 +853,10 @@ export const startServer = (
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
     const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
     yield* artifacts.sweep;
-    chatService.addTurnTools(artifactToolsProvider(artifacts));
+    // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
+    const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
+    yield* designComments.follow.pipe(Effect.forkIn(scope));
+    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments));
     // The side panel itself (open, close, what a tab shows) and its notes, for any agent.
     const sqlClient = Context.get(db, SqlClient.SqlClient);
     chatService.addTurnTools(notesToolsProvider(sqlClient));
@@ -1570,7 +1574,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      artifactHandlersLayer(artifacts),
+      artifactHandlersLayer(artifacts, designComments),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),

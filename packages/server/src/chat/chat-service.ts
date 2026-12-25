@@ -59,6 +59,8 @@ import {
   AGENT_BUILTINS,
   buildCatalog,
   ARTIFACTS_SERVER_NAME,
+  designNoteOf,
+  designNotePrompt,
   PROMPT_FILL_INS,
   promptFillInOf,
   type CommandsSignal,
@@ -2470,7 +2472,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
           }
           // AFT-651: the first message on an agent the chat switched to carries the handoff.
-          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, text, rewind?.fromTurnId);
+          // A note from a design's canvas (a comment, a picked element): the chat keeps its label and the
+          // owner's words, the agent is told where it is and what to do with it.
+          const note = turn.caller === "remote-non-owner" ? null : designNoteOf(text);
+          const told = note === null ? text : designNotePrompt(note);
+          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
           // One transaction: a user message never exists without its turn. An unprompted turn has
@@ -2513,8 +2519,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // non-owner's turn: the context is the owner's, and the reply goes to that person.
                 {
                   text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner"
-                    ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? text}${undone === 0 || isSlashCommand(text) ? "" : undoneNote(undone)}`
-                    : (handoff?.prompt ?? text),
+                    ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? told}${undone === 0 || isSlashCommand(text) ? "" : undoneNote(undone)}`
+                    : (handoff?.prompt ?? told),
                   attachments: turnAttachments,
                 },
                 turn,
