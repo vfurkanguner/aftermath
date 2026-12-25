@@ -7,7 +7,7 @@ import { openThread } from "@/dock/dock-store";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
-import { SandboxChip, SandboxControl } from "./sandbox-toggle";
+import { SandboxControl } from "./sandbox-toggle";
 import { ChatLoopChip } from "./loop-chip";
 import { MoveMenu } from "./move-menu";
 import { ShareMenu } from "./share-menu";
@@ -185,7 +185,7 @@ function BranchControl({
  * the model and the usage are in the details panel.
  *
  * Kept from UI v2, because nothing else says them: the scheduled / from-terminal badges, "Folder
- * missing", the dirty-base note, the unsandboxed chip and the thread's Move. The worktree
+ * missing", the dirty-base note and the thread's Move. The worktree
  * menu opens from the branch control (a chat's own worktree).
  * Memoised: its props are the thread's and project's stable records.
  */
@@ -313,7 +313,6 @@ export const ChatHeader = memo(function ChatHeader({
           {DIRTY_BASE}
         </span>
       ) : null}
-      {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
       {threadId !== null && projectId !== null ? <ChatLoopChip projectId={projectId} threadId={threadId} /> : null}
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />

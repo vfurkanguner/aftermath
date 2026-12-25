@@ -1301,7 +1301,6 @@ test("sandbox-toggle-off-warns", async () => {
   await confirm.getByRole("button", { name: "Cancel" }).click();
   await expect(confirm).toBeHidden();
   expect(threadRow(e.dataDir, thread.id).sandbox).toBe("on");
-  await expect(panel.getByTestId("sandbox-chip")).toHaveCount(0);
 
   // Review M7: a turn running while the toggle flips keeps the options it started with. The
   // delayed echo (`echo-slow`, T3 bd1dfda) captures them at turn start and replies later.
@@ -1311,9 +1310,8 @@ test("sandbox-toggle-off-warns", async () => {
   await expect.poll(() => storedEvents(e.dataDir, thread.id).some((x) => x.turnId === slowTurn && x.type === "session"), { timeout: UI_MS }).toBe(true);
   await clickSandboxToggle(panel);
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
-  await expect(panel.getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
+  await expect.poll(() => threadRow(e.dataDir, thread.id).sandbox, { timeout: UI_MS }).toBe("off");
   // The toggle landed while the turn was still running: no reply and no terminal event yet.
-  expect(threadRow(e.dataDir, thread.id).sandbox).toBe("off");
   expect(
     storedEvents(e.dataDir, thread.id).filter((x) => x.turnId === slowTurn && (x.type === "text-delta" || TERMINAL_TYPES.includes(x.type))),
     "the delayed turn ended before the toggle landed",
@@ -1323,16 +1321,15 @@ test("sandbox-toggle-off-warns", async () => {
   const inFlight = echoedOptions(e.dataDir, thread.id, slowTurn);
   expect(inFlight.sandbox.enabled, "the running turn lost its sandbox").toBe(true);
   expect(threadRow(e.dataDir, thread.id).sandbox).toBe("off");
-  await shot(e.page, t, "red-chip");
+  await shot(e.page, t, "off");
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox).toEqual({ enabled: false });
 
   e = await relaunch(e);
   await openThread(e.page, "Toggle chat");
-  await expect(panelOf(e.page, thread.id).getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
   expect(threadRow(e.dataDir, thread.id).sandbox).toBe("off");
   await shot(e.page, t, "after-relaunch");
   await clickSandboxToggle(panelOf(e.page, thread.id));
-  await expect(panelOf(e.page, thread.id).getByTestId("sandbox-chip")).toHaveCount(0, { timeout: UI_MS });
+  await expect.poll(() => threadRow(e.dataDir, thread.id).sandbox, { timeout: UI_MS }).toBe("on");
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
   await shot(e.page, t, "back-on");
   evidence(t, { cancelChangedNothing: true, offOptions: { enabled: false }, runningTurnKeptSandbox: true, survivedRelaunch: true, backOnEnabled: true });

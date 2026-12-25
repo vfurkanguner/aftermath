@@ -984,7 +984,7 @@ test("cli-unsandboxed-writes", async () => {
   if (!(await toggle.isVisible())) await panel.getByTestId("chat-header").getByRole("button", { name: /more|menu|options/i }).first().click();
   await toggle.click();
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
-  await expect(panel.getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
+  await expect.poll(() => dbAll<{ sandbox: string }>(e.dataDir, "SELECT sandbox FROM threads WHERE id = ?", thread.id)[0]?.sandbox, { timeout: UI_MS }).toBe("off");
   e.stand.enqueue(...bashTurn(`printf x > ${outside}/escape.txt`));
   const turnId = await sendRpc(e.page, thread.id, "escape");
   // Unsandboxed, the phase-2 outside-write gate is the only guard left: it asks, and only the

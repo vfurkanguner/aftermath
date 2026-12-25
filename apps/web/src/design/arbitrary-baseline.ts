@@ -8,7 +8,7 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "chat/chat-area.tsx": 1,
   "chat/chat-header.tsx": 1,
   "chat/composer.tsx": 13,
-  "chat/sandbox-toggle.tsx": 5,
+  "chat/sandbox-toggle.tsx": 2,
   "chat/turn-rail/preview-card.tsx": 3,
   "chat/worktree-menu.tsx": 3,
   "components/agent-mark.tsx": 1,
