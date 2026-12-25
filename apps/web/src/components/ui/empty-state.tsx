@@ -49,7 +49,7 @@ function EmptyState({
             tile ? "size-12 rounded-card border border-sidebar-line bg-s3-fill text-text" : "size-10 rounded-lg bg-surface-2 text-text-muted",
           )}
         >
-          <Icon name={icon} size="lg" weight="duotone" />
+          {tile ? <Icon name={icon} size="lg" /> : <Icon name={icon} size="lg" weight="duotone" />}
         </span>
       )}
       <div className="flex max-w-sm flex-col gap-1">

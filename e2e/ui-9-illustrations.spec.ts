@@ -97,7 +97,7 @@ test("ui-9-board-empty", async () => {
   // Only Backlog: every other column keeps its quiet text.
   await expect(page.getByTestId("board-empty")).toHaveCount(1);
   await expect(column(page, "in_progress").getByTestId("board-column-empty")).toBeVisible();
-  await expect(page.locator('[data-testid="board-column"] svg[data-slot="illustration"]')).toHaveCount(1);
+  await expect(page.locator('[data-testid="board-column"] [data-slot="empty-tile"]')).toHaveCount(1);
 
   // A real button that opens Backlog's new-card form.
   const action = empty.getByTestId("board-empty-new-card");
@@ -109,7 +109,7 @@ test("ui-9-board-empty", async () => {
   // The minimum window: the illustration and its button stay inside Backlog's body.
   await setContentSize(e.launched.app, page, WINDOW_MIN.width, WINDOW_MIN.height);
   const body = await boxOf(backlog.getByTestId("board-column-body"), "backlog body");
-  expectInside(await boxOf(empty.locator('svg[data-slot="illustration"]'), "illustration"), body, "illustration in Backlog");
+  expectInside(await boxOf(empty.locator('[data-slot="empty-tile"]'), "tile"), body, "tile in Backlog");
   expectInside(await boxOf(action, "New card"), body, "New card in Backlog");
   const overflow = await backlog.getByTestId("board-column-body").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow, "no sideways overflow in Backlog").toBeLessThanOrEqual(1);
