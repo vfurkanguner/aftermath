@@ -7,6 +7,7 @@ import { useAccounts } from "@/data/accounts";
 import { addCardComment, mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
 import { useAgents, useProject } from "@/data/store";
 import { AgentOwner, AgentRows, agentForOwner } from "./card-drawer/agent-section";
+import { BlockedHostsSection } from "./card-drawer/blocked-hosts-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { DetailList, DetailRow } from "./card-drawer/detail-row";
@@ -253,6 +254,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
           <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
+            <BlockedHostsSection projectId={projectId} activity={activity} />
             <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}

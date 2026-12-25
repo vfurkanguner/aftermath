@@ -49,6 +49,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
+import { readAllowedHosts, writeAllowedHosts } from "../sandbox/allowed-hosts.js";
 import { readAgentDenyRules, writeAgentDenyRules } from "../kanban/agent-deny.js";
 import { claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "../kanban/board-plugins.js";
 import { boardRunCatalog } from "../skills/service.js";
@@ -131,6 +132,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         Effect.provideContext(db),
         Effect.flatMap((p) => (Option.isNone(p) ? Effect.fail(new NotFound({ what: "project", id: projectId })) : Effect.void)),
       );
+    const allowedHostsOf = (projectId: string) =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(projectId);
+        if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+        return yield* readAllowedHosts(projectId, project.value.path);
+      }).pipe(Effect.provideContext(db));
     /** C3: the project's merge settings as the queue reads them. */
     const mergeSettingsOf = (projectId: string) =>
       Effect.gen(function* () {
@@ -783,6 +790,14 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      GetAllowedHosts: ({ projectId }) =>
+        allowedHostsOf(projectId).pipe(dbBoundary("GetAllowedHosts")),
+      SetAllowedHosts: ({ projectId, on, value, add }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeAllowedHosts(projectId, { on, value, add }).pipe(Effect.provideContext(db))),
+          Effect.andThen(allowedHostsOf(projectId)),
+          dbBoundary("SetAllowedHosts"),
         ),
       // AFT-611: the project's own deny rules on top of the built-in ones (owner-only by access class).
       GetAgentDenyRules: ({ projectId }) =>

@@ -53,7 +53,9 @@ import {
   isGeneralProject,
   type QueuedMessage,
   type QueuePauseReason,
+  blockedHostLine,
   type HeartbeatSignal,
+  type NetworkBlockedSignal,
   type McpConnection,
   type McpStatusSignal,
   AGENT_BUILTINS,
@@ -131,7 +133,9 @@ import {
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { loginPathReady } from "../login-path.js";
+import { boardAgentSandbox } from "../sandbox/board-agent-sandbox.js";
 import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
+import { turnAllowedHosts } from "../sandbox/allowed-hosts.js";
 import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeConfig } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
@@ -401,6 +405,12 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
  * C1 §4: an agent event is the turn's activity. A tool call is open until its result; a subagent
  * until a signal says it ended (a background one outlives its launch call's result).
  */
+/** What an adapter reports that only this service reads: never stored on the thread. */
+type UnstoredSignal = HeartbeatSignal | NetworkBlockedSignal;
+
+/** The most blocked hosts one turn writes on its card: a scan never floods its activity. */
+const BLOCKED_HOSTS_PER_TURN = 10;
+
 const noteActivity = (turn: RunningTurn, event: AgentEvent) => {
   turn.lastActivityAtMs = Date.now();
   if (event.type === "tool-call") turn.openTools.add(event.toolCallId);
@@ -998,9 +1008,18 @@ export interface ChatServiceShape {
     readonly hidden?: boolean | undefined;
     /**
      * A chat the owner opened (a worktree chat): it starts with Settings › Sandbox's choice, as
-     * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
+     * `createThread`'s do. Default false: sandboxed, unless it is a `boardAgent`.
      */
     readonly ownerChat?: boolean | undefined;
+    /**
+     * A thread the board starts (a card's, a review's, a goal's planning): it starts with
+     * Settings › Sandbox's choice for them (`agentThreadSandbox`), but sandboxed whatever that
+     * says when its agent needs it (`unwatchedNeedsSandbox`), when its work came from a remote
+     * non-owner (`nonOwner`), or when a thread it comes from (`from`: the card's own, the one
+     * that made the card) is sandboxed or gone. So a sandboxed agent cannot make a card to get
+     * out of its sandbox.
+     */
+    readonly boardAgent?: { readonly from: ReadonlyArray<string | null>; readonly nonOwner: boolean } | undefined;
     /** A chat of the board (a card's, a review's): everyone on the project reads it. Default: unshared. */
     readonly shared?: boolean | undefined;
     readonly startedBy?: string | undefined;
@@ -1246,6 +1265,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const env = turnJobEnvs.get(t.threadId);
       // No env recorded for the turn: no tool (a job never falls back to the server's env).
       if (env === undefined) return [];
+      // The CLI's proxy filters its own Bash by host; a job runs outside the CLI, so while the
+      // project's allowed hosts are on it reaches this computer alone.
+      const localOnly = policy?.allowedHosts !== undefined;
       // A sandboxed job gets what a sandboxed suite gets (AFT-597): a TMPDIR where unix sockets
       // may open (tsx's IPC pipe) and watchman off (jest would spawn it through launchctl).
       const jobEnv = policy === null ? env : { ...env, ...SANDBOXED_TOOL_ENV, ...suiteTempEnv(policy) };
@@ -1253,7 +1275,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         boardJobs.toolServer({
           threadId: t.threadId,
           cwd: t.cwd,
-          sandbox: policy === null ? undefined : suiteSandboxFor(policy),
+          sandbox: policy === null ? undefined : suiteSandboxFor(policy, process.platform, localOnly),
+          localOnly,
           env: jobEnv,
         }),
       ];
@@ -1729,7 +1752,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, account.value.id),
               });
             }
-            sandbox = policy.policy;
+            const hosts =
+              registry.get(thread.agent).limitsHosts === true
+                ? yield* turnAllowedHosts(project.id, project.path).pipe(withDb)
+                : undefined;
+            sandbox = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
           }
           const ready: { readonly ok: true; readonly account: AccountContext; readonly sandbox: SandboxPolicy | null } = {
             ok: true,
@@ -1883,6 +1910,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         });
 
         const adapter = routeTurn(threadId, registry.get(thread.agent));
+        /** The hosts this turn already wrote on its card. */
+        const blockedHosts = new Set<string>();
+        /**
+         * A line on the thread's card for each host the sandbox refused, once per card: the drawer
+         * offers the owner to allow it. A chat without a card shows it in its tool result alone.
+         */
+        const noteBlockedHosts = (hosts: ReadonlyArray<string>) =>
+          Effect.gen(function* () {
+            const card = yield* Cards.cardOfChat(threadId);
+            if (Option.isNone(card)) return;
+            for (const host of hosts) {
+              if (blockedHosts.has(host) || blockedHosts.size >= BLOCKED_HOSTS_PER_TURN) continue;
+              blockedHosts.add(host);
+              const line = blockedHostLine(host);
+              if (!(yield* CardActivity.hasLine(card.value.cardId, line))) yield* CardActivity.add(card.value.cardId, line);
+            }
+          }).pipe(
+            withDb,
+            Effect.catchCause(() => log(`thread ${threadId} blocked host not written on its card`)),
+          );
         /**
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
@@ -2106,8 +2153,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
-                // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
-                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent" || event.type === "mcp-status" || event.type === "commands") return Effect.void;
+                // Type narrowing only: heartbeat, blocked-host, rate-limit and subagent signals never reach a group (filtered above).
+                if (event.type === "heartbeat" || event.type === "network-blocked" || event.type === "rate-limit" || event.type === "subagent" || event.type === "mcp-status" || event.type === "commands") return Effect.void;
                 // After a terminal event nothing more from the adapter counts; after Stop's group,
                 // only the usage the interrupt's own result reports (C1 §8).
                 if (!storesAfter(event, { stopped, terminal: captured !== undefined })) return Effect.void;
@@ -2167,8 +2214,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // C1 §4: every event is the agent's activity (the board's watchdog reads it), and
               // a tool call or subagent stays "running" until its result or its end.
               Stream.tap((event) => Effect.sync(() => noteActivity(turn, event))),
+              // A host the sandbox refused goes on the thread's card, never to the thread (its tool
+              // result says it there).
+              Stream.tap((event) => (event.type === "network-blocked" ? noteBlockedHosts(event.hosts) : Effect.void)),
               // A heartbeat (an `api_retry` wait) is activity only: never stored.
-              Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal> => event.type !== "heartbeat"),
+              Stream.filter((event): event is Exclude<AgentEvent, UnstoredSignal> => event.type !== "heartbeat" && event.type !== "network-blocked"),
               // A rate-limit observation goes to `rate_limits`, never to the thread. It is taken
               // out before coalescing, so it can never split a run of deltas into two rows.
               Stream.tap((event) =>
@@ -2181,26 +2231,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     )
                   : Effect.void,
               ),
-              Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal> => event.type !== "rate-limit"),
+              Stream.filter((event): event is Exclude<AgentEvent, UnstoredSignal | RateLimitSignal> => event.type !== "rate-limit"),
               // A subagent's lifecycle goes to the sidebar's lines, never to the thread.
               Stream.tap((event) =>
                 event.type === "subagent" ? hub.noteSubagent(threadId, event).pipe(Effect.andThen(jobs.observe(threadId, event))) : Effect.void,
               ),
               Stream.filter(
-                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal> => event.type !== "subagent",
+                (event): event is Exclude<AgentEvent, UnstoredSignal | RateLimitSignal | SubagentSignal> => event.type !== "subagent",
               ),
               // MCP servers (Settings): the CLI's status of its servers, kept per project, never stored.
               Stream.tap((event) =>
                 event.type === "mcp-status" ? Effect.sync(() => projectMcp?.noteStatus(thread.projectId, event.servers, { ownerChat })) : Effect.void,
               ),
               Stream.filter(
-                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal> =>
+                (event): event is Exclude<AgentEvent, UnstoredSignal | RateLimitSignal | SubagentSignal | McpStatusSignal> =>
                   event.type !== "mcp-status",
               ),
               // AFT-587: the agent's commands, kept per thread for the composer, never stored.
               Stream.tap((event) => (event.type === "commands" ? Effect.sync(() => commandsRegistry.note(threadId, event)) : Effect.void)),
               Stream.filter(
-                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal | CommandsSignal> =>
+                (event): event is Exclude<AgentEvent, UnstoredSignal | RateLimitSignal | SubagentSignal | McpStatusSignal | CommandsSignal> =>
                   event.type !== "commands",
               ),
               Stream.tap(() => Effect.sync(barrier.enter)),
@@ -2775,20 +2825,39 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
       });
 
-    // A chat the owner opens starts with Settings › Sandbox's choice; card and review chats keep
-    // the insert's "on": they run unattended.
+    // A chat the owner opens starts with Settings › Sandbox's choice; the board's threads with
+    // `boardAgentSandbox`'s; any other keeps the insert's "on".
     const ownerChatSandbox = (): SandboxMode => newChatSandbox(settings.get().sandbox);
     const createThread: ChatServiceShape["createThread"] = (p) =>
       Effect.flatMap(validTitle(p.title), (title) => insertThread(p, title, ownerChatSandbox()));
 
     /** A card title is already 1..TITLE_MAX; this only guards the cap and an empty title. */
     const CARD_THREAD_FALLBACK_TITLE = "Card";
+    const boardAgentStart = (agent: AgentId, by: { readonly from: ReadonlyArray<string | null>; readonly nonOwner: boolean }) =>
+      Effect.gen(function* () {
+        const from: Array<SandboxMode | undefined> = [];
+        for (const id of by.from) {
+          if (id !== null) from.push(Option.getOrUndefined(yield* Threads.get(id).pipe(withDb))?.sandbox);
+        }
+        const s = settings.get();
+        return boardAgentSandbox({
+          prefs: s.sandbox,
+          newChatsLocked: s.policy?.locked.includes("sandbox.newChats") === true,
+          needsSandbox: registry.get(agent).unwatchedNeedsSandbox === true,
+          nonOwner: by.nonOwner,
+          from,
+        });
+      });
     const createThreadInternal: ChatServiceShape["createThreadInternal"] = (p) =>
-      insertThread(
-        p,
-        p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE,
-        p.ownerChat === true ? ownerChatSandbox() : undefined,
-      );
+      Effect.gen(function* () {
+        const sandbox =
+          p.ownerChat === true
+            ? ownerChatSandbox()
+            : p.boardAgent === undefined
+              ? undefined
+              : yield* boardAgentStart(p.agent, p.boardAgent);
+        return yield* insertThread(p, p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE, sandbox);
+      });
 
     const IMPORTED_FALLBACK_TITLE = "Terminal session";
     const importThread: ChatServiceShape["importThread"] = (p) =>

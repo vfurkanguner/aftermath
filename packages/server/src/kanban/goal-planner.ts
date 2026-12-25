@@ -297,6 +297,10 @@ export const goalPlannerLayer = Layer.effect(
               parentThreadId,
               hidden: false,
               shared: true,
+              boardAgent: {
+                from: [goal.createdByThreadId, from],
+                nonOwner: goal.nonOwnerAuthor !== null || starter.caller === "remote-non-owner",
+              },
             });
             const bound = yield* Cards.setThread(goal.id, thread.id).pipe(withDb);
             if (!bound) return yield* Effect.fail(PLAN_START_FAILED);

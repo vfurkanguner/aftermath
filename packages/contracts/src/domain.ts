@@ -157,7 +157,8 @@ export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 
 /**
  * Thread sandbox values. A chat the owner opens starts with Settings › Sandbox's choice
- * (`newChatSandbox`, off by default); card and review chats start `"on"`.
+ * (`newChatSandbox`, off by default); so do the board's (`agentThreadSandbox`). Any other thread
+ * the app starts (a scheduled task's, a runner's, the project setup's) starts `"on"`.
  */
 export const SANDBOX_MODES = ["on", "off"] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];

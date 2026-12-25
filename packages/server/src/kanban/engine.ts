@@ -5895,6 +5895,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               parentThreadId: reviewParent,
               hidden: true,
               shared: true,
+              // As confined as the card's own thread.
+              boardAgent: {
+                from: [card.value.threadId, card.value.createdByThreadId],
+                nonOwner: card.value.nonOwnerAuthor !== null,
+              },
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
@@ -5971,6 +5976,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               parentThreadId: placement.parentThreadId,
               hidden: placement.hidden,
               shared: true,
+              boardAgent: { from: [card.value.createdByThreadId], nonOwner: card.value.nonOwnerAuthor !== null },
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),

@@ -462,6 +462,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  GetAllowedHosts: OWNER_REMOTE,
+  SetAllowedHosts: OWNER_REMOTE,
   GetAgentDenyRules: OWNER_REMOTE,
   SetAgentDenyRules: OWNER_REMOTE,
   // AFT-612: which of the owner's plugins board runs load is the owner's alone.

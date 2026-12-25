@@ -1,4 +1,5 @@
 import {
+  agentThreadSandbox,
   newChatSandbox,
   SANDBOX_EXTRA_PATHS_MAX,
   type SandboxPrefs,
@@ -24,7 +25,11 @@ const EXPLANATION =
 const NEW_CHATS_LABEL = "Sandbox new threads";
 const NEW_CHATS_ON_HINT = "New threads start sandboxed. Each thread's header menu can still turn it off.";
 const NEW_CHATS_OFF_HINT =
-  "New threads start unsandboxed: their shell commands can write anywhere on your Mac. Each thread's header menu can turn it on. Card threads stay sandboxed.";
+  "New threads start unsandboxed: their shell commands can write anywhere on your Mac. Each thread's header menu can turn it on.";
+const AGENT_THREADS_LABEL = "Sandbox agent threads";
+const AGENT_THREADS_ON_HINT = "Threads the board starts (cards, reviews and goal plans) start sandboxed.";
+const AGENT_THREADS_OFF_HINT =
+  "Threads the board starts (cards, reviews and goal plans) start unsandboxed: their commands and tests can read and write anywhere on your Mac. Antigravity, Muse and work from a sandboxed thread or a guest stay sandboxed.";
 /** The built-in write roots, shown read-only (the server composes the real paths per turn). */
 const FIXED_PATHS: ReadonlyArray<string> = [
   "The thread's folder (a card thread: its worktree and the repository's git folder)",
@@ -85,13 +90,15 @@ export function SandboxSection({
   const newChats = newChatSandbox(sandbox);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const newChatsLocked = useLocked("sandbox.newChats");
-  // The section is replaced whole on the server: every save sends the other field as it stands.
-  const setNewChats = (on: boolean): void => {
+  const agentThreads = agentThreadSandbox(sandbox, newChatsLocked);
+  // The section is replaced whole on the server: every save sends the other fields as they stand.
+  const saveSwitch = (change: Pick<SandboxPrefs, "newChats" | "agentThreads">): void => {
     setSwitchError(null);
-    void call((c) => c.UpdateSettings({ sandbox: { ...sandbox, newChats: on ? "on" : "off" } })).then((r) => {
+    void call((c) => c.UpdateSettings({ sandbox: { ...sandbox, ...change } })).then((r) => {
       if (!r.ok) setSwitchError(SAVE_FAILED);
     });
   };
+  const setNewChats = (on: boolean): void => saveSwitch({ newChats: on ? "on" : "off" });
 
   const save = async (next: ReadonlyArray<string>, attempted: string): Promise<void> => {
     setBusy(true);
@@ -121,6 +128,16 @@ export function SandboxSection({
           hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}
         >
           <Switch disabled={newChatsLocked} data-testid="sandbox-new-chats" data-checked={newChats === "on" ? "true" : "false"} checked={newChats === "on"} onCheckedChange={setNewChats} />
+        </SettingRow>
+        <SettingRow label={AGENT_THREADS_LABEL} hint={agentThreads === "on" ? AGENT_THREADS_ON_HINT : AGENT_THREADS_OFF_HINT}>
+          <Switch
+            // A team that locks new threads to sandboxed holds for the board's too.
+            disabled={newChatsLocked && newChats === "on"}
+            data-testid="sandbox-agent-threads"
+            data-checked={agentThreads === "on" ? "true" : "false"}
+            checked={agentThreads === "on"}
+            onCheckedChange={(on) => saveSwitch({ agentThreads: on ? "on" : "off" })}
+          />
         </SettingRow>
         <SettingRow label={<ManagedLabel setting="sandbox.newChatMode">{APPROVALS_LABEL}</ManagedLabel>} hint={APPROVALS_HINT}>
           <ApprovalsControl sandbox={sandbox} onSaved={(ok) => setSwitchError(ok ? null : SAVE_FAILED)} />
