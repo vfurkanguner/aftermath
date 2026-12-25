@@ -72,14 +72,14 @@ const useSending = (): readonly [boolean, (run: () => Promise<unknown>) => void]
  * attachments cannot be staged again from here, so a turn that had some says so on the button. A
  * turn that did nothing has nothing to continue: it only offers to try again.
  */
-function WaysOn({ threadId, turn }: { threadId: string; turn: TurnView }) {
+function WaysOn({ threadId, turn, second = false }: { threadId: string; turn: TurnView; /** Another button leads the card. */ second?: boolean }) {
   const [sending, run] = useSending();
   const worked = turn.parts.length > 0;
   const withFiles = turn.userAttachments.length > 0;
   return (
     <>
       {worked ? (
-        <Button data-testid="turn-continue" variant="primary" size="sm" disabled={sending} onClick={() => run(() => send(threadId, CONTINUE_TEXT))}>
+        <Button data-testid="turn-continue" variant={second ? "chip" : "primary"} size="sm" disabled={sending} onClick={() => run(() => send(threadId, CONTINUE_TEXT))}>
           <Icon name="play" size="sm" />
           Continue
         </Button>
@@ -87,7 +87,7 @@ function WaysOn({ threadId, turn }: { threadId: string; turn: TurnView }) {
       {turn.userText === "" ? null : (
         <Button
           data-testid="turn-retry"
-          variant={worked ? "chip" : "primary"}
+          variant={worked || second ? "chip" : "primary"}
           size="sm"
           disabled={sending}
           title={withFiles ? RETRY_WITHOUT_FILES_HINT : undefined}
@@ -197,7 +197,7 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
               {`Continue with ${accountLabel(picked)}`}
             </Button>
           ) : null}
-          <WaysOn threadId={threadId} turn={turn} />
+          <WaysOn threadId={threadId} turn={turn} second={offer} />
         </>
       )}
     </EndCard>
@@ -241,7 +241,7 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
             Use another account
           </Button>
         ) : null}
-        {live ? <WaysOn threadId={threadId} turn={turn} /> : null}
+        {live ? <WaysOn threadId={threadId} turn={turn} second /> : null}
       </EndCard>
     </div>
   );
