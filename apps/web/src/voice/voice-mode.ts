@@ -265,6 +265,25 @@ export const observeVoiceThread = (threadId: string, turns: ReadonlyArray<TurnVi
 };
 
 /** The overlay's panel went away (closed, or the chat moved): voice mode ends with it. */
-export const releaseVoicePanel = (panelId: string): void => {
+const releaseVoicePanel = (panelId: string): void => {
   if (view.active && view.panelId === panelId) endVoiceMode();
+};
+
+/** How many overlays are on each panel now. */
+const held = new Map<string, number>();
+
+/**
+ * The overlay is on `panelId` until the returned release (its effect's cleanup). The release waits a
+ * microtask, so a StrictMode remount (cleanup, then setup) doesn't end what was just started.
+ */
+export const holdVoicePanel = (panelId: string): (() => void) => {
+  held.set(panelId, (held.get(panelId) ?? 0) + 1);
+  return () => {
+    const left = (held.get(panelId) ?? 1) - 1;
+    if (left > 0) held.set(panelId, left);
+    else held.delete(panelId);
+    queueMicrotask(() => {
+      if (!held.has(panelId)) releaseVoicePanel(panelId);
+    });
+  };
 };
