@@ -21,6 +21,8 @@ import { harnessGit, type HarnessGit } from "../git/worktree.js";
  */
 
 const SNAPSHOT_TIMEOUT_MS = 10_000;
+/** File lists: a repository with tens of thousands of scattered untracked or ignored files. */
+const LIST_MAX_BYTES = 16 * 1024 * 1024;
 /**
  * Untracked files past these are left out of the trees. A file can enter or leave a tree without the
  * turn having made or removed it (an edited `.gitignore`, a file that shrank, the cap), so `end`
@@ -65,8 +67,10 @@ interface Before {
   readonly store: string;
   readonly head: string;
   readonly tree: string;
-  /** Files that were there but are not in the tree (ignored, large, past the cap); `x/` a whole folder. */
-  readonly left: ReadonlySet<string>;
+  /** Files that were there but are not in the tree (ignored, large, past the cap), `x/` a whole folder; null: too many to list. */
+  readonly left: ReadonlySet<string> | null;
+  /** When it was taken: a file made before is not the turn's, wherever it is now. */
+  readonly at: number;
 }
 
 interface Meta {
@@ -123,6 +127,7 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
     f.git.run(f.dir, args, {
       owner: true,
       timeoutMs: SNAPSHOT_TIMEOUT_MS,
+      maxBuffer: LIST_MAX_BYTES,
       indexFile: join(store, name),
       objects: { dir: join(store, "objects"), alternate: f.alternate },
       ...(input === undefined ? {} : { input }),
@@ -241,10 +246,12 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         const store = turnDir(p.threadId, p.turnId);
         if (!p.keep || store === null) return;
         yield* Effect.gen(function* () {
+          const at = Date.now();
           const folder = yield* openFolder(p.folder);
           const head = yield* headOf(folder);
           const { tree, left } = yield* snapshot(folder, store);
-          before.set(p.turnId, { folder, store, head, tree, left: new Set([...left, ...(yield* ignored(folder, store))]) });
+          const hidden = yield* ignored(folder, store).pipe(Effect.orElseSucceed(() => null));
+          before.set(p.turnId, { folder, store, head, tree, left: hidden === null ? null : new Set([...left, ...hidden]), at });
         }).pipe(Effect.timeout(SNAPSHOT_TIMEOUT_MS), Effect.catch(() => drop(p.turnId, store)));
       }),
     ).pipe(Effect.catchDefect(() => log(`turn ${p.turnId} has no checkpoint`)));
@@ -265,7 +272,8 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         Effect.gen(function* () {
           const { tree: after } = yield* snapshot(folder, store);
           const found = after === start.tree ? [] : yield* changesBetween(folder, store, start.tree, after);
-          const all = yield* io(() => madeByTurn(folder.dir, found, start.left));
+          const all = yield* io(() => madeByTurn(folder.dir, found, start.left ?? new Set()));
+          const whole = yield* io(() => nothingElseMoved(folder.dir, all, start));
           const mine = me.shared ? all.filter((c) => p.named.has(c.path)) : all;
           if (mine.length === 0) {
             yield* drop(p.turnId, store);
@@ -273,7 +281,7 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
           }
           const lines = yield* linesBetween(folder, store, start.tree, after);
           const committed = (yield* headOf(folder)) !== start.head;
-          const undo = !me.shared && !committed && all.length === found.length && all.every((c) => c.undoable);
+          const undo = !me.shared && !committed && whole && all.length === found.length && all.every((c) => c.undoable);
           if (undo) {
             const meta: Meta = { cwd: me.cwd, head: start.head, before: start.tree, after };
             yield* io(() => writeFile(join(store, META), JSON.stringify(meta), { mode: 0o600 }));
@@ -330,6 +338,13 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         if (since !== undefined) return yield* Effect.fail(refused("changed", since.path));
         if (changed.length === 0 || !changed.every((c) => c.undoable)) return yield* Effect.fail(failed());
 
+        // A file the turn deleted and someone made again since: too large or ignored, `now` does not hold it.
+        for (const c of changed) {
+          if (c.status !== "deleted") continue;
+          const s = yield* io(() => lstatOrNull(join(folder.dir, c.path)));
+          if (s !== null && !s.isDirectory()) return yield* Effect.fail(refused("changed", c.path));
+        }
+
         const added = new Set(changed.filter((c) => c.status === "added").map((c) => c.path));
         const back = changed.filter((c) => c.status !== "added").map((c) => c.path);
         const blocked = yield* io(() => blockedPath(folder.dir, [...added, ...back], added));
@@ -372,6 +387,27 @@ const madeByTurn = async (dir: string, changes: readonly Change[], left: Readonl
     out.push(c);
   }
   return out;
+};
+
+/**
+ * False when a file outside the trees may have been moved or removed by the turn: undo could not put
+ * it back, and would remove the only copy where it went (`mv .env env.txt`). One is gone, or an
+ * "added" file is older than the turn.
+ */
+const nothingElseMoved = async (dir: string, changes: readonly Change[], start: Pick<Before, "left" | "at">): Promise<boolean> => {
+  if (start.left === null) return false;
+  for (const c of changes) {
+    if (c.status !== "added") continue;
+    const s = await lstatOrNull(join(dir, c.path));
+    // 0: a filesystem that keeps no creation time.
+    if (s !== null && s.birthtimeMs !== 0 && s.birthtimeMs < start.at) return false;
+  }
+  const left = [...start.left];
+  for (let i = 0; i < left.length; i += 256) {
+    const there = await Promise.all(left.slice(i, i + 256).map((p) => lstatOrNull(join(dir, p.replace(/\/$/, "")))));
+    if (there.includes(null)) return false;
+  }
+  return true;
 };
 
 /**
