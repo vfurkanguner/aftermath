@@ -133,6 +133,34 @@ final class HostConnectionTests: XCTestCase {
         await conn.start()
         try await eventually("update needed") { await conn.state == .updateNeeded(.appTooOld) }
         XCTAssertTrue(host.sockets.isEmpty)
+        await conn.stop()
+    }
+
+    func testTryAgainConnectsOnceTheMacIsUpdated() async throws {
+        let host = FakeHost(reachable: [lan])
+        serve(host)
+        let ours = host.contract
+        host.contract = "0.3"
+        let conn = HostConnection(host: paired(host, routes: [lan]), key: SoftDeviceKey(), transport: host, pingInterval: nil)
+        await conn.start()
+        try await eventually("update needed") { await conn.state == .updateNeeded(.hostTooOld) }
+        host.contract = ours
+        await conn.reconnectNow()
+        try await eventually("connected") { await conn.state == .connected(route: self.lan) }
+        await conn.stop()
+    }
+
+    func testAnUpdatedMacIsFoundWithoutAsking() async throws {
+        let host = FakeHost(reachable: [lan])
+        serve(host)
+        let ours = host.contract
+        host.contract = "0.3"
+        let conn = HostConnection(host: paired(host, routes: [lan]), key: SoftDeviceKey(), transport: host, pingInterval: nil, updateWait: 0.05)
+        await conn.start()
+        try await eventually("update needed") { await conn.state == .updateNeeded(.hostTooOld) }
+        host.contract = ours
+        try await eventually("connected") { await conn.state == .connected(route: self.lan) }
+        await conn.stop()
     }
 
     func testTheSignedRecheckWinsOverTheHint() async throws {
@@ -141,6 +169,7 @@ final class HostConnectionTests: XCTestCase {
         let conn = HostConnection(host: paired(host, routes: [lan]), key: SoftDeviceKey(), transport: host, pingInterval: nil)
         await conn.start()
         try await eventually("update needed") { await conn.state == .updateNeeded(.hostTooOld) }
+        await conn.stop()
     }
 
     func testAnEndedPairingStops() async throws {

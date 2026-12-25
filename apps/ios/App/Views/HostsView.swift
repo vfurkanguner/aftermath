@@ -249,7 +249,7 @@ struct AccountMacsSection: View {
 }
 
 extension HostModel {
-    /// A host that needs an update or ended the pairing is not dialed, so there is nothing to open.
+    /// There is nothing to open on a host that needs an update or ended the pairing.
     var canOpen: Bool {
         switch state {
         case .updateNeeded, .unpaired: return false

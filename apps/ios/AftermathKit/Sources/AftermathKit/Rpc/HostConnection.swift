@@ -137,7 +137,7 @@ public enum ConnectionState: Equatable, Sendable {
     case connected(route: String)
     /// Retrying; the last failure's words.
     case unreachable(String)
-    /// Not dialed again until the app or the host updates (spec §3).
+    /// Asked again now and then, and on "Try again": the host may have been updated meanwhile.
     case updateNeeded(ContractCheck)
     case unpaired
     case stopped
@@ -173,6 +173,8 @@ public actor HostConnection {
     let transport: HostTransport
     let noise: NoiseSetup?
     let pingInterval: Duration?
+    /// Seconds between two looks at a host that needs an update.
+    let updateWait: Double
     var backoff: Backoff
     var runTask: Task<Void, Never>?
     var wake: CheckedContinuation<Void, Never>?
@@ -192,13 +194,14 @@ public actor HostConnection {
     public private(set) var state: ConnectionState = .stopped
     var onHostChange: (@Sendable (PairedHost) -> Void)?
 
-    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup? = nil, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5)) {
+    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup? = nil, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5), updateWait: Double = 30) {
         self.host = host
         self.key = key
         self.transport = transport
         self.noise = noise
         self.backoff = backoff
         self.pingInterval = pingInterval
+        self.updateWait = updateWait
     }
 
     /// Called when what we know of the host changes (last good route, learned routes, name).
@@ -299,7 +302,11 @@ public actor HostConnection {
 
     func run() async {
         while !Task.isCancelled {
-            if case .unreachable = state {} else { set(.connecting) }
+            // These words stay while it tries again.
+            switch state {
+            case .unreachable, .updateNeeded: break
+            default: set(.connecting)
+            }
             do {
                 dialBegan = .now
                 dialRestarted = false
@@ -326,8 +333,10 @@ public actor HostConnection {
                 // A link that dropped at once is not dialed again at once.
                 if ContinuousClock.now - began < .seconds(2) { await sleep(backoff.next()) } else { backoff.reset() }
             } catch let HostError.contract(check) {
+                if Task.isCancelled { return }
+                if dialRestarted { continue }
                 set(.updateNeeded(check))
-                return
+                await sleep(updateWait)
             } catch HostError.unpaired {
                 set(.unpaired)
                 return

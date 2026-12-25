@@ -152,6 +152,7 @@ final class BoardAndUnpairTests: XCTestCase {
         try store.set("hosts.v1", Data(old.utf8))
         XCTAssertEqual(HostStore(store: store).hosts().first?.contract, nil)
         XCTAssertEqual(HostStore(store: store).hosts().count, 1)
+        await conn.stop()
     }
 
     func testUnpairSignsAPostOnTheLiveRouteAndStops() async throws {
