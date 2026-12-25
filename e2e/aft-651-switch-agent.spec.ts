@@ -86,9 +86,10 @@ test("claude-chat-switched-to-codex-remembers-an-early-turn", async () => {
   await screenshot(e.page, "claude-chat-switched-to-codex-remembers-an-early-turn", "pending");
 
   await send(e.page, "echo what was the code word?");
+  // The switch goes first: until the new turn starts, the last end is still the old one's.
+  await expect.poll(() => lastTurnStarted(e, thread.id).agent, { timeout: TURN_MS }).toBe("codex");
   const end = await waitTurnEnd(e.dataDir, thread.id, undefined, TURN_MS);
   expect(end.type).toBe("turn-completed");
-  expect(lastTurnStarted(e, thread.id).agent).toBe("codex");
   const row = threadRow(e, thread.id);
   expect(row.agent).toBe("codex");
   expect(row.account_id).toBe("codex-default");

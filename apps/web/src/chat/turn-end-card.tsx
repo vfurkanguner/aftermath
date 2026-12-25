@@ -154,7 +154,7 @@ function AccountChoices({ threadId, accounts, picked, onPick }: { threadId: stri
   const detail = (a: Account): string => {
     const five = limits?.rateLimits.find((l) => l.accountId === a.id && l.window === "five_hour");
     const left = five === undefined ? null : windowView(five, now).left;
-    return [left === null ? null : a.kind === agent ? `${left}% of the 5-hour limit left` : `${left}% left`, a.kind === agent ? null : "starts from a summary of this thread"].filter((t) => t !== null).join(", ");
+    return [left === null ? null : a.kind === agent ? `${left}% of the 5-hour limit left` : `${left}% left`, a.kind === agent ? null : `${left === null ? "S" : "s"}tarts from a summary of this thread`].filter((t) => t !== null).join(", ");
   };
   return (
     <div role="radiogroup" aria-label="Account" className="flex flex-col gap-0.5 pl-8">
