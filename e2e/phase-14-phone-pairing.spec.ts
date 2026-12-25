@@ -809,7 +809,9 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     await screenshot(a.page, t, "a-after-push");
 
     // Revoked: its push key and registration go at once, and nothing more is sent to it.
-    const deviceRow = reopened.locator(`[data-testid="remote-device"][data-device-id="${deviceId}"]`);
+    // Settings is on General since the notification switch.
+    await a.page.locator('[data-testid="settings-tab"][data-tab="remote"]').click();
+    const deviceRow = a.page.locator(`[data-testid="remote-device"][data-device-id="${deviceId}"]`);
     await expect(deviceRow).toBeVisible({ timeout: UI_MS });
     await (await openDeviceMenu(deviceRow)).getByTestId("remote-device-revoke").click();
     await a.page.getByTestId("remote-device-revoke-confirm").click();

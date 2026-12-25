@@ -247,7 +247,7 @@ const rig = async (opts: { routes?: (port: number) => unknown[]; beforeOn?: (t: 
   const b = await launchInstance("B" as InstanceName, { env });
   live.push(b);
   const keys = makeDevice();
-  seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
+  seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" }, "mac");
   seedPairedHost(b, {
     hostId: host.hostId,
     name: host.hostName,
