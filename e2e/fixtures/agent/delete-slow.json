@@ -1,7 +1,7 @@
 {
   "steps": [
     { "type": "text", "text": "Taking a moment." },
-    { "type": "barrier", "name": "delete-slow-never-met", "count": 1000, "timeoutMs": 12000 },
+    { "type": "barrier", "name": "delete-slow-never-met", "count": 1000, "timeoutMs": 8000 },
     { "type": "text", "text": " Done: {{prompt}}" }
   ]
 }

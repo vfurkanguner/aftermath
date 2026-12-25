@@ -142,7 +142,7 @@ import {
   WORKTREES_DIR,
   worktreePathFor,
 } from "./helpers/worktree-chat";
-import { repoName, newChatIn, projectTile } from "./helpers/project";
+import { repoName, newChatIn } from "./helpers/project";
 import { terminals } from "./helpers/terminal";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import {
@@ -877,7 +877,7 @@ test("search-files", async () => {
   writeFileSync(join(repo, "node_modules/ignored-needle.txt"), "x\n");
   const projectId = await addProjectRpc(launched.page, repo);
   const e: P10Env = { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
-  await expect(projectTile(e.page, e.project)).toBeAttached({ timeout: UI_MS });
+  await expect(e.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_MS });
   const c = await chat(e, "File target");
   // A nested file by a path substring.
   await openSpotlight(e.page);
