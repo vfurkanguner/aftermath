@@ -22,7 +22,11 @@ export interface RemoteAccessRegistryShape {
     projectId: GrantScope,
     interrupt: Effect.Effect<void>,
     deviceId?: string,
+    /** The thread it is about, when a person holds it (`endThread`). */
+    threadId?: string,
   ) => Effect.Effect<void, never, Scope.Scope>;
+  /** Ends what people hold of a thread no longer shared (in the database already), but for its starter; the owner's go on. */
+  readonly endThread: (threadId: string, starter?: string) => Effect.Effect<void>;
   /** Ends `accountId`'s streams in `projectId` (the grant is already gone from the database). */
   readonly ungrant: (accountId: string, projectId: string) => Effect.Effect<void>;
   /** Ends every stream of the account. */
@@ -73,6 +77,7 @@ interface Entry {
   readonly accountId: string;
   readonly projectId: GrantScope;
   readonly deviceId: string | undefined;
+  readonly threadId: string | undefined;
   readonly interrupt: Effect.Effect<void>;
 }
 
@@ -99,10 +104,10 @@ export const remoteAccessRegistryLayer = Layer.effect(
         return Effect.forEach(hit, (e) => e.interrupt, { concurrency: "unbounded", discard: true });
       });
 
-    const register: RemoteAccessRegistryShape["register"] = (accountId, projectId, interrupt, deviceId) =>
+    const register: RemoteAccessRegistryShape["register"] = (accountId, projectId, interrupt, deviceId, threadId) =>
       Effect.acquireRelease(
         Effect.sync(() => {
-          const entry: Entry = { accountId, projectId, deviceId, interrupt };
+          const entry: Entry = { accountId, projectId, deviceId, threadId, interrupt };
           entries.add(entry);
           return entry;
         }),
@@ -174,6 +179,7 @@ export const remoteAccessRegistryLayer = Layer.effect(
 
     return {
       register,
+      endThread: (threadId, starter) => interruptWhere((e) => e.threadId === threadId && e.accountId !== starter),
       ungrant: (accountId, projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId),
       revokeAccount: (accountId) => interruptWhere((e) => e.accountId === accountId),
       revokeDevice: (deviceId) => interruptWhere((e) => e.deviceId === deviceId),

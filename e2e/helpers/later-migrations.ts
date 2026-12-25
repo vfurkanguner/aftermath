@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0097_thread_shared: `threads.created_by`, `threads.shared_at`;
  * - 0089_card_acceptance: `cards.acceptance`, `cards.acceptance_gate`;
  * - 0088_project_archive_icon: `projects.archived_at`, `projects.icon`;
  * - 0087_skill_uses: the trigger `messages_skill_use_ai`, then `skill_uses` (its index goes with
@@ -121,8 +122,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0095_thread_triage`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 96;
+/** The newest migration this helper undoes (`0097_thread_shared`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 97;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -168,8 +169,10 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
-  // 0095, 0094 and 0093.
+  // 0097, 0095, 0094 and 0093.
   dropColumns([
+    ["threads", "created_by"],
+    ["threads", "shared_at"],
     ["threads", "triage"],
     ["threads", "handoff_pending"],
     ["threads", "effort"],

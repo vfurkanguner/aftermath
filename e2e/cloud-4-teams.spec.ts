@@ -157,7 +157,7 @@ test("cloud4-invite-consent-accept-granted-projects-only", async () => {
   expect(((await invited.json()) as { invite: Sent }).invite).toMatchObject({ email: "bob@example.com", status: "pending", role: "member" });
   const email = w.mail.find((m) => m.to === "bob@example.com")!;
   expect(email.subject).toBe("ada@example.com invited you to Lab on Aftermath");
-  expect(email.text).toContain("Read chats, cards and their results in: Web app");
+  expect(email.text).toContain("Read cards, their results and shared threads in: Web app");
   expect(email.text).toContain("Run commands and change files on the team's machine in: Web app");
   expect(email.text).toContain("Use the accounts connected there");
   expect(email.text).toContain("See projects you were not given");

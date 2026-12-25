@@ -434,6 +434,14 @@ export const Thread = Schema.Struct({
   pinnedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The owner's Later or Done mark (read it with `triageOf`: it lapses). Absent: not marked. */
   triage: Schema.optionalKey(ThreadTriage),
+  /**
+   * Not shared (how every thread starts): only the host's owner and whoever started it read it. To
+   * anyone else on the project it does not exist. Absent: everyone on the project reads it, as they
+   * do a card's chat; also absent from an older host, whose threads were all read that way.
+   */
+  private: Schema.optionalKey(Schema.Literal(true)),
+  /** The person on the project who started it, by their name here; absent when the owner did. */
+  startedBy: Schema.optionalKey(Schema.Struct({ accountId: Schema.String, name: Schema.String })),
 });
 export type Thread = typeof Thread.Type;
 

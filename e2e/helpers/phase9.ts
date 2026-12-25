@@ -461,6 +461,13 @@ export function createThread(
   });
 }
 
+/** A thread the owner makes and shares with everyone on the project (a thread starts private). */
+export async function createSharedThread(...args: Parameters<typeof createThread>): Promise<ThreadView> {
+  const thread = await createThread(...args);
+  await rpcValue(args[0], "SetThreadShared", { threadId: thread.id, shared: true });
+  return thread;
+}
+
 /** `SendMessage` (resolves once the turn is started and persisted). */
 export async function sendRpc(page: Page, threadId: string, text: string): Promise<string> {
   return (await rpcValue<{ turnId: string }>(page, "SendMessage", { threadId, text })).turnId;

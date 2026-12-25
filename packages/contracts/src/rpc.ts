@@ -240,6 +240,18 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /**
+   * Shares the thread with everyone on its project, or takes it back. A thread starts unshared: only
+   * the owner and whoever started it read it, anyone else gets what a missing thread gets. Taken back,
+   * what others had open of it ends. Does not bump `updatedAt`. A card's chat or a sub-chat is the
+   * board's: it cannot be taken back (`ThreadActionRefused`). From a remote non-owner only for a thread
+   * they started (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadShared", {
+    payload: { threadId: Schema.String, shared: Schema.Boolean },
+    success: Thread,
+    error: Schema.Union([NotFound, ThreadActionRefused, OwnerOnlySetting, DbError]),
+  }),
+  /**
    * UI v3 P8d (chat details): moves a root chat to another project. Its next turn runs in that
    * project's folder; a Claude session's transcript is copied to the CLI's folder for the new
    * path, else the next turn starts a fresh session with a notice. Refused while a turn runs or a

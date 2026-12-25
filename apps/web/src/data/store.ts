@@ -737,6 +737,13 @@ export const setThreadTriage = async (
   if (!r.ok) fail("Could not mark the thread", r.error);
 };
 
+/** Everyone on the project reads the thread, or only the owner and whoever started it. */
+export const setThreadShared = async (threadId: string, shared: boolean): Promise<void> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadShared({ threadId, shared }));
+  if (!r.ok) fail(shared ? "Could not share the thread" : "Could not make the thread private", r.error);
+};
+
 /** Pins the thread to the top of its project in the sidebar, or unpins it. */
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
   set({ error: null });

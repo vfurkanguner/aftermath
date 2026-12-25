@@ -194,6 +194,7 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
           parentId: id === root.id ? null : root.id,
           hidden: row.hidden,
           pinned: row.pinnedAt !== undefined,
+          ...(row.private === true ? {} : { shared: true }),
           origin: row.origin ?? null,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,

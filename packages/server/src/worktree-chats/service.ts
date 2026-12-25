@@ -60,6 +60,8 @@ const chatSlugBase = (title: string): string =>
   `${CHAT_SLUG_PREFIX}${slugify(title)}`.slice(0, SLUG_MAX).replace(EDGE_DASHES, "");
 
 export interface CreateWorktreeChat {
+  /** The remote account that starts it; absent: the owner. */
+  readonly startedBy?: string | undefined;
   readonly projectId: string;
   readonly agent: AgentId;
   readonly model: string;
@@ -234,6 +236,7 @@ export const worktreeChatServiceLayer = Layer.effect(
                 bindWorktreeId: w.id,
                 // The owner opened it: Settings › Sandbox's choice, like any chat they open.
                 ownerChat: true,
+                ...(p.startedBy === undefined ? {} : { startedBy: p.startedBy }),
               })
               .pipe(Effect.onError(() => rollback(root, w)));
           }),

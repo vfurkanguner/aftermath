@@ -17,6 +17,7 @@ import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
 import { recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
+import { isHiddenFrom } from "../db/remote-grants.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
 export { Caller, type CallerValue, currentGuest, currentRemote, guestCallerOf, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
@@ -85,6 +86,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
     const terminals = yield* TerminalService;
     const store = yield* AttachmentStore;
     const devices = yield* DeviceService;
+    const isHidden = (accountId: string, threadId: string) => Effect.provideService(isHiddenFrom(accountId, threadId), SqlClient.SqlClient, sql);
     const deps: ResolverDeps = {
       sql,
       projectOfTerminal: (terminalId) =>
@@ -117,14 +119,16 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
          * is cut, so neither its result nor a cap it would mint reaches the ungranted account; and a
          * unary result is returned only if the grant still holds after it was computed.
          */
-        const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void, stillGranted: Effect.Effect<boolean> = Effect.succeed(true)) =>
+        const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void, stillGranted: Effect.Effect<boolean> = Effect.succeed(true), about?: { readonly threadId: string; readonly gone: NotFound }) =>
           Effect.scoped(
             Effect.gen(function* () {
               // Cloud 3: a person using this host remotely (the heartbeat's `active`).
               yield* Effect.acquireRelease(Effect.sync(() => remoteCallOpened()), () => Effect.sync(() => remoteCallClosed()));
               const removed = yield* Deferred.make<void>();
-              yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
+              yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId, about?.threadId);
               const accessRemoved = new AccessRemoved({ projectId: scope });
+              /** Why it ended: the thread is no longer shared (it is gone, the project stays), or the grant was taken away. */
+              const ended = about === undefined ? Effect.fail(accessRemoved) : Effect.flatMap(isHidden(remote.accountId, about.threadId), (gone) => Effect.fail(gone ? about.gone : accessRemoved));
               // E2E only: holds every remote call past its check, so a test can ungrant meanwhile.
               const hold = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
               const guarded = isStream
@@ -133,9 +137,9 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
                     Effect.tap(() => checked),
                     Effect.andThen(hold),
                     Effect.andThen(effect),
-                    Effect.tap(() => Effect.flatMap(stillGranted, (granted) => (granted ? Effect.void : Effect.fail(accessRemoved)))),
+                    Effect.tap(() => Effect.flatMap(stillGranted, (granted) => (granted ? Effect.void : ended))),
                   );
-              return yield* Effect.raceFirst(guarded, Deferred.await(removed).pipe(Effect.andThen(Effect.fail(accessRemoved))));
+              return yield* Effect.raceFirst(guarded, Deferred.await(removed).pipe(Effect.andThen(ended)));
             }),
           );
 
@@ -163,9 +167,17 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
             // a missing one, whatever else the payload names. Cloud 4: the grant must also hold the
             // permission this RPC needs (reading, writing or managing the board); one that does not
             // answers the same way.
-            const granted = registry.isGranted(remote.accountId, false, projectId, projectPermissionFor(tag));
-            const check = granted.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
-            return yield* run(projectId, check, granted);
+            const { threadId } = resolution;
+            const inProject = registry.isGranted(remote.accountId, false, projectId, projectPermissionFor(tag));
+            const inCheck = inProject.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
+            if (threadId === undefined) return yield* run(projectId, inCheck, inProject);
+            // A thread no longer shared answers as a missing thread, also when the payload names its
+            // project: "project not found" would tell the two apart.
+            const gone = resolution.denial.what === "project" ? new NotFound({ what: "thread", id: threadId }) : resolution.denial;
+            const hidden = isHidden(remote.accountId, threadId);
+            const check = Effect.andThen(inCheck, Effect.flatMap(hidden, (is) => (is ? Effect.fail(gone) : Effect.void)));
+            const granted = Effect.flatMap(inProject, (ok) => (ok ? Effect.map(hidden, (is) => !is) : Effect.succeed(false)));
+            return yield* run(projectId, check, granted, { threadId, gone });
           }
         }
       }),

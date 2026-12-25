@@ -87,7 +87,7 @@ describe("invites by email", () => {
     const got = theirs.invites[0]!;
     expect(got).toMatchObject({ teamId: t.team, name: "Lab", role: "member", permissions: ["project.read", "project.write"], invitedBy: "ada@example.com" });
     expect(got.projects).toEqual([{ hostId: t.host, projectId: "web", name: "Web app" }]);
-    expect(got.consent.allows.join("\n")).toMatch(/Read threads, cards and their results in: Web app/);
+    expect(got.consent.allows.join("\n")).toMatch(/Read cards, their results and shared threads in: Web app/);
 
     expect((await t.api(bob, `/cloud/invites/${got.inviteId}/accept`, "POST")).status).toBe(200);
     const beat = await t.beat();

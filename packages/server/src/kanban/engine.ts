@@ -5894,6 +5894,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               accountId: reviewAccountId,
               parentThreadId: reviewParent,
               hidden: true,
+              shared: true,
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
@@ -5969,6 +5970,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               accountId: card.value.accountId,
               parentThreadId: placement.parentThreadId,
               hidden: placement.hidden,
+              shared: true,
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),

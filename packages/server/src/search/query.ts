@@ -12,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { NOT_FOR } from "../db/remote-grants.js";
 import { foldSearchText, stripMarkers } from "../db/search-schema.js";
 import { WORKTREE_INDEX_PREFIX } from "./file-index.js";
 import { hasHit, plainSegments, toSegments } from "./snippet.js";
@@ -68,16 +69,19 @@ export type TextKind = Exclude<SearchKind, "file">;
 /** A project filter over a JSON array of ids (one bound parameter). */
 const IN_SCOPE = (column: string) => ` AND ${column} IN (SELECT value FROM json_each(?))`;
 
+/** A person's search: never the threads not shared with them, before any limit. */
+const NOT_THEIRS = (account: string) => ` AND NOT EXISTS (SELECT 1 FROM threads pt WHERE pt.id = e.thread_id AND ${NOT_FOR("pt", account)})`;
+
 /**
  * One kind's statement; `scoped` adds the one-project filter, `inSet` a set of projects (a JSON
  * array: remote access's granted projects, applied before the LIMIT). Served by the FTS index
  * (EXPLAIN in T1's commit).
  */
-const textStatement = (scoped: boolean, inSet = false) => `WITH top AS MATERIALIZED (
+const textStatement = (scoped: boolean, inSet = false, person = false) => `WITH top AS MATERIALIZED (
     SELECT search_fts.rowid AS rid, bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank, e.at_ms
     FROM search_fts
     JOIN search_entries e ON e.rowid = search_fts.rowid
-    WHERE search_fts MATCH ?1 AND e.kind = ?2${scoped ? " AND e.project_id = ?8" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?8))" : ""}
+    WHERE search_fts MATCH ?1 AND e.kind = ?2${scoped ? " AND e.project_id = ?8" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?8))" : ""}${person ? NOT_THEIRS("?9") : ""}
     ORDER BY rank, e.at_ms DESC
     LIMIT ${SEARCH_GROUP_LIMIT}
   )
@@ -95,14 +99,17 @@ const textStatement = (scoped: boolean, inSet = false) => `WITH top AS MATERIALI
 
 export const TEXT_STATEMENT_ALL = textStatement(false);
 export const TEXT_STATEMENT_PROJECT = textStatement(true);
+/** Asked by a person (their account is the last parameter). */
+const TEXT_STATEMENT_PROJECT_PERSON = textStatement(true, false, true);
+const TEXT_STATEMENT_IN_SCOPE_PERSON = textStatement(false, true, true);
 export const TEXT_STATEMENT_IN_SCOPE = textStatement(false, true);
 
-const multiKindTextStatement = (kindsSql: string, scoped: boolean, inSet = false) => `WITH ranked AS (
+const multiKindTextStatement = (kindsSql: string, scoped: boolean, inSet = false, person = false) => `WITH ranked AS (
     SELECT search_fts.rowid AS rid, e.kind AS kind, e.at_ms AS at_ms,
       bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank
     FROM search_fts
     JOIN search_entries e ON e.rowid = search_fts.rowid
-    WHERE search_fts MATCH ?1 AND e.kind IN (${kindsSql})${scoped ? " AND e.project_id = ?7" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?7))" : ""}
+    WHERE search_fts MATCH ?1 AND e.kind IN (${kindsSql})${scoped ? " AND e.project_id = ?7" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?7))" : ""}${person ? NOT_THEIRS("?8") : ""}
   ),
   top AS MATERIALIZED (
     SELECT rid, kind, rank, at_ms FROM (
@@ -157,7 +164,7 @@ const textHit = (kind: TextKind, row: Row): SearchHit => {
 };
 
 /** One kind's hits for a built MATCH string, best first, at most `SEARCH_GROUP_LIMIT`. */
-export const textHits = (kind: TextKind, match: string, projectId: string | null, scope?: ReadonlyArray<string>) =>
+export const textHits = (kind: TextKind, match: string, projectId: string | null, scope?: ReadonlyArray<string>, person?: string) =>
   Effect.gen(function* () {
     if (scope !== undefined && scope.length === 0) return [];
     const sql = yield* SqlClient.SqlClient;
@@ -172,7 +179,9 @@ export const textHits = (kind: TextKind, match: string, projectId: string | null
     ];
     if (projectId !== null) params.push(projectId);
     else if (scope !== undefined) params.push(JSON.stringify(scope));
-    const statement = projectId !== null ? TEXT_STATEMENT_PROJECT : scope !== undefined ? TEXT_STATEMENT_IN_SCOPE : TEXT_STATEMENT_ALL;
+    if (person !== undefined) params.push(person);
+    const theirs = person !== undefined;
+    const statement = projectId !== null ? (theirs ? TEXT_STATEMENT_PROJECT_PERSON : TEXT_STATEMENT_PROJECT) : scope !== undefined ? (theirs ? TEXT_STATEMENT_IN_SCOPE_PERSON : TEXT_STATEMENT_IN_SCOPE) : TEXT_STATEMENT_ALL;
     const rows = yield* sql.unsafe<Row>(statement, params);
     return rows.map((row) => textHit(kind, row));
   });
@@ -183,13 +192,15 @@ export const textHitsByKinds = (
   match: string,
   projectId: string | null,
   scope?: ReadonlyArray<string>,
+  /** The account asking, when it is not the owner. */
+  person?: string,
 ) =>
   Effect.gen(function* () {
     const grouped = new Map<TextKind, SearchHit[]>();
     if (kinds.length === 0 || (scope !== undefined && scope.length === 0)) return grouped;
     if (kinds.length === 1) {
       const only = kinds[0]!;
-      grouped.set(only, [...(yield* textHits(only, match, projectId, scope))]);
+      grouped.set(only, [...(yield* textHits(only, match, projectId, scope, person))]);
       return grouped;
     }
     const sql = yield* SqlClient.SqlClient;
@@ -204,7 +215,8 @@ export const textHitsByKinds = (
     ];
     if (projectId !== null) params.push(projectId);
     else if (scope !== undefined) params.push(JSON.stringify(scope));
-    const statement = multiKindTextStatement(kindsSql, projectId !== null, projectId === null && scope !== undefined);
+    if (person !== undefined) params.push(person);
+    const statement = multiKindTextStatement(kindsSql, projectId !== null, projectId === null && scope !== undefined, person !== undefined);
     const rows = yield* sql.unsafe<Row>(statement, params);
     for (const row of rows) {
       const kind = str(row.kind) as TextKind;

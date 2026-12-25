@@ -20,6 +20,9 @@ import type { PushMessage } from "./apns.js";
  */
 
 export interface ThreadInfo {
+  /** Not shared: the owner's phones and its starter's (`startedBy`, an account) only. */
+  readonly isPrivate?: boolean | undefined;
+  readonly startedBy?: string | undefined;
   readonly projectId: string;
   readonly projectName: string | undefined;
   /** The card's title for a card thread, else the thread's. */
@@ -93,6 +96,8 @@ export const approvalWhat = (toolName: string, input: unknown): string => {
 const titleOf = (info: { readonly projectName: string | undefined; readonly title: string }) =>
   info.projectName === undefined ? info.title : `${info.projectName} · ${info.title}`;
 
+const reads = (t: PushTarget, info: ThreadInfo): boolean => t.isOwner || info.isPrivate !== true || t.accountId === info.startedBy;
+
 export const makePushNotifier = (deps: PushNotifierDeps) => {
   const now = deps.now ?? Date.now;
   /** Not asked for a resolution: a prompt already on the phone is still cleared once answered. */
@@ -138,7 +143,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
       const asks = a.toolName === QUESTION_TOOL ? ("question" as const) : a.toolName === PLAN_TOOL ? ("plan" as const) : undefined;
       const body =
         asks === "question" ? PUSH_COPY.needsAnswer : asks === "plan" ? PUSH_COPY.needsPlan : PUSH_COPY.needsApproval.replace("{what}", approvalWhat(a.toolName, a.input));
-      const sent = yield* fanOut(info.projectId, (t) => phoneOn(t) && t.prefs.approvals, (host) => ({
+      const sent = yield* fanOut(info.projectId, (t) => reads(t, info) && phoneOn(t) && t.prefs.approvals, (host) => ({
         ...base(host, "approval", info, a.threadId),
         requestId: a.requestId,
         ...(asks === undefined ? {} : { asks }),
@@ -161,7 +166,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
       const info = yield* deps.threadInfo(a.threadId);
       if (info === undefined) return;
       // Still checked against the grants: an ungranted account hears nothing more of the project.
-      yield* fanOut(info.projectId, (t) => recipients.has(t.deviceId), (host) => ({
+      yield* fanOut(info.projectId, (t) => reads(t, info) && recipients.has(t.deviceId), (host) => ({
         ...base(host, "approval-resolved", info, a.threadId),
         requestId: a.requestId,
         body: PUSH_COPY.answered,
@@ -201,7 +206,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
           : snippet === null || snippet === ""
             ? PUSH_COPY.turnFinished
             : `${PUSH_COPY.turnFinished}: ${snippet.length > REPLY_SNIPPET ? `${snippet.slice(0, REPLY_SNIPPET - 1)}…` : snippet}`;
-      yield* fanOut(info.projectId, (t) => phoneOn(t) && t.prefs.turns && !deps.isWatching(t.deviceId, a.threadId), (host) => ({ ...base(host, kind, info, a.threadId), body }));
+      yield* fanOut(info.projectId, (t) => reads(t, info) && phoneOn(t) && t.prefs.turns && !deps.isWatching(t.deviceId, a.threadId), (host) => ({ ...base(host, kind, info, a.threadId), body }));
     });
 
   /**

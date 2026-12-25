@@ -56,7 +56,7 @@ import {
   remoteSection,
   signInAccount,
   turnOn, openAdvanced, openDeviceMenu } from "./helpers/phase14-pairing";
-import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { addProjectRpc, createSharedThread, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -735,12 +735,12 @@ test("client-notifies-host-threads", async () => {
     const cFrom = (await notifyLog(r.c.app)).length;
     const titles = { alpha: `notify alpha ${randomBytes(3).toString("hex")}`, beta: `notify beta ${randomBytes(3).toString("hex")}`, ask: `notify ask ${randomBytes(3).toString("hex")}` };
     // A turn in alpha and one in beta finish on A (made on A itself).
-    const alphaThread = await createThread(r.a.page, r.alpha, titles.alpha);
+    const alphaThread = await createSharedThread(r.a.page, r.alpha, titles.alpha);
     const betaThread = await createThread(r.a.page, beta, titles.beta);
     await waitTurnEnd(r.a.dataDir, alphaThread.id, await sendRpc(r.a.page, alphaThread.id, "hello"));
     await waitTurnEnd(r.a.dataDir, betaThread.id, await sendRpc(r.a.page, betaThread.id, "hello"));
     // An alpha thread in ask mode waits for an approval.
-    const askThread = await createThread(r.a.page, r.alpha, titles.ask, { permissionMode: "ask" });
+    const askThread = await createSharedThread(r.a.page, r.alpha, titles.ask, { permissionMode: "ask" });
     const askTurn = await sendRpc(r.a.page, askThread.id, "tools please");
     const since = async (inst: Instance, from: number) => (await notifyLog(inst.app)).slice(from);
     const has = (log: { title: string; body: string }[], title: string, thread: string) => log.some((e) => e.title === title && e.body.startsWith(thread));

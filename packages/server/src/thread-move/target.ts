@@ -316,11 +316,11 @@ export const importBundle = (
               const rows = messages.get(t.id) ?? [];
               const handoff = handoffOf(rows);
               yield* sql`INSERT INTO threads (id, project_id, title, agent, model, effort, permission_mode, agent_session_id, always_allowed_tools,
-                  account_id, sandbox, created_at, updated_at, pinned_at, parent_thread_id, hidden_at, origin, move_state, moved_to, agent_note)
+                  account_id, sandbox, created_at, updated_at, pinned_at, parent_thread_id, hidden_at, origin, shared_at, move_state, moved_to, agent_note)
                 VALUES (${id}, ${projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.effort ?? null}, ${t.permissionMode}, ${t.sessionId},
                   ${JSON.stringify(t.alwaysAllowedTools)}, ${accountOf.get(t.id)!}, ${t.sandbox}, ${t.createdAt}, ${now},
                   ${t.pinned ? now : null}, ${t.parentId === null ? null : threadIds.get(t.parentId)!}, ${t.hidden ? Date.now() : null},
-                  ${t.origin ?? "aftermath"}, 'arriving', ${JSON.stringify(peer)}, ${agentNote(handoff)})`;
+                  ${t.origin ?? "aftermath"}, ${t.shared === true ? now : null}, 'arriving', ${JSON.stringify(peer)}, ${agentNote(handoff)})`;
               let seq = 0;
               for (const m of rows) {
                 seq = m.seq;

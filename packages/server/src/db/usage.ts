@@ -14,6 +14,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { NOT_FOR } from "./remote-grants.js";
 import type { UsageWindows } from "../usage/zoned-days.js";
 import {
   USAGE_BACKFILL_CHUNK,
@@ -227,21 +228,23 @@ export const byModel = (start: number, end: number, accountId?: string) =>
  * access: a person's granted projects) is applied before the LIMIT, so ungranted threads never
  * take a slot.
  */
-export const topThreads = (start: number, end: number, limit: number, accountId?: string, scope?: ReadonlyArray<string>) =>
+export const topThreads = (start: number, end: number, limit: number, accountId?: string, scope?: ReadonlyArray<string>, person?: string) =>
   Effect.gen(function* () {
     const acct = accountFilter(accountId);
     const scoped = scope === undefined ? { sql: "", params: [] as string[] } : { sql: " AND u.project_id IN (SELECT value FROM json_each(?))", params: [JSON.stringify(scope)] };
+    // A person's: never the threads not shared with them.
+    const theirs = person === undefined ? { sql: "", params: [] as string[] } : { sql: ` AND NOT EXISTS (SELECT 1 FROM threads pt WHERE pt.id = u.thread_id AND ${NOT_FOR("pt", "?")})`, params: [person] };
     const rows = yield* query(
       `SELECT g.*, t.title AS title, t.project_id AS projectId, p.name AS projectName FROM (
         SELECT u.thread_id AS threadId, ${totalsColumns("")}
-        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}${scoped.sql}
+        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}${scoped.sql}${theirs.sql}
         GROUP BY u.thread_id
         ORDER BY COALESCE(SUM(u.cost_usd), 0) DESC, SUM(u.input_tokens) + SUM(u.output_tokens) DESC,
           u.thread_id ASC
         LIMIT ?) g
       JOIN threads t ON t.id = g.threadId
       JOIN projects p ON p.id = t.project_id`,
-      [start, end, ...acct.params, ...scoped.params, limit],
+      [start, end, ...acct.params, ...scoped.params, ...theirs.params, limit],
     );
     return rows
       .map((row) => ({
@@ -517,6 +520,7 @@ export const summaryCoreRows = (
   topLimit: number,
   accountId?: string,
   scope?: ReadonlyArray<string>,
+  person?: string,
 ) =>
   Effect.gen(function* () {
     const [start, end] = rangeBounds(w, range);
@@ -525,7 +529,7 @@ export const summaryCoreRows = (
       daily: daily(w, accountId),
       byProject: byProject(start, end, accountId),
       byModel: byModel(start, end, accountId),
-      topThreads: topThreads(start, end, topLimit, accountId, scope),
+      topThreads: topThreads(start, end, topLimit, accountId, scope, person),
       byAccount: byAccount(start, end),
       accountModels: byAccountModel(start, end),
     });
@@ -542,9 +546,10 @@ export const summaryRows = (
   topLimit: number,
   accountId?: string,
   scope?: ReadonlyArray<string>,
+  person?: string,
 ) =>
   Effect.all({
-    core: summaryCoreRows(w, range, topLimit, accountId, scope),
+    core: summaryCoreRows(w, range, topLimit, accountId, scope, person),
     rateLimits: rateLimits(accountId),
   }).pipe(Effect.map(({ core, rateLimits: rl }) => ({ ...core, rateLimits: rl }))) satisfies Effect.Effect<
     Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,

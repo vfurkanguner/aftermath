@@ -141,7 +141,7 @@ export const consentLines = (permissions: Iterable<unknown>, projectNames: reado
   const where = projectNames.length === 0 ? "no projects yet" : projectNames.join(", ");
   const allows: string[] = [];
   const doesNotAllow: string[] = [];
-  if (set.includes("project.read")) allows.push(`Read threads, cards and their results in: ${where}`);
+  if (set.includes("project.read")) allows.push(`Read cards, their results and shared threads in: ${where}`);
   if (set.includes("project.write")) {
     allows.push(`Run commands and change files on the team's machine in: ${where}`);
     allows.push("Use the accounts connected there (agents' API keys, GitHub) when starting agents");

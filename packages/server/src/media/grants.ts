@@ -356,7 +356,7 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
               : owner?.cardId !== null && owner?.cardId !== undefined
                 ? yield* projectOfCard(owner.cardId).pipe(withDb)
                 : undefined;
-          const project = ownerProject !== undefined ? capOfProject(ownerProject) : capOfApp(owner?.accountId ?? null);
+          const project = ownerProject !== undefined ? capOfProject(ownerProject, owner?.threadId ?? undefined) : capOfApp(owner?.accountId ?? null);
           return yield* judge(join(store.dir, row.value.fileName), [store.dir], project);
         }
         if (source.kind === "test-screenshot") {
@@ -384,7 +384,7 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
         return yield* judge(
           candidate,
           roots,
-          capOfProject(thread.value.projectId),
+          capOfProject(thread.value.projectId, source.threadId),
           { threadId: source.threadId, projectRoot },
           threadExcluded,
         );

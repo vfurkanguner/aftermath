@@ -169,7 +169,7 @@ test("settings-org-invite-consent-accept-viewer-granted-project-only", async () 
   await expect(invited).toContainText(first.name);
   // The email says what accepting allows, for the chosen project only.
   const email = teams.mail.find((m) => m.to === ayse.email);
-  expect(email?.text).toContain(`Read threads, cards and their results in: ${first.name}`);
+  expect(email?.text).toContain(`Read cards, their results and shared threads in: ${first.name}`);
   // A second invite (to withdraw later), for the other project.
   await invite(stranger.email, "member", beta);
   await expect(orgO.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toBeVisible({ timeout: UI_MS });
@@ -188,7 +188,7 @@ test("settings-org-invite-consent-accept-viewer-granted-project-only", async () 
   await expect(consent).toBeVisible({ timeout: UI_MS });
   await expect(consent).toContainText("Join Acme?");
   await expect(consent).toContainText(`You join as Viewer, invited by ${owner.email}`);
-  await expect(consent.getByTestId("org-consent-allows")).toContainText(`Read threads, cards and their results in: ${first.name}`);
+  await expect(consent.getByTestId("org-consent-allows")).toContainText(`Read cards, their results and shared threads in: ${first.name}`);
   await expect(consent.getByTestId("org-consent-denies")).toContainText("Run commands, change files or use connected accounts");
   await expect(consent.getByTestId("org-consent-denies")).toContainText("See projects you were not given");
   // Nothing is shared before she accepts.

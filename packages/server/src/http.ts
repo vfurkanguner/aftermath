@@ -65,6 +65,7 @@ import { makeRemoteDialer } from "./remote/dialer.js";
 import { nodeDirectNet } from "./remote/direct/net.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
+import { isHiddenFrom } from "./db/remote-grants.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
 import * as Events from "./db/events.js";
@@ -1067,6 +1068,7 @@ export const startServer = (
           handleRpcOnce(
             {
               projectOfThread,
+              hiddenFrom: (accountId, threadId) => withDb(isHiddenFrom(accountId, threadId)),
               granted: registry.isGranted,
               pendingTool: chatService.pendingApprovalTool,
               respond: (threadId, requestId, decision, actor, isOwner) => chatService.respondToApproval(threadId, requestId, decision, actor, isOwner),
@@ -1101,7 +1103,7 @@ export const startServer = (
                 if (Option.isNone(thread)) return undefined;
                 const card = Option.getOrUndefined(yield* Cards.byThread(threadId));
                 const project = Option.getOrUndefined(yield* Projects.get(thread.value.projectId));
-                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id };
+                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id, isPrivate: thread.value.private === true, startedBy: thread.value.startedBy?.accountId };
               }),
             ),
           flaggedCards: () =>
@@ -1486,6 +1488,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(worktreeChats)),
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(access)),
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),

@@ -63,7 +63,7 @@ import { disposeInstances, type Instance, type InstanceName, launchInstance, p14
 import { deviceOf, type HostAddress, openRemoteWindow, type PairedDevice, type PairingAuth, pair, remoteHost, signInAccount, turnOn } from "./helpers/phase14-pairing";
 import { IDLE_ROUNDS, idleScenario } from "./helpers/idle-scenario";
 import { signedHeaders } from "./helpers/remote-signer";
-import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { createSharedThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { target } from "./helpers/target";
 
@@ -502,7 +502,7 @@ async function terminalEchoes(owner: Rpc, watchers: Record<string, Rpc>, alpha: 
  * events is not over 100 ms. Returns the extra gaps per client and the series sizes.
  */
 async function chatGaps(r: Rig, host: Rpc, proxies: Record<string, Rpc>): Promise<{ extra: Record<string, number>; events: number; hostGapsOver: number; maxRemoteGapMs: Record<string, number> }> {
-  const thread = await createThread(r.a.page, r.alpha, `perf remote ${randomBytes(3).toString("hex")}`);
+  const thread = await createSharedThread(r.a.page, r.alpha, `perf remote ${randomBytes(3).toString("hex")}`);
   const watch = (s: Rpc) => s.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
   const hostStream = watch(host);
   const remote: Record<string, Stream> = {};
@@ -556,7 +556,7 @@ const setGrants = async (r: Rig, accountId: string, projectIds: string[]) => {
 
 /** C's stream of an alpha thread through C's proxy, then an ungrant: ms until the stream ended (`REVOKE_SAMPLES`), then one device revoke. */
 async function revokeCloses(r: Rig, cProxy: Rpc, others: Stream[]): Promise<{ ungrant: number[]; revoke: number }> {
-  const thread = await createThread(r.a.page, r.alpha, "perf revoke");
+  const thread = await createSharedThread(r.a.page, r.alpha, "perf revoke");
   // One turn, so a subscription has events to replay: "open" is seen, not assumed.
   await waitTurnEnd(r.a.dataDir, thread.id, await sendRpc(r.a.page, thread.id, "echo revoke"), TURN_MS);
   const out: number[] = [];
@@ -625,7 +625,7 @@ async function coreRows(r: Rig, two: boolean): Promise<{ metrics: Record<string,
   // stream-perf turn through its own proxy meanwhile (review M1), and must have received it.
   let cBusy: Stream | null = null;
   if (two) {
-    const busyThread = await createThread(r.a.page, r.alpha, "perf two clients busy");
+    const busyThread = await createSharedThread(r.a.page, r.alpha, "perf two clients busy");
     cBusy = proxies.C!.stream("SubscribeThread", { threadId: busyThread.id, afterSeq: 0 });
     await sendRpc(r.a.page, busyThread.id, `${STREAM_FIXTURE} beside the terminal`);
     await cBusy.waitFor((v) => v.length > 0, UI_MS);
@@ -793,7 +793,7 @@ async function deviceRows(two: boolean): Promise<{ r: Rig; metrics: Record<strin
   const udid = sims.devices[0]!.udid;
   const r = await rig({ c: two, aEnv: { AFTERMATH_TEST_DEVICE_SET: sims.set, AFTERMATH_TEST_DEVICE_AUDIT: auditFileOf(avds) } });
   const title = "Remote device perf";
-  await createThread(r.a.page, r.alpha, title);
+  await createSharedThread(r.a.page, r.alpha, title);
   const simctl = (...args: string[]) => {
     execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
   };
@@ -811,7 +811,7 @@ async function deviceRows(two: boolean): Promise<{ r: Rig; metrics: Record<strin
     // B's measurement starts (review M2).
     const cWindow = await openRemoteWindow(r.c!, r.host.hostId);
     const cProxy = track(await proxyRpc(cWindow, r.host.hostId));
-    const thread = await createThread(r.a.page, r.alpha, "perf device two clients");
+    const thread = await createSharedThread(r.a.page, r.alpha, "perf device two clients");
     cWatch = cProxy.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
     await sendRpc(r.a.page, thread.id, `${STREAM_FIXTURE} beside the device`);
     await cWatch.waitFor((v) => v.length > 0, UI_MS);

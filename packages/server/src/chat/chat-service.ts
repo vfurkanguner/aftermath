@@ -532,6 +532,9 @@ export const toThread = (
   ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
   ...(row.pinnedFiles === undefined ? {} : { pinnedFiles: row.pinnedFiles }),
   ...(row.triage === undefined ? {} : { triage: row.triage }),
+  // 0097: who reads it besides the owner.
+  ...(row.private === true ? { private: true as const } : {}),
+  ...(row.startedBy === undefined ? {} : { startedBy: row.startedBy }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -638,6 +641,8 @@ export interface ChatServiceShape {
     readonly permissionMode: PermissionMode;
     readonly title: string;
     readonly accountId?: string | undefined;
+    /** The remote account that starts it; absent: the owner. */
+    readonly startedBy?: string | undefined;
   }) => Effect.Effect<Thread, NotFound | InvalidTitle | AccountNotFound | AccountInvalid>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly renameThread: (
@@ -651,6 +656,13 @@ export interface ChatServiceShape {
     threadId: string,
     mark: { readonly state: "done" | "later"; readonly until?: string | undefined } | null,
   ) => Effect.Effect<Thread, NotFound>;
+  /** Everyone on the project reads it, or only the owner and its starter (`SetThreadShared`). */
+  readonly setShared: (
+    threadId: string,
+    shared: boolean,
+    /** The person asking: only for a thread they started. Absent: the owner. */
+    person?: string,
+  ) => Effect.Effect<Thread, NotFound | ThreadActionRefused | OwnerOnlySetting>;
   /** UI v3 P8d: archives or unarchives an idle root chat that is no card's (`SetThreadArchived`). */
   readonly setArchived: (threadId: string, archived: boolean) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
   /** UI v3 P8d: moves an idle root chat to another project (null: project-free General workspace). */
@@ -978,6 +990,9 @@ export interface ChatServiceShape {
      * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
      */
     readonly ownerChat?: boolean | undefined;
+    /** A chat of the board (a card's, a review's): everyone on the project reads it. Default: unshared. */
+    readonly shared?: boolean | undefined;
+    readonly startedBy?: string | undefined;
     /**
      * Scheduled tasks: a run's chat. It runs unattended (the card-turn profile, `maxTurns` per
      * turn) until the owner's own message in it is accepted (`sendMessage`). Start it with `ownerChat` false: sandboxed.
@@ -2730,6 +2745,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(p.scheduled === undefined ? {} : { scheduled: p.scheduled }),
           ...(p.unattended === true ? { unattended: true } : {}),
+          ...(p.shared === true ? { shared: true } : {}),
+          ...(p.startedBy === undefined ? {} : { startedBy: p.startedBy }),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
@@ -2825,6 +2842,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (thread.parentThreadId !== null) return "sub-chat" as const;
         if (thread.card !== undefined || (yield* Threads.isCardThread(thread.id).pipe(withDb))) return "card" as const;
         return null;
+      });
+
+    const setShared: ChatServiceShape["setShared"] = (threadId, shared, person) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        if (person !== undefined && thread.startedBy?.accountId !== person) return yield* Effect.fail(new OwnerOnlySetting({ threadId }));
+        const refusal = shared ? null : yield* rootChatRefusal(thread);
+        if (refusal !== null) return yield* Effect.fail(new ThreadActionRefused({ threadId, reason: refusal }));
+        yield* Threads.setShared(threadId, shared).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
       });
 
     const setArchived: ChatServiceShape["setArchived"] = (threadId, archived) =>
@@ -3392,6 +3420,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       renameThread,
       setPinned,
       setTriage,
+      setShared,
       isIdle,
       setArchived,
       moveToProject,

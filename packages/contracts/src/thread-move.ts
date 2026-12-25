@@ -84,6 +84,8 @@ export const MoveThreadEntry = Schema.Struct({
   parentId: Schema.NullOr(Schema.String),
   hidden: Schema.Boolean,
   pinned: Schema.Boolean,
+  /** Shared with the project on the source; absent (an older source too): it arrives unshared. */
+  shared: Schema.optionalKey(Schema.Boolean),
   origin: Schema.NullOr(Schema.Literals(THREAD_ORIGINS)),
   createdAt: Schema.String,
   updatedAt: Schema.String,

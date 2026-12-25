@@ -296,6 +296,7 @@ export const goalPlannerLayer = Layer.effect(
               accountId: goal.accountId,
               parentThreadId,
               hidden: false,
+              shared: true,
             });
             const bound = yield* Cards.setThread(goal.id, thread.id).pipe(withDb);
             if (!bound) return yield* Effect.fail(PLAN_START_FAILED);

@@ -1,7 +1,7 @@
 import { APP_SCOPE } from "@aftermath/contracts";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope } from "effect";
 import { SqlClient } from "effect/sql";
-import { projectOfThread } from "../db/remote-grants.js";
+import { isHiddenFrom, projectOfThread, projectOfThreadFor } from "../db/remote-grants.js";
 import { Caller } from "./caller.js";
 import { RemoteAccessRegistry } from "./registry.js";
 
@@ -23,11 +23,11 @@ import { RemoteAccessRegistry } from "./registry.js";
 
 /** What a cap was minted for. `null`: nothing recorded, so the owner's only. */
 export type CapProject =
-  | { readonly kind: "project"; readonly projectId: string }
+  | { readonly kind: "project"; readonly projectId: string; readonly threadId?: string }
   | { readonly kind: "app"; readonly uploader: string | null }
   | null;
 
-export const capOfProject = (projectId: string): CapProject => ({ kind: "project", projectId });
+export const capOfProject = (projectId: string, threadId?: string): CapProject => ({ kind: "project", projectId, ...(threadId === undefined ? {} : { threadId }) });
 export const capOfApp = (uploader: string | null): CapProject => ({ kind: "app", uploader });
 
 export interface CapAccessShape {
@@ -80,6 +80,8 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
         if (remote.isOwner) return true;
         if (cap === null) return false;
         if (cap.kind === "app") return cap.uploader !== null && cap.uploader === remote.accountId;
+        // No longer shared since the cap was minted.
+        if (cap.threadId !== undefined && (yield* withSql(isHiddenFrom(remote.accountId, cap.threadId)))) return false;
         return yield* registry.isGranted(remote.accountId, false, cap.projectId);
       });
 
@@ -89,6 +91,7 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
         if (Option.isNone(who) || who.value._tag !== "Remote") return NOTHING;
         const remote = who.value.remote;
         const project = !remote.isOwner && cap !== null && cap.kind === "project" ? cap.projectId : APP_SCOPE;
+        const threadId = !remote.isOwner && cap !== null && cap.kind === "project" ? cap.threadId : undefined;
         const scope = yield* Scope.make();
         let fired = false;
         const removed = Effect.sync(() => {
@@ -96,7 +99,7 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
           fired = true;
           onRemoved();
         });
-        yield* registry.register(remote.accountId, project, removed, remote.deviceId).pipe(Scope.provide(scope));
+        yield* registry.register(remote.accountId, project, removed, remote.deviceId, threadId).pipe(Scope.provide(scope));
         let released = false;
         return () => {
           if (released) return;
@@ -110,13 +113,13 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
         const who = yield* caller;
         if (Option.isNone(who) || who.value._tag === "Guest") return false;
         if (who.value._tag === "Local" || who.value.remote.isOwner) return true;
-        const projectId = yield* withSql(projectOfThread(chatKey));
+        const projectId = yield* withSql(projectOfThreadFor(who.value.remote.accountId, chatKey));
         return projectId !== undefined && (yield* registry.isGranted(who.value.remote.accountId, false, projectId));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
 
     const chatCap: CapAccessShape["chatCap"] = (chatKey) =>
       withSql(projectOfThread(chatKey)).pipe(
-        Effect.map((projectId) => (projectId === undefined ? null : capOfProject(projectId))),
+        Effect.map((projectId) => (projectId === undefined ? null : capOfProject(projectId, chatKey))),
         Effect.catchCause(() => Effect.succeed(null)),
       );
 
