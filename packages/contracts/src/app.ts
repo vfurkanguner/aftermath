@@ -190,6 +190,20 @@ export const SERVER_TO_SHELL = Schema.Union([
   }),
   /** Makes a PDF of a page the server holds; the main answers with one `print-result` of the same `id`. */
   Schema.Struct({ type: Schema.Literal("print-page"), id: Schema.String, url: Schema.String, paper: PrintPaper }),
+  /**
+   * Makes a picture of a page the server holds, or of the element at `selector`; one `draw-result` of
+   * the same `id` answers. No `height`: the page's own.
+   */
+  Schema.Struct({
+    type: Schema.Literal("draw-page"),
+    id: Schema.String,
+    url: Schema.String,
+    as: Schema.Literals(["png", "svg"]),
+    width: Schema.Number,
+    height: Schema.NullOr(Schema.Number),
+    selector: Schema.NullOr(Schema.String),
+    scale: Schema.Number,
+  }),
   /** MCP servers: the managed servers' secrets changed; the main keeps all of them in the Keychain. */
   Schema.Struct({ type: Schema.Literal("mcp-secrets"), values: McpSecrets }),
   /**
@@ -234,6 +248,8 @@ export const SHELL_TO_SERVER = Schema.Union([
   }),
   /** The answer to the `print-page` of `id`: the PDF in base64, or null when the page could not be made one. */
   Schema.Struct({ type: Schema.Literal("print-result"), id: Schema.String, pdf: Schema.NullOr(Schema.String) }),
+  /** The answer to the `draw-page` of `id`: a PNG in base64 or an SVG's text, or null when there is none. */
+  Schema.Struct({ type: Schema.Literal("draw-result"), id: Schema.String, drawn: Schema.NullOr(Schema.String) }),
   /** AFT-657: a menu bar item: the page acts on it, now or once its window is open. */
   Schema.Struct({ type: Schema.Literal("open"), target: ShellEvent }),
   /** AFT-657: the menu bar's "Check for Updates…": a check now, its result as a notification. */

@@ -60,6 +60,11 @@ export const ICON_NAMES = [
   // A design's panels, a whiteboard's tools, a sheet.
   "layers",
   "tweaks",
+  "properties",
+  "group",
+  "rulers",
+  "columns",
+  "system",
   "show",
   "hide",
   "cursor",

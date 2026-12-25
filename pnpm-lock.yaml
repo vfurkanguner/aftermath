@@ -591,6 +591,9 @@ importers:
       kysely:
         specifier: 0.29.9
         version: 0.29.9
+      parse5:
+        specifier: 8.1.1
+        version: 8.1.1
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438

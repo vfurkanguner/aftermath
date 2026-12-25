@@ -34,6 +34,17 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_page`]: ["Change the pages", "Changed the pages"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_tweak`]: ["Set a tweak", "Set a tweak"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_style`]: ["Style an element", "Styled an element"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_arrange`]: ["Arrange screens", "Arranged screens"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_find`]: ["Find words in a design", "Found words in a design"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_guides`]: ["Set the guides", "Set the guides"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_use_system`]: ["Use a design system", "Used a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_look`]: ["Look at a design", "Looked at a design"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_people`]: ["See who has a design open", "Saw who has a design open"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_export`]: ["Export a screen", "Exported a screen"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_read`]: ["Read a design system", "Read a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_set`]: ["Change a design system", "Changed a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_remove`]: ["Remove from a design system", "Removed from a design system"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_open`]: ["Open a PDF", "Opened a PDF"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_create`]: ["Make a PDF", "Made a PDF"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_read`]: ["Read a PDF", "Read a PDF"],
@@ -90,7 +101,7 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__sheet_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__sheet_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__system_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];

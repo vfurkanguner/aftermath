@@ -10,6 +10,7 @@ import {
   artifactMarker,
   ARTIFACTS_SERVER_NAME,
   targetText,
+  pagesOf,
   SHARE_FAILURE_COPY,
   type TurnToolServer,
   withSideRevealParam,
@@ -17,12 +18,15 @@ import {
 import { Effect } from "effect";
 import type { TurnCaller } from "../chat/chat-service.js";
 import type { DesignCommentsShape } from "./comments.js";
-import type { DesignChange } from "./design.js";
-import type { ArtifactsShape, DesignChanged } from "./service.js";
+import { parseCanvas } from "./design.js";
+import { designTools } from "./design-tools.js";
+import type { DesignLiveShape } from "./live.js";
+import type { ArtifactsShape, DesignAsk, DesignChanged } from "./service.js";
 import type { ArtifactSharesShape } from "./shares.js";
 import { decimalsOf, flagOf, namesOf, NOTE_PARAM, numbersOf, ok, rawOf, refused, textOf, textsOf, wholeOf } from "./tool-input.js";
 import { pdfTools } from "./pdf-tools.js";
 import { sheetTools } from "./sheet-tools.js";
+import { systemTools } from "./system-tools.js";
 import { whiteboardTools } from "./whiteboard-tools.js";
 
 /*
@@ -65,6 +69,7 @@ export const ARTIFACT_TOOL_COPY = {
   notFound: "There is no such artifact or version in this project. artifact_list lists them.",
   failed: "Aftermath could not reach its artifacts; try again.",
   noFile: (file: string, files: ReadonlyArray<string>) => `No file ${file} in this version. Its files: ${files.join(", ")}`,
+  nobody: "Nobody has it open.",
   noComments: "This design has no comments.",
   noComment: "There is no comment with that number on this design. design_comments lists them.",
   commented: (id: string, n: number) => `${artifactChangedMarker(id)} Updated comment ${n}.`,
@@ -75,12 +80,12 @@ export const ARTIFACT_TOOL_COPY = {
 
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : (SHARE_FAILURE_COPY[e.reason] ?? ARTIFACT_TOOL_COPY.failed)));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "pdf" | "pdfFile" | "print" | "projectFile" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "pdf" | "pdfFile" | "print" | "exportAs" | "find" | "projectFile" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, live: Pick<DesignLiveShape, "peers">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
-  const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
+  const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignAsk | ReadonlyArray<DesignAsk>, done: string) => {
     const title = textOf(input, "title");
     const note = textOf(input, "note");
-    if (id === undefined && change.do !== "plan") return Effect.succeed(refused(ARTIFACT_TOOL_COPY.notFound));
+    if (id === undefined && !("do" in change && change.do === "plan")) return Effect.succeed(refused(ARTIFACT_TOOL_COPY.notFound));
     return artifacts
       .design({
         threadId: turn.threadId,
@@ -385,6 +390,32 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         );
       },
     },
+    ...designTools(artifacts, turn, draw),
+    {
+      name: "design_people",
+      description: "Who has a design open right now: the owner, people the project is shared with, other agents; the screens each has taken and the page they point at. Look before you redraw or remove a screen someone may be working on.",
+      params: [{ name: "design", description: "The design's id.", required: true }],
+      call: (input) =>
+        artifacts.read(turn.projectId, textOf(input, "design")?.trim() ?? "", undefined, DESIGN_CANVAS_FILE).pipe(
+          Effect.flatMap((r) => (r.artifact.kind === "design" && r.bytes !== null ? Effect.succeed(r) : Effect.fail(new ArtifactFailed({ reason: "not-found" })))),
+          Effect.map((r) => {
+            const canvas = parseCanvas(Buffer.from(r.bytes ?? []).toString("utf8"));
+            const there = live.peers(r.artifact.id).filter((p) => p.key !== `agent:${turn.threadId}`);
+            if (there.length === 0) return ok(ARTIFACT_TOOL_COPY.nobody);
+            const named = (ids: ReadonlyArray<string>): string => canvas.screens.filter((s) => ids.includes(s.id)).map((s) => s.name).join(", ");
+            return ok(
+              there
+                .map((p) => {
+                  const screens = named(p.screens);
+                  const page = pagesOf(canvas).find((one) => one.id === p.at?.page)?.name;
+                  return `${p.agent !== null ? `Agent ${p.agent}` : p.isOwner ? "The owner" : (p.name ?? "Someone")}${screens === "" ? "" : p.agent === null ? `, has taken ${screens}` : `, drew ${screens}`}${page === undefined ? "" : `, on ${page}`}`;
+                })
+                .join("\n"),
+            );
+          }),
+          Effect.catch(failure),
+        ),
+    },
     {
       name: "design_comments",
       description: "List a design's comments: number, screen, what each points at, every message, and whether it is resolved.",
@@ -425,6 +456,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         }).pipe(Effect.catch(failure)),
     },
     ...whiteboardTools(artifacts, turn),
+    ...systemTools(artifacts, turn),
     ...sheetTools(artifacts, turn),
     ...pdfTools(artifacts, turn),
     ]),
@@ -432,9 +464,9 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
 };
 
 export const artifactToolsProvider =
-  (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape) =>
+  (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape, live: Pick<DesignLiveShape, "peers">) =>
   (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> => {
     if (!artifactToolsAllowedFor(turn)) return [];
-    const server = artifactToolServer(artifacts, comments, shares, turn);
+    const server = artifactToolServer(artifacts, comments, shares, live, turn);
     return [turn.cardTurn ? { ...server, tools: server.tools.filter((t) => CARD_TOOLS.includes(t.name)) } : server];
   };

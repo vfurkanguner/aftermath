@@ -1,8 +1,10 @@
+import { DesignLiveState, DesignPoint, LIVE_SCREENS_MAX } from "./design-live.js";
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId } from "./domain.js";
 import { HtmlRenderGrant } from "./browser.js";
-import { DESIGN_EDITS_MAX, DesignEdit, DesignPage, DesignScreen, DesignTweak } from "./design-model.js";
+import { DESIGN_EDITS_MAX, DesignEdit, DesignFound, DesignGrid, DesignGuide, DesignPage, DesignScreen, DesignSystemUse, DesignTweak } from "./design-model.js";
+import { DesignSystem, SYSTEM_EDITS_MAX, SystemEdit } from "./design-system.js";
 import { PDF_EDITS_MAX, PdfEdit } from "./pdf.js";
 import { SHEET_EDITS_MAX, SheetEdit, Workbook } from "./sheet-model.js";
 import { Whiteboard, WHITEBOARD_EDITS_MAX, WhiteboardEdit } from "./whiteboard.js";
@@ -11,12 +13,12 @@ import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js"
 /*
  * Artifacts: what an agent makes for the owner to look at, kept in Aftermath's data folder (never in
  * the repo), one numbered version per publish. A `page` is one HTML page with its own files; a
- * `design` is a canvas of screens, one HTML file each; a `whiteboard` is notes, shapes and lines; a `sheet` is a spreadsheet; a `pdf` is that. Any
+ * `design` is a canvas of screens, one HTML file each; a `whiteboard` is notes, shapes and lines; a `sheet` is a spreadsheet; a `pdf` is that; a `system` is a design system. Any
  * agent makes them, through the in-process tool server `aftermath-artifacts`. They are shown in the
  * side panel; what is a page of its own, in a frame that reaches no network. Browser-safe: Schema and RPC definitions only.
  */
 
-export const ARTIFACT_KINDS = ["page", "design", "whiteboard", "sheet", "pdf"] as const;
+export const ARTIFACT_KINDS = ["page", "design", "whiteboard", "sheet", "pdf", "system"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 /** Longest title and version note, in characters (the server trims and cuts a longer one). */
@@ -32,7 +34,7 @@ export const ARTIFACT_ENTRY = "index.html";
 export const GrantedScreen = Schema.Struct({ ...DesignScreen.fields, url: Schema.NullOr(Schema.String) });
 export type GrantedScreen = typeof GrantedScreen.Type;
 /** One version of a design. Without pages of its own, every screen is on one. */
-export const GrantedDesign = Schema.Struct({ pages: Schema.Array(DesignPage), tweaks: Schema.Array(DesignTweak), screens: Schema.Array(GrantedScreen) });
+export const GrantedDesign = Schema.Struct({ pages: Schema.Array(DesignPage), tweaks: Schema.Array(DesignTweak), guides: Schema.Array(DesignGuide), grid: Schema.optionalKey(DesignGrid), system: Schema.optionalKey(DesignSystemUse), screens: Schema.Array(GrantedScreen) });
 export type GrantedDesign = typeof GrantedDesign.Type;
 
 export const Artifact = Schema.Struct({
@@ -113,6 +115,12 @@ export const SHARE_FAILURE_COPY: Partial<Record<ArtifactFailureReason, string>> 
   "not-shareable": "A PDF can't be shared by link yet. The owner can download it from the side panel.",
 };
 
+/** What an artifact is taken out as. */
+export const EXPORT_KINDS = ["png", "svg", "html", "zip"] as const;
+export type ExportKind = (typeof EXPORT_KINDS)[number];
+export const ExportedFile = Schema.Struct({ name: Schema.String, type: Schema.String, bytes: Schema.Uint8ArrayFromBase64 });
+export type ExportedFile = typeof ExportedFile.Type;
+
 export class ArtifactFailed extends Schema.TaggedError<ArtifactFailed>()("ArtifactFailed", {
   reason: Schema.Literals(ARTIFACT_FAILURE_REASONS),
 }) {}
@@ -148,6 +156,12 @@ export const ArtifactRpcs = RpcGroup.make(
     success: Artifact,
     error: ArtifactFailed,
   }),
+  /** One drawn screen's page, for a window whose own Mac shows it (`GrantDesignScreen`). */
+  Rpc.make("ReadDesignScreen", { payload: { id: Schema.String, version: Schema.Number, screen: Schema.String }, success: Schema.Struct({ html: Schema.String }), error: ArtifactFailed }),
+  /** Who else has the design open, now and as it changes; being on it is what tells them of this window. */
+  Rpc.make("WatchDesign", { payload: { id: Schema.String }, success: DesignLiveState, error: ArtifactFailed, stream: true }),
+  /** Where this window's pointer is on the design, and the screens taken in it, for the others. */
+  Rpc.make("PointInDesign", { payload: { id: Schema.String, at: Schema.NullOr(DesignPoint), screens: Schema.Array(Schema.String).check(Schema.isMaxLength(LIVE_SCREENS_MAX)) }, success: Schema.Void, error: ArtifactFailed }),
   /** One version of a spreadsheet. */
   Rpc.make("GetSheet", { payload: { id: Schema.String, version: Schema.Number }, success: Workbook, error: ArtifactFailed }),
   /** The owner's own changes, as `EditDesign`'s. */
@@ -166,6 +180,25 @@ export const ArtifactRpcs = RpcGroup.make(
   }),
   /** One version of any other artifact as a PDF, to download: a design's screens a page each. */
   Rpc.make("PrintArtifact", { payload: { id: Schema.String, version: Schema.Number }, success: Schema.Struct({ bytes: Schema.Uint8ArrayFromBase64 }), error: ArtifactFailed }),
+  /**
+   * One version as files to keep. A design: these screens (every one that shows without any), one
+   * file, or a zip of several; with `selector`, one element of one screen. `zip`: pages that work by themselves.
+   */
+  Rpc.make("ExportArtifact", {
+    payload: { id: Schema.String, version: Schema.Number, as: Schema.Literals(EXPORT_KINDS), screens: Schema.optionalKey(Schema.Array(Schema.String)), selector: Schema.optionalKey(Schema.String) },
+    success: ExportedFile,
+    error: ArtifactFailed,
+  }),
+  /** The words in a design's drawn screens, by screen. */
+  Rpc.make("FindInDesign", { payload: { id: Schema.String, version: Schema.Number, text: Schema.String, matchCase: Schema.Boolean }, success: Schema.Array(DesignFound), error: ArtifactFailed }),
+  /** One version of a design system. */
+  Rpc.make("GetDesignSystem", { payload: { id: Schema.String, version: Schema.Number }, success: DesignSystem, error: ArtifactFailed }),
+  /** The owner's own changes, as `EditDesign`'s. */
+  Rpc.make("EditDesignSystem", {
+    payload: { id: Schema.String, edits: Schema.Array(SystemEdit).check(Schema.isMaxLength(SYSTEM_EDITS_MAX)) },
+    success: Artifact,
+    error: ArtifactFailed,
+  }),
   /** One version of a whiteboard. */
   Rpc.make("GetWhiteboard", { payload: { id: Schema.String, version: Schema.Number }, success: Whiteboard, error: ArtifactFailed }),
   /** The owner's own changes, as `EditDesign`'s. */
@@ -204,7 +237,7 @@ export const ArtifactRpcs = RpcGroup.make(
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_comments", "design_comment_update", "whiteboard_create", "whiteboard_read", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order", "sheet_create", "sheet_read", "sheet_write", "sheet_format", "sheet_rows", "sheet_sort", "sheet_fill", "sheet_tabs", "pdf_open", "pdf_create", "pdf_read", "pdf_search", "pdf_highlight", "pdf_fill", "pdf_pages", "pdf_show"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_style", "design_arrange", "design_find", "design_guides", "design_use_system", "design_look", "design_export", "design_people", "design_comments", "design_comment_update", "system_create", "system_read", "system_set", "system_remove", "whiteboard_create", "whiteboard_read", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order", "sheet_create", "sheet_read", "sheet_write", "sheet_format", "sheet_rows", "sheet_sort", "sheet_fill", "sheet_tabs", "pdf_open", "pdf_create", "pdf_read", "pdf_search", "pdf_highlight", "pdf_fill", "pdf_pages", "pdf_show"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;
@@ -213,7 +246,7 @@ export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_re
 export const ARTIFACT_MAKING_TOOLS: ReadonlyArray<string> = [
   ARTIFACT_PUBLISH_TOOL,
   ARTIFACT_RESTORE_TOOL,
-  ...["design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "whiteboard_create", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order", "sheet_create", "sheet_write", "sheet_format", "sheet_rows", "sheet_sort", "sheet_fill", "sheet_tabs", "pdf_open", "pdf_create", "pdf_highlight", "pdf_fill", "pdf_pages"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
+  ...["design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_style", "design_arrange", "design_find", "design_guides", "design_use_system", "system_create", "system_set", "system_remove", "whiteboard_create", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order", "sheet_create", "sheet_write", "sheet_format", "sheet_rows", "sheet_sort", "sheet_fill", "sheet_tabs", "pdf_open", "pdf_create", "pdf_highlight", "pdf_fill", "pdf_pages"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
 ];
 
 export interface ArtifactRef {

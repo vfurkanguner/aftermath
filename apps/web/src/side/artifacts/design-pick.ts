@@ -106,6 +106,29 @@ export const layersOf = (data: unknown, n: number, screen: { readonly width: num
 export const askLayers = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen): Promise<Layer[] | null> =>
   ask(frame, { aftermath: "outline" }, (data, n) => layersOf(data, n, screen));
 
+/** An element's styles: as they show, and those written on it itself (`""`: not). */
+export interface Inspected {
+  readonly box: Box;
+  readonly shown: Readonly<Record<string, string>>;
+  readonly own: Readonly<Record<string, string>>;
+}
+const Styles = Schema.Record(Schema.String, Schema.String);
+const InspectedAnswer = Schema.Struct({ aftermath: Schema.Literal("inspected"), n: Schema.Number, all: Schema.Array(Schema.NullOr(Schema.Struct({ box: Shown.fields.box, shown: Styles, own: Styles }))) });
+const decodeInspected = Schema.decodeUnknownOption(InspectedAnswer);
+const STYLE_MAX = 400;
+/** Every element asked for, or null when one is not there. */
+export const inspectedOf = (data: unknown, n: number, names: readonly string[], count: number, screen: { readonly width: number; readonly height: number }): readonly Inspected[] | null | undefined => {
+  const answer = decodeInspected(data);
+  if (answer._tag === "None" || answer.value.n !== n) return undefined;
+  const cut = (all: Readonly<Record<string, string>>) => Object.fromEntries(names.map((name) => [name, (all[name] ?? "").slice(0, STYLE_MAX)]));
+  const found = answer.value.all.flatMap((one) => (one === null ? [] : [{ box: within(one.box, screen), shown: cut(one.shown), own: cut(one.own) }]));
+  return found.length === count ? found : null;
+};
+export const inspect = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, selectors: readonly string[], names: readonly string[]): Promise<readonly Inspected[] | null> =>
+  ask(frame, { aftermath: "inspect", selectors, names }, (data, n) => inspectedOf(data, n, names, selectors.length, screen));
+/** Shows styles on elements before they are stored. */
+export const previewStyle = (frame: HTMLIFrameElement | null | undefined, selectors: readonly string[], set: Readonly<Record<string, string>>): void => frame?.contentWindow?.postMessage({ aftermath: "style", selectors, set }, "*");
+
 /** The tweaks as a screen's page takes them: `[id, css, value]`. */
 const tweakValues = (tweaks: ReadonlyArray<DesignTweak>) => tweaks.map((t) => [t.id, tweakCss(t), t.value]);
 /** A screen's URL with the values it starts with. */

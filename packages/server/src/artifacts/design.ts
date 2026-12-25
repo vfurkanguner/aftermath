@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  cleanSelector,
+  DESIGN_GRID_LIMITS,
+  DESIGN_MAX_GUIDES,
   DESIGN_MAX_PAGES,
   DESIGN_MAX_SCREENS,
   DESIGN_MAX_TWEAKS,
@@ -7,10 +10,15 @@ import {
   DESIGN_SIZE,
   DESIGN_TWEAK_KINDS,
   type DesignEdit,
+  type DesignFound,
+  DesignGrid,
+  DesignGuide,
   DesignPage,
   DesignScreen,
+  DesignSystemUse,
   DesignTweak,
   FIRST_PAGE,
+  GUIDE_ID,
   linksIn,
   pageOf,
   pagesOf,
@@ -20,6 +28,7 @@ import {
   tweakValue,
 } from "@aftermath/contracts";
 import { Schema } from "effect";
+import { escapeHtml, escapeRegExp, inElement, plainStyle, replaced, styled, withCopy, withoutElement } from "./screen-html.js";
 
 /*
  * A design's files: `canvas.json` (its pages, tweaks and screens, their places and sizes) and one
@@ -27,11 +36,23 @@ import { Schema } from "effect";
  * it writes or drops; `service.ts` stores them.
  */
 
-const Canvas = Schema.Struct({ pages: Schema.Array(DesignPage), tweaks: Schema.Array(DesignTweak), screens: Schema.Array(DesignScreen) });
+const Canvas = Schema.Struct({
+  pages: Schema.Array(DesignPage),
+  tweaks: Schema.Array(DesignTweak),
+  guides: Schema.Array(DesignGuide),
+  grid: Schema.optionalKey(DesignGrid),
+  system: Schema.optionalKey(DesignSystemUse),
+  screens: Schema.Array(DesignScreen),
+});
 export type Canvas = typeof Canvas.Type;
-/** As stored: a design made before pages and tweaks has neither. */
-const StoredCanvas = Schema.Struct({ pages: Schema.optionalKey(Schema.Array(DesignPage)), tweaks: Schema.optionalKey(Schema.Array(DesignTweak)), screens: Schema.Array(DesignScreen) });
-export const EMPTY_CANVAS: Canvas = { pages: [], tweaks: [], screens: [] };
+/** As stored: a design made before one of these has none. */
+const StoredCanvas = Schema.Struct({
+  ...Canvas.fields,
+  pages: Schema.optionalKey(Schema.Array(DesignPage)),
+  tweaks: Schema.optionalKey(Schema.Array(DesignTweak)),
+  guides: Schema.optionalKey(Schema.Array(DesignGuide)),
+});
+export const EMPTY_CANVAS: Canvas = { pages: [], tweaks: [], guides: [], screens: [] };
 /** Between two screens side by side, and between two rows. */
 const GAP = 80;
 const ROW_GAP = 120;
@@ -40,7 +61,9 @@ const ROW_WIDTH = 4000;
 const PLACE_MAX = 100_000;
 
 export type DesignChange =
-  | DesignEdit
+  | Exclude<DesignEdit, { do: "system" }>
+  /** The design system as it is now, or none. */
+  | { readonly do: "use-system"; readonly system: DesignSystemUse | null }
   /** Empty screens, named, side by side: what is about to be drawn. `page`: on this page, made when it is not there. */
   | { readonly do: "plan"; readonly names: ReadonlyArray<string>; readonly page?: string; readonly width?: number; readonly height?: number }
   /** Draws a screen, or changes its name, size, place or page; one with a new name is added. */
@@ -55,6 +78,8 @@ export type DesignChange =
       readonly y?: number;
       readonly page?: string;
       readonly hidden?: boolean;
+      readonly locked?: boolean;
+      readonly group?: string;
     }
   | { readonly do: "edit"; readonly screen: string; readonly oldText: string; readonly newText: string }
   /** A tweak as an agent declares it: a new one, or another shape for one there is. */
@@ -78,6 +103,14 @@ export class DesignRefused extends Error {}
 export const DESIGN_COPY = {
   noScreens: "Name at least one screen, one per line.",
   tooMany: `Too many screens: at most ${DESIGN_MAX_SCREENS} in one design.`,
+  locked: (names: ReadonlyArray<string>) => `${names.join(", ")} ${names.length === 1 ? "is" : "are"} locked. Unlock ${names.length === 1 ? "it" : "them"} first, and only if the owner asked for this change.`,
+  noElement: (selector: string) => `There is no element ${selector === "" ? "there" : `"${selector}"`} in that screen's HTML: its path is wrong, or a script makes it. Read the screen, or change it with design_edit.`,
+  style: "Styles are CSS properties and their values, such as font-size: 18px, without ; { } < or >.",
+  notFound: (text: string) => `"${text}" is on no screen that can be changed.`,
+  guide: "A guide is upright (x) or level (y), at a whole number of CSS pixels on its page.",
+  noGuide: (id: string) => `There is no guide "${id}".`,
+  tooManyGuides: `Too many guides: at most ${DESIGN_MAX_GUIDES}.`,
+  grid: `A grid has 1 to ${DESIGN_GRID_LIMITS.columns} columns, a margin up to ${DESIGN_GRID_LIMITS.margin} and a gutter up to ${DESIGN_GRID_LIMITS.gutter}, in whole CSS pixels.`,
   size: `width and height are whole numbers from ${DESIGN_SIZE.min} to ${DESIGN_SIZE.max}.`,
   place: "x and y are whole numbers, in CSS pixels.",
   noScreen: (screen: string, canvas: Canvas) => `There is no screen "${screen}". The screens: ${canvas.screens.map((s) => s.name).join(", ") || "none"}.`,
@@ -100,9 +133,9 @@ export const DESIGN_COPY = {
 } as const;
 
 export const screenFile = (id: string): string => `${id}.html`;
-/** Pages and tweaks are written once there are any. */
-export const canvasText = ({ pages, tweaks, screens }: Canvas): string =>
-  `${JSON.stringify({ ...(pages.length === 0 ? {} : { pages }), ...(tweaks.length === 0 ? {} : { tweaks }), screens }, null, 2)}\n`;
+/** What there is none of is not written. */
+export const canvasText = ({ pages, tweaks, guides, grid, system, screens }: Canvas): string =>
+  `${JSON.stringify({ ...(pages.length === 0 ? {} : { pages }), ...(tweaks.length === 0 ? {} : { tweaks }), ...(guides.length === 0 ? {} : { guides }), ...(grid === undefined ? {} : { grid }), ...(system === undefined ? {} : { system }), screens }, null, 2)}\n`;
 /** The canvas in a version's files; one that cannot be read has no screens. */
 export const parseCanvas = (text: string): Canvas => {
   try {
@@ -189,14 +222,23 @@ const add = (canvas: Canvas, name: string, page: string, size: { readonly width?
 /** A page's screens in rows, in their order: where the canvas was moved about by hand, tidy again. */
 const arranged = (canvas: Canvas, page: string): Canvas => {
   const places = new Map<string, { readonly x: number; readonly y: number }>();
+  const shown = onPage(canvas, page).filter((one) => one.hidden !== true);
+  const fixed = shown.filter((one) => one.locked === true);
   let x = 0;
   let y = 0;
   let tall = 0;
-  for (const s of onPage(canvas, page).filter((one) => one.hidden !== true).sort((a, b) => a.y - b.y || a.x - b.x)) {
-    if (x > 0 && x + s.width > ROW_WIDTH) {
-      x = 0;
-      y += tall + ROW_GAP;
-      tall = 0;
+  for (const s of shown.filter((one) => one.locked !== true).sort((a, b) => a.y - b.y || a.x - b.x)) {
+    for (;;) {
+      if (x > 0 && x + s.width > ROW_WIDTH) {
+        x = 0;
+        y += Math.max(tall, 1) + ROW_GAP;
+        tall = 0;
+      }
+      // Round a locked one, which stays where it is.
+      const inWay = fixed.find((f) => x < f.x + f.width + GAP && f.x < x + s.width + GAP && y < f.y + f.height && f.y < y + s.height);
+      if (inWay === undefined) break;
+      x = inWay.x + inWay.width + GAP;
+      tall = Math.max(tall, inWay.y + inWay.height - y);
     }
     places.set(s.id, { x, y });
     x += s.width + GAP;
@@ -205,8 +247,6 @@ const arranged = (canvas: Canvas, page: string): Canvas => {
   return { ...canvas, screens: canvas.screens.map((s) => ({ ...s, ...places.get(s.id) })) };
 };
 
-const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** The words' only place between two tags, or null: `[start, end]` in the HTML. */
 const wordsIn = (html: string, words: string): readonly [number, number] | null => {
   const parts = escapeHtml(words).trim().split(/\s+/).filter((p) => p !== "").map(escapeRegExp);
@@ -252,6 +292,28 @@ export interface DesignResult {
 }
 
 const NONE: ReadonlyMap<string, null> = new Map();
+/** Refuses what would change a locked screen. */
+const unlocked = (screens: ReadonlyArray<DesignScreen>): void => {
+  const locked = screens.filter((s) => s.locked === true);
+  if (locked.length > 0) throw new DesignRefused(DESIGN_COPY.locked(locked.map((s) => s.name)));
+};
+const wholeIn = (n: number, min: number, max: number): boolean => Number.isInteger(n) && n >= min && n <= max;
+/** The drawn screens the words are looked for in: these, or every one. */
+const drawnOf = (canvas: Canvas, wanted: ReadonlyArray<string> | undefined): DesignScreen[] => {
+  const named = wanted?.map((w) => {
+    const s = find(canvas, w);
+    if (s === undefined) throw new DesignRefused(DESIGN_COPY.noScreen(w, canvas));
+    return s;
+  });
+  return (named ?? canvas.screens).filter((s) => s.rev !== null);
+};
+/** Where the words are, by screen. */
+export const findWords = (canvas: Canvas, text: string, matchCase: boolean, read: (file: string) => string, wanted?: ReadonlyArray<string>): DesignFound[] =>
+  drawnOf(canvas, wanted).flatMap((s) => {
+    const { count, around } = replaced(read(screenFile(s.id)), text, "", matchCase);
+    return count === 0 ? [] : [{ screen: s.id, name: s.name, count, around, locked: s.locked === true }];
+  });
+
 const swap = (canvas: Canvas, next: DesignScreen): Canvas => ({ ...canvas, screens: canvas.screens.map((s) => (s.id === next.id ? next : s)) });
 
 /** Applies one change. `read`: a drawn screen's HTML. Throws `DesignRefused`. */
@@ -274,8 +336,9 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
     const page = pageNamed(canvas, change.page);
     if (canvas.pages.length < 2) throw new DesignRefused(DESIGN_COPY.lastPage);
     const gone = onPage(canvas, page.id);
+    unlocked(gone);
     const left = canvas.screens.filter((s) => !gone.includes(s)).map((s) => ({ ...s, page: pageOf(canvas, s) }));
-    return { canvas: { ...canvas, pages: canvas.pages.filter((p) => p.id !== page.id), screens: left }, files: new Map(gone.map((s) => [screenFile(s.id), null])) };
+    return { canvas: { ...canvas, pages: canvas.pages.filter((p) => p.id !== page.id), guides: canvas.guides.filter((g) => g.page !== page.id), screens: left }, files: new Map(gone.map((s) => [screenFile(s.id), null])) };
   }
   if (change.do === "arrange") return { canvas: arranged(canvas, pageNamed(canvas, change.page).id), files: NONE };
   if (change.do === "tweak") {
@@ -293,7 +356,43 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
     if (value === null) throw new DesignRefused(DESIGN_COPY.tweakValue(tweak));
     return { canvas: { ...canvas, tweaks: canvas.tweaks.map((t) => (t === tweak ? { ...t, value } : t)) }, files: NONE };
   }
+  if (change.do === "guide") {
+    if (!GUIDE_ID.test(change.guide) || !wholeIn(change.at, -PLACE_MAX, PLACE_MAX)) throw new DesignRefused(DESIGN_COPY.guide);
+    const next: DesignGuide = { id: change.guide, page: pageNamed(canvas, change.page).id, axis: change.axis, at: change.at };
+    const there = canvas.guides.some((g) => g.id === next.id);
+    if (!there && canvas.guides.length >= DESIGN_MAX_GUIDES) throw new DesignRefused(DESIGN_COPY.tooManyGuides);
+    return { canvas: { ...canvas, guides: there ? canvas.guides.map((g) => (g.id === next.id ? next : g)) : [...canvas.guides, next] }, files: NONE };
+  }
+  if (change.do === "remove-guide") {
+    if (!canvas.guides.some((g) => g.id === change.guide)) throw new DesignRefused(DESIGN_COPY.noGuide(change.guide));
+    return { canvas: { ...canvas, guides: canvas.guides.filter((g) => g.id !== change.guide) }, files: NONE };
+  }
+  if (change.do === "grid") {
+    const { grid: _, ...rest } = canvas;
+    const { grid } = change;
+    if (grid !== null && !(wholeIn(grid.columns, 1, DESIGN_GRID_LIMITS.columns) && wholeIn(grid.margin, 0, DESIGN_GRID_LIMITS.margin) && wholeIn(grid.gutter, 0, DESIGN_GRID_LIMITS.gutter))) throw new DesignRefused(DESIGN_COPY.grid);
+    return { canvas: { ...rest, ...(grid === null ? {} : { grid }) }, files: NONE };
+  }
+  if (change.do === "use-system") {
+    const { system: _, ...rest } = canvas;
+    return { canvas: { ...rest, ...(change.system === null ? {} : { system: change.system }) }, files: NONE };
+  }
+  if (change.do === "replace") {
+    const files = new Map<string, string>();
+    let next = canvas;
+    for (const s of drawnOf(canvas, change.screens)) {
+      if (s.locked === true) continue;
+      const done = replaced(read(screenFile(s.id)), change.from, change.to, change.matchCase === true);
+      if (done.count === 0) continue;
+      files.set(screenFile(s.id), done.html);
+      next = swap(next, { ...s, rev: revOf(done.html) });
+    }
+    if (files.size === 0) throw new DesignRefused(DESIGN_COPY.notFound(change.from));
+    return { canvas: next, files };
+  }
   const known = find(canvas, change.screen);
+  // A copy of a locked screen is another one; the lock itself comes off.
+  if (known !== undefined && change.do !== "duplicate" && !(change.do === "screen" && change.locked === false)) unlocked([known]);
   if (change.do === "screen") {
     const html = "html" in change ? change.html : undefined;
     const wanted = nameOf(change.screen);
@@ -303,8 +402,10 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
     const at = known ?? base.screens.at(-1)!;
     // On another page it goes after what is there, unless it is told where.
     const moved = known !== undefined && page !== undefined && page !== pageOf(canvas, known) ? add({ ...canvas, screens: canvas.screens.filter((s) => s !== known) }, known.name, page, known).screens.at(-1)! : at;
-    const { hidden: wasHidden, ...rest } = at;
+    const { hidden: wasHidden, locked: wasLocked, group: oldGroup, ...rest } = at;
     const hidden = change.hidden ?? wasHidden === true;
+    const locked = change.locked ?? wasLocked === true;
+    const group = change.group === undefined ? oldGroup : nameOf(change.group);
     const next: DesignScreen = {
       ...rest,
       name: nameOf(change.name ?? "") || at.name,
@@ -315,6 +416,8 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
       rev: html === undefined ? at.rev : revOf(html),
       ...(page === undefined ? {} : pageKey(canvas, page)),
       ...(hidden ? { hidden } : {}),
+      ...(locked ? { locked } : {}),
+      ...(group === undefined || group === "" ? {} : { group }),
     };
     return { canvas: swap(base, next), files: html === undefined ? NONE : new Map([[screenFile(at.id), html]]) };
   }
@@ -331,9 +434,29 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
   const source = read(screenFile(known.id));
   const written = (html: string): DesignResult => ({ canvas: swap(canvas, { ...known, rev: revOf(html) }), files: new Map([[screenFile(known.id), html]]) });
   if (change.do === "words") {
-    const place = wordsIn(source, change.from);
-    if (place === null) throw new DesignRefused(DESIGN_COPY.noMatch);
-    return written(source.slice(0, place[0]) + escapeHtml(change.to.trim()) + source.slice(place[1]));
+    const reword = (html: string): string | null => {
+      const place = wordsIn(html, change.from);
+      return place === null ? null : html.slice(0, place[0]) + escapeHtml(change.to.trim()) + html.slice(place[1]);
+    };
+    const next = (change.selector === undefined ? null : inElement(source, cleanSelector(change.selector), reword)) ?? reword(source);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noMatch);
+    return written(next);
+  }
+  if (change.do === "style") {
+    if (Object.keys(change.set).length === 0 || change.selectors.length === 0 || !plainStyle(change.set)) throw new DesignRefused(DESIGN_COPY.style);
+    return written(
+      change.selectors.map(cleanSelector).reduce((html, selector) => {
+        const next = styled(html, selector, change.set);
+        if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
+        return next;
+      }, source),
+    );
+  }
+  if (change.do === "remove-element" || change.do === "duplicate-element") {
+    const selector = cleanSelector(change.selector);
+    const next = (change.do === "remove-element" ? withoutElement : withCopy)(source, selector);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
+    return written(next);
   }
   if (change.oldText === change.newText) throw new DesignRefused(DESIGN_COPY.same);
   const parts = source.split(change.oldText);

@@ -591,6 +591,7 @@ export const notifierLayer = (params: NotifierParams) =>
               case "browser-result":
               // The artifacts' own printer's (`artifacts/printer.ts`).
               case "print-result":
+              case "draw-result":
               // The Keychain's answer to an MCP secrets save is the secret store's (`mcp-servers/secrets.ts`).
               case "mcp-secrets-kept":
               // The release updater's (`http.ts`).

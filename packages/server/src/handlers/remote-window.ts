@@ -1,6 +1,7 @@
-import { NotFound, RemoteWindowRpcs } from "@aftermath/contracts";
+import { ARTIFACT_MAX_BYTES, NotFound, RemoteWindowRpcs } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { HtmlRenders } from "../frames/html-renders.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { LinkManager } from "../remote/link-manager.js";
 import { copyHostReport } from "../remote/report-copy.js";
@@ -27,6 +28,7 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
     const pairing = yield* PairingClient;
     const reports = yield* TestReportCaps;
     const moves = yield* ThreadMoveService;
+    const renders = yield* HtmlRenders;
     /** Hosts with a report copy in flight on this server (one at a time per host). */
     const copying = new Set<string>();
     const sql = yield* SqlClient.SqlClient;
@@ -48,6 +50,14 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),
       // Task 12: the host's report, copied here and opened from this Mac's own sandboxed route.
       OpenHostTestReport: ({ path }) => windowHost.pipe(Effect.flatMap((hostId) => copyHostReport(links.existing(hostId), path, reports, copying))),
+      // A design's screen as the host sent it: shown as this Mac's own designs are, never on the app's origin.
+      GrantDesignScreen: ({ html }) =>
+        windowHost.pipe(
+          Effect.flatMap((hostId) => {
+            const bytes = Buffer.from(html, "utf8");
+            return bytes.byteLength > ARTIFACT_MAX_BYTES ? Effect.fail(new NotFound({ what: "screen", id: "" })) : Effect.succeed({ url: renders.grantScreen(hostId, bytes) });
+          }),
+        ),
       // Thread move (pull): this Mac takes the window's host's thread; its moves from that host.
       ContinueThreadHere: ({ threadId }) =>
         windowHost.pipe(

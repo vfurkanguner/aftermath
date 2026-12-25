@@ -26,6 +26,16 @@ export type DesignAction =
   | "arrange"
   | "undo"
   | "redo"
+  | "properties"
+  | "lock"
+  | "group"
+  | "ungroup"
+  | "select-all"
+  | "copy-styles"
+  | "paste-styles"
+  | "find"
+  | "rulers"
+  | "grid"
   | "leave"
   | "help";
 
@@ -34,6 +44,8 @@ interface DesignKey {
   /** `KeyboardEvent.key`s, in lower case; the first is shown. */
   readonly keys: readonly [string, ...string[]];
   readonly mod?: boolean;
+  /** Option writes another letter on a Mac: matched by the key's place. */
+  readonly alt?: boolean;
   /** Left out: Shift may be held to type the key itself (`?`, `+`). */
   readonly shift?: boolean;
   /** Only while the canvas itself has the focus: on a button the key is the button's. */
@@ -49,6 +61,7 @@ export const DESIGN_KEYS: readonly DesignKey[] = [
   { action: "comment", keys: ["c"], shift: false, label: "Comment" },
   { action: "layers", keys: ["l"], shift: false, label: "Layers" },
   { action: "tweaks", keys: ["t"], shift: false, label: "Tweaks" },
+  { action: "properties", keys: ["p"], shift: false, label: "Properties" },
   { action: "fit", keys: ["0"], label: "Fit the page" },
   { action: "actual-size", keys: ["1"], label: "Zoom to 100%" },
   { action: "zoom-to-screen", keys: ["2"], label: "Zoom to the screen" },
@@ -59,9 +72,18 @@ export const DESIGN_KEYS: readonly DesignKey[] = [
   { action: "next-page", keys: ["pagedown", "]"], label: "Next page", shown: ["]"] },
   { action: "previous-page", keys: ["pageup", "["], label: "Previous page", shown: ["["] },
   { action: "rename", keys: ["enter", "f2"], mod: false, canvasOnly: true, label: "Rename the screen", shown: ["↵"] },
-  { action: "duplicate", keys: ["d"], shift: false, label: "Duplicate the screen" },
+  { action: "duplicate", keys: ["d"], shift: false, label: "Duplicate what is taken" },
   { action: "hide", keys: ["h"], shift: false, label: "Hide the screen" },
-  { action: "remove", keys: ["backspace", "delete"], canvasOnly: true, label: "Remove the screen", shown: ["⌫"] },
+  { action: "remove", keys: ["backspace", "delete"], canvasOnly: true, label: "Remove what is taken", shown: ["⌫"] },
+  { action: "lock", keys: ["l"], shift: true, label: "Lock or unlock", shown: ["⇧", "L"] },
+  { action: "select-all", keys: ["a"], mod: true, shift: false, label: "Take every screen", shown: ["⌘", "A"] },
+  { action: "group", keys: ["g"], mod: true, shift: false, label: "Group", shown: ["⌘", "G"] },
+  { action: "ungroup", keys: ["backspace"], mod: true, label: "Ungroup", shown: ["⌘", "⌫"] },
+  { action: "copy-styles", keys: ["c"], mod: true, alt: true, label: "Copy an element's styles", shown: ["⌥", "⌘", "C"] },
+  { action: "paste-styles", keys: ["v"], mod: true, alt: true, label: "Paste styles", shown: ["⌥", "⌘", "V"] },
+  { action: "find", keys: ["f"], mod: true, shift: false, label: "Find and replace", shown: ["⌘", "F"] },
+  { action: "rulers", keys: ["r"], shift: true, label: "Rulers and guides", shown: ["⇧", "R"] },
+  { action: "grid", keys: ["g"], shift: true, label: "Column grid", shown: ["⇧", "G"] },
   { action: "arrange", keys: ["a"], shift: false, label: "Tidy up the page" },
   { action: "undo", keys: ["z"], mod: true, shift: false, label: "Undo", shown: ["⌘", "Z"] },
   { action: "redo", keys: ["z"], mod: true, shift: true, label: "Redo", shown: ["⇧", "⌘", "Z"] },
@@ -69,17 +91,16 @@ export const DESIGN_KEYS: readonly DesignKey[] = [
   { action: "help", keys: ["?"], label: "Keyboard shortcuts" },
 ];
 
-type Pressed = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
+type Pressed = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & { readonly code?: string };
 
 export const designAction = (e: Pressed, onCanvas: boolean): DesignAction | null => {
-  if (e.altKey) return null;
-  const key = e.key.toLowerCase();
+  const key = e.altKey ? (e.code ?? "").replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
-  return DESIGN_KEYS.find((k) => k.keys.includes(key) && (k.mod ?? false) === mod && (k.shift === undefined || k.shift === e.shiftKey) && (onCanvas || k.canvasOnly !== true))?.action ?? null;
+  return DESIGN_KEYS.find((k) => k.keys.includes(key) && (k.mod ?? false) === mod && (k.alt ?? false) === e.altKey && (k.shift === undefined || k.shift === e.shiftKey) && (onCanvas || k.canvasOnly !== true))?.action ?? null;
 };
 
 /** For the dialog: every key once, those that go together on one line. */
 export const designShortcutLines = (): { readonly label: string; readonly keys: readonly string[] }[] => [
   ...DESIGN_KEYS.filter((k) => k.action !== "help" && k.action !== "leave").map((k) => ({ label: k.label, keys: k.shown ?? [k.keys[0].toUpperCase()] })),
-  { label: "Move the screen, ⇧ by 10", keys: ["←", "→"] },
+  { label: "Move the screens, ⇧ by 10", keys: ["←", "→"] },
 ];

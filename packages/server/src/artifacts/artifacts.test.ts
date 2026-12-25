@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, panelEffectOf, parseWhiteboard, PRINT_A4, type PrintPaper, ThreadBusy, parseWorkbook, writeXlsx } from "@aftermath/contracts";
+import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, panelEffectOf, parseWhiteboard, PRINT_A4, type PrintPaper, ThreadBusy, parseWorkbook, unzipOf, writeXlsx } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
@@ -16,8 +16,10 @@ import * as Threads from "../db/threads.js";
 import type { ThreadActivity } from "../chat/chat-service.js";
 import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
-import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
+import { ARTIFACT_TOOL_COPY, artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
 import { samplePdf } from "../test-support/sample-pdf.js";
+import type { Drawing } from "./printer.js";
+import { type DesignLiveShape, makeDesignLive } from "./live.js";
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
 import { type ArtifactSharesShape, makeArtifactShares } from "./shares.js";
 import { SOURCE_COPY } from "./source.js";
@@ -45,9 +47,12 @@ interface Env {
   readonly sql: SqlClient.SqlClient;
   /** Pages the desktop was asked to print; it answers with a PDF of one page a call. */
   readonly printed: { url: string; paper: PrintPaper }[];
+  /** Pictures it was asked for; each is the page's own text. */
+  readonly drawn: Drawing[];
+  readonly live: DesignLiveShape;
   readonly granted: { projectId: string; dir: string; entry: string }[];
   /** Calls a tool as an owner chat's turn would. */
-  readonly tool: (name: string, input: Record<string, unknown>, projectId?: string, turnId?: string) => Effect.Effect<{ text: string; isError: boolean }>;
+  readonly tool: (name: string, input: Record<string, unknown>, projectId?: string, turnId?: string) => Effect.Effect<{ text: string; isError: boolean; image?: { data: string } }>;
 }
 
 const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> =>
@@ -58,7 +63,10 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
       yield* Threads.insert({ id: "t1", projectId, title: "t", agent: "claude", model: "m", permissionMode: "ask", accountId: DEFAULT_CLAUDE_ACCOUNT_ID });
       const granted: Env["granted"] = [];
       const printed: Env["printed"] = [];
+      const drawn: Env["drawn"] = [];
+      const live = makeDesignLive();
       const artifacts = makeArtifacts({
+        changed: live.changed,
         dataDir,
         sql,
         renders: { grantArtifact: (p, dir, entry) => (granted.push({ projectId: p, dir, entry }), "/frame/x/index.html") },
@@ -67,6 +75,11 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
           const { dir, entry } = granted.at(-1)!;
           const text = readFileSync(join(dir, entry), "utf8").replace(/<[^>]+>/g, "");
           return Promise.resolve(text.includes("blank") ? null : samplePdf([[text]]));
+        },
+        drawer: (_url, drawing) => {
+          drawn.push(drawing);
+          const { dir, entry } = granted.at(-1)!;
+          return Promise.resolve(drawing.selector === "#nope" ? null : Buffer.from(`${drawing.as} of ${readFileSync(join(dir, entry), "utf8")}`));
         },
       });
       const chat: Env["chat"] = { calls: [], busy: false, down: false, ended: yield* PubSub.unbounded<ThreadActivity>() };
@@ -86,9 +99,9 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
       const shares = makeArtifactShares({ sql, artifacts, request: () => Effect.succeed(undefined) });
       const tool: Env["tool"] = (name, input, p = projectId, turnId = "turn-1") => {
         const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
-        return artifactToolsProvider(artifacts, comments, shares)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
+        return artifactToolsProvider(artifacts, comments, shares, live)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
-      return yield* body({ artifacts, comments, shares, chat, projectId, sql, granted, printed, tool });
+      return yield* body({ live, artifacts, comments, shares, chat, projectId, sql, granted, printed, drawn, tool });
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
@@ -265,9 +278,9 @@ test("a deleted chat leaves its artifacts; a removed project takes them, and the
   ));
 
 test("owner chats get the tools, with every agent; a card's turn only reads, a remote non-owner has none", () =>
-  run(({ artifacts, comments, shares, tool, sql, projectId }) =>
+  run(({ live, artifacts, comments, shares, tool, sql, projectId }) =>
     Effect.gen(function* () {
-      const provider = artifactToolsProvider(artifacts, comments, shares);
+      const provider = artifactToolsProvider(artifacts, comments, shares, live);
       const turn: ArtifactToolsTurn = { threadId: "t1", turnId: "turn-1", projectId, caller: "local", cardTurn: false };
       expect(provider(turn).map((s) => s.name)).toEqual(["aftermath-artifacts"]);
       expect(provider({ ...turn, cardTurn: true })[0]!.tools.map((t) => t.name), "a card only reads the design it builds").toEqual(["artifact_read"]);
@@ -418,6 +431,126 @@ test("pages, tweaks and links: agents declare them, the owner sets them, and eac
       const left = yield* artifacts.canvas(id, 5);
       expect([left.pages.length, left.screens.map((s) => s.id)]).toEqual([1, ["wide-cart"]]);
       expect(existsSync(at(id, "v5", "cart.html"))).toBe(false);
+    }),
+  ));
+
+test("a hand on a design: styles, locks, groups, words everywhere, guides, and a design system's values", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart\nPayment\nDone" })).text)!;
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<main><h1>Acme cart</h1><p>a</p><p>b</p></main>" });
+      yield* tool("design_screen", { design: id, screen: "Payment", html: "<h1>Pay Acme</h1><script>'Acme'</script>" });
+      const file = (screen: string, version = 1) => readFileSync(at(id, `v${version}`, `${screen}.html`), "utf8");
+      const good = (name: string, input: Record<string, unknown>) =>
+        tool(name, { design: id, ...input }).pipe(Effect.tap((r) => Effect.sync(() => expect(r.isError, `${name} ${JSON.stringify(input)}: ${r.text}`).toBe(false))));
+
+      yield* good("design_style", { screen: "cart", selector: "main > h1\nmain > p:nth-of-type(1)", styles: "font-size: 20px; color: var(--primary)" });
+      yield* good("design_style", { screen: "cart", selector: "main > h1", unset: "color" });
+      yield* good("design_style", { screen: "cart", selector: "main > p:nth-of-type(2)", do: "duplicate" });
+      expect(file("cart")).toBe('<main><h1 style="font-size: 20px">Acme cart</h1><p style="font-size: 20px; color: var(--primary)">a</p><p>b</p><p>b</p></main>');
+      yield* good("design_style", { screen: "cart", selector: "main > p:nth-of-type(2)\nmain > p:nth-of-type(3)", do: "remove" });
+      expect(file("cart")).not.toContain("<p>b</p>");
+
+      // Words, where they are read.
+      expect((yield* good("design_find", { text: "acme" })).text).toBe("Cart (cart): 1: … Acme cart …\nPayment (payment): 1: … Pay Acme …");
+      yield* good("design_arrange", { screens: "Payment", do: "lock" });
+      yield* good("design_find", { text: "acme", replace: "Nova" });
+      expect([file("cart").includes("Nova cart"), file("payment")]).toEqual([true, "<h1>Pay Acme</h1><script>'Acme'</script>"]);
+      for (const [name, input] of [
+        ["design_screen", { screen: "payment", html: "x" }],
+        ["design_edit", { screen: "payment", old_text: "Pay", new_text: "x" }],
+        ["design_remove_screen", { screen: "payment" }],
+        ["design_style", { screen: "payment", selector: "h1", styles: "color: red" }],
+      ] as const) expect((yield* tool(name, { design: id, ...input })).text, name).toBe(DESIGN_COPY.locked(["Payment"]));
+
+      // Side by side round what is locked; together in a group.
+      yield* good("design_screen", { screen: "cart", x: 900, y: 0 });
+      yield* good("design_page", { page: "page-1", arrange: "true" });
+      expect((yield* artifacts.canvas(id, 1)).screens.map((s) => [s.id, s.x, s.locked])).toEqual([["cart", 0, undefined], ["payment", 470, true], ["done", 940, undefined]]);
+      yield* good("design_arrange", { screens: "Payment", do: "unlock" });
+      yield* good("design_arrange", { screens: "Cart\nDone", do: "group" });
+      yield* good("design_screen", { screen: "Done", y: 300 });
+      yield* good("design_arrange", { screens: "Cart\nDone", do: "align-bottom" });
+      expect((yield* artifacts.canvas(id, 1)).screens.map((s) => [s.group, s.y])).toEqual([["Group 1", 300], [undefined, 0], ["Group 1", 300]]);
+      yield* good("design_arrange", { screens: "Cart\nDone", do: "ungroup" });
+
+      yield* good("design_guides", { x: "16\n374", y: 100, columns: 4, margin: 20 });
+      yield* good("design_guides", { x: "none" });
+      const laid = yield* artifacts.canvas(id, 1);
+      expect([laid.guides, laid.grid]).toEqual([[{ id: "guide-3", page: "page-1", axis: "y", at: 100 }], { columns: 4, margin: 20, gutter: 16 }]);
+
+      const system = artifactOfToolResult((yield* tool("system_create", { title: "Nova", values: "primary: #1f5c44\n--radius-card = 12px", components: [{ name: "Button", html: "<button>Go</button>", note: "One a screen" }], rules: "Calm." })).text)!.id;
+      expect((yield* tool("system_read", { system })).text).toContain("--radius-card: 12px (radius)");
+      expect((yield* tool("system_read", { system, component: "button" })).text).toContain("<button>Go</button>");
+      yield* good("design_use_system", { system });
+      expect((yield* tool("system_set", { system, values: [{ id: "primary", value: "#000000", note: "Ink" }] })).isError).toBe(false);
+      expect((yield* artifacts.canvas(id, 1)).system).toEqual({ id: system, version: 1, title: "Nova", tokens: [{ id: "primary", value: "#1f5c44" }, { id: "radius-card", value: "12px" }] });
+      yield* good("design_use_system", { system });
+      expect(Buffer.from((yield* artifacts.pack(id)).files[0]!.bytes).toString()).toContain(":root{--primary:#000000;--radius-card:12px}");
+      expect((yield* tool("system_remove", { system, ids: "button" })).isError).toBe(false);
+
+      for (const [name, input, message] of [
+        ["design_style", { screen: "cart", selector: "main > h2", styles: "color: red" }, DESIGN_COPY.noElement("main > h2")],
+        ["design_style", { screen: "cart", selector: "main > h1", styles: "color: </style>" }, DESIGN_COPY.style],
+        ["design_style", { screen: "cart", selector: "main > h1" }, DESIGN_COPY.style],
+        ["design_find", { text: "nobody", replace: "x" }, DESIGN_COPY.notFound("nobody")],
+        ["design_guides", { x: "left" }, DESIGN_COPY.guide],
+        ["design_guides", { columns: 99 }, DESIGN_COPY.grid],
+        ["design_use_system", { system: id }, ARTIFACT_COPY.noSystem],
+        ["system_set", { system, values: "x: a}b" }, '"a}b" is not a value for x: one line of CSS, without ; { } < > or \\.'],
+        ["system_set", { system, values: "nonsense" }, '"nonsense" is not a value. Write one per line, such as primary: #1f5c44.'],
+      ] as const) expect(yield* tool(name, { design: id, ...input }), message).toEqual({ text: message, isError: true });
+      expect((yield* tool("design_use_system", { design: id, system }, "other-project")).isError).toBe(true);
+
+      // The owner's: what cannot be set back by an edit is a version of its own.
+      const v = (yield* artifacts.editDesign(id, [{ do: "style", screen: "cart", selectors: ["main > h1"], set: { color: "red" } }])).version;
+      expect((yield* artifacts.editDesign(id, [{ do: "words", screen: "cart", from: "Nova cart", to: "Bag", selector: "main > h1" }])).version).toBe(v);
+      expect((yield* artifacts.editDesign(id, [{ do: "replace", from: "Bag", to: "Basket" }])).version).toBe(v + 1);
+      expect((yield* artifacts.editDesign(id, [{ do: "system", system: null }])).version).toBe(v + 2);
+      expect((yield* artifacts.canvas(id, v + 2)).system).toBeUndefined();
+      expect(file("cart", v)).toContain(">Bag<");
+    }),
+  ));
+
+test("a design is taken out as pictures, pages and a zip, and an agent looks at it", () =>
+  run(({ artifacts, tool, drawn, granted, live }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop: one", screens: "Cart\nPay/ment\nDone" })).text)!;
+      expect(yield* Effect.flip(artifacts.exportAs(null, { artifactId: id, as: "png" }))).toMatchObject({ message: ARTIFACT_COPY.nothingDrawn });
+      yield* tool("design_tweak", { design: id, tweak: "accent", kind: "color", value: "#112233" });
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<main><b data-go=\"payment\">Go</b></main>" });
+      const one = yield* artifacts.exportAs(null, { artifactId: id, as: "png" });
+      expect([one.name, one.type, drawn[0]]).toEqual(["Cart.png", "image/png", { as: "png", width: 390, height: 844, selector: null, scale: 2 }]);
+      expect(Buffer.from(one.bytes).toString()).toContain("--accent:#112233");
+      expect(existsSync(granted.at(-1)!.dir)).toBe(false);
+      yield* tool("design_screen", { design: id, screen: "pay-ment", html: "<p>Pay</p>" });
+      const both = yield* artifacts.exportAs(null, { artifactId: id, as: "svg" });
+      expect([both.name, Object.keys(unzipOf(both.bytes))]).toEqual(["Shop one.zip", ["Cart.svg", "Pay ment.svg"]]);
+      const zip = unzipOf((yield* artifacts.exportAs(null, { artifactId: id, as: "zip" })).bytes);
+      expect(Object.keys(zip)).toEqual(["cart.html", "pay-ment.html", "index.html"]);
+      expect(Buffer.from(zip["cart.html"]!).toString()).toContain("data-go");
+      expect(Buffer.from((yield* artifacts.exportAs(null, { artifactId: id, as: "html", screens: ["cart"], selector: "main > b" })).bytes).toString()).toBe('<b data-go="payment">Go</b>');
+
+      const look = yield* tool("design_look", { design: id, screen: "Cart", selector: "main > b" });
+      expect([look.isError, drawn.at(-1)]).toEqual([false, { as: "png", width: 390, height: 844, selector: "main > b", scale: 1 }]);
+      expect(Buffer.from(look.image!.data, "base64").toString()).toContain("png of");
+      expect((yield* tool("design_export", { design: id, screen: "Cart", as: "svg" })).text).toContain("svg of");
+      expect((yield* tool("design_people", { design: id })).text).toBe(ARTIFACT_TOOL_COPY.nobody);
+      yield* Effect.forkChild(Stream.runDrain(live.watch(id, 7, { accountId: "bob", name: "Bob", isOwner: false })));
+      yield* Effect.sleep(20);
+      yield* live.point(id, 7, null, ["cart"]);
+      expect((yield* tool("design_people", { design: id })).text).toBe("Bob, has taken Cart");
+      const page = artifactOfToolResult((yield* tool("artifact_publish", { title: "Page", html: "<p>x</p>" })).text)!.id;
+      expect((yield* tool("design_look", { design: page })).isError).toBe(false);
+      expect(drawn.at(-1)).toMatchObject({ width: 1280, height: null });
+      for (const [input, message] of [
+        [{ screen: "Nope" }, 'There is no screen "Nope". The screens: Cart, Pay/ment, Done.'],
+        [{ screen: "Done" }, DESIGN_COPY.notDrawn("Done")],
+        [{ selector: "main" }, ARTIFACT_COPY.oneScreen],
+        [{ screen: "Cart", selector: "#nope" }, ARTIFACT_COPY.notDrawn],
+        [{ screen: "Cart", selector: "a{" }, DESIGN_COPY.noElement("a{")],
+      ] as const) expect((yield* tool("design_look", { design: id, ...input })).text).toBe(message);
+      expect((yield* tool("design_look", { design: id, screen: "Cart" }, "other-project")).text).toBe(ARTIFACT_COPY.notFound);
     }),
   ));
 

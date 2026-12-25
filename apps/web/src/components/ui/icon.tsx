@@ -6,6 +6,11 @@
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
 import { ChalkboardSimpleIcon } from "@phosphor-icons/react/ChalkboardSimple";
 import { DiamondIcon } from "@phosphor-icons/react/Diamond";
+import { PaintBrushIcon } from "@phosphor-icons/react/PaintBrush";
+import { RulerIcon } from "@phosphor-icons/react/Ruler";
+import { SelectionAllIcon } from "@phosphor-icons/react/SelectionAll";
+import { SwatchesIcon } from "@phosphor-icons/react/Swatches";
+import { ColumnsIcon } from "@phosphor-icons/react/Columns";
 import { SlidersHorizontalIcon } from "@phosphor-icons/react/SlidersHorizontal";
 import { EyeSlashIcon } from "@phosphor-icons/react/EyeSlash";
 import { CursorIcon } from "@phosphor-icons/react/Cursor";
@@ -76,7 +81,6 @@ import { CloudArrowUpIcon } from "@phosphor-icons/react/CloudArrowUp";
 import { CloudSlashIcon } from "@phosphor-icons/react/CloudSlash";
 import { CodeIcon } from "@phosphor-icons/react/Code";
 import { CoffeeIcon } from "@phosphor-icons/react/Coffee";
-import { ColumnsIcon } from "@phosphor-icons/react/Columns";
 import { CopyIcon } from "@phosphor-icons/react/Copy";
 import { CpuIcon } from "@phosphor-icons/react/Cpu";
 import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
@@ -324,6 +328,11 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   select: CursorClickIcon,
   layers: StackSimpleIcon,
   tweaks: SlidersHorizontalIcon,
+  properties: PaintBrushIcon,
+  group: SelectionAllIcon,
+  rulers: RulerIcon,
+  columns: ColumnsIcon,
+  system: SwatchesIcon,
   show: EyeIcon,
   hide: EyeSlashIcon,
   cursor: CursorIcon,

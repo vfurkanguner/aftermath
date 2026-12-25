@@ -139,7 +139,8 @@ test("sheet-worked-on-together", async () => {
 
   // The same, on paper.
   await page.evaluate(() => void ((window as unknown as { taken?: number[] }).taken = undefined));
-  await page.getByTestId("artifact-print").hover();
+  await page.getByTestId("artifact-download").hover();
+  await page.getByTestId("artifact-download").click();
   await page.getByTestId("artifact-print").click();
   const paper = await (await page.waitForFunction(() => (window as unknown as { taken?: number[] }).taken, undefined, { timeout: 30_000 })).jsonValue();
   expect(String.fromCharCode(...paper!.slice(0, 5))).toBe("%PDF-");

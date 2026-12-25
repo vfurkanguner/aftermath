@@ -8,7 +8,7 @@ import type { SERVER_TO_SHELL } from "@aftermath/contracts";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
-import { printPage } from "./print.js";
+import { drawPage, printPage } from "./print.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { createShellWindow, e2eHidden, isAppPage, installEngineActions, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL, SHOW_MAIN_WINDOW_CHANNEL } from "./ipc.js";
@@ -280,6 +280,11 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
   if (m.type === "print-page") {
     const from = server;
     void printPage(from?.endpoint.port ?? 0, m.url, m.paper).then((pdf) => from?.post({ type: "print-result", id: m.id, pdf }));
+    return;
+  }
+  if (m.type === "draw-page") {
+    const from = server;
+    void drawPage(from?.endpoint.port ?? 0, m.url, m).then((drawn) => from?.post({ type: "draw-result", id: m.id, drawn }));
     return;
   }
   if (m.type !== "browser-command") {

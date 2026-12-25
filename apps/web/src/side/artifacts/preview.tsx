@@ -1,4 +1,4 @@
-import { type Artifact, type DesignTweak, type GrantedDesign, type GrantedScreen, pageOf, pagesOf } from "@aftermath/contracts";
+import { type Artifact, type DesignTweak, designValues, type GrantedDesign, type GrantedScreen, pageOf, pagesOf } from "@aftermath/contracts";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { kindIcon } from "@/artifacts/gallery-view";
 import { Icon } from "@/components/ui/icon";
@@ -72,7 +72,7 @@ export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
     let stale = false;
     const read =
       kind === "design"
-        ? call((c) => c.GetDesign({ id, version })).then((r) => (r.ok ? firstScreens(r.value) : { pages: [], tweaks: [], screens: [] }))
+        ? call((c) => c.GetDesign({ id, version })).then((r) => (r.ok ? firstScreens(r.value) : { pages: [], tweaks: [], guides: [], screens: [] }))
         : call((c) => c.GrantArtifact({ id, version })).then((r) => ({ page: r.ok ? frameSrc(r.value.url) : null }));
     void read.then((next) => {
       if (!stale) setShown(next);
@@ -82,7 +82,7 @@ export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
     };
   }, [seen, id, kind, version, updatedMs]);
   const screens = shown !== null && "screens" in shown ? shown.screens : [];
-  const tweaks = shown !== null && "screens" in shown ? shown.tweaks : [];
+  const tweaks = shown !== null && "screens" in shown ? designValues(shown) : [];
   const bounds = boundsOf(screens);
   const view: CanvasView | null = bounds === null || size === null || size.width === 0 ? null : fitView(bounds, size);
   const page = shown !== null && "page" in shown ? shown.page : null;

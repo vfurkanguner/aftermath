@@ -1,11 +1,11 @@
 import { type DesignTweak, tweakValue } from "@aftermath/contracts";
 import { useId } from "react";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { FloatingPanel } from "./floating-panel";
 
 /*
  * Tweaks: the controls an agent gave the design (its accent, its radius, its density). A value set
@@ -111,19 +111,19 @@ function TweakControl({ tweak, disabled, onSet }: { tweak: DesignTweak; disabled
 export function TweaksPanel({ tweaks, disabled, onSet, onReset, onClose }: { tweaks: readonly DesignTweak[]; disabled: boolean; /** `done`: not in the middle of a drag. */ onSet: (id: string, value: string, done: boolean) => void; onReset: () => void; onClose: () => void }) {
   const changed = tweaks.some((t) => t.value !== t.initial);
   return (
-    <section data-testid="design-tweaks" aria-label="Tweaks" className="absolute right-3 bottom-16 flex max-h-3/4 w-68 max-w-9/10 cursor-auto flex-col rounded-xl border border-menu-border bg-menu-bg shadow-menu">
-      <header className="flex h-10 shrink-0 items-center gap-1 pr-1.5 pl-3">
-        <h2 className="flex-1 text-ui-base font-medium text-text">Tweaks</h2>
-        {changed && !disabled ? (
+    <FloatingPanel
+      title="Tweaks"
+      testId="design-tweaks"
+      place="bottom"
+      onClose={onClose}
+      actions={
+        changed && !disabled ? (
           <Button type="button" variant="ghost" size="xs" data-testid="design-tweaks-reset" onClick={onReset}>
             Reset
           </Button>
-        ) : null}
-        <Button type="button" variant="ghost" size="icon-xs" aria-label="Close Tweaks" onClick={onClose}>
-          <Icon name="close" />
-        </Button>
-      </header>
-      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3">
+        ) : null
+      }
+    >
         {tweaks.length === 0 ? (
           <p className="text-ui-sm text-text-muted">This design has none yet. Ask the agent for what you want to try, such as the accent colour, the corner radius or dark mode.</p>
         ) : (
@@ -133,7 +133,6 @@ export function TweaksPanel({ tweaks, disabled, onSet, onReset, onClose }: { twe
             </div>
           ))
         )}
-      </div>
-    </section>
+    </FloatingPanel>
   );
 }

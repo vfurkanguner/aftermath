@@ -1,3 +1,4 @@
+import type { DesignLiveShape } from "./live.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -11,18 +12,28 @@ import {
   type ArtifactDetail,
   type ArtifactKind,
   ArtifactFailed,
+  cleanSelector,
+  DESIGN_APART,
   DESIGN_CANVAS_FILE,
   type DesignEdit,
+  type DesignFound,
+  type DesignScreen,
+  designValues,
   type DesignTweak,
   EditRefused,
+  type ExportedFile,
+  type ExportKind,
   type GrantedDesign,
   type GrantedScreen,
   tweaksTail,
   type HtmlRenderGrant,
   PDF_FILE,
   type PrintPaper,
+  parseSystem,
   SHEET_FILE,
+  SYSTEM_FILE,
   WHITEBOARD_FILE,
+  zipOf,
 } from "@aftermath/contracts";
 import { Cause, Clock, Effect, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
@@ -30,7 +41,10 @@ import * as Threads from "../db/threads.js";
 import type { HtmlRendersShape } from "../frames/html-renders.js";
 import { pdfWork } from "../pdf/pdf.js";
 import { excludedFor, workdirFor } from "../workdir.js";
-import { applyDesignChange, brokenLinks, type Canvas, canvasText, type DesignChange, DesignRefused, EMPTY_CANVAS, parseCanvas, screenFile, shareLayout } from "./design.js";
+import { applyDesignChange, brokenLinks, type Canvas, canvasText, DESIGN_COPY, type DesignChange, DesignRefused, EMPTY_CANVAS, findWords, parseCanvas, screenFile, shareLayout } from "./design.js";
+import { exported, GO_TAIL, oneOrZip, screensZip } from "./export-files.js";
+import type { Drawing } from "./printer.js";
+import { elementHtml } from "./screen-html.js";
 import { readOne, readSource, SOURCE_COPY, type SourceFile, SourceRefused } from "./source.js";
 import * as store from "./store.js";
 
@@ -50,6 +64,8 @@ const FILE_MODE = 0o600;
 /** The folders this service makes, and nothing else, are the boot sweep's to remove. */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNTITLED = "Untitled";
+/** The width a page that is no screen is drawn at. */
+const PAGE_WIDTH = 1280;
 /** CSS pixels in an inch. */
 const CSS_INCH = 96;
 /** A page being printed: left by a crash, the boot sweep takes it. */
@@ -61,6 +77,11 @@ export const ARTIFACT_COPY = {
   noVersion: "There is no such version of this artifact.",
   oneSource: "Pass either path or html, not both and not neither.",
   noPrinter: "Making a PDF of a page needs Aftermath's Mac app, which this server runs without. Make the PDF in the project and open it with pdf_open.",
+  noPictures: "Making a picture of a page needs Aftermath's Mac app, which this server runs without.",
+  notDrawn: "The picture could not be made: the page did not load in time, or what you named is not on it.",
+  nothingDrawn: "Nothing is drawn yet.",
+  oneScreen: "selector is an element of one screen: name that screen.",
+  noSystem: "There is no design system with that id in this project. artifact_list lists them.",
   notPrinted: "The page could not be made a PDF: it did not load in time, or it is empty.",
   printsItself: "That artifact is a PDF already.",
   notPage: (kind: string) => `That artifact is a ${kind}: change it with the ${kind}_ tools.`,
@@ -97,7 +118,21 @@ export interface DesignInput {
   readonly artifactId?: string;
   readonly title?: string;
   readonly note?: string;
-  readonly change: DesignChange;
+  /** All or none. */
+  readonly change: DesignAsk | ReadonlyArray<DesignAsk>;
+}
+/** A change as it is asked for: a design system by its id. */
+export type DesignAsk = DesignChange | Extract<DesignEdit, { do: "system" }>;
+export interface ExportInput {
+  readonly artifactId: string;
+  readonly version?: number | undefined;
+  readonly as: ExportKind;
+  /** A design's screens, by name or id; without any, every one that shows. */
+  readonly screens?: ReadonlyArray<string> | undefined;
+  /** One element of the one screen. */
+  readonly selector?: string | undefined;
+  /** A picture's pixels to a CSS pixel (default 2). */
+  readonly scale?: number;
 }
 
 export interface DesignChanged {
@@ -111,7 +146,7 @@ export interface DesignChanged {
 }
 
 /** Artifacts that are one document, changed by edits: its file, beside the page a share shows. */
-export const DOC_FILES = { whiteboard: WHITEBOARD_FILE, sheet: SHEET_FILE } as const;
+export const DOC_FILES = { whiteboard: WHITEBOARD_FILE, sheet: SHEET_FILE, system: SYSTEM_FILE } as const;
 export type DocKind = keyof typeof DOC_FILES;
 /** The file that says what an artifact holds. */
 const fileOf = (kind: ArtifactKind): string => (kind === "page" ? ARTIFACT_ENTRY : kind === "design" ? DESIGN_CANVAS_FILE : kind === "pdf" ? PDF_FILE : DOC_FILES[kind]);
@@ -179,6 +214,10 @@ export interface ArtifactsShape {
   readonly editPdf: (id: string, apply: PdfChange) => Effect.Effect<Artifact, ArtifactFailed>;
   readonly pdfFile: (id: string, version?: number, projectId?: string) => Effect.Effect<{ readonly artifact: Artifact; readonly version: number; readonly bytes: Uint8Array }, ArtifactFailed>;
   /** A page as a PDF, made by the desktop app. `projectId`: whose artifact it may be. */
+  /** One version as files to keep, or a picture of it. `projectId`: whose artifact it may be. */
+  readonly exportAs: (projectId: string | null, input: ExportInput) => Effect.Effect<ExportedFile, PublishRefused>;
+  /** The words in a design's drawn screens. */
+  readonly find: (projectId: string | null, id: string, text: string, matchCase: boolean, version?: number, screens?: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<DesignFound>, PublishRefused>;
   readonly print: (projectId: string | null, source: PrintSource, paper: PrintPaper) => Effect.Effect<Uint8Array, PublishRefused>;
   /** One version of a design, each drawn screen with its frame URL. */
   readonly canvas: (id: string, version: number) => Effect.Effect<GrantedDesign, ArtifactFailed>;
@@ -209,10 +248,15 @@ export const makeArtifacts = (opts: {
   readonly renders: Pick<HtmlRendersShape, "grantArtifact">;
   /** Makes a PDF of a page at a frame URL; null when it could not. Absent: there is no desktop app. */
   readonly printer?: ((url: string, paper: PrintPaper) => Promise<Uint8Array | null>) | undefined;
+  /** Makes a picture of one, in the same way. */
+  readonly drawer?: ((url: string, drawing: Drawing) => Promise<Uint8Array | null>) | undefined;
+  /** Told each stored change of a design (`live.ts`). */
+  readonly changed?: DesignLiveShape["changed"] | undefined;
 }): ArtifactsShape => {
   const root = join(opts.dataDir, ARTIFACTS_DIR);
   const versionDir = (id: string, version: number): string => join(root, id, `v${version}`);
   const provide = Effect.provideService(SqlClient.SqlClient, opts.sql);
+  const tell = opts.changed ?? (() => Effect.void);
   const publishing = Semaphore.makeUnsafe(1);
   /** The version each design got from the turn that changed it last. */
   const drawing = new Map<string, { readonly turnId: string; readonly version: number; /** The owner made this version. */ readonly owner: boolean }>();
@@ -410,18 +454,30 @@ export const makeArtifacts = (opts: {
     });
 
   /** A design's change as files: the pages first, the canvas that names them last. */
-  const designWrites = (changes: ReadonlyArray<DesignChange>, seen: (canvas: Canvas, read: (path: string) => string) => void) => (text: (path: string) => string) => {
+  const designWrites = (changes: ReadonlyArray<DesignChange>, seen: (canvas: Canvas, read: (path: string) => string, before: Canvas) => void) => (text: (path: string) => string) => {
     const files = new Map<string, string | null>();
     const read = (path: string): string => files.get(path) ?? text(path);
-    let canvas = parseCanvas(text(DESIGN_CANVAS_FILE));
+    const before = parseCanvas(text(DESIGN_CANVAS_FILE));
+    let canvas = before;
     for (const change of changes) {
       const done = applyDesignChange(canvas, change, read);
       canvas = done.canvas;
       for (const [path, html] of done.files) files.set(path, html);
     }
-    seen(canvas, read);
+    seen(canvas, read, before);
     return [...files, [DESIGN_CANVAS_FILE, canvasText(canvas)] as const];
   };
+
+  /** The change with the design system it names, as that stands now. */
+  const withSystem = (projectId: string, change: DesignAsk) =>
+    Effect.gen(function* () {
+      if (change.do !== "system") return change;
+      if (change.system === null) return { do: "use-system", system: null } satisfies DesignChange;
+      const found = Option.getOrUndefined(yield* store.get(change.system.trim()));
+      if (found?.kind !== "system" || found.projectId !== projectId) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noSystem));
+      const system = parseSystem(yield* Effect.tryPromise(() => readFile(join(versionDir(found.id, found.version), SYSTEM_FILE), "utf8")));
+      return { do: "use-system", system: { id: found.id, version: found.version, title: found.title, tokens: system.tokens.map(({ id, value }) => ({ id, value })) } } satisfies DesignChange;
+    });
 
   const design: ArtifactsShape["design"] = (input) =>
     Effect.gen(function* () {
@@ -432,16 +488,21 @@ export const makeArtifacts = (opts: {
       if (previous !== undefined && previous.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.otherKind(previous.kind, "design")));
       const title = oneLine(input.title ?? "", ARTIFACT_TITLE_MAX);
       if (previous === undefined && title === "") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noTitle));
+      const changes = yield* Effect.forEach("do" in input.change ? [input.change] : input.change, (c) => withSystem(input.projectId, c));
+      let touched: string[] = [];
       let state = { screens: [] as DesignChanged["screens"], broken: [] as string[], tweaks: [] as DesignChanged["tweaks"] };
       const done = yield* revise(
         previous === undefined ? { fresh: { kind: "design", title, projectId: input.projectId, threadId: input.threadId } } : { previous },
         { turnId: input.turnId, agent: thread.value.agent },
         input.note,
         false,
-        designWrites([input.change], (canvas, read) => {
+        designWrites(changes, (canvas, read, before) => {
+          const was = new Map(before.screens.map((s) => [s.id, JSON.stringify(s)]));
+          touched = canvas.screens.filter((s) => was.get(s.id) !== JSON.stringify(s)).map((s) => s.id);
           state = { screens: canvas.screens.map((s) => ({ name: s.name, drawn: s.rev !== null })), broken: brokenLinks(canvas, read), tweaks: canvas.tweaks };
         }),
       );
+      yield* tell({ id: done.artifact.id, by: { agent: thread.value.agent, threadId: input.threadId }, screens: touched });
       return { ...done, ...state };
     }).pipe(publishes);
 
@@ -450,7 +511,10 @@ export const makeArtifacts = (opts: {
       const previous = Option.getOrUndefined(yield* store.get(id));
       if (previous?.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
       if (edits.length === 0) return previous;
-      return (yield* revise({ previous }, "owner", OWNER_NOTE, edits.some((e) => e.do === "remove" || e.do === "remove-page"), designWrites(edits, () => undefined))).artifact;
+      const changes = yield* Effect.forEach(edits, (e) => withSystem(previous.projectId, e));
+      const { artifact } = yield* revise({ previous }, "owner", OWNER_NOTE, edits.some((e) => DESIGN_APART.has(e.do)), designWrites(changes, () => undefined));
+      yield* tell({ id, by: null, screens: [] });
+      return artifact;
     }).pipe(publishes, Effect.mapError(ownerFailure));
 
   const docWrites = (kind: DocKind, title: string, apply: DocChange) => (text: (path: string) => string) => {
@@ -587,7 +651,7 @@ export const makeArtifacts = (opts: {
     if (artifact.kind !== "design") return { artifact, files: all.filter((f) => f.path === ARTIFACT_ENTRY), screens: [] };
     const design = await canvasIn(dir);
     const drawn = shareLayout(design);
-    const tail = Buffer.from(tweaksTail(design.tweaks), "utf8");
+    const tail = Buffer.from(tweaksTail(designValues(design)), "utf8");
     const screens = drawn.map(({ id: screen, name, x, y, width, height }) => ({ file: screenFile(screen), name, x, y, width, height }));
     return { artifact, files: all.filter((f) => screens.some((s) => s.file === f.path)).map((f) => ({ ...f, bytes: Buffer.concat([f.bytes, tail]) })), screens };
   };
@@ -598,6 +662,93 @@ export const makeArtifacts = (opts: {
       return yield* Effect.tryPromise({ try: () => pagesOf(artifact, dir), catch: () => new ArtifactFailed({ reason: "storage" }) });
       // Not while a turn draws into this version.
     }).pipe(publishing.withPermits(1));
+
+  /** A copy of these files of their own for as long as `work` needs them: the version may change meanwhile. */
+  const laidOut = async <A>(files: ReadonlyArray<SourceFile>, work: (dir: string) => Promise<A>): Promise<A> => {
+    const dir = join(root, `.print-${randomUUID()}`);
+    try {
+      for (const file of files) {
+        await mkdir(dirname(join(dir, file.path)), { recursive: true, mode: DIR_MODE });
+        await writeFile(join(dir, file.path), file.bytes, { mode: FILE_MODE, flag: "wx" });
+      }
+      return await work(await realpath(dir));
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  };
+
+  /** A design's version, as it stands: its canvas and a reader of its screens. */
+  const drawnDesign = (projectId: string | null, id: string, version: number | undefined) =>
+    Effect.gen(function* () {
+      const found = yield* versionOf(id, version).pipe(Effect.mapError(() => new PublishRefused(ARTIFACT_COPY.notFound)));
+      if (projectId !== null && found.artifact.projectId !== projectId) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
+      const files = yield* Effect.tryPromise({ try: () => filesOf(found.dir), catch: () => new PublishRefused(ARTIFACT_COPY.failed) });
+      const read = (path: string): string => Buffer.from(files.find((f) => f.path === path)?.bytes ?? []).toString("utf8");
+      return { ...found, files, read };
+    });
+
+  const find: ArtifactsShape["find"] = (projectId, id, text, matchCase, version, wanted) =>
+    Effect.gen(function* () {
+      const { artifact, read } = yield* drawnDesign(projectId, id, version);
+      if (artifact.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.otherKind(artifact.kind, "design")));
+      return yield* Effect.try({
+        try: () => findWords(parseCanvas(read(DESIGN_CANVAS_FILE)), text, matchCase, read, wanted),
+        catch: (e) => new PublishRefused(e instanceof DesignRefused ? e.message : ARTIFACT_COPY.failed),
+      });
+    });
+
+  const exportAs: ArtifactsShape["exportAs"] = (projectId, input) =>
+    Effect.gen(function* () {
+      const { artifact, files, read } = yield* drawnDesign(projectId, input.artifactId, input.version);
+      const { as } = input;
+      const { drawer } = opts;
+      if (artifact.kind === "pdf") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.printsItself));
+      const picture = as === "png" || as === "svg";
+      if (picture && drawer === undefined) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noPictures));
+      const selector = input.selector === undefined ? null : cleanSelector(input.selector.trim());
+      if (selector === "") return yield* Effect.fail(new PublishRefused(DESIGN_COPY.noElement(input.selector ?? "")));
+      return yield* Effect.tryPromise({
+        try: async (): Promise<ExportedFile> => {
+          const draw = async (dir: string, file: string, size: { readonly width: number; readonly height: number | null }): Promise<Uint8Array> => {
+            const drawn = await drawer!(opts.renders.grantArtifact(artifact.projectId, dir, file), { as: as as Drawing["as"], ...size, selector, scale: Math.min(4, Math.max(0.1, input.scale ?? 2)) });
+            if (drawn === null) throw new PublishRefused(ARTIFACT_COPY.notDrawn);
+            return drawn;
+          };
+          if (artifact.kind !== "design") {
+            // The page made of it, not the file it is kept in.
+            const own = artifact.kind === "page" ? files : files.filter((f) => f.path === ARTIFACT_ENTRY);
+            if (as === "zip") return oneOrZip(artifact.title, "zip", [{ name: artifact.title, bytes: zipOf(own) }]);
+            if (as === "html") return exported(artifact.title, as, own.find((f) => f.path === ARTIFACT_ENTRY)!.bytes);
+            return exported(artifact.title, as, await laidOut(own, (dir) => draw(dir, ARTIFACT_ENTRY, { width: PAGE_WIDTH, height: null })));
+          }
+          const canvas = parseCanvas(read(DESIGN_CANVAS_FILE));
+          const wanted = input.screens?.map((name): DesignScreen => {
+            const s = canvas.screens.find((one) => one.id === name) ?? canvas.screens.find((one) => one.name.toLowerCase() === name.trim().toLowerCase());
+            if (s === undefined) throw new PublishRefused(DESIGN_COPY.noScreen(name, canvas));
+            if (s.rev === null) throw new PublishRefused(DESIGN_COPY.notDrawn(s.name));
+            return s;
+          });
+          const screens = wanted ?? canvas.screens.filter((s) => s.rev !== null && s.hidden !== true);
+          if (screens.length === 0) throw new PublishRefused(ARTIFACT_COPY.nothingDrawn);
+          if (selector !== null && screens.length > 1) throw new PublishRefused(ARTIFACT_COPY.oneScreen);
+          if (selector !== null && !picture) {
+            const part = elementHtml(read(screenFile(screens[0]!.id)), selector);
+            if (part === null) throw new PublishRefused(DESIGN_COPY.noElement(selector));
+            return exported(screens[0]!.name, "html", Buffer.from(part, "utf8"));
+          }
+          const tail = tweaksTail(designValues(canvas)) + (picture ? "" : GO_TAIL);
+          const pages = screens.map((s) => ({ path: screenFile(s.id), bytes: Buffer.from(read(screenFile(s.id)) + tail, "utf8") }));
+          if (as === "zip") return screensZip(artifact.title, screens.map((s) => ({ ...s, file: screenFile(s.id) })), pages);
+          if (as === "html") return oneOrZip(artifact.title, as, pages.map((f, i) => ({ name: screens[i]!.name, bytes: f.bytes })));
+          return laidOut(pages, async (dir) => {
+            const drawn: { readonly name: string; readonly bytes: Uint8Array }[] = [];
+            for (const s of screens) drawn.push({ name: s.name, bytes: await draw(dir, screenFile(s.id), { width: s.width, height: s.height }) });
+            return oneOrZip(artifact.title, as, drawn);
+          });
+        },
+        catch: (error) => (error instanceof PublishRefused ? error : new PublishRefused(ARTIFACT_COPY.failed)),
+      });
+    });
 
   const print: ArtifactsShape["print"] = (projectId, source, paper) =>
     Effect.gen(function* () {
@@ -611,7 +762,7 @@ export const makeArtifacts = (opts: {
         if (found.artifact.kind === "pdf") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.printsItself));
         project = found.artifact.projectId;
         made = yield* Effect.tryPromise({ try: () => pagesOf(found.artifact, found.dir), catch: () => new PublishRefused(ARTIFACT_COPY.failed) });
-        if (found.artifact.kind === "design" && made.screens.length === 0) return yield* Effect.fail(new PublishRefused("Nothing is drawn yet."));
+        if (found.artifact.kind === "design" && made.screens.length === 0) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.nothingDrawn));
       } else {
         const files = yield* sourceOf({ threadId: "", projectId: project, ...source }).pipe(
           provide,
@@ -624,28 +775,19 @@ export const makeArtifacts = (opts: {
       }
       return yield* Effect.tryPromise({
         try: async () => {
-          // A copy of its own for as long as it is printed: the version may change meanwhile.
-          const dir = join(root, `.print-${randomUUID()}`);
-          try {
-            for (const file of made.files) {
-              await mkdir(dirname(join(dir, file.path)), { recursive: true, mode: DIR_MODE });
-              await writeFile(join(dir, file.path), file.bytes, { mode: FILE_MODE, flag: "wx" });
-            }
-            const real = await realpath(dir);
+          return laidOut(made.files, async (real) => {
             const one = async (file: string, on: PrintPaper): Promise<Uint8Array> => {
               const bytes = await printer(opts.renders.grantArtifact(project, real, file), on);
               if (bytes === null) throw new PublishRefused(ARTIFACT_COPY.notPrinted);
               return bytes;
             };
-            if (made.screens.length === 0) return await one(ARTIFACT_ENTRY, paper);
+            if (made.screens.length === 0) return one(ARTIFACT_ENTRY, paper);
             // A page per screen, at the screen's own size.
             const pages: Uint8Array[] = [];
             for (const s of made.screens) pages.push(await one(s.file, { width: s.width / CSS_INCH, height: s.height / CSS_INCH, landscape: false, margin: 0, numbers: false, own: false }));
             // A screen that runs a little over its height is still one page.
             return (await pdfWork("arrange", pages[0]!, { parts: pages.map((file, i) => (i === 0 ? { pages: "1" } : { file, pages: "1" })) })).file;
-          } finally {
-            await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-          }
+          });
         },
         catch: (error) => (error instanceof PublishRefused ? error : new PublishRefused(ARTIFACT_COPY.notPrinted)),
       });
@@ -673,6 +815,7 @@ export const makeArtifacts = (opts: {
         provide,
         Effect.catchCause(() => log("a restore failed").pipe(Effect.andThen(fail("storage")))),
       );
+      yield* tell({ id, by: null, screens: [] });
       return next;
     }).pipe(Effect.uninterruptible, publishing.withPermits(1));
 
@@ -701,5 +844,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, editDesign, projectFile, doc, editDoc, docText, pdf, editPdf, pdfFile, print, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
+  return { publish, design, editDesign, projectFile, doc, editDoc, docText, pdf, editPdf, pdfFile, print, exportAs, find, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
 };

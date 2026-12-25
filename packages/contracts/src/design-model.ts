@@ -30,11 +30,34 @@ export const DesignScreen = Schema.Struct({
   page: Schema.optionalKey(Schema.String),
   /** Kept, but not on the canvas, in Play, in a build or in a share. */
   hidden: Schema.optionalKey(Schema.Boolean),
+  /** Nothing changes it until it is unlocked. */
+  locked: Schema.optionalKey(Schema.Boolean),
+  /** Screens with the same one are taken and moved together. */
+  group: Schema.optionalKey(Schema.String),
 });
 export type DesignScreen = typeof DesignScreen.Type;
 
 export const DesignPage = Schema.Struct({ id: Schema.String, name: Schema.String });
 export type DesignPage = typeof DesignPage.Type;
+
+/** A line across a page that screens fall in with: `x`: upright at `at`; `y`: level. */
+export const DesignGuide = Schema.Struct({ id: Schema.String, page: Schema.String, axis: Schema.Literals(["x", "y"]), at: Schema.Number });
+export type DesignGuide = typeof DesignGuide.Type;
+/** Columns drawn over every screen while the owner lays it out; in CSS pixels. */
+export const DesignGrid = Schema.Struct({ columns: Schema.Number, margin: Schema.Number, gutter: Schema.Number });
+export type DesignGrid = typeof DesignGrid.Type;
+export const DESIGN_GRID_LIMITS = { columns: 24, margin: 400, gutter: 200 } as const;
+export const DESIGN_MAX_GUIDES = 100;
+export const GUIDE_ID = /^[a-z0-9-]{1,40}$/;
+/** The columns of a screen this wide: left edge and width of each. */
+export const gridColumns = (grid: DesignGrid, width: number): { readonly x: number; readonly width: number }[] => {
+  const each = (width - 2 * grid.margin - (grid.columns - 1) * grid.gutter) / grid.columns;
+  return each <= 0 ? [] : Array.from({ length: grid.columns }, (_, i) => ({ x: grid.margin + i * (each + grid.gutter), width: each }));
+};
+
+/** The design system a design uses, as it was when it was put on: its values are the screens' `--<id>`. */
+export const DesignSystemUse = Schema.Struct({ id: Schema.String, version: Schema.Number, title: Schema.String, tokens: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })) });
+export type DesignSystemUse = typeof DesignSystemUse.Type;
 
 export const DESIGN_TWEAK_KINDS = ["color", "number", "choice", "toggle"] as const;
 export const DesignTweak = Schema.Struct({
@@ -88,6 +111,12 @@ export const tweaksTail = (tweaks: ReadonlyArray<DesignTweak>): string =>
     ? ""
     : `\n<style>:root{${tweaks.map((t) => `--${t.id}:${tweakCss(t)}`).join(";")}}</style><script>Object.entries(${JSON.stringify(Object.fromEntries(tweaks.map((t) => [t.id, t.value])))}).forEach(([k,v])=>document.documentElement.setAttribute("data-"+k,v))</script>\n`;
 
+/** Everything a design's screens read: the design system's values, then its own tweaks, which win. */
+export const designValues = (d: { readonly tweaks: ReadonlyArray<DesignTweak>; readonly system?: DesignSystemUse }): ReadonlyArray<DesignTweak> =>
+  d.system === undefined
+    ? d.tweaks
+    : [...d.system.tokens.filter((t) => !d.tweaks.some((own) => own.id === t.id)).map(({ id, value }): DesignTweak => ({ id, label: id, kind: "choice", value, initial: value })), ...d.tweaks];
+
 /** The screens a page's HTML links to, by what it wrote (`back` and `restart` are Play's own). */
 export const linksIn = (html: string): string[] => {
   const found = new Set<string>();
@@ -111,6 +140,9 @@ export const DesignEdit = Schema.Union([
     height: Schema.optionalKey(Num),
     page: Schema.optionalKey(Schema.String),
     hidden: Schema.optionalKey(Schema.Boolean),
+    locked: Schema.optionalKey(Schema.Boolean),
+    /** Empty takes it out of its group. */
+    group: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ do: Schema.Literal("duplicate"), screen: Schema.String }),
   Schema.Struct({ do: Schema.Literal("remove"), screen: Schema.String }),
@@ -121,8 +153,60 @@ export const DesignEdit = Schema.Union([
   /** Takes a page away with its screens. */
   Schema.Struct({ do: Schema.Literal("remove-page"), page: Schema.String }),
   Schema.Struct({ do: Schema.Literal("set-tweak"), tweak: Schema.String, value: Schema.String }),
-  /** Other words in a drawn screen, for words that are there once. */
-  Schema.Struct({ do: Schema.Literal("words"), screen: Schema.String, from: Schema.String, to: Schema.String }),
+  /** Other words in a drawn screen, for words that are there once: in it, or in the element at `selector`. */
+  Schema.Struct({ do: Schema.Literal("words"), screen: Schema.String, from: Schema.String, to: Schema.String, selector: Schema.optionalKey(Schema.String) }),
+  /** Sets elements' own CSS (`style`); an empty value takes the property off. */
+  Schema.Struct({ do: Schema.Literal("style"), screen: Schema.String, selectors: Schema.Array(Schema.String), set: Schema.Record(Schema.String, Schema.String) }),
+  Schema.Struct({ do: Schema.Literal("remove-element"), screen: Schema.String, selector: Schema.String }),
+  Schema.Struct({ do: Schema.Literal("duplicate-element"), screen: Schema.String, selector: Schema.String }),
+  /** Other words wherever they stand, in every drawn screen or in these. */
+  Schema.Struct({ do: Schema.Literal("replace"), from: Schema.String, to: Schema.String, matchCase: Schema.optionalKey(Schema.Boolean), screens: Schema.optionalKey(Schema.Array(Schema.String)) }),
+  /** Puts a guide on a page, or moves the one of this id. */
+  Schema.Struct({ do: Schema.Literal("guide"), guide: Schema.String, page: Schema.String, axis: Schema.Literals(["x", "y"]), at: Num }),
+  Schema.Struct({ do: Schema.Literal("remove-guide"), guide: Schema.String }),
+  Schema.Struct({ do: Schema.Literal("grid"), grid: Schema.NullOr(DesignGrid) }),
+  /** The design system the screens read, by its artifact's id; the version it has now. Null: none. */
+  Schema.Struct({ do: Schema.Literal("system"), system: Schema.NullOr(Schema.String) }),
 ]);
 export type DesignEdit = typeof DesignEdit.Type;
 export const DESIGN_EDITS_MAX = 60;
+/** Changes whose way back is the version before them: each makes one of its own. */
+export const DESIGN_APART: ReadonlySet<DesignEdit["do"]> = new Set<DesignEdit["do"]>(["remove", "remove-page", "remove-element", "duplicate-element", "replace", "system"]);
+
+/** What `FindInDesign` found in one screen. */
+export const DesignFound = Schema.Struct({ screen: Schema.String, name: Schema.String, count: Schema.Number, /** The words around the first. */ around: Schema.String, locked: Schema.Boolean });
+export type DesignFound = typeof DesignFound.Type;
+
+export const DESIGN_ALIGNS = ["left", "center", "right", "top", "middle", "bottom", "spread-x", "spread-y"] as const;
+export type DesignAlign = (typeof DESIGN_ALIGNS)[number];
+/** Moves these screens into line with each other, or apart by the same gap. Locked ones stay. */
+export const alignScreens = (screens: ReadonlyArray<DesignScreen>, how: DesignAlign): DesignEdit[] => {
+  if (screens.length < 2) return [];
+  const across = how === "left" || how === "center" || how === "right" || how === "spread-x";
+  const from = (s: DesignScreen): number => (across ? s.x : s.y);
+  const size = (s: DesignScreen): number => (across ? s.width : s.height);
+  const low = Math.min(...screens.map(from));
+  const high = Math.max(...screens.map((s) => from(s) + size(s)));
+  const to = new Map<string, number>();
+  if (how === "spread-x" || how === "spread-y") {
+    const line = [...screens].sort((a, b) => from(a) - from(b));
+    const gap = (high - low - line.reduce((sum, s) => sum + size(s), 0)) / (line.length - 1);
+    let at = low;
+    for (const s of line) {
+      to.set(s.id, at);
+      at += size(s) + gap;
+    }
+  } else for (const s of screens) to.set(s.id, how === "left" || how === "top" ? low : how === "right" || how === "bottom" ? high - size(s) : (low + high - size(s)) / 2);
+  return screens
+    .filter((s) => s.locked !== true && Math.round(to.get(s.id)!) !== from(s))
+    .map((s) => ({ do: "screen", screen: s.id, [across ? "x" : "y"]: Math.round(to.get(s.id)!) }));
+};
+/** The screens taken with these: every one of their groups. */
+export const withGroups = (screens: ReadonlyArray<DesignScreen>, ids: ReadonlyArray<string>): string[] => {
+  const groups = new Set(screens.flatMap((s) => (ids.includes(s.id) && s.group ? [s.group] : [])));
+  return screens.filter((s) => ids.includes(s.id) || (s.group && groups.has(s.group))).map((s) => s.id);
+};
+/** A group's name no screen has yet. */
+export const newGroup = (screens: ReadonlyArray<DesignScreen>): string => {
+  for (let n = 1; ; n++) if (!screens.some((s) => s.group === `Group ${n}`)) return `Group ${n}`;
+};

@@ -10,9 +10,8 @@ import { forwardRef } from "react";
 
 export const FRAME_SANDBOX = "allow-scripts allow-forms";
 
-/** The server's http origin (`ws://127.0.0.1:p/rpc` → `http://127.0.0.1:p`); `null` in a host's window. */
-const serverOrigin = (): string | null => {
-  if (window.aftermathRemote !== undefined) return null;
+/** This Mac's server's http origin (`ws://127.0.0.1:p/rpc` → `http://127.0.0.1:p`). */
+const localOrigin = (): string | null => {
   try {
     const config = window.aftermath;
     if (config === undefined) return null;
@@ -25,12 +24,18 @@ const serverOrigin = (): string | null => {
   }
 };
 
+/** The same, for what that server renders of its own; `null` in a host's window. */
+const serverOrigin = (): string | null => (window.aftermathRemote !== undefined ? null : localOrigin());
+
 /** Whether this window can show renders (this Mac's own window, connected to its own server). */
 export const canRender = (): boolean => serverOrigin() !== null;
 
 /** A grant's server-relative URL as the frame's src; `null` for anything but `FRAME_PATH/…` on the server. */
-export const frameSrc = (grantUrl: string): string | null => {
-  const origin = serverOrigin();
+export const frameSrc = (grantUrl: string): string | null => srcAt(serverOrigin(), grantUrl);
+/** The same for a design's screen, which a host's window shows from this Mac too (`GrantDesignScreen`). */
+export const screenSrc = (grantUrl: string): string | null => srcAt(localOrigin(), grantUrl);
+
+const srcAt = (origin: string | null, grantUrl: string): string | null => {
   if (origin === null) return null;
   try {
     const url = new URL(grantUrl, origin);

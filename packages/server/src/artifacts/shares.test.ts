@@ -56,7 +56,7 @@ const run = async (body: (env: Env) => Effect.Effect<void, unknown, SqlClient.Sq
       yield* Threads.insert({ id: "t1", projectId, title: "t", agent: "claude", model: "m", permissionMode: "ask", accountId: DEFAULT_CLAUDE_ACCOUNT_ID });
       const artifacts = makeArtifacts({ dataDir: dir, sql, renders: { grantArtifact: () => "" } });
       const shares = makeArtifactShares({ sql, artifacts, request: (...args) => Effect.promise(async () => (tokens.get() === null ? undefined : client.shareRequest(...args))) });
-      const server = artifactToolsProvider(artifacts, {} as never, shares)({ threadId: "t1", turnId: "u1", projectId, caller: "local", cardTurn: false })[0]!;
+      const server = artifactToolsProvider(artifacts, {} as never, shares, { peers: () => [] })({ threadId: "t1", turnId: "u1", projectId, caller: "local", cardTurn: false })[0]!;
       yield* body({
         artifacts,
         shares,

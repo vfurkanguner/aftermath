@@ -69,11 +69,13 @@ export type DesignComments = typeof DesignComments.Type;
 export const awaitsReply = (c: DesignComment): boolean => !c.resolved && c.messages.at(-1)?.agent === null;
 
 const SELECTOR = /^[a-zA-Z0-9 >:()_#-]{0,400}$/;
+/** A picked element's path, or empty when it is not one. */
+export const cleanSelector = (selector: string): string => (SELECTOR.test(selector) ? selector : "");
 /** A target as told by a page (untrusted): cut and checked. */
 export const cleanTarget = (t: DesignTarget): DesignTarget => ({
   label: Array.from(t.label.replace(/\s+/g, " ").trim()).slice(0, DESIGN_LABEL_MAX).join(""),
   kind: t.kind,
-  selector: SELECTOR.test(t.selector) ? t.selector : "",
+  selector: cleanSelector(t.selector),
 });
 
 /** `“Pay $84” button`, or `area` when it has no words. */

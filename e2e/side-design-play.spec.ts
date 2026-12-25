@@ -173,6 +173,6 @@ test("design-used-by-hand", async () => {
 
   // The keys, for whoever asks.
   await canvas.press("?");
-  await expect(page.getByTestId("keyboard-shortcuts").getByText("Duplicate the screen")).toBeVisible();
+  await expect(page.getByTestId("keyboard-shortcuts").getByText("Duplicate what is taken")).toBeVisible();
   await screenshot(page, t, "keys");
 });

@@ -114,6 +114,14 @@ export const PROJECT_READ_TAGS: ReadonlySet<string> = new Set([
   "PreviewAttachment",
   "GrantHtmlRender",
   "GrantHtmlBlock",
+  // A design, looked at with the others who have it open.
+  "ListArtifacts",
+  "GetArtifact",
+  "GetDesign",
+  "ReadDesignScreen",
+  "WatchDesign",
+  "PointInDesign",
+  "FindInDesign",
 ]);
 
 /** Project RPCs that change how the project's board runs (`board.manage`). */

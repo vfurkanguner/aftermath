@@ -193,10 +193,16 @@ export const frameHandler = (renders: HtmlRenders["Service"]) => (request: HttpS
     if (entry.kind === "block") {
       // A block has one file; its relative links resolve under the cap and find nothing.
       if (parsed.segments.length !== 1 || parsed.segments[0] !== HTML_BLOCK_FILE) return notFound();
-      const headers = { ...headersFor(self, contentTypeOf(HTML_BLOCK_FILE)), "content-length": String(entry.html.byteLength) };
+      const screen = entry.screen === true;
+      const html = screen ? Buffer.concat([entry.html, PICKER]) : entry.html;
+      const headers = {
+        ...headersFor(self, contentTypeOf(HTML_BLOCK_FILE), screen ? artifactCsp(self) : frameCsp(self)),
+        ...(screen ? { "x-dns-prefetch-control": "off" } : {}),
+        "content-length": String(html.byteLength),
+      };
       return head
         ? HttpServerResponse.empty({ status: 200, headers })
-        : HttpServerResponse.uint8Array(entry.html, { status: 200, headers });
+        : HttpServerResponse.uint8Array(html, { status: 200, headers });
     }
     return yield* serveFile(entry, parsed.segments, self, head);
   });

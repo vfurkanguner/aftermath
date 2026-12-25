@@ -155,6 +155,9 @@ export default defineConfig({
       "fractional-indexing",
       // Excel files (contracts `sheet-xlsx.ts`).
       "fflate",
+      // A screen's HTML, read to change one element of it (`artifacts/screen-html.ts`).
+      "parse5",
+      "entities",
       // The emulator's gRPC client (device panel): pure JS, bundled with its whole tree.
       "@grpc/grpc-js",
       "@grpc/proto-loader",

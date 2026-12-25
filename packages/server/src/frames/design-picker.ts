@@ -2,7 +2,7 @@
  * Added to the end of a design's screen as it is served (never to its stored file): the canvas asks
  * what is at a point, or for the page's whole outline (Layers), and the page answers with elements'
  * words, kinds, CSS paths and boxes. It sets the design's tweaks (`--<id>`, `data-<id>`), hides what
- * the owner hid, and turns a click on a link to another screen, and Play's own keys, into a word to
+ * the owner hid, tells and shows an element's styles (Properties), and turns a click on a link to another screen, and Play's own keys, into a word to
  * the canvas. The frame is an opaque origin and what it says is only ever text and numbers, checked
  * again by who asked.
  */
@@ -30,6 +30,15 @@ const SCRIPT = `(() => {
     const box = el.getBoundingClientRect();
     return { label: wordsOf(el, kind), kind, selector: pathOf(el), box: { x: box.x, y: box.y, width: box.width, height: box.height } };
   };
+  // A path starts at the body's children, or at an id.
+  const find = (path) => { try { return document.querySelector(path.startsWith("#") ? path : "body > " + path); } catch { return null; } };
+  const read = (style, names) => Object.fromEntries(names.map((p) => [p, style.getPropertyValue(p).slice(0, 400)]));
+  const inspect = (paths, names) => paths.map((path) => {
+    const el = find(path);
+    if (!el) return null;
+    const box = el.getBoundingClientRect();
+    return { box: { x: box.x, y: box.y, width: box.width, height: box.height }, shown: read(getComputedStyle(el), names), own: el.style ? read(el.style, names) : {} };
+  });
   const OUTLINE_MAX = 300;
   const outline = () => {
     const nodes = [];
@@ -62,8 +71,11 @@ const SCRIPT = `(() => {
     if (aftermath === "tweaks") tweak(e.data.values);
     else if (aftermath === "outline") say({ aftermath: "outlined", n, nodes: outline() });
     else if (aftermath === "hide") {
-      hidden.textContent = e.data.selectors.map((s) => s + "{visibility:hidden!important}").join("");
+      hidden.textContent = e.data.selectors.map((s) => (s.startsWith("#") ? s : "body > " + s) + "{visibility:hidden!important}").join("");
       document.head.append(hidden);
+    } else if (aftermath === "inspect") say({ aftermath: "inspected", n, all: inspect(e.data.selectors, e.data.names) });
+    else if (aftermath === "style") {
+      for (const path of e.data.selectors) for (const [name, value] of Object.entries(e.data.set)) find(path)?.style?.setProperty(name, value);
     } else if (aftermath === "pick") {
       let el = document.elementFromPoint(e.data.x, e.data.y);
       el = el?.closest("button, a, [role=button], svg, select, label") ?? el;
