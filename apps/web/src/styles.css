@@ -452,8 +452,8 @@
   --secondary-foreground: var(--accent-foreground);
   --muted: var(--surface);
   --muted-foreground: var(--text-muted);
-  /* A destructive button as drawn: softer than the theme's danger. */
-  --destructive: #e0625e;
+  /* A destructive button: the drawing's red, dark enough for its white label (4.6:1). */
+  --destructive: #d83833;
   --input: var(--border);
   --ring: var(--tint);
   --radius: 0.625rem;
