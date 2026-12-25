@@ -6,6 +6,7 @@ import { AftermathMark } from "@/chat/aftermath-mark";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { useSignIn } from "@/settings/sign-in-section";
+import { holdFrame } from "./onboarding-store";
 import { STEP_COPY } from "./onboarding-steps";
 
 /*
@@ -147,6 +148,7 @@ export function OnboardingFrame({
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
+  useEffect(() => holdFrame(), []);
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent

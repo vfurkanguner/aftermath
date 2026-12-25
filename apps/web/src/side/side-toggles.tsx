@@ -11,6 +11,7 @@ import { tabTitle } from "./side-kinds";
 import { clearRevealHint, useRevealHint, useRevealHintElsewhere } from "./side-reveal";
 import { Icon } from "@/components/ui/icon";
 import { NeedsYouBell } from "@/shell/needs-you-bell";
+import { useOnboardingLocal } from "@/onboarding/onboarding-store";
 import { useIsHostOwner } from "@/remote/remote-config";
 
 /*
@@ -32,6 +33,8 @@ const tooltipOf = (open: boolean, what: "sidebar" | "side panel", shortcut: stri
 export function SideToggles() {
   const { leftOpen, rightOpen } = useSideLayout();
   const hostOwner = useIsHostOwner();
+  // Setup covers the panels these two open.
+  const setup = useOnboardingLocal().framed;
   const leftLabel = tooltipOf(leftOpen, "sidebar", formatShortcut("toggle-sidebar"));
   const rightLabel = tooltipOf(rightOpen, "side panel", formatShortcut("toggle-side-panel"));
   // Card AFT-548: an agent revealed a side-panel tab in this chat while the owner was in another.
@@ -53,7 +56,7 @@ export function SideToggles() {
     <>
       <div
         data-testid="toggle-sidebar-slot"
-        className={`no-drag absolute ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
+        className={cn("no-drag absolute flex h-7 items-center gap-1", Z_SIDE_TOGGLE_CLASS, setup && "invisible")}
         style={{ top: TOGGLE_TOP, left: TOGGLE_LEFT }}
       >
         <Tooltip>
@@ -113,7 +116,7 @@ export function SideToggles() {
               aria-expanded={rightOpen}
               aria-controls={SIDE_PANEL_ID}
               onClick={toggleRight}
-              className={cn(TOP_BUTTON, rightOpen && "bg-s3-fill")}
+              className={cn(TOP_BUTTON, rightOpen && "bg-s3-fill", setup && "invisible")}
             >
               <Icon name="sidePanel" />
             </Button>

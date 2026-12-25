@@ -77,14 +77,23 @@ const WELCOME_ROWS: ReadonlyArray<{ readonly icon: IconName; readonly title: str
   { icon: "phone", title: "Connect your phone", meta: "The iPhone app" },
 ];
 
-export function WelcomeStep({ accountSignIn }: { readonly accountSignIn: boolean }) {
+/** `signIn`: signing in is a step still to come. */
+export function WelcomeStep({ signIn }: { readonly signIn: boolean }) {
   return (
     <div data-testid="onboarding-step-welcome" className="flex flex-col gap-5">
-      <Group>
-        {WELCOME_ROWS.filter((row) => accountSignIn || row.signIn !== true).map((row) => (
-          <ListItem key={row.title} className={GROUP_ROW} icon={<Icon name={row.icon} size="md" />} title={row.title} meta={row.meta} />
+      <div className="grid grid-cols-3 gap-3 max-md:grid-cols-2">
+        {WELCOME_ROWS.filter((row) => signIn || row.signIn !== true).map((row) => (
+          <div key={row.title} className="flex min-h-37 flex-col gap-5 rounded-card bg-surface p-5 ring-1 ring-sidebar-line ring-inset">
+            <span aria-hidden="true" className="flex size-9 items-center justify-center rounded-lg bg-text/5 text-text">
+              <Icon name={row.icon} size="md" />
+            </span>
+            <span className="flex flex-col gap-1">
+              <span className="text-ui-md font-semibold text-text">{row.title}</span>
+              <span className="text-ui-sm text-text-muted">{row.meta}</span>
+            </span>
+          </div>
         ))}
-      </Group>
+      </div>
     </div>
   );
 }

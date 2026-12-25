@@ -8,6 +8,7 @@ import { useAppSettings } from "@/data/accounts";
 import { useSignIn } from "@/settings/sign-in-section";
 import { advance, dismiss, restart, shownStep, visibleSteps } from "./onboarding-model";
 import { pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, showSummary } from "./onboarding-store";
+import { cn } from "@/lib/utils";
 import { OnboardingFrame, StepNav, useSignInOptions } from "./onboarding-frame";
 import { MachinesStep, ProjectStep } from "./onboarding-machines-projects";
 import { DoneDialog, PhoneStep, PrefsStep } from "./onboarding-finish";
@@ -173,7 +174,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
 
   const body =
     step === "welcome" ? (
-      <WelcomeStep accountSignIn={accountSignIn} />
+      <WelcomeStep signIn={accountSignIn && !signIn.signedIn} />
     ) : step === "workspace" ? (
       <WorkspaceStep prefs={prefs} onPick={(workspace) => void saveOnboarding({ ...prefs, step, workspace })} />
     ) : step === "agents" ? (
@@ -197,7 +198,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* `key`: each step starts scrolled to the top, with its own state. */}
         <div key={step} data-testid="onboarding-body" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-7 pt-12 pb-6">
-          <div className="mx-auto flex w-full max-w-155 flex-col gap-5">
+          <div className={cn("mx-auto flex w-full flex-col", step === "welcome" ? "my-auto max-w-190 gap-7 pb-6" : "max-w-155 gap-5")}>
             {/* The sign-in screen brings its own headline (SignInSlack.dc.html), and a step the
                 design draws without words under its title keeps them for screen readers only. */}
             {step === "sign-in" ? (
