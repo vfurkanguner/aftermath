@@ -149,10 +149,23 @@ test("organization-make-invite-share-join-leave", async () => {
   await expect(row).toBeVisible({ timeout: UI_MS });
   await shot(o.page, "members");
   await row.getByTestId("org-member-role").click();
+  await expect(o.page.getByTestId("org-role-member")).toContainText("Works on the projects they were given");
+  await shot(o.page, "member-role");
   await o.page.getByTestId("org-role-viewer").click();
   await expect(o.page.getByTestId("toast-host")).toContainText(`${ayse.email} is now Viewer.`, { timeout: UI_MS });
+  // Its only owner cannot just leave: someone takes over first.
+  await panel.getByTestId("org-menu").click();
+  await o.page.getByTestId("org-leave").click();
+  const leave = o.page.getByTestId("org-leave-dialog");
+  await expect(leave).toContainText("You are the only owner. Choose who takes over first.", { timeout: UI_MS });
+  await expect(leave.getByTestId("org-leave-confirm")).toBeDisabled();
+  await shot(o.page, "organization-leave");
+  await leave.getByTestId("org-leave-cancel").click();
+  await expect(leave).toHaveCount(0);
   await row.getByTestId("org-member-menu").click();
   await o.page.getByTestId("org-member-remove").click();
+  await expect(o.page.getByTestId("org-confirm-dialog")).toContainText("They lose access to its projects right away.");
+  await shot(o.page, "member-remove");
   await o.page.getByTestId("org-confirm").click();
   await expect(row).toHaveCount(0, { timeout: UI_MS });
   await expect(o.page.getByTestId("toast-host")).toContainText(`${ayse.email} was removed from Globex.`);
@@ -165,4 +178,25 @@ test("organization-make-invite-share-join-leave", async () => {
   await panel.getByTestId("org-gone-remove").click();
   await expect(panel.getByTestId("org-gone")).toHaveCount(0);
   await expect(workspaceButton(c.page)).toContainText("Personal");
+
+  // Invited again, she joins and this time leaves on her own: a member needs nobody's help for that.
+  await closeSettings(c.page);
+  panel = await openSettings(o.page, "org");
+  await panel.getByTestId("org-invite").click();
+  await invite.getByTestId("org-invite-email").fill(ayse.email);
+  await invite.getByTestId("org-invite-send").click();
+  await expect(invite).toHaveCount(0, { timeout: UI_MS });
+  panel = await openSettings(c.page, "org");
+  await panel.getByTestId("org-invite-join").click();
+  await consent.getByTestId("org-invite-accept").click();
+  await expect(workspaceButton(c.page)).toHaveAttribute("data-workspace-id", teamId, { timeout: UI_MS });
+  panel = await openSettings(c.page, "org");
+  await panel.getByTestId("org-menu").click();
+  await c.page.getByTestId("org-leave").click();
+  await c.page.getByTestId("org-leave-dialog").getByTestId("org-leave-confirm").click();
+  await expect(c.page.getByTestId("toast-host")).toContainText("You left Globex.", { timeout: UI_MS });
+  await expect(panel.getByTestId("org-none")).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("org-gone")).toHaveCount(0);
+  await expect(workspaceButton(c.page)).toContainText("Personal");
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE account_id = ?").get(ayse.sub)).toEqual({ n: 0 });
 });

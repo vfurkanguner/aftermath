@@ -191,6 +191,14 @@ export const manager = async (ctx: Ctx, teamId: string): Promise<{ sub: string; 
   return { sub: who.sub, mine };
 };
 
+/** The caller, when `accountId` is their own and they are a member: leaving needs no permission. */
+const leaver = async (ctx: Ctx, teamId: string, accountId: string) => {
+  const who = await bearer(ctx);
+  if (who === null || who.sub !== accountId) return null;
+  const mine = await permissionsIn(ctx.env.DB, who.sub, { kind: "team", id: teamId });
+  return mine === null ? null : { sub: who.sub, mine };
+};
+
 const within = (theirs: readonly Permission[], mine: readonly Permission[]): boolean => theirs.every((p) => mine.includes(p));
 
 const fullOwners = async (db: D1Database, teamId: string): Promise<number> => {
@@ -536,17 +544,17 @@ export const teamInviteRoute = async (ctx: Ctx): Promise<Response | null> => {
  * `PUT /cloud/teams/<id>/members/<accountId>` `{ role | permissions, projects? }` and `DELETE`
  * the same path. A member's permissions and projects change; an account that is not a member is
  * invited by id (it accepts itself). DELETE removes a member (and their project grants) or
- * withdraws the account's pending invite.
+ * withdraws the account's pending invite. Anyone may DELETE themselves: that is leaving the team.
  */
 export const memberRoute = async (ctx: Ctx): Promise<Response | null> => {
   const match = MEMBER_PATH.exec(ctx.url.pathname);
   const method = ctx.request.method;
   if (match === null || (method !== "PUT" && method !== "DELETE")) return null;
   const [, teamId, accountId] = match as unknown as [string, string, string];
-  const auth = await manager(ctx, teamId);
-  if (auth instanceof Response) return auth;
   const db = ctx.env.DB;
   const owner = { kind: "team" as const, id: teamId };
+  const auth = method === "DELETE" ? ((await leaver(ctx, teamId, accountId)) ?? (await manager(ctx, teamId))) : await manager(ctx, teamId);
+  if (auth instanceof Response) return auth;
   const theirs = await permissionsIn(db, accountId, owner);
   // A manager changes only members who hold no more than they do (only an owner changes an owner).
   if (theirs !== null && !within(theirs, auth.mine)) return forbidden("you can only change members who hold no more permissions than you");

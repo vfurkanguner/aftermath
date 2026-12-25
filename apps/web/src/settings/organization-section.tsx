@@ -41,11 +41,14 @@ import {
   canManageMembers,
   invitedAgo,
   isMe,
+  leaveBody,
+  leaveStep,
   looksLikeEmail,
   offerableProjects,
   memberName,
   policyRows,
   projectsLine,
+  ROLE_MEANING,
   roleChoices,
   roleLabel,
   teamLine,
@@ -359,6 +362,8 @@ function TeamView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<Confirm | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const mine = team.members.find((m) => isMe(m, myEmail));
   const workspaces = useWorkspaceState();
   const projects = useWorkspace()?.projects ?? [];
   // The organization as this Mac's workspace menu knows it (same id, else same name).
@@ -450,6 +455,20 @@ function TeamView({
             Switch to {team.name}
           </Button>
         )}
+        {mine === undefined ? null : (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="icon-compact" variant="quiet" data-testid="org-menu" aria-label={`More for ${team.name}`}>
+                <Icon name="more" size="sm" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem data-testid="org-leave" icon="close" variant="destructive" onSelect={() => setLeaving(true)}>
+                Leave {team.name}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       <Section
@@ -521,6 +540,21 @@ function TeamView({
           }}
         />
       ) : null}
+      {!leaving || mine === undefined ? null : (
+        <LeaveDialog
+          team={team}
+          me={mine}
+          projects={shared.length}
+          onClose={() => setLeaving(false)}
+          onChanged={onChanged}
+          onLeft={() => {
+            setLeaving(false);
+            if (local !== undefined) removeOrganization(local.id);
+            pushNoticeToast(`You left ${team.name}.`, "done");
+            onChanged();
+          }}
+        />
+      )}
       {confirming === null ? null : (
         <ConfirmDialog
           confirm={confirming}
@@ -595,17 +629,102 @@ const notSentNote = (email: string): string =>
 function ConfirmDialog({ confirm, onClose, onConfirm }: { readonly confirm: Confirm; readonly onClose: () => void; readonly onConfirm: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent data-testid="org-confirm-dialog">
+      <DialogContent data-testid="org-confirm-dialog" showCloseButton={false} className="sm:max-w-110">
         <DialogHeader>
           <DialogTitle>{confirm.title}</DialogTitle>
           <DialogDescription>{confirm.body}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button type="button" variant="secondary" data-testid="org-confirm-cancel" onClick={onClose}>
+          <Button type="button" variant="quiet" size="sm" data-testid="org-confirm-cancel" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="button" variant="danger" data-testid="org-confirm" onClick={onConfirm}>
+          <Button type="button" variant="destructive" size="sm" data-testid="org-confirm" onClick={onConfirm}>
             {confirm.action}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Leave the organization; its only owner first says who owns it from then on. */
+function LeaveDialog({
+  team,
+  me,
+  projects,
+  onClose,
+  onChanged,
+  onLeft,
+}: {
+  readonly team: Team;
+  readonly me: TeamMember;
+  /** How many of its projects this Mac has. */
+  readonly projects: number;
+  readonly onClose: () => void;
+  readonly onChanged: () => void;
+  readonly onLeft: () => void;
+}) {
+  const step = leaveStep(team, me);
+  const [next, setNext] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const leave = async () => {
+    setBusy(true);
+    setError(null);
+    if (step.kind === "choose-owner") {
+      const given = await call((c) => c.SetTeamMemberRole({ teamId: team.teamId, accountId: next, role: "owner" }));
+      if (!given.ok) {
+        setBusy(false);
+        return setError(errorOf(given.error));
+      }
+    }
+    const left = await call((c) => c.RemoveTeamMember({ teamId: team.teamId, accountId: me.accountId }));
+    setBusy(false);
+    if (left.ok) return onLeft();
+    setError(errorOf(left.error));
+    // A new owner may have been named before this failed: show it, and ask no more.
+    onChanged();
+  };
+  return (
+    <Dialog open onOpenChange={(open) => (open || busy ? undefined : onClose())}>
+      <DialogContent data-testid="org-leave-dialog" showCloseButton={false} className="sm:max-w-110">
+        <DialogHeader>
+          <DialogTitle>Leave {team.name}?</DialogTitle>
+          <DialogDescription>{leaveBody(projects)}</DialogDescription>
+        </DialogHeader>
+        {step.kind === "ready" ? null : (
+          <div className="flex flex-col gap-3">
+            <p data-testid="org-leave-owner-note" className="flex gap-2.5 rounded-lg bg-s3-fill px-3.5 py-3 text-ui-base text-text">
+              <Icon name="info" size="sm" className="mt-0.5 shrink-0 text-text-muted" />
+              {step.kind === "alone" ? "You are the only member. Invite someone who can take over first." : "You are the only owner. Choose who takes over first."}
+            </p>
+            {step.kind === "alone" ? null : (
+              <Select value={next} onValueChange={setNext} disabled={busy}>
+                <SelectTrigger data-testid="org-leave-new-owner" aria-label="New owner" className="w-full">
+                  <SelectValue placeholder="New owner" />
+                </SelectTrigger>
+                <SelectContent>
+                  {step.from.map((m) => (
+                    <SelectItem key={m.accountId} value={m.accountId}>
+                      {m.email ?? m.accountId}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+        )}
+        {error === null ? null : (
+          <p data-testid="org-leave-error" role="alert" className="text-ui-sm text-status-danger">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="quiet" size="sm" data-testid="org-leave-cancel" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" variant="destructive" size="sm" data-testid="org-leave-confirm" disabled={busy || step.kind === "alone" || (step.kind === "choose-owner" && next === "")} onClick={() => void leave()}>
+            {busy ? "Leaving…" : "Leave"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -653,7 +772,7 @@ function MemberRow({
               </SelectTrigger>
               <SelectContent>
                 {choices.map((r) => (
-                  <SelectItem key={r} value={r} data-testid={`org-role-${r}`}>
+                  <SelectItem key={r} value={r} data-testid={`org-role-${r}`} description={ROLE_MEANING[r]}>
                     {roleLabel(r)}
                   </SelectItem>
                 ))}
@@ -673,7 +792,7 @@ function MemberRow({
                   onSelect={() =>
                     confirm({
                       title: `Remove ${memberName(member, myEmail)} from ${team.name}?`,
-                      body: `They lose ${team.name} and every project they were given. To come back they need a new invite.`,
+                      body: "They lose access to its projects right away. Their finished work stays.",
                       action: "Remove",
                       done: `${memberName(member, myEmail)} was removed from ${team.name}.`,
                       run: () => call((c) => c.RemoveTeamMember({ teamId: team.teamId, accountId: member.accountId })),
@@ -804,7 +923,7 @@ function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly
             </SelectTrigger>
             <SelectContent>
               {choices.map((r) => (
-                <SelectItem key={r} value={r} data-testid={`org-invite-role-${r}`}>
+                <SelectItem key={r} value={r} data-testid={`org-invite-role-${r}`} description={ROLE_MEANING[r]}>
                   {roleLabel(r)}
                 </SelectItem>
               ))}

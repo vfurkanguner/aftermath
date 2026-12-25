@@ -1,6 +1,6 @@
 import { expandRole, type Team } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { canManageMembers, invitedAgo, inviteLinkLine, linkExpiresIn, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
+import { canManageMembers, invitedAgo, inviteLinkLine, leaveBody, leaveStep, linkExpiresIn, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
 
 const web = { hostId: "c-1", projectId: "web", name: "Web app" };
 const api = { hostId: "c-1", projectId: "api", name: "API" };
@@ -45,6 +45,17 @@ describe("organization words", () => {
     expect(projectsLine(expandRole("owner"), [])).toBe("Every project");
     expect(projectsLine(["project.read"], [web])).toBe("Web app");
     expect(projectsLine(["project.read"], [])).toBe("No projects yet");
+  });
+
+  it("leaving: the only owner names the next one first, anyone else just leaves", () => {
+    const acme = team(expandRole("owner"));
+    const [ada, bob] = acme.members as [Team["members"][number], Team["members"][number]];
+    expect(leaveStep(acme, ada)).toEqual({ kind: "choose-owner", from: [bob] });
+    expect(leaveStep(acme, bob)).toEqual({ kind: "ready" });
+    expect(leaveStep({ ...acme, members: [ada] }, ada)).toEqual({ kind: "alone" });
+    expect(leaveStep({ ...acme, members: [ada, { ...bob, role: "owner", permissions: expandRole("owner") }] }, ada)).toEqual({ kind: "ready" });
+    expect(leaveBody(2)).toBe("You lose access to its 2 projects. The code on this Mac stays.");
+    expect(leaveBody(1)).toContain("its project.");
   });
 
   it("marks the signed-in account", () => {
