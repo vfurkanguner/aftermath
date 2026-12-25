@@ -31,6 +31,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { deleteThread, rename, reportSidebarError, setPinned, setThreadArchived, setThreadTriage } from "@/data/store";
+import { openMoveMenu } from "@/chat/move-menu";
 import { closeThreadPanels, openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { useIsHostOwner } from "@/remote/remote-config";
@@ -425,7 +426,7 @@ const ThreadRow = memo(function ThreadRow({
   const archived = thread.archivedAt !== undefined;
   const mark = rowMark(rowGlyph(thread), parent?.collapsedLamp ?? null);
   const marked = mark.state !== "idle";
-  /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
+  /** Set by the menu's Rename and Move: the menu must not take focus back from what they open. */
   const renaming = useRef(false);
   const pending = useRef(false);
   /** The row: a closed menu gives focus back here, never to its hidden trigger. */
@@ -619,6 +620,19 @@ const ThreadRow = memo(function ThreadRow({
             <Icon name="rename" />
             Rename
           </DropdownMenuItem>
+          {hostOwner && thread.parentThreadId === null && thread.move === undefined && !archived ? (
+            <DropdownMenuItem
+              data-testid="thread-menu-move"
+              onSelect={() => {
+                renaming.current = true;
+                openThread(thread.id, thread.projectId);
+                openMoveMenu(thread.id);
+              }}
+            >
+              <Icon name="move" />
+              Move…
+            </DropdownMenuItem>
+          ) : null}
           <SplitItem thread={thread} />
           {hostOwner ? (
             <DropdownMenuItem data-testid="thread-menu-share" onSelect={() => setSharing(true)}>

@@ -7,6 +7,7 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openShareProject } from "@/org/org-sheets";
 import { cn } from "@/lib/utils";
 import {
   AccountButton,
@@ -412,17 +413,21 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           <div
             data-testid="projects-empty"
             data-workspace-id={currentWorkspace.id}
-            className="no-drag flex flex-col items-start gap-2 px-2"
+            className="no-drag flex flex-col gap-2 px-2"
           >
-            <div className="text-sm text-text-muted">No shared boards in {currentWorkspace.name} yet</div>
-            {/* A local board lives in Personal; sharing one moves it here. */}
+            <div className="pb-1 text-ui-md text-text-muted">No projects in {currentWorkspace.name} yet</div>
+            {/* A local project lives in Personal; sharing one moves it here. */}
+            <Button data-testid="projects-empty-share" variant="primary" className="w-full" onClick={() => openShareProject({ orgId: currentWorkspace.id })}>
+              <Icon name="add" size="sm" />
+              Share a project
+            </Button>
             <Button
               data-testid="projects-empty-personal"
               variant="secondary"
               onClick={() => {
                 selectWorkspace(PERSONAL_WORKSPACE.id);
               }}
-              className="h-8 gap-2 px-3 text-ui-sm"
+              className="w-full"
             >
               Go to Personal
             </Button>

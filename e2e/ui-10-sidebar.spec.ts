@@ -302,6 +302,7 @@ test("ui10-sidebar-details", async () => {
     await row(page, running).click({ button: "right" });
     await expect(page.getByTestId("thread-menu-split")).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("thread-menu-pin")).toBeVisible();
+    await expect(page.getByTestId("thread-menu-move")).toBeVisible();
     await screenshot(page, "ui10-sidebar-details", "menu");
     // While the menu is open the list holds still, even when a chat stops running.
     const held = await recentOrder(page);

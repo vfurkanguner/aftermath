@@ -135,8 +135,9 @@ test("workspaces-switch", async () => {
   await expect(page.getByTestId("sidebar-project")).toHaveCount(0, { timeout: UI_MS });
   const empty = page.getByTestId("projects-empty");
   await expect(empty).toHaveAttribute("data-workspace-id", "globex");
-  await expect(empty).toContainText("No shared boards in Globex yet");
+  await expect(empty).toContainText("No projects in Globex yet");
   await screenshot(page, "workspaces-switch", "empty-organization");
+  await expect(empty.getByTestId("projects-empty-share")).toBeVisible();
   await empty.getByTestId("projects-empty-personal").click();
   await expectCurrent(page, "personal");
   await expect(allCount(page)).toHaveText(new RegExp(`^${local} projects?( ·|$)`), { timeout: UI_MS });
