@@ -32,6 +32,7 @@
 // service type), projects alpha (A's fixture repo) and beta; devices are paired by writing the rows
 // pairing writes (Task 5 is not built yet): B is the owner's own Mac, C belongs to "Ayşe", granted
 // alpha only. B and C speak to A's LAN `/rpc` from this process with their device keys.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -710,6 +711,7 @@ test("access-add-project-host-picker", async () => {
   const bWorkspace = ok<WorkspaceView>(await b.call("WatchWorkspace", {}), "B workspace");
   expect(projectIdsOf(bWorkspace)).toContain(added.id);
   // A shows it too.
+  await showSidebarTab(r.a.page, "projects");
   await expect(r.a.page.getByTestId("sidebar-project")).toHaveCount(3, { timeout: UI_MS });
   // C may not browse or add.
   const cList = expectNotFound(await c.call("ListHostDirectory", {}), "C ListHostDirectory");

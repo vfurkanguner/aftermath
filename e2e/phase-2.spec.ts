@@ -1,3 +1,4 @@
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -268,6 +269,7 @@ test("add-project", async () => {
   const path = repo();
   await addProject(launched, path);
   const { page } = launched;
+  await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-name", repoName(path));
   await expect(page.getByTestId("draft-thread")).toBeVisible();
   expect(existsSync(join(launched.dataDir, "aftermath.db"))).toBe(true);
@@ -300,6 +302,7 @@ test("add-project-duplicate", async () => {
   await addProject(launched, path);
   await screenshot(launched.page, "add-project-duplicate", "first");
   await addProject(launched, path);
+  await showSidebarTab(launched.page, "projects");
   await expect(launched.page.getByTestId("sidebar-project")).toHaveCount(1);
   await expect(launched.page.getByTestId("sidebar-error")).toHaveCount(0);
   await screenshot(launched.page, "add-project-duplicate", "second");
@@ -1314,6 +1317,7 @@ test("resume-after-restart", async () => {
 
   const second = await chat({ dataDir });
   const { page } = second;
+  await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("thread-row")).toBeVisible();
   await page.getByTestId("thread-row").click();
@@ -1627,12 +1631,14 @@ test("add-project-subfolder-resolves-root", async () => {
   await stubFolderDialog(app, sub);
   await page.getByTestId("add-project").click();
   // The project is the repo root, not the picked subfolder.
+  await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   const viaSub = await rawRpc(page, "AddProject", { path: sub });
   const viaRoot = await rawRpc(page, "AddProject", { path });
   const stored = (r: typeof viaSub) => (r.ok ? (r.value as { id: string; path: string }) : null);
   expect(stored(viaSub)?.path).toBe(realPath(path));
   expect(stored(viaRoot)?.id).toBe(stored(viaSub)?.id);
+  await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-project")).toHaveCount(1);
   await screenshot(page, "add-project-subfolder-resolves-root", "root-project");
   evidence("add-project-subfolder-resolves-root", {

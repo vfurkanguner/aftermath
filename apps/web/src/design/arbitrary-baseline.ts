@@ -4,7 +4,6 @@
  * below (lower the count here then). The area cards (UI 1-7) take these down to zero.
  */
 export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
-  "chat/attachment-tray.tsx": 2,
   "chat/chat-area.tsx": 1,
   "chat/chat-header.tsx": 1,
   "chat/composer.tsx": 14,

@@ -1,3 +1,4 @@
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -709,6 +710,7 @@ test("panel-opens-by-shortcut", async () => {
   await screenshot(page, "panel-opens-by-shortcut", "second-press-activates");
 
   // Carry-over (Task 5): ⌘J on the Usage panel opens a terminal on the first project.
+  await showSidebarTab(page, "projects");
   const firstProjectId = await page.getByTestId("sidebar-project").first().getAttribute("data-project-id");
   const termTabs = page.locator('[data-testid="dock-tab"][data-kind="terminal"]');
   await press(page, "Meta+KeyJ");

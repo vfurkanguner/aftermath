@@ -81,6 +81,7 @@ function Chip({ item, asks, onRemove, onAllow }: { item: TrayItem; asks: boolean
       data-state={item.state}
       data-tag={item.tag}
       data-kind={item.kind ?? "file"}
+      data-preview={item.previewUrl === "" ? undefined : item.previewUrl}
       data-secret={asks ? "true" : undefined}
       className={cn(
         "flex h-12 max-w-full items-center gap-2.5 rounded-xl border bg-surface-2 pr-2 pl-3",

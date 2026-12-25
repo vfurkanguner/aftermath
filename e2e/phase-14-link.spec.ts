@@ -24,6 +24,7 @@
 // as `paired_hosts` exactly as a pairing stores it (the key sealed with B's own data key) while A
 // holds the matching `paired_devices` row (Task 5's `pairing-seeded-equals-paired` proves seeded
 // rows answer as paired ones). Windows hidden; the Mac-name guard runs after every test.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -313,6 +314,7 @@ const projectNames = async (page: Page): Promise<string[]> =>
 const expectOnline = async (r: Rig, remote: Page): Promise<void> => {
   await expect(remote.getByTestId("connection-chip")).toHaveText(COPY_CHIP, { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
 };
 
@@ -955,6 +957,7 @@ test("link-access-removed-banner", async () => {
   const r = await rig({}, { as: "person" });
   const { remote } = await connect(r);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
   await localValue(r.a.page, "SetGrants", { accountId: r.accountId, projectIds: [] });
   await expect(remote.getByTestId("access-removed-banner")).toContainText(COPY_REMOVED(r.alpha.name), { timeout: UI_MS });
@@ -1490,6 +1493,7 @@ test("remote-port-taken-on-restart", async () => {
     // B finds the new port by Bonjour and comes back without a re-pair.
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: PORT_RECOVER_MS });
     const recoveredMs = Date.now() - movedAt;
+    await showSidebarTab(remote, "projects");
     await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
     const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
     expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
@@ -1744,6 +1748,7 @@ test("link-repair-unwedges-window", async () => {
   seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
   resealPairedHost(r.b, r.host.hostId, keys.deviceId, keys.deviceKey);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  await showSidebarTab(remote, "projects");
   await expect(remote.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
   await screenshot(remote, t, "b-online-after-repair");
   evidence(t, { before: "removed", after: "online", sameWindow: true });

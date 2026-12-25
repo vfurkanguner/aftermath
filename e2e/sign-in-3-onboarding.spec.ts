@@ -259,7 +259,7 @@ test("onboarding-first-launch", async () => {
   expect(stored.finished).toEqual(["welcome", "workspace"]);
   await page.getByTestId("onboarding-continue").click();
   await atStep(page, "prefs");
-  await expect(page.getByTestId("sidebar-project")).toHaveCount(2, { timeout: UI_MS });
+  await streamValues(page, "WatchWorkspace", {}, { until: (v) => v.some((x) => (x as { projects: unknown[] }).projects.length === 2), ms: UI_MS });
   await storedOnboarding(page, (o) => o.step === "prefs");
 
   // A relaunch mid-way reopens it at the same step, though projects are there now.
@@ -426,7 +426,7 @@ test("onboarding-existing-user-offer", async () => {
   tr.apps.splice(tr.apps.indexOf(upgraded), 1);
 
   const later = await launchFresh(h);
-  await expect(later.page.getByTestId("sidebar-project").first()).toBeAttached({ timeout: UI_MS });
+  await expect(later.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_MS });
   await storedOnboarding(later.page, (o) => o.status === "done");
   await expect(later.page.getByTestId("onboarding-offer")).toHaveCount(0);
   await expect(dialog(later.page)).toHaveCount(0);
@@ -576,10 +576,10 @@ test("onboarding-sign-in-fake-worker", async () => {
     await atStep(page, step);
   }
 
-  // Phone: the same account (remote access turned on from here), and the QR code.
+  // Phone: the same account (remote access is on), and the QR code.
   const account = page.getByTestId("onboarding-phone-account");
   await expect(account).toHaveAttribute("data-ready", "true", { timeout: UI_MS });
-  await page.getByTestId("onboarding-phone-remote-on").click();
+  // Signing in turned remote access on by itself (`autoEnableForAccount`).
   await expect(account).toContainText(owner.email, { timeout: UI_MS });
   await page.getByTestId("onboarding-phone-qr-show").click();
   await expect(page.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });

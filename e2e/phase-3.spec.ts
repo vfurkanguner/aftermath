@@ -1696,7 +1696,7 @@ test("pending-attachments-gc", async () => {
   expect(attachmentFiles(dataDir)).toHaveLength(2);
 
   const second = await chat({ dataDir });
-  await expect(second.page.getByTestId("sidebar-project")).toBeAttached({ timeout: UI_TIMEOUT_MS });
+  await expect(second.page.getByTestId("sidebar-recent")).toBeAttached({ timeout: UI_TIMEOUT_MS });
   await expect.poll(() => second.output(), { timeout: UI_TIMEOUT_MS }).toContain(GC_LOG);
   expect(attachmentFiles(dataDir)).toEqual([]);
   expect(attachmentRows(dataDir)).toEqual([]);
