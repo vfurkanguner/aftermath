@@ -818,6 +818,7 @@ test("side-tabs-last-chat-panel-closed", async () => {
   await openColumn(e.page);
   await e.page.getByTestId("side-new-tab").click();
   await kindCard(e, "terminal").click();
+  await liveSideTerminal(e.page);
   const set = await sideTabsOf(e.page);
   await panel.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyW");

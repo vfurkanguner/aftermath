@@ -222,6 +222,7 @@ export function SheetGrid({
       aria-readonly={readOnly}
       tabIndex={0}
       data-testid="sheet-grid"
+      data-sheet-keys=""
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onMouseDown={(e) => {
