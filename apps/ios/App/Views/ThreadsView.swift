@@ -250,7 +250,7 @@ struct ThreadsView: View {
         switch section.kind {
         case .pinned: quietHeading("Pinned", icon: .pin)
         case .threads: quietHeading("Threads", icon: .chat)
-        case let .project(project): foldHeading(project.name, section, icon: nil, open: open)
+        case let .project(project): foldHeading(project.label, section, icon: nil, open: open)
         case let .status(group):
             switch group {
             case .needsYou: quietHeading("Needs you", count: section.nodes.count)
@@ -345,8 +345,9 @@ struct ThreadsView: View {
                 model.tab = .board
             }
         }
-        if host.offersNewChat {
-            item("New thread in \(line.node.project.name)", .compose) { newChat = NewChatTarget(projectId: thread.projectId) }
+        let project = line.node.project
+        if host.offersNewChat, !project.isGeneral || host.offersNoProject {
+            item(project.isGeneral ? "New daily thread" : "New thread in \(project.name)", .compose) { newChat = NewChatTarget(projectId: thread.projectId) }
                 .accessibilityIdentifier("new-chat-in-\(thread.projectId)")
         }
         let busy = thread.status == .running || thread.status == .awaitingApproval
@@ -376,7 +377,7 @@ struct ThreadsView: View {
     }
 
     private func startThread() {
-        newChat = NewChatTarget(projectId: host.projects.count == 1 ? host.projects.first?.id : nil)
+        newChat = NewChatTarget(projectId: nil)
     }
 
     // MARK: nothing to list
@@ -611,10 +612,11 @@ struct ThreadsViewSheet: View {
                             }
                         }
                         RowDivider()
-                        choice("Project", value: host.project(for: options.projectId)?.name ?? "All") {
+                        choice("Project", value: host.project(for: options.projectId)?.label ?? "All") {
                             Picker("Project", selection: $options.projectId) {
                                 Text("All").tag(String?.none)
                                 ForEach(host.projects) { Text($0.name).tag(String?.some($0.id)) }
+                                if let general = host.generalProject { Text(general.label).tag(String?.some(general.id)) }
                             }
                         }
                         if agents.count > 1 {

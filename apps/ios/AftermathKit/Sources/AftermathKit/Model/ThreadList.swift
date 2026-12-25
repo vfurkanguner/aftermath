@@ -41,7 +41,7 @@ public struct ThreadNode: Equatable, Sendable, Identifiable {
     public var latest: Date { ([updated] + children.map { Optional($0.latest) }).compactMap { $0 }.max() ?? .distantPast }
 
     public func matches(_ query: String) -> Bool {
-        query.isEmpty || thread.title.localizedCaseInsensitiveContains(query) || project.name.localizedCaseInsensitiveContains(query)
+        query.isEmpty || thread.title.localizedCaseInsensitiveContains(query) || project.label.localizedCaseInsensitiveContains(query)
     }
 }
 

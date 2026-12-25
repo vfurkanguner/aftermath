@@ -107,6 +107,14 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public let createdAt: String?
     /// Card keys: the project's key ("AFT"), its cards' keys' prefix; nil from an older server.
     public let cardKey: String?
+    /// "general": the Mac's built-in home of the threads without a project; nil for a real project.
+    public var kind: String? = nil
+
+    /// Holds the threads without a project: it has no board and is never offered as a project.
+    public var isGeneral: Bool { kind == "general" }
+
+    /// Its name in the thread list (the Mac's sidebar says "Daily threads" too).
+    public var label: String { isGeneral ? "Daily threads" : name }
 }
 
 public enum ThreadStatus: String, Codable, Equatable, Sendable {

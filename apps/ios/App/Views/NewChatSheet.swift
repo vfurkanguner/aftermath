@@ -56,7 +56,7 @@ struct NewChatSheet: View {
         .readsAtMessageSize()
         .sheet(item: $sheet) { which in
             switch which {
-            case .project: ProjectSheet(host: model.host, selected: model.draft.projectId) { model.draft.projectId = $0 }
+            case .project: ProjectSheet(host: model.host, selected: model.draft.projectId, none: model.draft.withoutProject == true) { model.draft.pick($0) }
             case .mode:
                 ModeSheet(agent: shortName, modes: ThreadAgent.modes, current: model.choice?.mode) { mode in model.setChoice { $0.mode = mode } }
             case .model:
@@ -76,6 +76,7 @@ struct NewChatSheet: View {
         }
         .onChange(of: model.host.id) { pickDefaultProject() }
         .onChange(of: model.host.projects.map(\.id)) { pickDefaultProject() }
+        .onChange(of: model.host.workspace == nil) { pickDefaultProject() }
         .onChange(of: dictation.draft) {
             if let heard = dictation.draft { model.draft.text = heard }
         }
@@ -103,10 +104,11 @@ struct NewChatSheet: View {
         .interactiveDismissDisabled(model.sending)
     }
 
-    /// No project yet (a first chat, or the last one is gone): the Mac's first.
+    /// Nothing picked yet (a first chat, or the last project is gone): the Mac's first, or no
+    /// project once its list is read and has none.
     private func pickDefaultProject() {
-        guard model.draft.projectId == nil, let first = model.host.projects.first else { return }
-        model.draft.projectId = first.id
+        let host = model.host
+        model.draft.pickDefault(projects: host.projects.map(\.id), mayGoWithout: host.offersNoProject && host.workspace != nil)
     }
 
     private var header: some View {
@@ -158,12 +160,12 @@ struct NewChatSheet: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Theme.Space.s2) {
-                    Button { sheet = .project } label: { ProjectChip(name: projectName).frame(minHeight: Theme.Size.touch).contentShape(Rectangle()) }
+                    Button { sheet = .project } label: { ProjectChip(name: projectName, icon: noProject ? .chat : .folder).frame(minHeight: Theme.Size.touch).contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Project, \(projectName)")
                         .accessibilityHint("Choose another project")
                         .accessibilityIdentifier("new-chat-project")
-                    if let choice = model.choice {
+                    if let choice = model.choice, !noProject {
                         Button { model.setChoice { $0.worktree.toggle() } } label: {
                             Chip(text: "Worktree", icon: .branch, on: choice.worktree)
                                 .frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
@@ -231,8 +233,10 @@ struct NewChatSheet: View {
         }
     }
 
+    private var noProject: Bool { model.draft.withoutProject == true }
+
     private var projectName: String {
-        model.host.projects.first { $0.id == model.draft.projectId }?.name ?? "Project"
+        noProject ? "No project" : model.host.projects.first { $0.id == model.draft.projectId }?.name ?? "Project"
     }
 
     private var shortName: String {
@@ -247,11 +251,14 @@ struct NewChatSheet: View {
     }
 }
 
-/// The Mac's projects, to pick one: a letter on its colour, the name and where it is.
+/// The Mac's projects, to pick one: a letter on its colour, the name and where it is. "No project"
+/// comes first, for the Mac's owner.
 struct ProjectSheet: View {
     let host: HostModel
     let selected: String?
-    let pick: (String) -> Void
+    /// "No project" is the one picked.
+    let none: Bool
+    let pick: (String?) -> Void
     @State private var query = ""
     @FocusState private var searching: Bool
     @Environment(\.dismiss) private var dismiss
@@ -269,6 +276,17 @@ struct ProjectSheet: View {
                     // Nothing to search in a handful.
                     if host.projects.count > 5 {
                         SearchField(text: $query, prompt: "Search projects", identifier: "new-chat-project-search", focused: $searching)
+                    }
+                    if offersNone {
+                        RowGroup(fill: Theme.hover) {
+                            Button {
+                                pick(nil)
+                                dismiss()
+                            } label: { noneRow }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(none ? .isSelected : [])
+                                .accessibilityIdentifier("new-chat-no-project")
+                        }
                     }
                     if shown.isEmpty {
                         Text(!query.isEmpty ? "No project matches" : host.isConnected ? "No projects on \(host.name)" : host.stateText)
@@ -297,6 +315,29 @@ struct ProjectSheet: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .appSheet([.medium, .large])
+    }
+
+    private var offersNone: Bool {
+        host.offersNoProject && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var noneRow: some View {
+        HStack(spacing: Theme.Space.s3) {
+            Icon(.chat)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: Theme.Size.tile, height: Theme.Size.tile)
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                Text("No project").font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text)
+                Text("A thread without files").font(Theme.Typeface.md).foregroundStyle(Theme.textTertiary)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if none { Icon(.check).foregroundStyle(Theme.text) }
+        }
+        .padding(.horizontal, Theme.Layout.rowHorizontal)
+        .padding(.vertical, Theme.Space.s3)
+        .frame(minHeight: Theme.Layout.rowMin)
+        .contentShape(Rectangle())
     }
 
     private func row(_ p: Project) -> some View {

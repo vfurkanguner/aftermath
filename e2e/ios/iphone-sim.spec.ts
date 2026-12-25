@@ -120,6 +120,8 @@ const asTyped = (text: unknown): string => {
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
+const NO_PROJECT_TEXT = "echo no project from the simulator";
+const NO_PROJECT_MARK = "no project from the simulator";
 const ATTACH_TEXT = "echo a pdf from the simulator";
 /** The rig's PDF: 2048 bytes, so the phone's chip reads "2 KB". */
 const PHONE_PDF_BYTES = 2048;
@@ -577,6 +579,32 @@ test("ios-sim-new-chat", async () => {
   expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
+  await screenshot(a.page, t, "a-after");
+});
+
+// A chat without a project: "No project" in the new chat's project list; the host keeps the thread in
+// its daily threads (the General project), not in the rig's project.
+// How this can fail: no such row; Send staying off without a project; the thread landing in the
+// project, or refused by the host.
+test("ios-sim-new-chat-no-project", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-new-chat-no-project";
+  await ensurePaired(t);
+  const a = host!;
+  const { phone, simShot } = startFlow(t, "testNewChatNoProject", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_NEW_CHAT_TEXT: NO_PROJECT_TEXT,
+    AFTERMATH_E2E_REPLY_PREFIX: REPLY_PREFIX,
+    AFTERMATH_E2E_REPLY_MARK: NO_PROJECT_MARK,
+  });
+  await phone.says("sent");
+  simShot("new-chat-no-project-thread");
+  await phone.passed();
+
+  const entry = (await workspace(a.page)).projects.find((p) => p.threads.some((x) => asTyped(x.title) === NO_PROJECT_TEXT));
+  expect(entry, "the phone's new chat is in the host's workspace").toBeDefined();
+  expect(entry!.project).toMatchObject({ kind: "general" });
+  expect(entry!.project.id).not.toBe(projectId);
   await screenshot(a.page, t, "a-after");
 });
 

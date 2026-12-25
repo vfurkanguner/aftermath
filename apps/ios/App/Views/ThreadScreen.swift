@@ -137,7 +137,7 @@ struct ThreadScreen: View {
     private var title: String { summary.map { $0.title.isEmpty ? "New thread" : $0.title } ?? "Thread" }
 
     private var subtitle: String {
-        [cardKey, host.project(for: summary?.projectId)?.name, summary?.worktree?.branch].compactMap { $0 }.joined(separator: " · ")
+        [cardKey, host.project(for: summary?.projectId)?.label, summary?.worktree?.branch].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var menu: some View {

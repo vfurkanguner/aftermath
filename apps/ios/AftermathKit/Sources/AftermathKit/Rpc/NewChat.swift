@@ -211,7 +211,9 @@ public struct NewChatOptions: Decodable, Equatable, Sendable {
 /// A new chat's draft (spec §12: it survives the app going to the background). Attachments are kept
 /// by the app as files next to it; the draft names them.
 public struct NewChatDraft: Codable, Equatable, Sendable {
-    public var projectId: String?
+    public private(set) var projectId: String?
+    /// "No project" was picked; nil otherwise, so a nil `projectId` alone means nothing is picked yet.
+    public private(set) var withoutProject: Bool?
     public var text: String
     public var choice: ChatChoice?
     public var attachments: [DraftAttachment]
@@ -225,8 +227,26 @@ public struct NewChatDraft: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
 
-    /// Send needs a project and words or a picture.
-    public var canSend: Bool { projectId != nil && !isEmpty }
+    /// Send needs a project (or "No project" picked) and words or a picture.
+    public var canSend: Bool { (projectId != nil || withoutProject == true) && !isEmpty }
+
+    /// A project, or nil for "No project".
+    public mutating func pick(_ projectId: String?) {
+        self.projectId = projectId
+        withoutProject = projectId == nil ? true : nil
+    }
+
+    /// Back to nothing picked (the project is gone).
+    public mutating func unpick() {
+        projectId = nil
+        withoutProject = nil
+    }
+
+    /// Nothing picked yet: the first project; on a Mac with none, no project where that is allowed.
+    public mutating func pickDefault(projects: [String], mayGoWithout: Bool) {
+        guard projectId == nil, withoutProject != true else { return }
+        if let first = projects.first { pick(first) } else if mayGoWithout { pick(nil) }
+    }
 }
 
 /// A picked photo or file, kept until it is sent: its file (in the app's drafts folder) and how it
@@ -326,7 +346,7 @@ public struct NewCardDraft: Codable, Equatable, Sendable {
 /// One new-chat or new-card RPC, as a tag and a payload (tested without a host).
 public enum NewChatCall: Equatable, Sendable {
     case options
-    case createThread(projectId: String, title: String, choice: ChatChoice)
+    case createThread(projectId: String?, title: String, choice: ChatChoice)
     case send(threadId: String, text: String, attachmentIds: [String])
     case createCard(projectId: String, column: NewCardColumn, title: String, description: String, choice: ChatChoice)
 
@@ -345,16 +365,18 @@ public enum NewChatCall: Equatable, Sendable {
             return .object([:])
         case let .createThread(projectId, title, choice):
             var o: [String: JSONValue] = [
-                "projectId": .string(projectId),
                 "agent": .string(choice.agent),
                 "model": .string(choice.model),
                 "permissionMode": .string(choice.mode.rawValue),
                 "title": .string(title),
             ]
+            // Left out: a thread without a project.
+            if let projectId { o["projectId"] = .string(projectId) }
             if let a = choice.accountId { o["accountId"] = .string(a) }
             if let e = choice.effort { o["effort"] = .string(e) }
             // As the Mac: the key only when on, so a plain chat is today's create.
-            if choice.worktree { o["worktree"] = .bool(true) }
+            // Without a project there is no repository to make one from.
+            if choice.worktree, projectId != nil { o["worktree"] = .bool(true) }
             return .object(o)
         case let .send(threadId, text, attachmentIds):
             var o: [String: JSONValue] = ["threadId": .string(threadId), "text": .string(text)]
@@ -414,7 +436,7 @@ public enum NewChat {
 
     /// Send: `CreateThread`, then the first `SendMessage`. A failed create throws (nothing was made);
     /// a failed first message is returned with the thread, as the Mac does.
-    public static func start(text: String, projectId: String, choice: ChatChoice, attachmentIds: [String] = [], via client: RpcClient) async throws -> NewChatResult {
+    public static func start(text: String, projectId: String?, choice: ChatChoice, attachmentIds: [String] = [], via client: RpcClient) async throws -> NewChatResult {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let create = NewChatCall.createThread(projectId: projectId, title: title(from: body), choice: choice)
         guard let threadId = try await client.call(create.tag, create.payload)?["id"]?.stringValue else { throw RpcFailure.badResponse("no thread id") }

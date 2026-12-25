@@ -36,6 +36,15 @@ final class ContractsTests: XCTestCase {
         XCTAssertEqual(sections[0].threads.map(\.id), ["t2", "t3", "t1", "t5"])
     }
 
+    func testTheDailyThreadsProjectIsToldFromTheOthers() throws {
+        let general = try JSONDecoder().decode(Project.self, from: Data(#"{"id":"g","name":"General","kind":"general"}"#.utf8))
+        XCTAssertTrue(general.isGeneral)
+        XCTAssertEqual(general.label, "Daily threads")
+        let plain = try JSONDecoder().decode(Project.self, from: Data(#"{"id":"p","name":"General"}"#.utf8))
+        XCTAssertFalse(plain.isGeneral)
+        XCTAssertEqual(plain.label, "General")
+    }
+
     func testContractCheck() {
         XCTAssertEqual(ContractCheck(contract: "1.0"), .ok)
         XCTAssertEqual(ContractCheck(contract: "1.7"), .ok)
