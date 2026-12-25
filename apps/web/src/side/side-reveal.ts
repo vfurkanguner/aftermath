@@ -1,4 +1,4 @@
-import { type SideRevealDecision, type SideRevealKind, sideRevealDecision, sideRevealShow, sideRevealToolOf, type ThreadEvent } from "@aftermath/contracts";
+import { ARTIFACT_PUBLISH_TOOL, artifactOfToolCall, type SideRevealDecision, type SideRevealKind, sideRevealDecision, sideRevealShow, sideRevealToolOf, type ThreadEvent } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
 import { getThreadMeta } from "@/data/store";
 import type { ThreadView } from "@/data/thread-view";
@@ -162,8 +162,10 @@ const callOf = (view: ThreadView, e: ThreadEvent): { name: string; input: unknow
   const id = e.body.toolCallId;
   const turn = view.turns.findLast((t) => t.turnId === e.turnId);
   const part = turn?.parts.find((p) => p.kind === "tool" && p.toolCallId === id);
-  if (part === undefined || part.kind !== "tool" || sideRevealToolOf(part.name) === null) return null;
-  return { name: part.name, input: part.input };
+  if (part === undefined || part.kind !== "tool") return null;
+  // An agent that does not name its tools (Muse) still says what it published in the result.
+  const name = artifactOfToolCall(part.name, e.body.output, e.body.isError) === null ? part.name : ARTIFACT_PUBLISH_TOOL;
+  return sideRevealToolOf(name) === null ? null : { name, input: part.input };
 };
 
 /** Starts following the side-panel tools' results; returns the stop. */

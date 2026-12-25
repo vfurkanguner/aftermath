@@ -26,6 +26,7 @@ export const FILL_GLYPHS: ReadonlySet<string> = new Set([
 /** Phosphor glyph def names that ever render with `weight="duotone"`. */
 export const DUOTONE_GLYPHS: ReadonlySet<string> = new Set([
   "BookOpenText",
+  "Browsers",
   "BookmarkSimple",
   "CalendarDots",
   "ChartBar",

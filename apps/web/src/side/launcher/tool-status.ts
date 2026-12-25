@@ -66,6 +66,9 @@ export const changesStatus = (totals: { readonly files: number; readonly additio
 
 export const NOTES_STATUS: ToolStatus = still("Card and chat notes");
 
+/** Artifacts: how many the project holds. */
+export const artifactsStatus = (count: number): ToolStatus => still(count === 0 ? "No artifacts yet" : plural(count, "artifact", "artifacts"));
+
 /** Agent Session History: every past session, searchable (card 2026-12-14). */
 export const HISTORY_STATUS: ToolStatus = still("Search past agent sessions");
 

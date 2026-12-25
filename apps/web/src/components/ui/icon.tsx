@@ -177,6 +177,7 @@ import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import { WarningOctagonIcon } from "@phosphor-icons/react/WarningOctagon";
 import { WrenchIcon } from "@phosphor-icons/react/Wrench";
 import { XIcon } from "@phosphor-icons/react/X";
+import { BrowsersIcon } from "@phosphor-icons/react/Browsers";
 import { XCircleIcon } from "@phosphor-icons/react/XCircle";
 import { cn } from "@/lib/utils";
 import { type IconName } from "./icon-names";
@@ -299,6 +300,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   cloud: CloudIcon,
   cloudOff: CloudSlashIcon,
   preview: EyeIcon,
+  // What an agent made to look at (the Artifacts tab, the chat's artifact card).
+  artifact: BrowsersIcon,
   bookmark: BookmarkSimpleIcon,
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,

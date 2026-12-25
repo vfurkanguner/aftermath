@@ -54,6 +54,7 @@ export const ICON_NAMES = [
   "goal",
   "history",
   "note",
+  "artifact",
   "plan",
   "ask",
   "auto",

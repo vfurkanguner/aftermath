@@ -1,5 +1,6 @@
 import type { DiffTotals } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
+import { useArtifacts } from "@/data/artifacts";
 import { useThreadMeta } from "@/data/store";
 import { latestTaskList, type TaskList } from "@/data/task-list";
 import { useThreadSelector } from "@/data/use-thread";
@@ -10,6 +11,7 @@ import { editorTabSnapshot, subscribeEditorTabs } from "../editor/editor-store";
 import { type SideTab, useSideTabs } from "../side-tabs-store";
 import type { ToolKind } from "./recent-store";
 import {
+  artifactsStatus,
   browserStatus,
   changesStatus,
   deviceStatus,
@@ -67,6 +69,7 @@ export const useChatTools = (chat: ActiveChat, diff: DiffTotals | null): ChatToo
   const pageTitle = browser?.title ?? "";
   const tasks = useThreadSelector(chat.threadId ?? "", latestTaskList, sameTaskList);
   const usage = useThreadMeta(chat.threadId)?.usage;
+  const artifacts = useArtifacts(chat.projectId);
 
   const terminals = ofKind(tabs, "terminal").filter((t) => t.terminalId !== undefined && t.failed !== true);
   const shell = terminals.find((t) => t.shell !== undefined)?.shell ?? null;
@@ -85,6 +88,7 @@ export const useChatTools = (chat: ActiveChat, diff: DiffTotals | null): ChatToo
     changes: changesStatus(diff),
     notes: NOTES_STATUS,
     metrics: metricsStatus(usageIn),
+    artifacts: artifactsStatus(artifacts.list.length),
   };
   return { statuses, shell, page: pageUrl === null ? null : { url: pageUrl, title: pageTitle } };
 };

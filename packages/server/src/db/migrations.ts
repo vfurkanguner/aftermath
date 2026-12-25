@@ -16,6 +16,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { artifactsMigration } from "./artifacts-schema.js";
 import { backgroundJobsMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
@@ -1775,4 +1776,5 @@ export const migrations = {
   "0092_general_project": generalProjectMigration,
   "0093_thread_effort": threadEffortMigration,
   "0094_thread_handoff": threadHandoffMigration,
+  "0095_artifacts": artifactsMigration,
 };

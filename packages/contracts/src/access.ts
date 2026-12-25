@@ -515,6 +515,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UpdateNote: OWNER_REMOTE,
   SetNotePinned: OWNER_REMOTE,
   SetNoteArchived: OWNER_REMOTE,
+  // Artifacts (side panel): what the owner's agents made; shown in this Mac's own window only (`/frame` is loopback-only).
+  ListArtifacts: OWNER_REMOTE,
+  GetArtifact: OWNER_REMOTE,
+  GrantArtifact: HOST_ONLY,
   // device panel (Task 12): a session belongs to the chat that opened it, and so to its project
   ListDevices: filtered("devices"),
   OpenDevice: project("chat-key"),

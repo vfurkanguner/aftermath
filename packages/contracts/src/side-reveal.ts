@@ -1,4 +1,5 @@
 import type { TurnToolParam } from "./agent.js";
+import { ARTIFACT_PUBLISH_TOOL } from "./artifacts.js";
 import { BROWSER_SERVER_NAME } from "./browser.js";
 import { DEVICE_SERVER_NAME } from "./device.js";
 import { TERMINAL_SERVER_NAME } from "./terminal.js";
@@ -12,7 +13,7 @@ import { TERMINAL_SERVER_NAME } from "./terminal.js";
  */
 
 /** The side-panel kinds a tool can reveal (the web's `SideKindId`, without its "new" page). */
-export type SideRevealKind = "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics";
+export type SideRevealKind = "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics" | "artifacts";
 
 /** The argument every side-panel tool takes: false keeps the panel as it is. */
 export const SIDE_REVEAL_SHOW_PARAM = "show";
@@ -52,6 +53,7 @@ export const SIDE_REVEAL_TOOLS: Readonly<Record<string, SideRevealTool>> = {
   [device("device_press")]: { kind: "device", defaultShow: false },
   [device("device_ui_tree")]: { kind: "device", defaultShow: false },
   [terminal("terminal_open")]: { kind: "terminal", defaultShow: true },
+  [ARTIFACT_PUBLISH_TOOL]: { kind: "artifacts", defaultShow: true },
 };
 
 /** The side-panel tool a full tool name is, or null. */

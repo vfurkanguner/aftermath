@@ -110,7 +110,7 @@ import { syncBeforeMerge } from "./git/sync.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
-import { htmlRendersLayer } from "./frames/html-renders.js";
+import { HtmlRenders, htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
@@ -183,6 +183,9 @@ import type { AppLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
+import { artifactHandlersLayer } from "./artifacts/handlers.js";
+import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
+import { makeArtifacts } from "./artifacts/service.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { generalDirFor, setGeneralDir } from "./general-dir.js";
@@ -843,6 +846,10 @@ export const startServer = (
     // Card AFT-548: `aftermath-terminal` on an owner chat's turn: a shell in the chat's Terminal tab
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
+    // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
+    const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
+    yield* artifacts.sweep;
+    chatService.addTurnTools(artifactToolsProvider(artifacts));
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),
@@ -1515,6 +1522,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      artifactHandlersLayer(artifacts),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),

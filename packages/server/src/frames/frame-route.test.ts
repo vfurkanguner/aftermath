@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
-import { contentTypeOf, frameCsp, frameHandler, parseFramePath } from "./frame-route.js";
+import { artifactCsp, contentTypeOf, frameCsp, frameHandler, parseFramePath } from "./frame-route.js";
 import { makeRenderStore } from "./html-renders.js";
 
 const HOST = "127.0.0.1:4321";
@@ -128,4 +128,17 @@ test("the store keeps at most its limit, least recently used dropped", () => {
   store.put({ kind: "block", html: Buffer.from("c"), projectId: "p" });
   expect(store.lookup(a)._tag).toBe("Some");
   expect(store.lookup(b)._tag).toBe("None");
+});
+
+test("an artifact's files are served with no way to the network", async () => {
+  const store = makeRenderStore();
+  const dir = join(root, "site");
+  const cap = store.put({ kind: "file", dir, entry: "index.html", confinement: { roots: [dir], excluded: [] }, projectId: "p", closed: true });
+  const page = await serve(store, `/frame/${cap}/index.html`);
+  expect(page.status).toBe(200);
+  expect(page.csp).toBe(artifactCsp(`http://${HOST}/frame/${cap}/`));
+  expect(page.csp).toMatch(/^sandbox allow-scripts allow-forms;/);
+  expect(page.csp).not.toContain("https:");
+  expect(page.csp).toContain("frame-src 'none'");
+  expect((await serve(store, `/frame/${cap}/style.css`)).status).toBe(200);
 });

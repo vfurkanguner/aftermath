@@ -28,7 +28,7 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 /** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
-const KINDS = ["terminal", "device", "tasks", "history", "browser", "editor", "changes", "notes", "metrics"];
+const KINDS = ["terminal", "device", "tasks", "history", "browser", "editor", "changes", "notes", "metrics", "artifacts"];
 
 const row = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
 const panelOf = (page: Page, threadId: string): Locator => page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);

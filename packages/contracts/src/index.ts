@@ -26,6 +26,7 @@ export * from "./deny-match.js";
 export * from "./bookmarks.js";
 export * from "./board-sharing.js";
 export * from "./notes.js";
+export * from "./artifacts.js";
 export * from "./guest.js";
 export * from "./device.js";
 export * from "./side-reveal.js";

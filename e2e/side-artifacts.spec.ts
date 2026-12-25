@@ -1,0 +1,78 @@
+import { rmSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page, test } from "@playwright/test";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { openThreadPanel, threadOf } from "./helpers/phase10";
+import { setWindowSize, sideTabsOf, WIDE_WINDOW } from "./helpers/phase11";
+import { addProjectRpc, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { makeGitRepo } from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+/*
+ * Artifacts, on the real app with the scripted agent: a publish opens the closed column on the
+ * artifact's own tab, its page runs with no network, a second publish shows in the same tab, an
+ * older version can be picked, and the chat's card opens it again.
+ */
+
+const { screenshot, record, writeReport } = createReporter("side-artifacts");
+const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent/artifacts");
+const UI_MS = 15_000;
+let launched: Launched | undefined;
+let root: string | undefined;
+let repo: string | undefined;
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  if (launched !== undefined && info.status !== "passed") await screenshot(launched.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await launched?.cleanup().catch(() => undefined);
+  if (repo !== undefined) rmSync(dirname(repo), { recursive: true, force: true });
+  if (root !== undefined) removeTempRoot(root);
+});
+test.afterAll(() => writeReport());
+
+const frame = (page: Page) => page.frameLocator('[data-testid="artifact-frame"]');
+
+test("artifact-publish-opens-and-updates", async () => {
+  test.setTimeout(120_000);
+  const t = "artifact-publish-opens-and-updates";
+  const temp = makeTempRoot();
+  root = temp.root;
+  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES }, { dataDir: temp.dataDir });
+  const { page } = launched;
+  await setWindowSize(launched.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: 20_000 });
+  repo = makeGitRepo();
+  const thread = await threadOf(page, await addProjectRpc(page, repo), "Artifacts");
+  await openThreadPanel(page, thread);
+  const panel = page.getByTestId("side-panel");
+  if ((await panel.getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
+  const turn = async (prompt: string) => waitTurnEnd(launched!.dataDir, thread.id, await sendRpc(page, thread.id, prompt), 60_000);
+
+  await turn("publish");
+  await expect(panel).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(frame(page).locator("#v")).toHaveText("Version one", { timeout: UI_MS });
+  await expect(frame(page).locator("#net")).toHaveText("blocked", { timeout: UI_MS });
+  await expect(page.getByTestId("side-tab-title")).toHaveText("Slow tests");
+  await screenshot(page, t, "published");
+
+  const id = await page.getByTestId("artifact-view").getAttribute("data-artifact-id");
+  await turn(`again ${id}`);
+  await expect(frame(page).locator("#v")).toHaveText("Version two", { timeout: UI_MS });
+  expect((await sideTabsOf(page)).map((x) => x.kind)).toEqual(["artifacts"]);
+
+  await page.getByTestId("artifact-version").click();
+  await screenshot(page, t, "versions");
+  await page.getByTestId("artifact-version-item").last().click();
+  await expect(frame(page).locator("#v")).toHaveText("Version one", { timeout: UI_MS });
+  await page.getByTestId("artifact-back").click();
+  await expect(page.getByTestId("artifact-row")).toHaveCount(1);
+  await screenshot(page, t, "list");
+
+  await page.getByTestId("toggle-side-panel").click();
+  await expect(panel).toHaveAttribute("data-open", "false");
+  await page.getByTestId("artifact-card").last().click();
+  await expect(panel).toHaveAttribute("data-open", "true");
+  await expect(frame(page).locator("#v")).toHaveText("Version two", { timeout: UI_MS });
+});

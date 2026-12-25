@@ -11,7 +11,7 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics" | "artifacts";
 
 export const NEW_TAB_TITLE = "New tab";
 
@@ -37,6 +37,9 @@ const METRICS_KIND_TITLE = "Metrics";
 const HISTORY_KIND_TITLE = "Agent Session History";
 const HistoryTab = lazy(() => import("./history/history-tab").then((m) => ({ default: m.HistoryTab })));
 const MetricsTab = lazy(() => import("./metrics/metrics-tab").then((m) => ({ default: m.MetricsTab })));
+/** Artifacts (what agents made to look at) load with their first tab. */
+const ARTIFACTS_KIND_TITLE = "Artifacts";
+const ArtifactsTab = lazy(() => import("./artifacts/artifacts-tab").then((m) => ({ default: m.ArtifactsTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
@@ -159,6 +162,18 @@ export const SIDE_KINDS: readonly SideKind[] = [
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
         <MetricsTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
+  },
+  {
+    id: "artifacts",
+    title: ARTIFACTS_KIND_TITLE,
+    icon: "artifact",
+    // Kept in Aftermath's data folder, per project: any chat, a draft too.
+    enabled: () => true,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <ArtifactsTab chat={chat} tab={tab} />
       </Suspense>
     ),
   },

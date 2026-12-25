@@ -1,3 +1,4 @@
+import { ARTIFACT_PUBLISH_TOOL, ARTIFACTS_SERVER_NAME } from "@aftermath/contracts";
 import { doneCount, parseTodos, TASK_UPDATE_TOOL, TODO_WRITE_TOOL } from "@/data/task-list";
 
 const field = (input: unknown, key: string): string | null => {
@@ -39,6 +40,13 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     const verb = completed ? "Updated" : "Update";
     return `${verb} task #${id}${status === null ? "" : ` (${status.replace("_", " ")})`}`;
   }
+  if (name === ARTIFACT_PUBLISH_TOOL) {
+    const title = field(input, "title");
+    if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
+    return completed ? "Published a new version" : "Publish a new version";
+  }
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__artifact_list`) return completed ? "Listed artifacts" : "List artifacts";
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__artifact_read`) return "Read an artifact";
   const verbs = VERBS[name];
   if (verbs === undefined) return name;
   const value = field(input, verbs.key);

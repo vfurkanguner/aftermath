@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-artifacts", "tool": "artifact_publish", "input": { "title": "Slow tests", "html": "<!doctype html><body style='font:16px system-ui;padding:24px'><h1 id=v>Version one</h1><p id=net>waiting</p><script>fetch('https://example.com').then(()=>net.textContent='reached',()=>net.textContent='blocked')</script>" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

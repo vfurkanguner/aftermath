@@ -1,3 +1,4 @@
+import { ArtifactCard } from "./artifact-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
@@ -324,6 +325,7 @@ const Part = memo(function Part({
         <>
           <ToolRow part={part} />
           <HtmlFileRender threadId={threadId} part={part} />
+          <ArtifactCard threadId={threadId} part={part} />
           {/* MCP Apps: the call's view, as soon as the tool runs. */}
           {part.app !== undefined ? <McpAppView threadId={threadId} part={part} turnState={turnState} /> : null}
         </>
