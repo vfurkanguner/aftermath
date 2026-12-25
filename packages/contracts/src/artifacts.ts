@@ -89,9 +89,9 @@ export class ArtifactFailed extends Schema.TaggedError<ArtifactFailed>()("Artifa
 }) {}
 
 export const ArtifactRpcs = RpcGroup.make(
-  /** A project's artifacts, the most recently published first. */
+  /** A project's artifacts, or every project's, the most recently published first. */
   Rpc.make("ListArtifacts", {
-    payload: { projectId: Schema.String },
+    payload: { projectId: Schema.optionalKey(Schema.String) },
     success: Schema.Array(Artifact),
     error: ArtifactFailed,
   }),

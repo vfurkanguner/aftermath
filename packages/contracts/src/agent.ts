@@ -53,6 +53,7 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "mcp__aftermath-notes__note_read",
   "mcp__aftermath-artifacts__artifact_list",
   "mcp__aftermath-artifacts__artifact_read",
+  "mcp__aftermath-artifacts__design_comments",
 ];
 
 /**

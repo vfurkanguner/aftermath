@@ -20,7 +20,7 @@ export const artifactRevealTarget: RevealTarget = (chatKey, c) => {
   return tabId;
 };
 
-/** The owner opens an artifact from the chat: its tab, with the column open. `version` absent: the newest. */
+/** The owner opens an artifact, from the chat or the gallery: its tab, with the column open. `version` absent: the newest. */
 export const openArtifact = (chatKey: string, id: string, version?: number): void => {
   const tabId = tabOfArtifact(chatKey, id);
   setTabArtifact(chatKey, tabId, id, version);

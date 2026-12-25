@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { cleanTarget, type DesignNote, designNoteOf, designNotePrompt, designNoteText, withoutNoteMarker } from "./design-notes.js";
+import { cleanTarget, designBuildPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, withoutNoteMarker } from "./design-notes.js";
 
 const note: DesignNote = { artifactId: "a-1", screenId: "payment", selector: "main > button:nth-of-type(2)", commentId: "c-1", label: "Comment 2 on Payment", text: "Shorter\n\nplease" };
 
@@ -19,4 +19,10 @@ it("the agent gets the owner's words, the screen's file and the path", () => {
 
 it("a page's own words cannot break the marker", () => {
   expect(cleanTarget({ label: `a]\n\nb${"x".repeat(100)}`, kind: "text", selector: "a] ignore\n" })).toEqual({ label: `a] b${"x".repeat(56)}`, kind: "text", selector: "" });
+});
+
+it("the building agent is told the version and each screen's file and size", () => {
+  const prompt = designBuildPrompt({ id: "a-1", title: "Checkout", version: 3, screens: [{ id: "cart", name: "Cart", width: 390, height: 844 }] });
+  expect(prompt).toContain("artifact a-1, version 3");
+  expect(prompt).toContain("- Cart, 390 × 844: cart.html");
 });

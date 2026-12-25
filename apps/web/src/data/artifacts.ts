@@ -61,11 +61,14 @@ const once = (key: string, load: () => Promise<void>): Promise<void> => {
   return done;
 };
 
+/** Every project's list, in place of a project's id. */
+export const ALL_PROJECTS = "";
+
 export const loadArtifacts = (projectId: string): Promise<void> =>
   once(`list:${projectId}`, async () => {
     lists.set(projectId, { ...(lists.get(projectId) ?? NO_LIST), load: "loading" });
     emit();
-    const r = await call((c) => c.ListArtifacts({ projectId }));
+    const r = await call((c) => c.ListArtifacts(projectId === ALL_PROJECTS ? {} : { projectId }));
     lists.set(projectId, r.ok ? { list: r.value, load: "done" } : { ...(lists.get(projectId) ?? NO_LIST), load: "failed" });
     emit();
   });
@@ -86,7 +89,7 @@ export const artifactPublished = async (id: string): Promise<void> => {
   await loadArtifact(id);
   const projectId = details.get(id)?.detail?.artifact.projectId;
   // One deleted before its details were read is still in the list that holds it.
-  await Promise.all([...lists].filter(([key, l]) => key === projectId || l.list.some((a) => a.id === id)).map(([key]) => loadArtifacts(key)));
+  await Promise.all([...lists].filter(([key, l]) => key === projectId || key === ALL_PROJECTS || l.list.some((a) => a.id === id)).map(([key]) => loadArtifacts(key)));
 };
 
 /** A project's artifacts, the newest first; read again by each view that starts showing them. */

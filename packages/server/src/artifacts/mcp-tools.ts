@@ -23,8 +23,9 @@ import type { ArtifactsShape, DesignChanged } from "./service.js";
 /*
  * The agents' artifact tools (`aftermath-artifacts`), the same for every agent: each adapter already
  * gives its agent the turn's in-process servers. On an owner's chat, scheduled ones included (they
- * only write to Aftermath's own data folder); never a card's turn, whose work is judged by its
- * diff, nor a remote non-owner's. An artifact opens in the side panel as it is published.
+ * only write to Aftermath's own data folder). A card's turn, whose work is judged by its diff, only
+ * reads them (the design it builds); a remote non-owner's gets none. An artifact opens in the side
+ * panel as it is published.
  */
 
 export interface ArtifactToolsTurn {
@@ -35,7 +36,9 @@ export interface ArtifactToolsTurn {
   readonly cardTurn: boolean;
 }
 
-export const artifactToolsAllowedFor = (turn: ArtifactToolsTurn): boolean => turn.caller !== "remote-non-owner" && !turn.cardTurn;
+export const artifactToolsAllowedFor = (turn: ArtifactToolsTurn): boolean => turn.caller !== "remote-non-owner";
+/** What a card's turn gets. */
+const CARD_TOOLS: ReadonlyArray<string> = ["artifact_read"];
 
 /** The most text one `artifact_read` returns; `offset` reads on. */
 export const READ_MAX_CHARS = 100_000;
@@ -379,5 +382,8 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
 
 export const artifactToolsProvider =
   (artifacts: ArtifactsShape, comments: DesignCommentsShape) =>
-  (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> =>
-    artifactToolsAllowedFor(turn) ? [artifactToolServer(artifacts, comments, turn)] : [];
+  (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> => {
+    if (!artifactToolsAllowedFor(turn)) return [];
+    const server = artifactToolServer(artifacts, comments, turn);
+    return [turn.cardTurn ? { ...server, tools: server.tools.filter((t) => CARD_TOOLS.includes(t.name)) } : server];
+  };

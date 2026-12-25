@@ -92,6 +92,7 @@ test("0098 is the next migration after 0097 and keeps the rows of a database mad
     Effect.gen(function* () {
       expect(yield* sql`SELECT id FROM projects WHERE path = ${project}`).toHaveLength(1);
       expect(yield* artifacts.list(projectId)).toEqual([]);
+      expect(yield* artifacts.list()).toEqual([]);
     }),
   );
 });
@@ -246,13 +247,13 @@ test("a deleted chat leaves its artifacts; a removed project takes them, and the
     }),
   ));
 
-test("owner chats get the tools, with every agent; a card's turn and a remote non-owner do not", () =>
+test("owner chats get the tools, with every agent; a card's turn only reads, a remote non-owner has none", () =>
   run(({ artifacts, comments, tool, sql, projectId }) =>
     Effect.gen(function* () {
       const provider = artifactToolsProvider(artifacts, comments);
       const turn: ArtifactToolsTurn = { threadId: "t1", turnId: "turn-1", projectId, caller: "local", cardTurn: false };
       expect(provider(turn).map((s) => s.name)).toEqual(["aftermath-artifacts"]);
-      expect(provider({ ...turn, cardTurn: true })).toEqual([]);
+      expect(provider({ ...turn, cardTurn: true })[0]!.tools.map((t) => t.name), "a card only reads the design it builds").toEqual(["artifact_read"]);
       expect(provider({ ...turn, caller: "remote-non-owner" })).toEqual([]);
       expect(provider(turn)[0]!.tools[0]!.params.map((p) => p.name)).toEqual(["title", "html", "path", "artifact", "note", "show"]);
 

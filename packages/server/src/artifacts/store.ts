@@ -27,10 +27,13 @@ const toArtifact = (r: Row): Artifact => ({
 });
 
 /** The most recently published first (the id breaks ties, so the order is stable). */
-export const list = (projectId: string) =>
+export const list = (projectId?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql.unsafe<Row>(`SELECT ${COLUMNS} FROM artifacts WHERE project_id = ? ORDER BY updated_at DESC, id`, [projectId]);
+    const rows = yield* sql.unsafe<Row>(
+      `SELECT ${COLUMNS} FROM artifacts ${projectId === undefined ? "" : "WHERE project_id = ?"} ORDER BY updated_at DESC, id`,
+      projectId === undefined ? [] : [projectId],
+    );
     return rows.map(toArtifact);
   });
 

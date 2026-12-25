@@ -100,7 +100,8 @@ export interface ArtifactFiles {
 export interface ArtifactsShape {
   readonly publish: (input: PublishInput) => Effect.Effect<Artifact, PublishRefused>;
   readonly design: (input: DesignInput) => Effect.Effect<DesignChanged, PublishRefused>;
-  readonly list: (projectId: string) => Effect.Effect<ReadonlyArray<Artifact>, ArtifactFailed>;
+  /** Every project's without one. */
+  readonly list: (projectId?: string) => Effect.Effect<ReadonlyArray<Artifact>, ArtifactFailed>;
   readonly get: (id: string) => Effect.Effect<ArtifactDetail, ArtifactFailed>;
   readonly read: (projectId: string, id: string, version: number | undefined, file: string | undefined) => Effect.Effect<ArtifactFiles, ArtifactFailed>;
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;

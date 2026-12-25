@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
+import { BuildDialog } from "./build-dialog";
 import { CommentsPanel } from "./design-notes";
 import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
 
@@ -140,6 +141,7 @@ function ArtifactView({
   const tools = useDesignTools();
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && renders ? id : undefined);
+  const [building, setBuilding] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const restore = async (): Promise<void> => {
     if (version === undefined) return;
@@ -206,9 +208,19 @@ function ArtifactView({
               {isDesign && renders && !old ? <ModeButtons tools={tools} /> : null}
               {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
               <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
-              {renders ? <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} /> : null}
+              {renders ? (
+                // A narrow design panel has room for one of Reload and Build; a design refreshes itself.
+                <span className={isDesign ? "hidden @md/design:contents" : "contents"}>
+                  <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
+                </span>
+              ) : null}
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
+              ) : null}
+              {isDesign && renders && !old && design.screens?.some((s) => s.rev !== null) === true ? (
+                <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
+                  Build
+                </Button>
               ) : null}
               {old ? (
                 <ToolbarButton data-testid="artifact-restore" disabled={restoring} title="Make this the newest version" onClick={() => void restore()}>
@@ -220,6 +232,7 @@ function ArtifactView({
         )}
       </Toolbar>
       {body}
+      {building && detail !== null && design.screens !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={design.screens} onClose={() => setBuilding(false)} /> : null}
     </div>
   );
 }

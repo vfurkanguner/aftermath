@@ -1974,7 +1974,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // `/design` where the agent has no such command: it gets Aftermath's prompt for it, the chat
             // keeps what was typed. Only on a turn that has the design tools.
             const filledIn =
-              input.text.trimStart().startsWith("/") && ownMcpServers.includes(ARTIFACTS_SERVER_NAME)
+              !cardThread && input.text.trimStart().startsWith("/") && ownMcpServers.includes(ARTIFACTS_SERVER_NAME)
                 ? promptFillInOf(input.text, yield* agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own), Effect.orElseSucceed(() => [])))
                 : null;
             const prepared = yield* turnPromptAndInput({

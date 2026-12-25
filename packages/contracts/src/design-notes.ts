@@ -124,3 +124,23 @@ export const designNotePrompt = (n: DesignNote): string =>
     ].join("\n"),
     `The design's id: ${n.artifactId}`,
   ].join("\n\n");
+
+/** What the building agent is told: which screens, at which version, and that they are a picture, not code. */
+export const designBuildPrompt = (d: {
+  readonly id: string;
+  readonly title: string;
+  readonly version: number;
+  readonly screens: ReadonlyArray<DesignScreenRef>;
+}): string =>
+  [
+    `Build the design “${d.title}” in this project.`,
+    `Its screens, each a page to read with artifact_read (aftermath-artifacts; artifact ${d.id}, version ${d.version}):\n${d.screens.map((s) => `- ${s.name}, ${s.width} × ${s.height}: ${s.id}.html`).join("\n")}`,
+    "They show how the result looks and reads. Build it with the project's own components, styles and data, not by pasting their HTML: match the layout, the copy and the states, and connect what the screens imply. Check the result against each screen before you finish, and say what you left out.",
+  ].join("\n\n");
+
+interface DesignScreenRef {
+  readonly id: string;
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+}
