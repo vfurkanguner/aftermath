@@ -1,0 +1,98 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Cart",
+        "note": "First drawing",
+        "html": "<!doctype html><meta charset=utf-8><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}[data-dark=on] body{background:#14171a;color:#fff}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:var(--radius,10px);font:inherit;width:100%}button,.go{margin-top:auto;padding:18px;border:0;border-radius:var(--radius,12px);background:var(--accent,#1f5c44);color:#fff;font:600 17px system-ui;text-align:center;text-decoration:none}</style><body><header><h1>Your cart</h1></header><section aria-label=Items><p class=row><span>Trail bottle</span><b>$32</b></p><p class=row><span>Day pack</span><b>$44</b></p></section><a class=go href='payment.html'>Continue to payment</a></body>"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Payment",
+        "html": "<!doctype html><meta charset=utf-8><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}[data-dark=on] body{background:#14171a;color:#fff}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:var(--radius,10px);font:inherit;width:100%}button,.go{margin-top:auto;padding:18px;border:0;border-radius:var(--radius,12px);background:var(--accent,#1f5c44);color:#fff;font:600 17px system-ui;text-align:center;text-decoration:none}</style><body><h1>Payment</h1><label>Card number <input value=''></label><button data-go=done>Pay $84</button></body>"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Done",
+        "html": "<!doctype html><meta charset=utf-8><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}[data-dark=on] body{background:#14171a;color:#fff}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:var(--radius,10px);font:inherit;width:100%}button,.go{margin-top:auto;padding:18px;border:0;border-radius:var(--radius,12px);background:var(--accent,#1f5c44);color:#fff;font:600 17px system-ui;text-align:center;text-decoration:none}</style><body><h1>Thank you</h1><p>Your order is on its way.</p><button data-go=restart>Back to the shop</button></body>"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_page",
+      "input": {
+        "design": "{{promptLast}}",
+        "name": "Desktop",
+        "screens": "Wide cart",
+        "width": "1280",
+        "height": "800"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Wide cart",
+        "html": "<!doctype html><meta charset=utf-8><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}[data-dark=on] body{background:#14171a;color:#fff}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:var(--radius,10px);font:inherit;width:100%}button,.go{margin-top:auto;padding:18px;border:0;border-radius:var(--radius,12px);background:var(--accent,#1f5c44);color:#fff;font:600 17px system-ui;text-align:center;text-decoration:none}</style><body><h1>Your cart, wide</h1></body>"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_tweak",
+      "input": {
+        "design": "{{promptLast}}",
+        "tweak": "accent",
+        "kind": "color",
+        "value": "#1f5c44",
+        "options": "#1f5c44\n#7a3cff\n#c2410c"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_tweak",
+      "input": {
+        "design": "{{promptLast}}",
+        "tweak": "radius",
+        "kind": "number",
+        "value": "12",
+        "min": "0",
+        "max": "28",
+        "unit": "px"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_tweak",
+      "input": {
+        "design": "{{promptLast}}",
+        "tweak": "dark",
+        "kind": "toggle",
+        "label": "Dark mode"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Drawn, linked, with three tweaks and a desktop page."
+    }
+  ]
+}

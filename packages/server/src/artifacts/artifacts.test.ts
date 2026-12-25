@@ -302,7 +302,7 @@ test("a design is drawn screen by screen; one turn's changes are one version, th
       const { id, version } = artifactOfToolResult(made.text)!;
       expect(version).toBe(1);
       expect(made.text).toContain("Not drawn yet: Cart, Payment, Done.");
-      expect((yield* artifacts.screens(id, 1)).map((s) => [s.id, s.x, s.y, s.width, s.height, s.rev, s.url])).toEqual([
+      expect((yield* artifacts.canvas(id, 1)).screens.map((s) => [s.id, s.x, s.y, s.width, s.height, s.rev, s.url])).toEqual([
         ["cart", 0, 0, 390, 844, null, null],
         ["payment", 470, 0, 390, 844, null, null],
         ["done", 940, 0, 390, 844, null, null],
@@ -313,7 +313,7 @@ test("a design is drawn screen by screen; one turn's changes are one version, th
       expect(artifactOfToolResult(drawn.text), "the turn's version is already on show").toBeNull();
       expect(drawn.text).toContain(`[artifact-changed:${id}]`);
       expect(yield* artifacts.get(id)).toMatchObject({ artifact: { kind: "design", version: 1 }, screens: { total: 3, drawn: 1 } });
-      expect((yield* artifacts.screens(id, 1))[0]!.url).toBe("/frame/x/cart.html");
+      expect((yield* artifacts.canvas(id, 1)).screens[0]!.url).toBe("/frame/x/cart.html");
 
       const edit = { design: id, screen: "Cart", old_text: "Your cart", new_text: "Cart" };
       const next = yield* tool("design_edit", { ...edit, note: "Shorter title" }, undefined, "turn-2");
@@ -323,12 +323,12 @@ test("a design is drawn screen by screen; one turn's changes are one version, th
       expect(detail.versions.map((v) => [v.version, v.note])).toEqual([[2, "Shorter title"], [1, ""]]);
       expect(detail.screens).toEqual({ total: 2, drawn: 1 });
       expect([1, 2].map((v) => readFileSync(at(id, `v${v}`, "cart.html"), "utf8"))).toEqual(["<h1>Your cart</h1>", "<h1>Cart</h1>"]);
-      expect((yield* artifacts.screens(id, 1)).map((s) => s.name)).toEqual(["Cart", "Payment", "Done"]);
+      expect((yield* artifacts.canvas(id, 1)).screens.map((s) => s.name)).toEqual(["Cart", "Payment", "Done"]);
 
       // Brought back, it is a version of its own: the same turn's next change does not draw into it.
       yield* tool("artifact_restore", { artifact: id, version: 1 }, undefined, "turn-2");
       expect(artifactOfToolResult((yield* tool("design_screen", { design: id, screen: "Help", html: "x" }, undefined, "turn-2")).text)?.version).toBe(4);
-      expect((yield* artifacts.screens(id, 4)).at(-1)).toMatchObject({ id: "help", x: 1410 });
+      expect((yield* artifacts.canvas(id, 4)).screens.at(-1)).toMatchObject({ id: "help", x: 1410 });
       expect((yield* tool("artifact_read", { artifact: id })).text).toContain('"name": "Payment"');
     }),
   ));
@@ -337,7 +337,7 @@ test("a design refuses what it cannot draw, and nothing changes", () =>
   run(({ artifacts, tool }) =>
     Effect.gen(function* () {
       const { id } = artifactOfToolResult((yield* tool("design_create", { title: "a", screens: '["Çay & kahve","Çay kahve","../x"]' })).text)!;
-      expect((yield* artifacts.screens(id, 1)).map((s) => s.id)).toEqual(["cay-kahve", "cay-kahve-2", "x"]);
+      expect((yield* artifacts.canvas(id, 1)).screens.map((s) => s.id)).toEqual(["cay-kahve", "cay-kahve-2", "x"]);
       yield* tool("design_screen", { design: id, screen: "x", html: "<p>a</p><p>a</p>" });
       const before = (yield* artifacts.get(id)).artifact;
       const page = artifactOfToolResult((yield* tool("artifact_publish", { title: "p", html: "x" })).text)!.id;
@@ -356,7 +356,55 @@ test("a design refuses what it cannot draw, and nothing changes", () =>
       expect((yield* tool("design_remove_screen", { design: id, screen: "nope" })).isError).toBe(true);
       expect((yield* artifacts.get(id)).artifact).toEqual(before);
       expect(yield* Effect.flip(artifacts.grant(id, 1))).toMatchObject({ reason: "not-found" });
-      expect(yield* Effect.flip(artifacts.screens(page, 1))).toMatchObject({ reason: "not-found" });
+      expect(yield* Effect.flip(artifacts.canvas(page, 1))).toMatchObject({ reason: "not-found" });
+    }),
+  ));
+
+test("pages, tweaks and links: agents declare them, the owner sets them, and each side's changes are a version of their own", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart\nPayment" })).text)!;
+      yield* tool("design_screen", { design: id, screen: "Cart", html: '<a href="payment.html">Pay</a><i data-go="nowhere"></i><h1> Your\n cart </h1>' });
+      expect((yield* tool("design_screen", { design: id, screen: "Payment", html: "<p>Pay</p>" })).text).toContain("Links that lead to no screen: Cart → nowhere.");
+      expect((yield* tool("design_page", { design: id, name: "Desktop", screens: "Wide cart", width: 1280, height: 800 })).isError).toBe(false);
+      expect((yield* tool("design_tweak", { design: id, tweak: "accent", kind: "color", value: "#1F5C44", options: "#1f5c44\nred\n#aa0000" })).isError).toBe(false);
+      expect((yield* tool("design_tweak", { design: id, tweak: "radius", kind: "number", value: 12, min: 0, max: 24, unit: "px" })).isError).toBe(false);
+      const made = yield* artifacts.canvas(id, 1);
+      expect(made.pages).toEqual([{ id: "page-1", name: "Page 1" }, { id: "desktop", name: "Desktop" }]);
+      expect(made.screens.map((s) => [s.id, s.page, s.x, s.width])).toEqual([["cart", undefined, 0, 390], ["payment", undefined, 470, 390], ["wide-cart", "desktop", 0, 1280]]);
+      expect(made.tweaks).toEqual([
+        { id: "accent", label: "Accent", kind: "color", options: ["#1f5c44", "#aa0000"], value: "#1f5c44", initial: "#1f5c44" },
+        { id: "radius", label: "Radius", kind: "number", min: 0, max: 24, unit: "px", value: "12", initial: "12" },
+      ]);
+      for (const [name, input, message] of [
+        ["design_tweak", { tweak: "a b", kind: "color" }, DESIGN_COPY.tweakId],
+        ["design_tweak", { tweak: "x", kind: "color", value: "red;}" }, DESIGN_COPY.tweakValue({ id: "x", kind: "color" })],
+        ["design_tweak", { tweak: "x", kind: "choice", options: 'a"\nb' }, DESIGN_COPY.tweakOptions],
+        ["design_page", { page: "page-9", remove: true }, "There is no page \"page-9\". The pages: Page 1, Desktop."],
+      ] as const) expect(yield* tool(name, { design: id, ...input }), message).toEqual({ text: message, isError: true });
+
+      // The owner's: a version of their own, then in place; the turn at work goes on in it.
+      const set = (value: string) => artifacts.editDesign(id, [{ do: "set-tweak", tweak: "accent", value }]);
+      expect((yield* set("#000000")).version).toBe(2);
+      expect((yield* artifacts.editDesign(id, [{ do: "words", screen: "cart", from: "Your cart", to: "A < B" }, { do: "screen", screen: "payment", hidden: true }, { do: "duplicate", screen: "cart" }])).version).toBe(2);
+      expect(readFileSync(at(id, "v2", "cart-copy.html"), "utf8")).toContain("<h1> A &lt; B </h1>");
+      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Pay", new_text: "Paid" })).text).toContain("version 2");
+      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Paid", new_text: "P" }, undefined, "turn-2")).text).toContain("version 3");
+      expect((yield* set("#111111")).version).toBe(4);
+      expect(yield* Effect.flip(set("url(x)"))).toMatchObject({ reason: "refused" });
+      expect(yield* Effect.flip(artifacts.editDesign(id, [{ do: "remove", screen: "cart" }, { do: "remove", screen: "gone" }]))).toMatchObject({ reason: "refused" });
+      expect((yield* artifacts.canvas(id, 1)).tweaks[0]!.value).toBe("#1f5c44");
+
+      // A share has what the canvas shows: no hidden screen, and the values as they are set.
+      const pack = yield* artifacts.pack(id);
+      expect(pack.screens.map((s) => s.name)).toEqual(["Cart", "Cart copy"]);
+      expect(Buffer.from(pack.files[0]!.bytes).toString()).toContain(":root{--accent:#111111;--radius:12px}");
+
+      yield* artifacts.editDesign(id, [{ do: "remove-page", page: "page-1" }]);
+      expect((yield* artifacts.canvas(id, 4)).pages, "what was removed stays in the version before").toHaveLength(2);
+      const left = yield* artifacts.canvas(id, 5);
+      expect([left.pages.length, left.screens.map((s) => s.id)]).toEqual([1, ["wide-cart"]]);
+      expect(existsSync(at(id, "v5", "cart.html"))).toBe(false);
     }),
   ));
 

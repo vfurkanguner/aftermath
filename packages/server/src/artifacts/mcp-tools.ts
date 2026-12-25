@@ -53,9 +53,9 @@ export const ARTIFACT_TOOL_COPY = {
   published: (a: Artifact) =>
     `${artifactMarker({ id: a.id, version: a.version })} Published "${a.title}", version ${a.version}. The owner sees it in the side panel. For a change, publish again with artifact "${a.id}".`,
   /** The version's marker once per turn (it opens the panel and draws the card); after it, only that the design changed. */
-  drawn: ({ artifact: a, opened, screens }: DesignChanged, done: string) => {
+  drawn: ({ artifact: a, opened, screens, broken }: DesignChanged, done: string) => {
     const left = screens.filter((s) => !s.drawn).map((s) => s.name);
-    return `${opened ? artifactMarker({ id: a.id, version: a.version }) : artifactChangedMarker(a.id)} ${done} Design "${a.title}" (id ${a.id}), version ${a.version}, ${screens.length} screens.${left.length === 0 ? "" : ` Not drawn yet: ${left.join(", ")}.`}`;
+    return `${opened ? artifactMarker({ id: a.id, version: a.version }) : artifactChangedMarker(a.id)} ${done} Design "${a.title}" (id ${a.id}), version ${a.version}, ${screens.length} screens.${left.length === 0 ? "" : ` Not drawn yet: ${left.join(", ")}.`}${broken.length === 0 || left.length > 0 ? "" : ` Links that lead to no screen: ${broken.join(", ")}.`}`;
   },
   renamed: (a: Artifact) => `${artifactChangedMarker(a.id)} Renamed to "${a.title}".`,
   deleted: (a: Artifact) => `${artifactChangedMarker(a.id)} Deleted "${a.title}" and all its versions.`,
@@ -102,6 +102,30 @@ const namesOf = (v: unknown): string[] => {
     }
   }
   return v.split("\n");
+};
+/** A yes or no, as a boolean or its text; undefined when it is neither. */
+const flagOf = (input: Readonly<Record<string, unknown>>, key: string): boolean | undefined => {
+  const v = input[key];
+  return v === true || v === "true" ? true : v === false || v === "false" ? false : undefined;
+};
+/** The text arguments given, by name. */
+const textsOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, string>> => {
+  const out: Partial<Record<K, string>> = {};
+  for (const key of keys) {
+    const v = input[key];
+    const text = typeof v === "number" || typeof v === "boolean" ? String(v) : textOf(input, key);
+    if (text !== undefined) out[key] = text;
+  }
+  return out;
+};
+/** Decimal numbers given; one that is not a number is passed on as NaN. */
+const decimalsOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, number>> => {
+  const out: Partial<Record<K, number>> = {};
+  for (const key of keys) {
+    const v = input[key];
+    if (v !== undefined && v !== null && v !== "") out[key] = Number(v);
+  }
+  return out;
 };
 /** The number arguments given; one that is not a whole number is passed on as NaN, which a size refuses. */
 const numbersOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, number>> => {
@@ -307,7 +331,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
     {
       name: "design_screen",
       description:
-        "Draw one screen of a design, or draw it again: html is the whole screen, as one self-contained HTML document at the screen's size, with inline CSS and no network (no CDN, web font or remote image). A new name adds a screen. Without html it renames, resizes or moves a screen. The changes of one turn are one version.",
+        "Draw one screen of a design, or draw it again: html is the whole screen, as one self-contained HTML document at the screen's size, with inline CSS and no network (no CDN, web font or remote image). A new name adds a screen. Without html it renames, resizes, moves or hides a screen. Links between screens work in Play: <a href=\"payment.html\"> or data-go=\"payment\" on any element, with the other screen's id; data-go=\"back\" and data-go=\"restart\" too. Read the design's tweaks in the CSS (var(--accent, #1f5c44), [data-density=\"compact\"] .row). The changes of one turn are one version.",
       params: [
         { name: "design", description: "The design's id.", required: true },
         { name: "screen", description: "The screen's name or id.", required: true },
@@ -317,11 +341,14 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         { name: "height", description: "Its height in CSS pixels.", required: false },
         { name: "x", description: "Its left edge on the canvas (default beside the last screen).", required: false },
         { name: "y", description: "Its top edge on the canvas.", required: false },
+        { name: "page", description: "The page it is on, by name or id (default the first; design_page makes one).", required: false },
+        { name: "hidden", description: "true takes it off the canvas, out of Play and out of a build, and keeps it; false shows it again.", required: false, values: ["true", "false"] },
         NOTE_PARAM,
       ],
       call: (input) => {
         const html = textOf(input, "html");
         const name = textOf(input, "name");
+        const hidden = flagOf(input, "hidden");
         return draw(
           textOf(input, "design"),
           input,
@@ -331,6 +358,8 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
             ...(html === undefined ? {} : { html }),
             ...(name === undefined ? {} : { name }),
             ...numbersOf(input, ["width", "height", "x", "y"]),
+            ...textsOf(input, ["page"]),
+            ...(hidden === undefined ? {} : { hidden }),
           },
           html === undefined ? "Changed the screen." : "Drawn.",
         );
@@ -363,6 +392,63 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         NOTE_PARAM,
       ],
       call: (input) => draw(textOf(input, "design"), input, { do: "remove", screen: textOf(input, "screen") ?? "" }, "Removed the screen."),
+    },
+    {
+      name: "design_page",
+      description:
+        "Work on a design's pages: each is a canvas of its own, for another direction, another platform or another flow. Without page it adds one named name; with page it renames it, tidies its screens into rows (arrange), or removes it with its screens (remove). screens names the screens to draw there, as design_create does.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "page", description: "The page to change, by name or id. Omit it to add one.", required: false },
+        { name: "name", description: "The new page's name, or a new name for the page.", required: false },
+        { name: "screens", description: "Names of screens to put on it, one per line.", required: false },
+        { name: "width", description: "Those screens' width in CSS pixels.", required: false },
+        { name: "height", description: "Those screens' height in CSS pixels.", required: false },
+        { name: "arrange", description: "true puts the page's screens side by side again.", required: false, values: ["true", "false"] },
+        { name: "remove", description: "true removes the page and its screens. The versions before this one keep them.", required: false, values: ["true", "false"] },
+        NOTE_PARAM,
+      ],
+      call: (input) => {
+        const design = textOf(input, "design");
+        const page = textOf(input, "page");
+        const name = textOf(input, "name");
+        const names = namesOf(input["screens"]).filter((n) => n.trim() !== "");
+        const at = page ?? name ?? "";
+        if (page !== undefined && flagOf(input, "remove") === true) return draw(design, input, { do: "remove-page", page }, "Removed the page.");
+        if (page !== undefined && flagOf(input, "arrange") === true) return draw(design, input, { do: "arrange", page }, "Arranged the page.");
+        if (names.length > 0) return draw(design, input, { do: "plan", names, page: at, ...numbersOf(input, ["width", "height"]) }, "Added the screens.");
+        return draw(design, input, { do: "page", ...(page === undefined ? {} : { page }), name: name ?? "" }, page === undefined ? "Added the page." : "Renamed the page.");
+      },
+    },
+    {
+      name: "design_tweak",
+      description:
+        "Give the owner a control over a value the whole design shares: an accent colour, the corner radius, the density, dark mode, a layout variant. They change it themselves, with no turn of yours, and every screen follows at once. Each screen's CSS reads it: var(--<id>, fallback) holds the value (a number with its unit, a toggle as 1 or 0), and the root element has data-<id>=\"value\" for choices and toggles ([data-dark=\"on\"] body {…}). Declare a few that matter, never one per element or for copy. With an id there is, it changes that one; value alone sets it. The owner's current values are in canvas.json: keep them.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "tweak", description: "Its id and CSS name without --, such as accent.", required: true },
+        { name: "kind", description: "What it is. Required for a new one.", required: false, values: ["color", "number", "choice", "toggle"] },
+        { name: "label", description: "What the owner reads beside it (default from the id).", required: false },
+        { name: "value", description: "Its value: #rrggbb, a number, one of the options, or on or off.", required: false },
+        { name: "options", description: "A choice's values, one per line; for a colour, swatches to offer.", required: false },
+        { name: "min", description: "A number's smallest value.", required: false },
+        { name: "max", description: "A number's largest value.", required: false },
+        { name: "step", description: "A number's step.", required: false },
+        { name: "unit", description: "A number's CSS unit: px, rem, em, %, deg, ms, s, vh or vw.", required: false },
+        { name: "remove", description: "true removes the tweak; the screens then use their fallback.", required: false, values: ["true", "false"] },
+        NOTE_PARAM,
+      ],
+      call: (input) => {
+        const tweak = textOf(input, "tweak") ?? "";
+        if (flagOf(input, "remove") === true) return draw(textOf(input, "design"), input, { do: "remove-tweak", tweak }, "Removed the tweak.");
+        const options = namesOf(input["options"]);
+        return draw(
+          textOf(input, "design"),
+          input,
+          { do: "tweak", tweak, ...textsOf(input, ["kind", "label", "value", "unit"]), ...(options.length === 0 ? {} : { options }), ...decimalsOf(input, ["min", "max", "step"]) },
+          "Set the tweak.",
+        );
+      },
     },
     {
       name: "design_comments",

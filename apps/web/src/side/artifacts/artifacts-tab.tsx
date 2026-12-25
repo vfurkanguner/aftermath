@@ -27,7 +27,8 @@ import { setTabArtifact, type SideTab } from "../side-tabs-store";
 import { BuildDialog } from "./build-dialog";
 import { ShareButton } from "./share-button";
 import { CommentsPanel } from "./design-notes";
-import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
+import { useDesign } from "./design-edits";
+import { DesignView } from "./design-view";
 
 /*
  * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
@@ -138,10 +139,9 @@ function ArtifactView({
   const renders = canRender();
   const isDesign = detail?.artifact.kind === "design";
   const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
-  const canvas = useCanvas(design.screens);
-  const tools = useDesignTools();
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && renders ? id : undefined);
+  const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
   const [building, setBuilding] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const restore = async (): Promise<void> => {
@@ -174,17 +174,8 @@ function ArtifactView({
   else if (!renders) body = <EmptyState className="flex-1" icon="artifact" title="Open this on the Mac that runs Aftermath" description="Artifacts show only in that Mac's own window for now." />;
   else if (isDesign) {
     if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
-    else if (design.screens === null) body = <Loading />;
-    else {
-      body = (
-        <div className="flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
-          <DesignCanvas artifact={detail.artifact} newest={!old} screens={design.screens} canvas={canvas} tools={old ? null : tools} notes={notes} />
-          {tools.mode === "comment" && !old && notes !== null ? (
-            <CommentsPanel artifact={detail.artifact} notes={notes} selected={tools.comment} onSelect={tools.openComment} onVersion={(v) => onPick(v === newest ? undefined : v)} />
-          ) : null}
-        </div>
-      );
-    }
+    else if (design.design === null) body = <Loading />;
+    else body = <DesignView artifact={detail.artifact} design={design.design} edits={design} old={old} notes={notes} onVersion={(v) => onPick(v === newest ? undefined : v)} />;
   } else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {
@@ -202,24 +193,19 @@ function ArtifactView({
         </ToolbarGroup>
         {detail === null || version === undefined ? null : (
           <>
-            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @xl/design:inline")} title={detail.artifact.title}>
+            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @sm/design:inline")} title={detail.artifact.title}>
               {detail.artifact.title}
             </span>
             <ToolbarGroup align="end">
-              {isDesign && renders && !old ? <ModeButtons tools={tools} /> : null}
-              {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
               <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
               {renders ? (
-                // A narrow design panel has room for one of Reload and Build; a design refreshes itself.
-                <span className={isDesign ? "hidden @md/design:contents" : "contents"}>
-                  <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
-                </span>
+                <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
               ) : null}
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
               ) : null}
               <ShareButton detail={detail} />
-              {isDesign && renders && !old && design.screens?.some((s) => s.rev !== null) === true ? (
+              {isDesign && renders && !old && buildable.length > 0 ? (
                 <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
                   Build
                 </Button>
@@ -234,7 +220,7 @@ function ArtifactView({
         )}
       </Toolbar>
       {body}
-      {building && detail !== null && design.screens !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={design.screens} onClose={() => setBuilding(false)} /> : null}
+      {building && detail !== null && design.design !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={buildable} tweaks={design.design.tweaks} onClose={() => setBuilding(false)} /> : null}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { shortcutKeys, type ShortcutId } from "@/dock/shortcuts";
+import { designShortcutLines } from "@/side/artifacts/design-keys";
 import { SCM_KEYS } from "@/scm/scm-keys";
 
 /* What the Keyboard shortcuts dialog lists (pure). The keys come from the tables that match them. */
@@ -88,6 +89,7 @@ export const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
       { label: "Push", keys: SCM_KEYS.push },
     ],
   },
+  { title: "Design", lines: designShortcutLines() },
 ];
 
 /** The groups with only the lines whose words (or whose group's title) hold every word of `query`. */

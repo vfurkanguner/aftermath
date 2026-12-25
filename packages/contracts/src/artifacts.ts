@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId } from "./domain.js";
 import { HtmlRenderGrant } from "./browser.js";
+import { DESIGN_EDITS_MAX, DesignEdit, DesignPage, DesignScreen, DesignTweak } from "./design-model.js";
 import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js";
 
 /*
@@ -23,29 +24,12 @@ export const ARTIFACT_MAX_BYTES = 32 * 1024 * 1024;
 /** The page a version opens on. */
 export const ARTIFACT_ENTRY = "index.html";
 
-/** A design's screens, their places and sizes, beside its `<screen id>.html` files. */
-export const DESIGN_CANVAS_FILE = "canvas.json";
-export const DESIGN_MAX_SCREENS = 40;
-export const DESIGN_NAME_MAX = 60;
-/** A screen's size in CSS pixels: a phone's unless the agent says otherwise. */
-export const DESIGN_SIZE = { min: 100, max: 4000, width: 390, height: 844 } as const;
-
-export const DesignScreen = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  /** Its place on the canvas and its size, in CSS pixels. */
-  x: Schema.Number,
-  y: Schema.Number,
-  width: Schema.Number,
-  height: Schema.Number,
-  /** Names what is drawn (the same drawing, the same text); null until it is drawn. */
-  rev: Schema.NullOr(Schema.String),
-});
-export type DesignScreen = typeof DesignScreen.Type;
-
 /** A screen and its page's URL, for a sandboxed frame that reaches no network; null until it is drawn. */
 export const GrantedScreen = Schema.Struct({ ...DesignScreen.fields, url: Schema.NullOr(Schema.String) });
 export type GrantedScreen = typeof GrantedScreen.Type;
+/** One version of a design. Without pages of its own, every screen is on one. */
+export const GrantedDesign = Schema.Struct({ pages: Schema.Array(DesignPage), tweaks: Schema.Array(DesignTweak), screens: Schema.Array(GrantedScreen) });
+export type GrantedDesign = typeof GrantedDesign.Type;
 
 export const Artifact = Schema.Struct({
   id: Schema.String,
@@ -97,6 +81,8 @@ export const ARTIFACT_FAILURE_REASONS = [
   "not-found",
   "storage",
   "not-sent",
+  /** The owner's change does not fit what is there now (an agent changed it meanwhile). */
+  "refused",
   // Sharing by link.
   "signed-out",
   "offline",
@@ -145,7 +131,13 @@ export const ArtifactRpcs = RpcGroup.make(
   /** One version of a design: its screens, each with a capability for its page. */
   Rpc.make("GetDesign", {
     payload: { id: Schema.String, version: Schema.Number },
-    success: Schema.Array(GrantedScreen),
+    success: GrantedDesign,
+    error: ArtifactFailed,
+  }),
+  /** The owner's own changes on the canvas, all or none: the first after an agent's makes a version, the next go into it. */
+  Rpc.make("EditDesign", {
+    payload: { id: Schema.String, edits: Schema.Array(DesignEdit).check(Schema.isMaxLength(DESIGN_EDITS_MAX)) },
+    success: Artifact,
     error: ArtifactFailed,
   }),
   /** Publishes an earlier version again, as the newest. */
@@ -178,7 +170,7 @@ export const ArtifactRpcs = RpcGroup.make(
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_comments", "design_comment_update"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_comments", "design_comment_update"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;
@@ -187,7 +179,7 @@ export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_re
 export const ARTIFACT_MAKING_TOOLS: ReadonlyArray<string> = [
   ARTIFACT_PUBLISH_TOOL,
   ARTIFACT_RESTORE_TOOL,
-  ...["design_create", "design_screen", "design_edit", "design_remove_screen"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
+  ...["design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
 ];
 
 export interface ArtifactRef {

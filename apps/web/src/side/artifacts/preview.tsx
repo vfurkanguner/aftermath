@@ -1,9 +1,10 @@
-import type { Artifact, GrantedScreen } from "@aftermath/contracts";
+import { type Artifact, type DesignTweak, type GrantedDesign, type GrantedScreen, pageOf, pagesOf } from "@aftermath/contracts";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
 import { boundsOf, type CanvasView, fitView, type Size } from "./canvas-view";
+import { withTweaks } from "./design-pick";
 
 /*
  * A small live picture of an artifact: its first screens side by side, or the top of its page. The
@@ -39,31 +40,38 @@ const useSeenSize = (ref: RefObject<HTMLElement | null>): Size | null => {
 };
 
 /** One drawn screen, scaled to `width`. */
-export function ScreenPicture({ screen, scale }: { screen: GrantedScreen; scale: number }) {
+export function ScreenPicture({ screen, scale, tweaks }: { screen: GrantedScreen; scale: number; tweaks: readonly DesignTweak[] }) {
   const src = screen.url === null ? null : frameSrc(screen.url);
   return (
     <div className="overflow-hidden rounded-md bg-surface-2" style={{ width: screen.width * scale, height: screen.height * scale }}>
       {src === null ? null : (
         <div className="pointer-events-none origin-top-left" style={{ width: screen.width, height: screen.height, transform: `scale(${scale})` }}>
-          <SandboxedFrame src={src} title={screen.name} height="100%" eager inert />
+          <SandboxedFrame src={withTweaks(src, tweaks)} title={screen.name} height="100%" eager inert />
         </div>
       )}
     </div>
   );
 }
 
+/** The first drawn screens of the first page that has any. */
+const firstScreens = (design: GrantedDesign): GrantedDesign => {
+  const drawn = design.screens.filter((s) => s.rev !== null && s.hidden !== true);
+  const page = pagesOf(design).find((p) => drawn.some((s) => pageOf(design, s) === p.id));
+  return { ...design, screens: drawn.filter((s) => pageOf(design, s) === page?.id).slice(0, SCREENS_SHOWN) };
+};
+
 export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
   const box = useRef<HTMLDivElement>(null);
   const size = useSeenSize(box);
   const seen = size !== null;
-  const [shown, setShown] = useState<{ readonly page: string | null } | { readonly screens: readonly GrantedScreen[] } | null>(null);
+  const [shown, setShown] = useState<{ readonly page: string | null } | GrantedDesign | null>(null);
   const { id, kind, version, updatedMs } = artifact;
   useEffect(() => {
     if (!seen || !canRender()) return;
     let stale = false;
     const read =
       kind === "design"
-        ? call((c) => c.GetDesign({ id, version })).then((r) => ({ screens: r.ok ? r.value.filter((s) => s.rev !== null).slice(0, SCREENS_SHOWN) : [] }))
+        ? call((c) => c.GetDesign({ id, version })).then((r) => (r.ok ? firstScreens(r.value) : { pages: [], tweaks: [], screens: [] }))
         : call((c) => c.GrantArtifact({ id, version })).then((r) => ({ page: r.ok ? frameSrc(r.value.url) : null }));
     void read.then((next) => {
       if (!stale) setShown(next);
@@ -73,6 +81,7 @@ export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
     };
   }, [seen, id, kind, version, updatedMs]);
   const screens = shown !== null && "screens" in shown ? shown.screens : [];
+  const tweaks = shown !== null && "screens" in shown ? shown.tweaks : [];
   const bounds = boundsOf(screens);
   const view: CanvasView | null = bounds === null || size === null || size.width === 0 ? null : fitView(bounds, size);
   const page = shown !== null && "page" in shown ? shown.page : null;
@@ -82,7 +91,7 @@ export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
       {view !== null ? (
         screens.map((s) => (
           <div key={`${s.id}@${s.rev}`} className="absolute" style={{ left: view.x + s.x * view.scale, top: view.y + s.y * view.scale }}>
-            <ScreenPicture screen={s} scale={view.scale} />
+            <ScreenPicture screen={s} tweaks={tweaks} scale={view.scale} />
           </div>
         ))
       ) : page !== null && size !== null && pageScale > 0 ? (

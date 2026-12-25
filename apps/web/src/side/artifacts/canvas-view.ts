@@ -58,3 +58,6 @@ export const zoomStep = (view: CanvasView, direction: 1 | -1, viewport: Size): C
 
 /** A pinch or a Command-scroll's new scale. */
 export const wheelScale = (scale: number, deltaY: number): number => scale * Math.exp(-Math.max(-50, Math.min(50, deltaY)) / 100);
+
+/** At its own size, about the viewport's middle. */
+export const actualSize = (view: CanvasView, viewport: Size): CanvasView => zoomAt(view, 1, { x: viewport.width / 2, y: viewport.height / 2 });

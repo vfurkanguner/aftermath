@@ -1,4 +1,4 @@
-import { type Artifact, DEFAULT_MODEL_ID, designBuildPrompt, type GrantedScreen, isGeneralProject, newChatMode } from "@aftermath/contracts";
+import { type Artifact, DEFAULT_MODEL_ID, designBuildPrompt, type DesignTweak, type GrantedScreen, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import { useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ const PLACES: ReadonlyArray<{ readonly where: Where; readonly icon: IconName; re
 const PICTURE_WIDTH = 132;
 const PICTURE_HEIGHT = 150;
 
-export function BuildDialog({ chat, artifact, screens, onClose }: { chat: ActiveChat; artifact: Artifact; screens: readonly GrantedScreen[]; onClose: () => void }) {
+export function BuildDialog({ chat, artifact, screens, tweaks, onClose }: { chat: ActiveChat; artifact: Artifact; screens: readonly GrantedScreen[]; tweaks: readonly DesignTweak[]; onClose: () => void }) {
   const drawn = screens.filter((s) => s.rev !== null);
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   const project = useProject(artifact.projectId);
@@ -48,7 +48,7 @@ export function BuildDialog({ chat, artifact, screens, onClose }: { chat: Active
   const start = async (): Promise<void> => {
     if (where === undefined || agent === undefined || chosen.length === 0 || state.busy) return;
     setState({ busy: true, error: null });
-    const text = designBuildPrompt({ id: artifact.id, title: artifact.title, version: artifact.version, screens: chosen });
+    const text = designBuildPrompt({ id: artifact.id, title: artifact.title, version: artifact.version, screens: chosen, tweaks });
     const model = agent.models[0]?.id ?? DEFAULT_MODEL_ID;
     let error: string | null = null;
     if (where === "worktree") {
@@ -83,7 +83,7 @@ export function BuildDialog({ chat, artifact, screens, onClose }: { chat: Active
             return (
               <button key={s.id} type="button" role="checkbox" aria-checked={on} aria-label={s.name} data-testid="build-screen" data-screen={s.id} onClick={() => toggle(s.id)} className="group flex shrink-0 flex-col gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <span className={cn("relative block overflow-hidden rounded-lg border-2", on ? "border-text" : "border-border opacity-50")} style={{ width: PICTURE_WIDTH, height: PICTURE_HEIGHT }}>
-                  <ScreenPicture screen={s} scale={PICTURE_WIDTH / s.width} />
+                  <ScreenPicture screen={s} tweaks={tweaks} scale={PICTURE_WIDTH / s.width} />
                   {on ? (
                     <span className="absolute top-2 right-2 flex size-5 items-center justify-center rounded-full bg-neutral-900 text-white">
                       <Icon name="check" size="sm" aria-hidden />

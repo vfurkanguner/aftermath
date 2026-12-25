@@ -4,6 +4,19 @@
  * entry (`@phosphor-icons/react/<Name>`), so the bundle holds only the glyphs named below.
  */
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
+import { ChalkboardSimpleIcon } from "@phosphor-icons/react/ChalkboardSimple";
+import { DiamondIcon } from "@phosphor-icons/react/Diamond";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react/SlidersHorizontal";
+import { EyeSlashIcon } from "@phosphor-icons/react/EyeSlash";
+import { CursorIcon } from "@phosphor-icons/react/Cursor";
+import { LineSegmentIcon } from "@phosphor-icons/react/LineSegment";
+import { FrameCornersIcon } from "@phosphor-icons/react/FrameCorners";
+import { ArrowUpRightIcon } from "@phosphor-icons/react/ArrowUpRight";
+import { TextTIcon } from "@phosphor-icons/react/TextT";
+import { NoteIcon } from "@phosphor-icons/react/Note";
+import { PencilIcon } from "@phosphor-icons/react/Pencil";
+import { TableIcon } from "@phosphor-icons/react/Table";
+import { StackSimpleIcon } from "@phosphor-icons/react/StackSimple";
 import { AlarmIcon } from "@phosphor-icons/react/Alarm";
 import { AppleLogoIcon } from "@phosphor-icons/react/AppleLogo";
 import { ArchiveIcon } from "@phosphor-icons/react/Archive";
@@ -309,6 +322,22 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   // A design: an artifact that is a canvas of screens.
   design: PaletteIcon,
   select: CursorClickIcon,
+  layers: StackSimpleIcon,
+  tweaks: SlidersHorizontalIcon,
+  show: EyeIcon,
+  hide: EyeSlashIcon,
+  cursor: CursorIcon,
+  table: TableIcon,
+  whiteboard: ChalkboardSimpleIcon,
+  shapeBox: SquareIcon,
+  shapeEllipse: CircleIcon,
+  shapeDiamond: DiamondIcon,
+  shapeText: TextTIcon,
+  shapeLine: LineSegmentIcon,
+  shapeArrow: ArrowUpRightIcon,
+  shapeNote: NoteIcon,
+  shapePen: PencilIcon,
+  shapeFrame: FrameCornersIcon,
   bookmark: BookmarkSimpleIcon,
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,

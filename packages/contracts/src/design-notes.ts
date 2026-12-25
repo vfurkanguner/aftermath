@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { type DesignTweak, tweakCss } from "./design-model.js";
 import { AgentId } from "./domain.js";
 
 /*
@@ -9,7 +10,8 @@ import { AgentId } from "./domain.js";
  */
 
 export const DESIGN_NOTE_MAX = 10_000;
-const LABEL_MAX = 60;
+/** A target's words are cut here. */
+export const DESIGN_LABEL_MAX = 60;
 
 /** What was under the pointer, as the screen's own page told it: text to point with, nothing more. */
 export const DESIGN_TARGET_KINDS = ["button", "link", "field", "heading", "image", "text", "area"] as const;
@@ -69,7 +71,7 @@ export const awaitsReply = (c: DesignComment): boolean => !c.resolved && c.messa
 const SELECTOR = /^[a-zA-Z0-9 >:()_#-]{0,400}$/;
 /** A target as told by a page (untrusted): cut and checked. */
 export const cleanTarget = (t: DesignTarget): DesignTarget => ({
-  label: Array.from(t.label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX).join(""),
+  label: Array.from(t.label.replace(/\s+/g, " ").trim()).slice(0, DESIGN_LABEL_MAX).join(""),
   kind: t.kind,
   selector: SELECTOR.test(t.selector) ? t.selector : "",
 });
@@ -131,10 +133,14 @@ export const designBuildPrompt = (d: {
   readonly title: string;
   readonly version: number;
   readonly screens: ReadonlyArray<DesignScreenRef>;
+  readonly tweaks?: ReadonlyArray<DesignTweak>;
 }): string =>
   [
     `Build the design “${d.title}” in this project.`,
     `Its screens, each a page to read with artifact_read (aftermath-artifacts; artifact ${d.id}, version ${d.version}):\n${d.screens.map((s) => `- ${s.name}, ${s.width} × ${s.height}: ${s.id}.html`).join("\n")}`,
+    ...(d.tweaks === undefined || d.tweaks.length === 0
+      ? []
+      : [`Their CSS reads these values; the owner has set them, so use these and not the fallbacks: ${d.tweaks.map((t) => `--${t.id} ${tweakCss(t)}`).join(", ")}. Links between them (data-go, href="<screen>.html") show where each control leads.`]),
     "They show how the result looks and reads. Build it with the project's own components, styles and data, not by pasting their HTML: match the layout, the copy and the states, and connect what the screens imply. Check the result against each screen before you finish, and say what you left out.",
   ].join("\n\n");
 

@@ -218,7 +218,7 @@ const launcherShows = (): boolean => {
 };
 
 const ACTIONS: Partial<Record<DockShortcutId, () => void>> = {
-  shortcuts: openKeyboardShortcuts,
+  shortcuts: () => openKeyboardShortcuts(),
   "maximise-side-panel": maximiseSidePanel,
   "next-area": () => stepArea(1),
   "previous-area": () => stepArea(-1),

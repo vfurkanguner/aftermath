@@ -528,6 +528,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetArtifact: OWNER_REMOTE,
   GrantArtifact: HOST_ONLY,
   GetDesign: HOST_ONLY,
+  EditDesign: HOST_ONLY,
   RestoreArtifact: HOST_ONLY,
   ShareArtifact: HOST_ONLY,
   UnshareArtifact: HOST_ONLY,
