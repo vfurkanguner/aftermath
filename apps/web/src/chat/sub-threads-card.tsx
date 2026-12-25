@@ -55,7 +55,7 @@ function Clock({ id, startedAt }: { id: string; startedAt: number | null }) {
 
 /** One thread. The whole row opens it; an answer's buttons sit above that. */
 function Row({ parent, thread, title, row, note, children, testId }: { parent: string; thread: SideThreadRef; title: string; row: SubThreadRow; note?: ReactNode; children?: ReactNode; testId: string }) {
-  const shown = useOpenSideThread(parent, thread);
+  const shown = useOpenSideThread(thread);
   const pct = row.progress === null ? 0 : Math.round((row.progress.done / row.progress.total) * 100);
   return (
     <div

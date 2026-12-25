@@ -1,4 +1,5 @@
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
+import { isGeneralProjectId } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
 import { atCapNote, browserTabCap, canOpenBrowserTab } from "./browser/browser-store";
 import { ChangesBadge } from "./changes/changes-badge";
@@ -42,6 +43,8 @@ const ARTIFACTS_KIND_TITLE = "Artifacts";
 const ArtifactsTab = lazy(() => import("./artifacts/artifacts-tab").then((m) => ({ default: m.ArtifactsTab })));
 const SideThread = lazy(() => import("./thread/side-thread").then((m) => ({ default: m.SideThread })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
+/** A daily thread has a folder of its own, but no repository and no board. */
+export const NO_PROJECT_NOTE = "Available in a project's thread";
 
 export interface SideKind {
   readonly id: Exclude<SideKindId, "new" | "thread">;
@@ -50,6 +53,8 @@ export interface SideKind {
   enabled(chat: ActiveChat): boolean;
   /** Why the card is disabled (a function: it depends on the chat). */
   readonly disabledNote?: string | ((chat: ActiveChat) => string);
+  /** Of a repository or a board: a daily thread shows the note in its place, whoever opened the tab. */
+  readonly needsProject?: true;
   render(props: { chat: ActiveChat; tab: SideTab }): ReactNode;
   /** A count beside the tab's title in the strip (Changes: the changed files). */
   readonly Badge?: ComponentType<{ chatKey: string }>;
@@ -133,8 +138,9 @@ export const SIDE_KINDS: readonly SideKind[] = [
     title: CHANGES_KIND_TITLE,
     icon: "diff",
     // The diff is read per thread: a draft has none yet (a worktree draft not even a checkout).
-    enabled: (chat) => chat.threadId !== null && !chat.worktreePending,
-    disabledNote: WORKTREE_PENDING_NOTE,
+    enabled: (chat) => chat.threadId !== null && !chat.worktreePending && !isGeneralProjectId(chat.projectId),
+    disabledNote: (chat) => (isGeneralProjectId(chat.projectId) ? NO_PROJECT_NOTE : WORKTREE_PENDING_NOTE),
+    needsProject: true,
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
         <ChangesTab chat={chat} tab={tab} />
@@ -159,7 +165,9 @@ export const SIDE_KINDS: readonly SideKind[] = [
     title: METRICS_KIND_TITLE,
     icon: "activity",
     // The project's board numbers (owner-only): any chat of the project, a draft too.
-    enabled: () => true,
+    enabled: (chat) => !isGeneralProjectId(chat.projectId),
+    disabledNote: NO_PROJECT_NOTE,
+    needsProject: true,
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
         <MetricsTab chat={chat} tab={tab} />

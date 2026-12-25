@@ -7,7 +7,7 @@ import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helper
 import { DB_FILE } from "../packages/contracts/src/index";
 import { openThreadPanel, threadOf } from "./helpers/phase10";
 import { setWindowSize, sideTabsOf, WIDE_WINDOW } from "./helpers/phase11";
-import { addProjectRpc, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { addProjectRpc, rpcValue, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { makeGitRepo } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
@@ -99,4 +99,44 @@ test("artifact-publish-opens-and-updates", async () => {
   await page.getByTestId("artifact-card").last().click();
   await expect(panel).toHaveAttribute("data-open", "true");
   await expect(frame(page).locator("#v")).toHaveText("Version two", { timeout: UI_MS });
+});
+
+// How this can fail: the side panel follows only a project's threads, so a daily thread's card
+// opens an empty column ("Open a thread to use the side panel"), or another thread's.
+test("artifact-card-opens-in-a-thread-with-no-project", async () => {
+  test.setTimeout(120_000);
+  const t = "artifact-card-opens-in-a-thread-with-no-project";
+  const temp = makeTempRoot();
+  root = temp.root;
+  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES }, { dataDir: temp.dataDir });
+  const { page } = launched;
+  await setWindowSize(launched.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: 20_000 });
+  repo = makeGitRepo();
+  // Another thread was in front before: the panel must not stay on it.
+  const other = await threadOf(page, await addProjectRpc(page, repo), "In a project");
+  await openThreadPanel(page, other);
+  const thread = await rpcValue<{ id: string; title: string }>(page, "CreateThread", { agent: "claude", model: "haiku", permissionMode: "auto", title: "Daily" });
+  await openThreadPanel(page, thread);
+  const panel = page.getByTestId("side-panel");
+  await waitTurnEnd(launched.dataDir, thread.id, await sendRpc(page, thread.id, "publish"), 60_000);
+  // The agent's publish opens it there, as in any thread.
+  await expect(panel).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(frame(page).locator("#v")).toHaveText("Version one", { timeout: UI_MS });
+
+  await page.getByTestId("toggle-side-panel").click();
+  await expect(panel).toHaveAttribute("data-open", "false");
+  await page.getByTestId("artifact-card").last().click();
+  await expect(panel).toHaveAttribute("data-open", "true");
+  await expect(frame(page).locator("#v")).toHaveText("Version one", { timeout: UI_MS });
+  await screenshot(page, t, "opened");
+
+  // The tools of a project say so; the others open.
+  await page.getByTestId("side-new-tab").click();
+  const tool = (kind: string) => page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`);
+  for (const kind of ["changes", "metrics"]) await expect(tool(kind).getByTestId("side-kind-note")).toHaveText("Available in a project's thread");
+  await screenshot(page, t, "launcher");
+  await tool("terminal").click();
+  await expect(page.locator("textarea.xterm-helper-textarea")).toBeAttached({ timeout: UI_MS });
+  await screenshot(page, t, "terminal");
 });

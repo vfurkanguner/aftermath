@@ -14,6 +14,8 @@ import {
   onTabClosed,
   onTabsRekeyed,
   openTabOfKind,
+  panelTabs,
+  selectChatTab,
   sideTabsOf,
   subscribeSideTabs,
   useSideTabs,
@@ -36,7 +38,12 @@ import {
 export const bridge = (): BrowserBridge | undefined => window.aftermathShell?.browser;
 
 const BROWSER = "browser";
-export const BROWSER_TABS_STORE_KEY = "aftermath.side.browserTabs";
+export const BROWSER_TABS_STORE_KEY = "aftermath.side.panelBrowserTabs";
+/**
+ * What builds before the shared strip kept: up to 40 chats' tabs, each seen only in its own chat.
+ * Read when there is nothing newer, for the latest chat alone, so they do not all land in one strip.
+ */
+const PER_CHAT_STORE_KEY = "aftermath.side.browserTabs";
 const SAVE_DELAY_MS = 400;
 /** The most chats whose browser tabs are kept across launches (the most recently changed: `changedAt`). */
 const SAVED_CHATS_MAX = 40;
@@ -164,14 +171,20 @@ interface SavedChat {
 }
 
 const readSaved = (): ReadonlyMap<string, SavedChat> => {
+  const saved = readStore(BROWSER_TABS_STORE_KEY);
+  return saved ?? new Map([...(readStore(PER_CHAT_STORE_KEY) ?? [])].slice(-1));
+};
+
+/** The saved tabs under `storeKey`, least recently changed chat first; null when nothing was saved. */
+const readStore = (storeKey: string): ReadonlyMap<string, SavedChat> | null => {
   const out = new Map<string, SavedChat>();
   let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(BROWSER_TABS_STORE_KEY);
+    raw = window.localStorage.getItem(storeKey);
   } catch {
     return out;
   }
-  if (raw === null) return out;
+  if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
@@ -295,10 +308,8 @@ const restore = (): void => {
     const selected = chat.selected;
     if (selected !== null && chat.tabs.some((t) => t.id === selected)) {
       selectedOf.set(chatKey, selected);
-      // A set of restored browser tabs only: the selected one is the active one.
-      const set = allSideTabSets().get(chatKey);
-      const active = set?.tabs.find((t) => t.id === set.activeId);
-      if (active?.kind === BROWSER) activateTab(chatKey, selected);
+      // Restored browser tabs only: the selected one is the active one, and the chat changed last shows.
+      if (panelTabs().tabs.every((t) => t.kind === BROWSER)) activateTab(chatKey, selected);
     }
   }
   emit();
@@ -350,12 +361,11 @@ const onEvent = (event: BrowserEvent): void => {
     case "selected": {
       selectedOf.set(event.chatKey, event.tabId);
       touch(event.chatKey);
-      // The owner is looking at the chat's browser: the column follows the agent's tab.
       const set = allSideTabSets().get(event.chatKey);
-      const active = set?.tabs.find((t) => t.id === set.activeId);
-      if (active?.kind === BROWSER && active.id !== event.tabId && set?.tabs.some((t) => t.id === event.tabId) === true) {
-        activateTab(event.chatKey, event.tabId);
-      }
+      const isBrowser = (id: string | null | undefined): boolean => set?.tabs.some((t) => t.id === id && t.kind === BROWSER) === true;
+      // The owner is looking at the chat's browser: the column follows the agent's tab.
+      if (isBrowser(panelTabs().activeId)) activateTab(event.chatKey, event.tabId);
+      else if (isBrowser(set?.activeId)) selectChatTab(event.chatKey, event.tabId);
       scheduleSave();
       return;
     }
@@ -374,7 +384,7 @@ const onEvent = (event: BrowserEvent): void => {
         return;
       }
       if (sideTabsOf(event.chatKey).some((t) => t.id === event.tabId)) closeTab(event.chatKey, event.tabId);
-      refocusColumn(event.chatKey);
+      refocusColumn();
       return;
     }
   }

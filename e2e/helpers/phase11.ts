@@ -246,13 +246,13 @@ export const OPEN_TERMINAL_FRAME = '"tag":"OpenTerminal"';
 export type AnswerFacts = { viewsAtAnswer: number | null; pid: number | null };
 
 /**
- * The next `OpenTerminal` the app sends: right after it leaves, `act` runs in a microtask (before
- * any answer can arrive). The answer's Exit frame is observed, never swallowed: the mounted
+ * The next `OpenTerminal` the app sends: right after it leaves, `selector` is clicked in a
+ * microtask (before any answer can arrive). The answer's Exit frame is observed, never swallowed: the mounted
  * `side-terminal` count and the pid it names are kept for `answerFacts`. One-shot.
  */
-const armOnOpen = (page: Page, act: { rowTitle?: string; click?: string }): Promise<void> =>
+export const armClickOnOpen = (page: Page, selector: string): Promise<void> =>
   page.evaluate(
-    ([frame, rowTitle, click]) => {
+    ([frame, click]) => {
       type Hooks = {
         __e2eOnSend: ((s: WebSocket, d: string) => void) | null;
         __e2eOnMessage: ((s: WebSocket, d: string) => boolean) | null;
@@ -285,23 +285,12 @@ const armOnOpen = (page: Page, act: { rowTitle?: string; click?: string }): Prom
           return false;
         };
         queueMicrotask(() => {
-          if (rowTitle !== "") {
-            [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')]
-              .find((r) => (r.textContent ?? "").includes(rowTitle as string))
-              ?.click();
-          }
-          if (click !== "") document.querySelector<HTMLElement>(click as string)?.click();
+          document.querySelector<HTMLElement>(click)?.click();
         });
       };
     },
-    [OPEN_TERMINAL_FRAME, act.rowTitle ?? "", act.click ?? ""] as const,
+    [OPEN_TERMINAL_FRAME, selector] as const,
   );
-
-/** A chat switch (the sidebar row titled `title`) while the next open is in flight. */
-export const armSwitchOnOpen = (page: Page, title: string): Promise<void> => armOnOpen(page, { rowTitle: title });
-
-/** A click on `selector` while the next open is in flight (a tab's close, a dock tab's close). */
-export const armClickOnOpen = (page: Page, selector: string): Promise<void> => armOnOpen(page, { click: selector });
 
 export const answerFacts = (page: Page): Promise<AnswerFacts> =>
   page.evaluate(() => (window as unknown as { __e2eAnswer?: AnswerFacts }).__e2eAnswer ?? { viewsAtAnswer: null, pid: null });

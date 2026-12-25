@@ -1,3 +1,6 @@
+import { useEffect } from "react";
+import type { ActiveChat } from "@/dock/dock-store";
+import { getThreadMeta } from "@/data/store";
 import { kindIcon } from "@/artifacts/gallery-view";
 import { cn } from "@/lib/utils";
 import { artifactTitle, artifactKindOf, useArtifactsVersion } from "@/data/artifacts";
@@ -5,11 +8,11 @@ import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./brow
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
 import { kindOf, tabTitle } from "./side-kinds";
-import { activateTab, closeTab, openNewTab, type SideTab, useSideTabs } from "./side-tabs-store";
+import { closePanelTab, keyOfTab, openNewTab, showPanelTab, type SideTab, usePanelTabs } from "./side-tabs-store";
 import { Icon } from "@/components/ui/icon";
 
 /*
- * The column's tab strip: a `tablist` of the chat's tabs and the "+" that opens a New tab page.
+ * The column's tab strip: a `tablist` of every open tab and the "+" that opens a New tab page.
  * The tablist holds tabs only (final review I4): each tab's close button is a sibling outside it,
  * laid over the tab's right end. Both rows are subgrids of one grid with a column per tab, so a
  * close lines up with its tab at any title width without measuring. Delete or Backspace on a
@@ -33,20 +36,31 @@ const isCut = (tab: SideTab): boolean => tab.kind === "browser" || tab.kind === 
 /** The most such a title takes. */
 const LONG_TITLE_CLASS = "max-w-36 truncate";
 
-export function SideTabStrip({ chatKey }: { chatKey: string }) {
-  const { tabs, activeId } = useSideTabs(chatKey);
+/** `chat`: the one in front, which the "+" opens a tab for; with none there is no "+". */
+export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
+  const { tabs, activeId } = usePanelTabs();
+  // The shown tab may be past the strip's end: bring it into sight.
+  useEffect(() => {
+    if (activeId !== null) document.getElementById(sideTabElementId(activeId))?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId]);
   // A browser tab shows its page's title and icon: re-render as they change.
   useBrowserStatesVersion();
   // An Artifacts tab shows its artifact's title, and a design's icon.
   useArtifactsVersion();
   const titleOf = (tab: SideTab): string => {
-    if (tab.kind === "browser") return browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind));
+    if (tab.kind === "browser") return browserTabTitle(browserStateOf(keyOfTab(tab.id) ?? "", tab.id), tabTitle(tab.kind));
     return (tab.artifactId === undefined ? null : artifactTitle(tab.artifactId)) ?? tab.title ?? tabTitle(tab.kind);
   };
+  /** On hover: the whole title, and the thread the tab belongs to. */
+  const hintOf = (tab: SideTab): string | undefined => {
+    const key = tab.kind === "new" ? null : keyOfTab(tab.id);
+    const thread = key === null ? "" : (getThreadMeta(key)?.title.trim() ?? "");
+    return thread !== "" ? `${titleOf(tab)} · ${thread}` : isCut(tab) ? titleOf(tab) : undefined;
+  };
   const close = (tabId: string): void => {
-    closeTab(chatKey, tabId);
+    closePanelTab(tabId);
     // The closed tab took its focused control with it: keep the keyboard in the column.
-    refocusColumn(chatKey);
+    refocusColumn();
   };
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
@@ -74,7 +88,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
               e.preventDefault();
               const next = tabs[move(index, tabs.length)];
               if (next === undefined) return;
-              activateTab(chatKey, next.id);
+              showPanelTab(next.id);
               document.getElementById(sideTabElementId(next.id))?.focus();
             }}
           >
@@ -82,6 +96,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
               const selected = tab.id === activeId;
               const glyph = tab.artifactId !== undefined ? kindIcon(artifactKindOf(tab.artifactId)) : kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
+              const chatKey = keyOfTab(tab.id) ?? "";
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);
               return (
@@ -97,7 +112,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   aria-controls={SIDE_TABPANEL_ID}
                   aria-keyshortcuts={CLOSE_KEY_SHORTCUT}
                   tabIndex={selected ? 0 : -1}
-                  onClick={() => activateTab(chatKey, tab.id)}
+                  onClick={() => showPanelTab(tab.id)}
                   className={cn(
                     // The right padding is the close button's room: its 24 px hit target (WCAG 2.5.8).
                     "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base outline-none focus-visible:ring-1 focus-visible:ring-border",
@@ -109,7 +124,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   ) : glyph === undefined ? null : (
                     <Icon name={glyph} size="sm" aria-hidden />
                   )}
-                  <span data-testid="side-tab-title" title={isCut(tab) ? title : undefined} className={isCut(tab) ? LONG_TITLE_CLASS : undefined}>
+                  <span data-testid="side-tab-title" title={hintOf(tab)} className={isCut(tab) ? LONG_TITLE_CLASS : undefined}>
                     {title}
                   </span>
                   {Badge === undefined ? null : <Badge chatKey={chatKey} />}
@@ -135,15 +150,17 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
           </div>
         </div>
       )}
-      <button
-        type="button"
-        data-testid="side-new-tab"
-        aria-label="New tab"
-        onClick={() => openNewTab(chatKey)}
-        className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
-      >
-        <Icon name="add" size="sm" aria-hidden />
-      </button>
+      {chat === null ? null : (
+        <button
+          type="button"
+          data-testid="side-new-tab"
+          aria-label="New tab"
+          onClick={() => openNewTab(chat.key)}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
+        >
+          <Icon name="add" size="sm" aria-hidden />
+        </button>
+      )}
     </div>
   );
 }

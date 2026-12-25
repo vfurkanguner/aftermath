@@ -5,7 +5,8 @@ import type { ThreadView } from "@/data/thread-view";
 import { onThreadFold } from "@/data/use-thread";
 import { getActiveChat } from "@/dock/dock-store";
 import { getSideLayout, toggleRight } from "./side-layout-store";
-import { activateTab, activeTabId, appendBackgroundTab, sideTabsOf } from "./side-tabs-store";
+import { SIDE_PANEL_ID } from "./ids";
+import { activateTab, activeTabId, appendBackgroundTab, selectChatTab, sideTabsOf } from "./side-tabs-store";
 
 /*
  * Card AFT-548 (2026-12-16): one "reveal in side panel" path for every agent tool that puts
@@ -14,10 +15,11 @@ import { activateTab, activeTabId, appendBackgroundTab, sideTabsOf } from "./sid
  * the item the agent just opened. Then, when the call shows (`show`, its default per tool):
  *  - the chat is the one the side column follows: that tab becomes the active one and the column
  *    opens when it is closed;
- *  - the owner is in another chat: the tab is selected in that chat's own set (its column is not on
- *    screen) and a hint shows on the side-panel toggle, so nothing takes the owner's focus: in
- *    the owner's chat it names the agent's ("Agent opened Browser in <chat>", a click goes there
- *    with the column open); back in the agent's chat with the column closed, "Agent opened Browser".
+ *  - the owner is in another chat with the column open: the column, one for every chat, shows the
+ *    tab too, unless the owner is typing in it;
+ *  - otherwise the column stays as it is and a hint shows on the side-panel toggle, so nothing takes
+ *    the owner's focus: in the owner's chat it names the agent's ("Agent opened Browser in <chat>",
+ *    a click goes there with the column open); back in the agent's chat, "Agent opened Browser".
  * A kind with no target of its own gets its chat's tab of that kind (the active one, else the last,
  * else a new one), so a future side-panel tool needs only its entry in `SIDE_REVEAL_TOOLS`.
  */
@@ -99,18 +101,31 @@ export const useRevealHintElsewhere = (activeKey: string | null | undefined): El
 
 // ------------------------------------------------------------ the reveal
 
-/** Brings a chat's tab to the front: the column opens on it, or only a hint shows when the owner is in another chat. */
+/** The owner's keyboard is in the column: no other chat's agent may take the tab from under it. */
+const ownerInColumn = (): boolean =>
+  typeof document !== "undefined" && document.activeElement?.closest(`#${SIDE_PANEL_ID}`) != null;
+
+/** The hint was followed: its chat's current tab shows. */
+export const showHinted = (chatKey: string): void => {
+  const tabId = activeTabId(chatKey);
+  if (tabId !== null) activateTab(chatKey, tabId);
+  clearRevealHint(chatKey);
+};
+
+/** Brings a chat's tab to the front, or only hints at it (see the header). */
 export const showTab = (chatKey: string, tabId: string, kind: SideRevealKind): SideRevealDecision => {
   if (!sideTabsOf(chatKey).some((t) => t.id === tabId)) return "none";
-  const decision = sideRevealDecision({ show: true, chatKey, activeChatKey: getActiveChat()?.key ?? null });
-  activateTab(chatKey, tabId);
-  if (decision === "reveal") {
+  const mine = sideRevealDecision({ show: true, chatKey, activeChatKey: getActiveChat()?.key ?? null }) === "reveal";
+  const { rightOpen } = getSideLayout();
+  if (mine || !rightOpen || !ownerInColumn()) activateTab(chatKey, tabId);
+  else selectChatTab(chatKey, tabId);
+  if (mine || (rightOpen && !ownerInColumn())) {
     clearRevealHint(chatKey);
-    if (!getSideLayout().rightOpen) toggleRight();
-  } else {
-    setRevealHint(chatKey, kind);
+    if (!rightOpen) toggleRight();
+    return "reveal";
   }
-  return decision;
+  setRevealHint(chatKey, kind);
+  return "hint";
 };
 
 /**

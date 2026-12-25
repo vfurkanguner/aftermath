@@ -3,12 +3,13 @@ import { getThreadMeta, onWorkspace } from "@/data/store";
 import { isTaskListWrite } from "@/data/task-list";
 import type { ThreadView } from "@/data/thread-view";
 import { onThreadFold } from "@/data/use-thread";
+import { getActiveChat, onDockChange } from "@/dock/dock-store";
 import { openBackgroundTab } from "../side-tabs-store";
 
 /*
  * The Tasks tab opens itself: the first time a thread's agent writes a task list (a `TodoWrite`
- * with at least one task, or a `TaskCreate`), the chat's column set gains a Tasks tab if it has
- * none, in the background (`openBackgroundTab`: never activated over another tab, the column never
+ * with at least one task, or a `TaskCreate`), it gains a Tasks tab if it has none, once
+ * it is the chat in front, in the background (`openBackgroundTab`: never activated over another tab, the column never
  * opened, focus never moved). Driven by every batch folded into any thread's view (`onThreadFold`), not by
  * a mounted chat: a hidden chat whose stream was released catches up when it streams again, and
  * that catch-up counts, as does the replay of a view evicted meanwhile. History does not: a write
@@ -20,6 +21,14 @@ import { openBackgroundTab } from "../side-tabs-store";
 
 /** Thread ids whose agent already opened (or was refused) a Tasks tab this session. */
 const autoOpened = new Set<string>();
+/** Threads that wrote a list while another was in front: their tab opens when they come to the front. */
+const waiting = new Set<string>();
+
+const openFor = (threadId: string): void => {
+  waiting.delete(threadId);
+  autoOpened.add(threadId);
+  openBackgroundTab(threadId, "tasks");
+};
 
 /** Whether `e` is a task-list write made now: after the view was first held, or in a running turn. */
 const liveListWrite = (
@@ -42,8 +51,13 @@ export const installTasksAutoOpen = (): (() => void) => {
   const offFold = onThreadFold((threadId, events, view, heldSince) => {
     if (autoOpened.has(threadId)) return;
     if (!events.some((e) => liveListWrite(threadId, e, view, heldSince))) return;
-    autoOpened.add(threadId);
-    openBackgroundTab(threadId, "tasks");
+    // The strip is every chat's: only the thread in front adds its list, not each one at work.
+    if (getActiveChat()?.key === threadId) openFor(threadId);
+    else waiting.add(threadId);
+  });
+  const offDock = onDockChange(() => {
+    const key = getActiveChat()?.key;
+    if (key !== undefined && waiting.has(key)) openFor(key);
   });
   // A thread gone from the workspace (removed with its card or project) is forgotten. Only one the
   // previous snapshot listed: a brand-new thread may fold its first list before any snapshot
@@ -56,11 +70,12 @@ export const installTasksAutoOpen = (): (() => void) => {
     last = workspace;
     const ids = new Set<string>();
     for (const entry of workspace.projects) for (const t of entry.threads) ids.add(t.id);
-    for (const id of autoOpened) if (listed.has(id) && !ids.has(id)) autoOpened.delete(id);
+    for (const seen of [autoOpened, waiting]) for (const id of seen) if (listed.has(id) && !ids.has(id)) seen.delete(id);
     listed = ids;
   });
   return () => {
     offFold();
+    offDock();
     offWorkspace();
   };
 };

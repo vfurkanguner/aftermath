@@ -23,7 +23,6 @@ import {
   answerFacts,
   armClickOnOpen,
   armDropOnOpen,
-  armSwitchOnOpen,
   countOpenSends,
   openSends,
   terminalOpening,
@@ -522,56 +521,51 @@ async function twoChats(e: P10Env) {
   return { a, b };
 }
 
-test("side-tabs-follow-chat", async () => {
-  const t = "side-tabs-follow-chat";
+// How this can fail: the strip follows the chat in front again (A's tabs go when B is shown), or a
+// tab of A runs in B's checkout once B is in front.
+test("side-tabs-stay-across-chats", async () => {
+  const t = "side-tabs-stay-across-chats";
   const e = await setupP10(tr);
   const { a, b } = await twoChats(e);
   await openThreadPanel(e.page, a);
   await openColumn(e.page);
   expect(await sideTabsOf(e.page)).toEqual([]);
 
-  // First tab: New tab page, then the Terminal card turns it into a terminal tab in place.
-  await e.page.getByTestId("side-new-tab").click();
-  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
-  await screenshot(e.page, t, "a-new-tab-page");
+  // A's terminal, made from the empty launcher.
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
-  // Second tab: "+" and leave the page open.
-  await e.page.getByTestId("side-new-tab").click();
-  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  const terminalA = await liveSideTerminal(e.page);
   const tabsA = await sideTabsOf(e.page);
-  expect(tabsA.map((x) => x.kind)).toEqual(["terminal", "new"]);
-  expect(tabsA.map((x) => x.selected)).toEqual([false, true]);
-  await screenshot(e.page, t, "a-two-tabs");
+  expect(tabsA.map((x) => x.kind)).toEqual(["terminal"]);
 
-  // Chat B has its own, empty set; A's terminal view is not mounted.
+  // Another chat in front: the same tab, still showing A's shell.
   await openThreadPanel(e.page, b);
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
-  await expect(e.page.getByTestId("side-new-tab")).toBeVisible();
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(0);
-  // An empty set shows the launcher (never a blank column); its card makes the first tab.
-  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
-  await expect(kindCard(e, "terminal")).toBeVisible();
-  await screenshot(e.page, t, "b-empty");
+  await sleep(500);
+  expect(await sideTabsOf(e.page)).toEqual(tabsA);
+  expect(await liveSideTerminal(e.page)).toBe(terminalA);
+  await expect(e.page.getByTestId("side-tab-title").first()).toHaveAttribute("title", "Terminal · chat-a");
+  await screenshot(e.page, t, "b-in-front");
 
-  // Back to A: the same two tabs, in order, the second still the open New tab page.
+  // A New tab page left open follows the chat in front: what it opens is that chat's.
+  await e.page.getByTestId("side-new-tab").click();
   await openThreadPanel(e.page, a);
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
-  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
-  await screenshot(e.page, t, "a-back");
-
-  // B's first tab, made from the empty launcher: its terminal view is B's alone.
   await openThreadPanel(e.page, b);
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
-  const tabsB = await sideTabsOf(e.page);
-  expect(tabsB.map((x) => x.kind)).toEqual(["terminal"]);
+  await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(2);
+  const terminalB = await liveSideTerminal(e.page);
+  expect(terminalB).not.toBe(terminalA);
+  expect((await terminals(e.page)).find((x) => x.terminalId === terminalB)?.threadId).toBe(b.id);
+  const both = await sideTabsOf(e.page);
+  expect(both.map((x) => [x.kind, x.selected])).toEqual([["terminal", false], ["terminal", true]]);
+  expect(both[0]!.id).toBe(tabsA[0]!.id);
+
+  // Only a click changes what shows.
   await openThreadPanel(e.page, a);
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(0);
-  await openThreadPanel(e.page, b);
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
-  evidence(t, { tabsA, tabsB: tabsB.length, returned: true, otherChatViewUnmounted: true });
+  await sleep(500);
+  expect(await sideTabsOf(e.page)).toEqual(both);
+  await e.page.getByTestId("side-tab").first().click();
+  expect(await liveSideTerminal(e.page)).toBe(terminalA);
+  await screenshot(e.page, t, "both");
+  evidence(t, { tabs: both.length, terminalA, terminalB });
 });
 
 test("side-tabs-non-chat-keeps-last", async () => {
@@ -711,11 +705,11 @@ test("side-tabs-keys", async () => {
   await e.page.getByTestId("side-new-tab").click();
   await screenshot(e.page, t, "column-w");
 
-  // Focus in the composer: both keys are the dock's. ⌘T opens a draft (which the column then follows).
+  // Focus in the composer: both keys are the dock's. ⌘T opens a draft; the column's tab stays.
   await panel.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyT");
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore + 1);
-  expect(await sideTabsOf(e.page)).toEqual([]);
+  expect(await sideTabsOf(e.page)).toHaveLength(1);
   await e.page.keyboard.press("Meta+KeyW");
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore);
   await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
@@ -787,7 +781,7 @@ test("side-tabs-draft-closed-unsent", async () => {
   const setA = await sideTabsOf(e.page);
 
   // A is open; a board becomes active, then a draft opens and closes unsent: the board is the
-  // active panel again, and the column must still follow A (not fall to the empty state).
+  // active panel again, and the column goes back to A's tab when the draft's own ends.
   // Out of the column first: with A's terminal focused, cmd-T would open a column tab.
   await threadPanelOf(e.page, a.id).getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyB");
@@ -795,10 +789,12 @@ test("side-tabs-draft-closed-unsent", async () => {
   await e.page.keyboard.press("Meta+KeyT");
   const draft = draftPanel(e.page);
   await expect(draft).toBeVisible({ timeout: UI_MS });
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  expect(await sideTabsOf(e.page)).toEqual(setA);
   // The draft gets a terminal of its own: closing the draft unsent must end its PTY (Task 3).
+  await e.page.getByTestId("side-new-tab").click();
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-tab")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(2);
+  await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(2);
   const draftTerminal = await liveSideTerminal(e.page);
   expect(new Set((await terminals(e.page)).map((x) => x.terminalId))).toEqual(new Set([terminalA, draftTerminal]));
   await draft.getByTestId("composer-input").focus();
@@ -822,26 +818,25 @@ test("side-tabs-last-chat-panel-closed", async () => {
   await openColumn(e.page);
   await e.page.getByTestId("side-new-tab").click();
   await kindCard(e, "terminal").click();
+  await liveSideTerminal(e.page);
   const set = await sideTabsOf(e.page);
   await panel.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyW");
   await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(0);
-  // No chat is open: the empty state, and no tab of the closed chat (nothing to add PTYs to).
-  await expect(e.page.getByTestId("side-empty")).toHaveText(SIDE_EMPTY_COPY, { timeout: UI_MS });
-  expect(await sideTabsOf(e.page)).toEqual([]);
+  // No chat is open: the tab stays, and with no chat to open one for there is no "+" and no ⌘T.
   await expect(e.page.getByTestId("side-new-tab")).toHaveCount(0);
+  expect(await sideTabsOf(e.page)).toEqual(set);
   await e.page.getByTestId("side-panel").focus();
   const ptysBefore = (await terminals(e.page)).length;
   await e.page.keyboard.press("Meta+KeyT");
   await settled(e.page);
-  expect(await sideTabsOf(e.page)).toEqual([]);
+  expect(await sideTabsOf(e.page)).toEqual(set);
   expect((await terminals(e.page)).length).toBe(ptysBefore);
   await screenshot(e.page, t, "dock-empty");
-  // The set was kept in memory: reopening the chat shows its tabs again.
   await openThreadPanel(e.page, a);
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(set);
-  evidence(t, { emptyWhenNoChatOpen: true, keptForReopen: true });
+  evidence(t, { keptWithNoChatOpen: true });
 });
 
 // ---------------------------------------------------------------- Task 2 carry-overs
@@ -911,7 +906,7 @@ test("side-tabs-worktree-fallback-enables", async () => {
   await e.page.keyboard.press("Meta+KeyT");
   const second = draftPanel(e.page);
   await expect(second).toBeVisible({ timeout: UI_MS });
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  expect(await sideTabsOf(e.page)).toEqual(set);
   // The hidden worktree panel became its thread (only a visible panel is in the DOM: read its tab).
   let threadId: string | undefined;
   await expect.poll(() => (threadId = threadIdsTitled(e.dataDir, "echo worktree fallback").at(-1)) !== undefined, { timeout: UI_MS }).toBe(true);
@@ -988,13 +983,15 @@ test("side-terminal-output-while-away", async () => {
   const done = join(doneDir, "ticks-done");
   await run(sideTerminal(e.page), `for i in 1 2 3; do echo tick-$i; sleep 1; done; : > '${done}'`);
   await openThreadPanel(e.page, b);
-  // Away: A's terminal view is unmounted (B has no terminal tab), while its shell keeps writing.
+  // Away: another tab shows, so A's terminal view is unmounted while its shell keeps writing.
+  await e.page.getByTestId("side-new-tab").click();
   await expect(sideTerminal(e.page)).toHaveCount(0);
   await screenshot(e.page, t, "away-on-b");
   await expect.poll(() => existsSync(done), { timeout: UI_MS }).toBe(true);
   await expect(sideTerminal(e.page)).toHaveCount(0);
 
   await openThreadPanel(e.page, a);
+  await e.page.getByTestId("side-tab").first().click();
   expect(await liveSideTerminal(e.page)).toBe(id);
   for (const line of ["tick-1", "tick-2", "tick-3"]) await waitForLine(sideTerminal(e.page), line);
   await screenshot(e.page, t, "back-on-a");
@@ -1065,27 +1062,25 @@ test("side-terminal-open-race", async () => {
   const baselineIds = new Set((await terminals(e.page)).map((x) => x.terminalId));
   const baseline = baselineIds.size;
 
-  // 1. In flight: A's open has left for the server when B becomes the active chat.
-  await armSwitchOnOpen(e.page, b.title);
+  // 1. In flight: A's open has left for the server when another tab takes the column, then B the front.
+  await armClickOnOpen(e.page, '[data-testid="side-new-tab"]');
   await kindCard(e, "terminal").click();
-  await expect(threadPanelOf(e.page, b.id).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  await openThreadPanel(e.page, b);
   await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(baseline + 1);
   const landed = (await terminals(e.page)).find((x) => !baselineIds.has(x.terminalId))!;
   expect(landed.threadId, "the PTY runs for the chat that asked").toBe(a.id);
-  // The answer arrived with no terminal view mounted (A's view was gone), and it landed anyway:
-  // the client holds no open entry while the column is still on B.
+  // The answer arrived with no terminal view mounted, and it landed anyway: the client holds no open entry.
   await expect.poll(async () => (await answerFacts(e.page)).viewsAtAnswer, { timeout: UI_MS }).toBe(0);
   await expect.poll(() => terminalOpening(e.page), { timeout: UI_MS }).toBe(0);
-  // B has nothing: no tab, no terminal view.
-  expect(await sideTabsOf(e.page)).toEqual([]);
   await expect(sideTerminal(e.page)).toHaveCount(0);
   await screenshot(e.page, t, "on-b-after-race");
-  await openThreadPanel(e.page, a);
+  await e.page.getByTestId("side-tab").first().click();
   expect(await liveSideTerminal(e.page), "A's tab holds the PTY opened in flight").toBe(landed.terminalId);
   expect(await terminals(e.page)).toHaveLength(baseline + 1);
 
   // 2. The same task: B's card and the switch to A before React renders B's terminal at all.
-  await openThreadPanel(e.page, b);
+  await e.page.getByTestId("side-tab").nth(1).click();
   await e.page.evaluate((title) => {
     document.querySelector<HTMLElement>('[data-testid="side-kind-card"][data-kind="terminal"]')!.click();
     [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')]
@@ -1093,15 +1088,13 @@ test("side-terminal-open-race", async () => {
       .click();
   }, a.title);
   await expect(threadPanelOf(e.page, a.id).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
-  expect(await liveSideTerminal(e.page)).toBe(landed.terminalId);
-  await openThreadPanel(e.page, b);
   const bTerminal = await liveSideTerminal(e.page);
   const all = await terminals(e.page);
   expect(all).toHaveLength(baseline + 2);
   expect(all.find((x) => x.terminalId === bTerminal)?.threadId).toBe(b.id);
   expect(all.find((x) => x.terminalId === landed.terminalId)?.threadId).toBe(a.id);
   await screenshot(e.page, t, "b-own-terminal");
-  evidence(t, { baseline, inFlight: { threadIsA: true, bHadNone: true }, sameTask: { threadIsB: true }, serverCount: all.length });
+  evidence(t, { baseline, inFlight: { threadIsA: true }, sameTask: { threadIsB: true }, serverCount: all.length });
 });
 
 test("side-terminal-survives-respawn", async () => {
@@ -1206,10 +1199,11 @@ test("side-terminal-failed-open-kept", async () => {
   await expect(e.page.getByTestId("terminal-failed")).toHaveText(FOLDER_MISSING_COPY);
   expect(await openSends(e.page)).toBe(1);
 
-  // Away and back: the failure is still shown, and nothing was opened again.
+  // Another tab and back, with B in front: the failure is still shown, and nothing was opened again.
   await openThreadPanel(e.page, b);
+  await e.page.getByTestId("side-new-tab").click();
   await expect(sideTerminal(e.page)).toHaveCount(0);
-  await openThreadPanel(e.page, a);
+  await e.page.getByTestId("side-tab").first().click();
   await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "failed");
   await expect(e.page.getByTestId("terminal-failed")).toHaveText(FOLDER_MISSING_COPY);
   expect(await openSends(e.page)).toBe(1);
@@ -1217,7 +1211,7 @@ test("side-terminal-failed-open-kept", async () => {
 
   // A retry is the owner's call: close the tab, open a new one (the folder is back by then).
   renameSync(moved, e.repo);
-  await e.page.getByTestId("side-tab-close").click();
+  await e.page.getByTestId("side-tab-close").first().click();
   const id = await openTerminalTab(e);
   expect(await openSends(e.page)).toBe(2);
   evidence(t, { failureKeptAcrossSwitch: true, opensBeforeRetry: 1, retryTerminal: id.length > 0 });
@@ -1345,7 +1339,8 @@ test("side-terminal-unseen-past-ttl", async () => {
   const coverId = (await coverPanel.getAttribute("data-terminal-id"))!;
   await expect(dockPanel).not.toBeVisible();
   await openThreadPanel(e.page, b);
-  // B has no column tab: A's two column views are unmounted.
+  // Another tab shows: A's two column views are unmounted.
+  await e.page.getByTestId("side-new-tab").click();
   await expect(sideTerminal(e.page)).toHaveCount(0);
   expect(await sideHolds(e.page), "both column PTYs held while unseen").toBe(2);
   await screenshot(e.page, t, "unseen-on-b");
@@ -1720,7 +1715,7 @@ test("side-terminal-limit-offers-close", async () => {
     await run(sideTerminal(e.page), `trap '' HUP; echo "hup-$((${HUP_MARK_A}*${HUP_MARK_B}))"`);
     await waitForLine(sideTerminal(e.page), HUP_MARK);
   }
-  // A's dock tab closes: its two column shells stay held, out of sight.
+  // A's dock tab closes: its two column shells stay held, in the strip.
   await panelA.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyW");
   await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
@@ -1749,8 +1744,7 @@ test("side-terminal-limit-offers-close", async () => {
   for (const id of heldA) expect(ids).not.toContain(id);
   expect(ids).toContain(liveB);
   await screenshot(e.page, t, "freed");
-  await openThreadPanel(e.page, a);
-  expect((await sideTabsOf(e.page)).map((x) => x.kind)).not.toContain("terminal");
+  expect((await sideTabsOf(e.page)).map((x) => x.kind), "only B's own is left").toEqual(["terminal"]);
   evidence(t, { heldA, fill, relief: reliefText, liveB, closedChatTerminalsEnded: true });
 });
 
@@ -2059,12 +2053,12 @@ test("side-tasks-open-for-own-chat", async () => {
   await sleep(STREAM_RELEASE_DELAY_MS + 1_000);
   await rpcTurn(e.page, e.dataDir, a.id, "todo-start");
   await openColumn(e.page);
-  // B's set is untouched and B stays the chat in focus.
+  // The strip gets nothing from a thread at work behind B, and B stays the chat in focus.
   await sleep(500);
   expect(await sideTabsOf(e.page)).toEqual([]);
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
   await expect(activeTab(e.page)).toContainText(b.title);
-  // A's set gained the Tasks tab; with no other tab there it is A's active one.
+  // With A in front its Tasks tab opens; the column was empty, so it shows.
   await openThreadPanel(e.page, a);
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "tasks", selected: true })]);
   await expect(e.page.getByTestId("side-tasks-count")).toHaveText("0 of 3 done", { timeout: UI_MS });

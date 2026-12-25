@@ -19,7 +19,7 @@ import { SIDE_PANEL_ID, SIDEBAR_ID } from "@/side/ids";
 import { focusInSideColumn } from "@/side/side-keys";
 import { SIDE_KINDS, type SideKind } from "@/side/side-kinds";
 import { getSideLayout, toggleRight, toggleRightMaximised } from "@/side/side-layout-store";
-import { activateTab, activeTabId, openTabOfKind, sideTabsOf, tabOfKind } from "@/side/side-tabs-store";
+import { activateTab, openTabOfKind, panelTabs, showPanelTab, tabOfKind } from "@/side/side-tabs-store";
 import { needsYouItems } from "./needs-you-items";
 import { openKeyboardShortcuts } from "./keyboard-shortcuts-open";
 
@@ -153,14 +153,13 @@ const openGit = (): void => {
 
 /** The next tab of the side panel while the keyboard is in it, else of the group in use. */
 const stepTab = (step: 1 | -1): void => {
-  const chat = getActiveChat();
-  if (chat !== null && (focusInSideColumn() || getSideLayout().rightMaximised)) {
-    const tabs = sideTabsOf(chat.key);
-    const at = tabs.findIndex((t) => t.id === activeTabId(chat.key));
+  if (focusInSideColumn() || getSideLayout().rightMaximised) {
+    const { tabs, activeId } = panelTabs();
+    const at = tabs.findIndex((t) => t.id === activeId);
     const next = tabs[(at + step + tabs.length) % tabs.length];
     if (next === undefined) return;
     holdSideFocus();
-    activateTab(chat.key, next.id);
+    showPanelTab(next.id);
     return;
   }
   if (activateSiblingTab(step)) focusActiveComposer();

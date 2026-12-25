@@ -14,7 +14,8 @@ import { ScreenPicture } from "./preview";
 
 /*
  * Build: the picked screens of a design become work for an agent: a new thread in its own worktree,
- * a card on the board, or the thread at hand. Each is told which screens at which version, and
+ * a card on the board, or the thread the design belongs to (which
+ * may not be the one in front, so it is named). Each is told which screens at which version, and
  * reads them itself (`designBuildPrompt`).
  */
 
@@ -22,7 +23,7 @@ type Where = "worktree" | "card" | "thread";
 const PLACES: ReadonlyArray<{ readonly where: Where; readonly icon: IconName; readonly title: string; readonly description: string }> = [
   { where: "worktree", icon: "branch", title: "New thread in a worktree", description: "Starts now, on its own branch" },
   { where: "card", icon: "board", title: "Card on the board", description: "Goes through your columns, tests and review" },
-  { where: "thread", icon: "chatCircle", title: "This thread", description: "Changes the files this thread works in" },
+  { where: "thread", icon: "chatCircle", title: "This thread", description: "The design's own thread, in the files it works in" },
 ];
 const PICTURE_WIDTH = 132;
 const PICTURE_HEIGHT = 150;
@@ -59,7 +60,8 @@ export function BuildDialog({ chat, artifact, screens, tweaks, onClose }: { chat
       const r = await createCard(artifact.projectId, "todo", `Build ${artifact.title}`, undefined, { description: text, agent: { id: agent.id, model } });
       if (r.ok) openBoard(artifact.projectId);
       else error = r.error;
-    } else if (thread === undefined || !(await send(thread.id, text))) error = "Couldn't send it to this thread.";
+    } else if (thread !== undefined && (await send(thread.id, text))) openThread(thread.id, thread.projectId);
+    else error = "Couldn't send it to this thread.";
     if (error === null) onClose();
     else setState({ busy: false, error });
   };
@@ -110,7 +112,7 @@ export function BuildDialog({ chat, artifact, screens, tweaks, onClose }: { chat
             >
               <Icon name={p.icon} className="text-text-muted" aria-hidden />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-ui-base text-text">{p.title}</span>
+                <span className="truncate text-ui-base text-text">{p.where === "thread" && thread !== undefined ? thread.title : p.title}</span>
                 <span className="text-ui-sm text-text-muted">{p.description}</span>
               </span>
               {where === p.where ? <Icon name="check" aria-hidden /> : null}

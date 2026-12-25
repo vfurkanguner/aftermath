@@ -74,6 +74,8 @@ test("pdf-read-and-marked-together", async () => {
   await page.getByTestId("pdf-find-text").press("Enter");
   await expect(page.getByTestId("pdf-find-count")).toHaveText("2 of 2");
   await expect(paper(page, 2).getByTestId("pdf-hit-current")).toBeInViewport();
+  await page.getByTestId("pdf-find-text").press("ControlOrMeta+Shift+g");
+  await expect(page.getByTestId("pdf-find-count")).toHaveText("1 of 2");
   await page.getByTestId("pdf-find-text").press("Escape");
 
   // The owner's highlight, with a note, over the words that were selected.
