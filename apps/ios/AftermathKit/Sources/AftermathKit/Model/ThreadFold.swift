@@ -4,11 +4,17 @@ import Foundation
 // segmenting (`apps/web/src/chat/turn-chrome.tsx` `segmentParts`), iPhone spec §7.4. Same item
 // kinds, same rules. Swift's value types give the web's copy-on-change for free.
 
-public enum TurnState: String, Equatable, Sendable {
+public enum TurnState: String, Codable, Equatable, Sendable {
     case running, completed, failed, interrupted
 }
 
-public struct ToolPart: Equatable, Sendable {
+/// The view an MCP app draws for a call.
+public struct ToolApp: Codable, Equatable, Sendable {
+    public var server: String
+    public var resourceUri: String
+}
+
+public struct ToolPart: Codable, Equatable, Sendable {
     public var toolCallId: String
     public var name: String
     public var input: JSONValue
@@ -18,15 +24,10 @@ public struct ToolPart: Equatable, Sendable {
     /// The subagent call this belongs to (`parentToolCallId`).
     public var parent: String?
     /// MCP Apps: the call has a view.
-    public var app: (server: String, resourceUri: String)?
-
-    public static func == (a: ToolPart, b: ToolPart) -> Bool {
-        a.toolCallId == b.toolCallId && a.name == b.name && a.input == b.input && a.output == b.output
-            && a.isError == b.isError && a.parent == b.parent && a.app?.server == b.app?.server && a.app?.resourceUri == b.app?.resourceUri
-    }
+    public var app: ToolApp?
 }
 
-public struct ApprovalPart: Equatable, Sendable {
+public struct ApprovalPart: Codable, Equatable, Sendable {
     public var requestId: String
     public var toolName: String
     public var input: JSONValue
@@ -43,7 +44,7 @@ public struct ApprovalPart: Equatable, Sendable {
     public var app: Bool
 }
 
-public enum PartView: Equatable, Sendable {
+public enum PartView: Codable, Equatable, Sendable {
     case text(partId: String, text: String, parent: String?)
     case reasoning(partId: String, text: String, parent: String?)
     case tool(ToolPart)
@@ -65,7 +66,7 @@ public enum PartView: Equatable, Sendable {
     }
 }
 
-public struct TurnUsage: Equatable, Sendable {
+public struct TurnUsage: Codable, Equatable, Sendable {
     public var inputTokens: Int
     public var outputTokens: Int
     public var cacheReadTokens: Int?
@@ -116,7 +117,7 @@ func unique(_ items: [String]) -> [String] {
     return items.filter { seen.insert($0).inserted }
 }
 
-public struct TurnView: Equatable, Sendable, Identifiable {
+public struct TurnView: Codable, Equatable, Sendable, Identifiable {
     public var turnId: String
     public var userText = ""
     public var userActor: Actor?
@@ -137,7 +138,7 @@ public struct TurnView: Equatable, Sendable, Identifiable {
     public init(turnId: String) { self.turnId = turnId }
 }
 
-public struct ThreadView: Equatable, Sendable {
+public struct ThreadView: Codable, Equatable, Sendable {
     public var lastSeq = 0
     public var turns: [TurnView] = []
     public var sessionId: String?
@@ -207,9 +208,12 @@ public struct ThreadView: Equatable, Sendable {
         case let .notice(text):
             turns[t].parts.append(.notice(seq: e.seq, text: text))
         case let .mcpApp(id, server, uri):
-            changeTools(t, id) { $0.app = (server, uri) }
+            changeTools(t, id) { $0.app = ToolApp(server: server, resourceUri: uri) }
         case let .suggestion(text):
             turns[t].suggestion = text
+        case let .turnsRewound(from):
+            // The turns from there up to this one were edited away.
+            if let i = turns.firstIndex(where: { $0.turnId == from }), i < t { turns.removeSubrange(i ..< t) }
         }
     }
 

@@ -106,9 +106,10 @@ struct ThreadScreen: View {
         .environment(model)
         .environment(host)
         .onAppear {
-            model.follow(host.connection)
+            model.follow(host)
             if host.offersNewChat, options.options == nil { options.load(host) }
         }
+        .onChange(of: host.workspaceAt) { model.check(against: summary, on: host) }
         .onDisappear {
             guard !voiceOpen else { return }
             model.stop()

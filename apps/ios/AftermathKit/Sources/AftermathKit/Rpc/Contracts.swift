@@ -363,6 +363,8 @@ public enum EventBody: Equatable, Sendable {
     case mcpApp(toolCallId: String, server: String, resourceUri: String)
     /// AFT-530: the suggested next message, written under the ended turn's id. Never a part.
     case suggestion(text: String)
+    /// The owner edited an earlier message: the turns from that one on were taken back.
+    case turnsRewound(fromTurnId: String)
     case unknown(String)
 }
 
@@ -459,6 +461,9 @@ extension EventBody {
             guard let usage = try? b.decode(UsageBody.self) else { break }
             return .usage(usage)
         case "turn-completed": return .turnCompleted
+        case "turns-rewound":
+            guard let from = s("fromTurnId") else { break }
+            return .turnsRewound(fromTurnId: from)
         case "turn-failed": return .turnFailed(message: s("message") ?? "", reason: s("reason"), accountId: s("accountId"))
         case "turn-interrupted": return .turnInterrupted(reason: s("reason") ?? "user")
         case "notice":

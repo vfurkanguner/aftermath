@@ -20,6 +20,9 @@ final class ThreadModel {
     /// AFT-587: the chat's "/" menu (`ListComposerCommands`), read each time the menu opens.
     private(set) var commands: [ComposerCommand] = []
 
+    /// When the copy this began from was saved on this iPhone, and its last seq; nil: none was.
+    @ObservationIgnored private var saved: (at: Date, seq: Int)?
+
     init(threadId: String) { self.threadId = threadId }
 
     func loadCommands(on connection: HostConnection) {
@@ -31,16 +34,65 @@ final class ThreadModel {
         }
     }
 
-    func follow(_ connection: HostConnection) {
+    /// Shows the copy saved on this iPhone, then what came after it.
+    func follow(_ host: HostModel) {
         guard task == nil else { return }
         let id = threadId
+        let hostId = host.id
+        let connection = host.connection
+        self.hostId = hostId
         task = Task { [weak self] in
+            if self?.received == 0, let copy = await ThreadCache.app.thread(id, host: hostId) { self?.begin(from: copy) }
+            if Task.isCancelled { return }
             await connection.followThread(
                 id,
                 lastSeq: { await MainActor.run { self?.received ?? 0 } },
                 apply: { events in await MainActor.run { self?.receive(events) } },
-                failed: { f in await MainActor.run { self?.error = f.message } }
+                failed: { f in await self?.refused(f) }
             )
+        }
+    }
+
+    @ObservationIgnored private var hostId = ""
+
+    private func begin(from copy: ThreadCache.SavedThread) {
+        guard received == 0, copy.view.lastSeq > 0 else { return }
+        saved = (copy.savedAt, copy.view.lastSeq)
+        received = copy.view.lastSeq
+        view = copy.view
+        loaded = true
+        derive()
+    }
+
+    /// Gone on the Mac, or no longer this person's to read: the copy goes too.
+    private func refused(_ failure: RpcFailure) async {
+        error = failure.message
+        guard case let .fail(tag, _) = failure, tag == "NotFound" || tag == "AccessRemoved" else { return }
+        await ThreadCache.app.remove(thread: threadId, host: hostId)
+        guard saved != nil else { return }
+        startOver()
+        loaded = true
+    }
+
+    private func startOver() {
+        view = ThreadView()
+        buffer = []
+        received = 0
+        saved = nil
+        loaded = false
+        derive()
+    }
+
+    /// The Mac's history ends before the copy does (its database was put back): read it all again.
+    func check(against summary: ThreadSummary?, on host: HostModel) {
+        guard let saved, let at = host.workspaceAt, at > saved.at, let last = summary?.lastSeq else { return }
+        guard last < saved.seq else { self.saved = nil; return }
+        stop()
+        startOver()
+        let id = threadId
+        Task {
+            await ThreadCache.app.remove(thread: id, host: host.id)
+            follow(host)
         }
     }
 
@@ -67,6 +119,12 @@ final class ThreadModel {
         guard !buffer.isEmpty else { return }
         view.fold(buffer)
         buffer = []
+        let (copy, id, host) = (view, threadId, hostId)
+        Task { await ThreadCache.app.save(copy, thread: id, host: host) }
+        derive()
+    }
+
+    private func derive() {
         // Update narrow scalar derivations only when they change so `ComposerBar` skips 30 Hz
         // text-delta redraws while a turn streams.
         let runningNow = view.turns.last?.state == .running

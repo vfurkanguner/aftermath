@@ -43,9 +43,10 @@ struct AftermathApp: App {
             .environment(model)
             .onOpenURL { model.open($0) }
             .onChange(of: scenePhase) { old, new in
-                // Any background → active transition treats the sockets as dead (spec §7.2).
+                if new == .background { model.saveThreads() }
+                // Back on the screen: a socket iOS ended is replaced at once (spec §7.2).
                 if new == .active, old != .active {
-                    model.reconnectAll()
+                    model.checkConnections()
                     model.syncAccountMacsIfNeeded()
                     model.refreshPushRegistrationIfNeeded()
                 }

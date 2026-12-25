@@ -61,7 +61,12 @@ final class AppModel {
         // The account's tokens sit with the hosts, in the shared group (spec: "existing SharedKeychain").
         account = AccountModel(secrets: shared)
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
-        if hosts.isEmpty { tab = .macs }
+        if hosts.isEmpty {
+            tab = .macs
+        } else {
+            let paired = hosts.map(\.id)
+            Task { await ThreadCache.app.keepOnly(hosts: paired) }
+        }
         account.admitted = { [weak self] host, pushKey, switchTab in
             guard let self else { return }
             // Ignore a late background auto-connect that finished after sign-out or manual unpair.
@@ -251,7 +256,7 @@ final class AppModel {
     func refresh() async {
         autoConnectRefused = []
         lastAccountSyncAt = Date()
-        reconnectAll()
+        for h in hosts { h.reconnect() }
         await account.loadMacs()
     }
 
@@ -286,7 +291,7 @@ final class AppModel {
         #endif
     }
 
-    static var appVersion: String {
+    nonisolated static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
@@ -389,6 +394,7 @@ final class AppModel {
         markManuallyUnpaired(host.id)
         host.stop()
         try? store.remove(host.id)
+        Task { await ThreadCache.app.remove(host: host.id) }
         hosts.removeAll { $0.id == host.id }
         if chosenHostId == host.id { chosenHostId = nil }
         // AFT-553: shrink the Worker's paired hostIds list promptly when a host is unpaired/removed.
@@ -397,8 +403,25 @@ final class AppModel {
 
     // MARK: connections
 
-    func reconnectAll() {
-        for h in hosts { h.reconnect() }
+    /// The app came back, or the network changed: a connection that still answers stays.
+    func checkConnections(networkChanged: Bool = false) {
+        for h in hosts { h.check(networkChanged: networkChanged) }
+    }
+
+    /// The app leaves the screen: what it read is written before iOS suspends it.
+    func saveThreads() {
+        let app = UIApplication.shared
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            guard id != .invalid else { return }
+            app.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = app.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        Task {
+            await ThreadCache.app.flush()
+            end()
+        }
     }
 
     /// A network change redials at once (spec §7.2).
@@ -410,12 +433,17 @@ final class AppModel {
             guard path.status == .satisfied else { return }
             Task { @MainActor in
                 if first { first = false; return }
-                self?.reconnectAll()
+                self?.checkConnections(networkChanged: true)
             }
         }
         monitor.start(queue: DispatchQueue(label: "aftermath.path"))
         pathMonitor = monitor
     }
+}
+
+extension ThreadCache {
+    /// The threads kept on this iPhone.
+    static let app = ThreadCache.standard(build: [AppModel.appVersion, Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"].joined(separator: "-"))
 }
 
 /// The app's four tabs (Calm redesign 2), in the tab bar's order.

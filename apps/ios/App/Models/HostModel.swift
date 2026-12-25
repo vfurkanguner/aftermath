@@ -10,6 +10,8 @@ final class HostModel: Identifiable {
     private(set) var state: ConnectionState = .connecting
     private(set) var workspace: Workspace?
     private(set) var workspaceError: String?
+    /// When the Mac last sent `workspace` in this run; nil while it is the one saved on this iPhone.
+    private(set) var workspaceAt: Date?
     /// Pre-indexed workspace derivations built once per snapshot so `ThreadScreen`, `ComposerBar`,
     /// `ThreadsView`, and tab badges read in O(1) instead of rescanning and re-sorting on every render.
     private(set) var threadsById: [String: ThreadSummary] = [:]
@@ -51,11 +53,19 @@ final class HostModel: Identifiable {
     func start() {
         guard tasks.isEmpty else { return }
         let conn = connection
+        let hostId = id
         tasks.append(Task { [weak self] in
             await conn.start()
             for await s in conn.states() {
                 self?.state = s
+                // The pairing ended on the Mac: its threads leave this iPhone.
+                if s == .unpaired { await ThreadCache.app.remove(host: hostId) }
             }
+        })
+        tasks.append(Task { [weak self] in
+            await ThreadCache.app.allow(host: hostId)
+            guard let saved = await ThreadCache.app.workspace(host: hostId), let self, self.workspace == nil else { return }
+            self.show(saved)
         })
         tasks.append(Task { [weak self] in
             await conn.followWorkspace(
@@ -109,6 +119,11 @@ final class HostModel: Identifiable {
         Task { await conn.stop() }
     }
 
+    func check(networkChanged: Bool) {
+        let conn = connection
+        Task { await conn.checkNow(networkChanged: networkChanged) }
+    }
+
     func reconnect() {
         let conn = connection
         Task { await conn.reconnectNow() }
@@ -133,8 +148,22 @@ final class HostModel: Identifiable {
     }
 
     private func applyWorkspace(_ ws: Workspace) {
-        workspace = ws
+        let before = threadsById.keys
+        let first = workspaceAt == nil
+        workspaceAt = Date()
         workspaceError = nil
+        show(ws)
+        let left = first || before.contains { threadsById[$0] == nil }
+        let hostId = id
+        Task {
+            await ThreadCache.app.save(ws, host: hostId)
+            // Deleted there, or no longer shared with this person: gone from here too.
+            if left { await ThreadCache.app.keepOnly(threadsOf: ws, host: hostId) }
+        }
+    }
+
+    private func show(_ ws: Workspace) {
+        workspace = ws
         var byThread: [String: ThreadSummary] = [:]
         var byProject: [String: Project] = [:]
         byProject.reserveCapacity(ws.projects.count)
