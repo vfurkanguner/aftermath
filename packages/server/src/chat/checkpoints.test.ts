@@ -219,3 +219,42 @@ test("a folder that is no repository, or has no commit, has no checkpoint", asyn
   git("init", "-q");
   expect(await turn("t2", () => write("a.txt", "y\n"))).toBeNull();
 });
+
+test("a file that was ignored before the turn is never the turn's to remove", async () => {
+  write(".gitignore", ".env\nbuild/\n");
+  git("commit", "-qam", "ignore");
+  write(".env", "SECRET=1\n");
+  write("build/out.js", "x\n");
+  const changes = await turn("t1", () => write(".gitignore", "\n"));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: ".gitignore" }] });
+  expect(changes?.files).toHaveLength(1);
+  expect(await undo("t1")).toMatchObject({ reason: "gone" });
+  expect(read(".env")).toBe("SECRET=1\n");
+  expect(read("build/out.js")).toBe("x\n");
+});
+
+test("a file the turn made ignored is not a deleted one", async () => {
+  write("notes.txt", "mine\n");
+  const changes = await turn("t1", () => write(".gitignore", "ignored.log\nnotes.txt\n"));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: ".gitignore" }] });
+  write("notes.txt", "mine, later\n");
+  expect(await undo("t1")).toMatchObject({ reason: "gone" });
+  expect(read("notes.txt")).toBe("mine, later\n");
+});
+
+test("a file that shrinks into the size limit was not made by the turn", async () => {
+  write("big.txt", "x".repeat(1024 * 1024 + 1));
+  const changes = await turn("t1", () => {
+    write("big.txt", "small\n");
+    write("a.txt", "agent\n");
+  });
+  expect(changes).toMatchObject({ undo: false, files: [{ path: "a.txt" }] });
+  expect(read("big.txt")).toBe("small\n");
+});
+
+test("past the cap, a file that takes a deleted one's place is not the turn's", async () => {
+  for (let i = 0; i < 2_001; i += 1) write(`many/${String(i).padStart(4, "0")}.txt`, "x\n");
+  const changes = await turn("t1", () => rmSync(at("many/0000.txt")));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: "many/0000.txt", status: "deleted" }] });
+  expect(existsSync(at("many/2000.txt"))).toBe(true);
+});
