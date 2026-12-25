@@ -14,9 +14,11 @@
  * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's sandbox policy, as a
  * per-thread permission profile (write roots, read denies).
  */
+import { assertHostFilterOn, assertHostsNotWidened } from "./host-limit.js";
 import { codexBuiltinRequest, codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   type AccountContext,
   type AccountRecipe,
@@ -596,7 +598,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     starting.add(ctx.threadId);
     void (async () => {
       const key = opts.apiKey === undefined ? null : await opts.apiKey(ctx.account);
-      const env = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
+      const env: Record<string, string> = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
       const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
       // The key itself is not part of the comparison string: only a digest of it.
       // What Codex reads only at thread start or resume: the sandbox (profile or legacy mode, its
@@ -711,6 +713,18 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         closeSession(ctx.threadId);
         throw new AgentError({ message: CODEX_NO_READ_DENIES_MESSAGE, reason: "sandbox-unavailable" });
       }
+      // The project's allowed hosts: Codex's own config and rules must not widen them (read again
+      // each turn), and the filter must be on for the thread (below), else the turn never runs.
+      const limitsHosts = ctx.sandbox?.allowedHosts !== undefined;
+      if (limitsHosts) {
+        const codexHome = env["CODEX_HOME"] ?? (env["HOME"] === undefined ? null : join(env["HOME"], ".codex"));
+        try {
+          await assertHostsNotWidened(s.client, ctx.cwd, codexHome);
+        } catch (error) {
+          closeSession(ctx.threadId);
+          throw error;
+        }
+      }
       const bridged = s.bridge === null ? {} : s.bridge.config([...s.bridgedNames]);
       const params = threadParams(ctx, bridged, key !== null, s.disabledServers);
       if (s.codexThreadId === null) {
@@ -718,6 +732,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           try {
             const resumed = await s.client.request<ThreadStartResult>("thread/resume", { ...params, threadId: ctx.resumeSessionId });
             assertEffectiveSandbox(ctx, resumed);
+            if (limitsHosts) await assertHostFilterOn(s.client, resumed.thread.id);
             s.codexThreadId = resumed.thread.id;
           } catch (error) {
             if (error instanceof AgentError) {
@@ -731,6 +746,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           const startedThread = await s.client.request<ThreadStartResult>("thread/start", params);
           try {
             assertEffectiveSandbox(ctx, startedThread);
+            if (limitsHosts) await assertHostFilterOn(s.client, startedThread.thread.id);
           } catch (error) {
             closeSession(ctx.threadId);
             throw error;
@@ -744,7 +760,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         feed.push({ type: "notice", text: s.ownServersNotice });
         s.ownServersNotice = null;
       }
-      const mapper = new TurnMapper(codexThreadId, ctx.model);
+      const mapper = new TurnMapper(codexThreadId, ctx.model, limitsHosts);
       /** The agent's reply, for the suggested next message (AFT-530). */
       let reply = "";
       const turn: ActiveTurn = {
@@ -938,6 +954,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       return info();
     },
     accountRecipe: codexAccountRecipe,
+    limitsHosts: true,
     planUsage,
     startTurn: (ctx) => Stream.fromAsyncIterable(runTurn(ctx), (error) =>
       error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }),

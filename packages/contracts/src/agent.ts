@@ -475,7 +475,8 @@ export interface AgentAdapter {
   readonly unwatchedNeedsSandbox?: boolean;
   /**
    * The agent's sandbox can hold commands to `SandboxPolicy.allowedHosts`, refusing any other host
-   * without an ask, and the adapter reports each refusal (`NetworkBlockedSignal`). Absent: a
+   * without an ask, and the adapter reports the refusals it hears of (`NetworkBlockedSignal`; Codex
+   * names the host from 0.150, and stops the whole command). Absent: a
    * project's allowed hosts do nothing for this agent.
    */
   readonly limitsHosts?: boolean;

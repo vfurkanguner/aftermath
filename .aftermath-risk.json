@@ -10,7 +10,7 @@
     },
     { "paths": ["apps/web/src/data/", "apps/web/src/rpc/", "apps/web/src/remote/"], "level": "normal", "why": "web data and remote layer" },
 
-    { "paths": ["packages/server/src/sandbox/", "packages/server/src/kanban/agent-env-allow.ts", "packages/contracts/src/allowed-hosts.ts", "packages/server/src/kanban/diff-gates.ts", "packages/server/src/kanban/harness-*.ts", "packages/server/src/chat/**/*approval*", "packages/agent-claude/src/**/*sandbox*"], "level": "strict", "why": "sandbox and trust rules" },
+    { "paths": ["packages/server/src/sandbox/", "packages/server/src/kanban/agent-env-allow.ts", "packages/contracts/src/allowed-hosts.ts", "packages/server/src/kanban/diff-gates.ts", "packages/server/src/kanban/harness-*.ts", "packages/server/src/chat/**/*approval*", "packages/agent-claude/src/**/*sandbox*", "packages/agent-codex/src/host-limit.ts", "packages/agent-codex/src/map.ts"], "level": "strict", "why": "sandbox and trust rules" },
     { "paths": ["packages/server/src/db/"], "level": "strict", "why": "database schema and migrations" },
     { "paths": ["packages/server/src/kanban/", "packages/server/src/scheduled/board-*"], "level": "strict", "why": "the board's own pipeline" },
     { "paths": ["scripts/board-e2e*", "scripts/board-test-wait.mjs", "e2e/helpers/", "e2e/fixtures/", "e2e/*.mjs", "e2e/playwright.config.ts", "e2e/quarantine.json", "packages/server/src/test-support/"], "level": "strict", "why": "the test harness" },

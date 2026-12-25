@@ -3,7 +3,7 @@
  * notifications → `AgentEvent`s, a `TurnContext`'s sandbox and mode → Codex's sandbox and approval
  * policy, and Codex's approval requests → the server's `ToolAsk`. No I/O here.
  */
-import type { AgentEvent, RateLimitSignal, TurnContext } from "@aftermath/contracts";
+import { type AgentEvent, isHostName, type RateLimitSignal, type TurnContext } from "@aftermath/contracts";
 import type { Schema } from "effect";
 import type {
   ApprovalPolicy,
@@ -34,6 +34,9 @@ const WRITE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 /** The per-thread permission profile Aftermath defines for a sandboxed turn. */
 export const CODEX_PROFILE = "aftermath";
 
+/** The Codex feature that enforces a profile's `network.domains`. */
+export const NETWORK_PROXY_FEATURE = "network_proxy";
+
 export interface CodexPolicy {
   readonly approvalPolicy: ApprovalPolicy;
   /**
@@ -50,6 +53,11 @@ export interface CodexPolicy {
  * `:workspace` (or `:read-only`), `allowWrite` writable, `denyWrite` read-only, `denyRead` denied
  * (credential locations: C0 §2), `allowRead` readable again inside them; network on, as for
  * Claude's sandboxed turns. Codex refuses a command its platform sandbox cannot enforce.
+ *
+ * With the project's allowed hosts on, `domains` lists them and the `network_proxy` feature is
+ * turned on: without the feature Codex ignores `domains` and leaves the network open (seen on
+ * 0.180.0), so the adapter also checks that it is on (`host-limit.ts`). `allow_local_binding`
+ * keeps loopback working, which Codex refuses otherwise.
  */
 export const permissionProfile = (sandbox: NonNullable<TurnContext["sandbox"]>, readOnly: boolean): Record<string, unknown> => {
   const filesystem: Record<string, string> = {};
@@ -57,6 +65,7 @@ export const permissionProfile = (sandbox: NonNullable<TurnContext["sandbox"]>, 
   for (const path of sandbox.denyWrite) filesystem[path] = "read";
   for (const path of sandbox.denyRead) filesystem[path] = "deny";
   for (const path of sandbox.allowRead) if (filesystem[path] === undefined) filesystem[path] = "read";
+  const hosts = sandbox.allowedHosts;
   return {
     default_permissions: CODEX_PROFILE,
     permissions: {
@@ -64,9 +73,13 @@ export const permissionProfile = (sandbox: NonNullable<TurnContext["sandbox"]>, 
         description: "Aftermath: this turn's sandbox",
         extends: readOnly ? ":read-only" : ":workspace",
         filesystem,
-        network: { enabled: true },
+        network:
+          hosts === undefined
+            ? { enabled: true }
+            : { enabled: true, allow_local_binding: true, domains: Object.fromEntries(hosts.map((host) => [host, "allow"])) },
       },
     },
+    ...(hosts === undefined ? {} : { features: { [NETWORK_PROXY_FEATURE]: true } }),
   };
 };
 
@@ -197,6 +210,22 @@ const toolResultOf = (item: ThreadItem): { output: string; isError: boolean } | 
   }
 };
 
+/** What Codex appends to the output of a command it stopped for a host that is not on the list. */
+const BLOCKED_HOST = /(?:^|\n)Network access to "([^"\n]+)" was blocked: domain is not on the allowlist[^\n]*$/;
+/** The exit code Codex gives a command it stopped itself. */
+const STOPPED_EXIT_CODE = -1;
+
+/**
+ * The host a command was stopped for (Codex 0.150+), or null. Only the last line of a command
+ * Codex itself stopped counts, so one that merely prints such a line reports nothing. Older
+ * versions refuse the connection without naming the host.
+ */
+export const blockedHostOfItem = (item: Readonly<Record<string, unknown>>): string | null => {
+  if (item["type"] !== "commandExecution" || item["status"] !== "failed" || item["exitCode"] !== STOPPED_EXIT_CODE) return null;
+  const host = BLOCKED_HOST.exec((str(item["aggregatedOutput"]) ?? "").trimEnd())?.[1]?.toLowerCase();
+  return host !== undefined && isHostName(host) ? host : null;
+};
+
 const FIVE_HOURS_MINS = 300;
 const WEEK_MINS = 10_080;
 
@@ -250,6 +279,8 @@ export class TurnMapper {
   constructor(
     private readonly threadId: string,
     private readonly model: string,
+    /** Whether the turn is held to allowed hosts, so its refusals are reported. */
+    private readonly limitsHosts = false,
   ) {}
 
   feed(method: string, params: unknown): ReadonlyArray<AgentEvent> {
@@ -355,6 +386,8 @@ export class TurnMapper {
       if (call !== null) events.push({ type: "tool-call", toolCallId: item.id, name: call.name, input: call.input });
     }
     events.push({ type: "tool-result", toolCallId: item.id, output: result.output, isError: result.isError });
+    const blocked = this.limitsHosts ? blockedHostOfItem(record) : null;
+    if (blocked !== null) events.push({ type: "network-blocked", hosts: [blocked] });
     return events;
   }
 }

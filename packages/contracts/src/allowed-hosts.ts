@@ -3,7 +3,7 @@ import { Schema } from "effect";
 /*
  * A project's allowed hosts (`allowedHosts.<projectId>`): the only internet hosts its sandboxed
  * shell commands may reach, on an agent whose sandbox can filter by host
- * (`AgentAdapter.limitsHosts`, Claude). Off by default: the network then stays open (ruling R9-4).
+ * (`AgentAdapter.limitsHosts`: Claude and Codex). Off by default: the network then stays open (ruling R9-4).
  * On, the list is the package registries, the host of the project's git remote and the owner's own.
  * Not covered: WebFetch and WebSearch, MCP servers, the other agents, and the test suites and merge
  * checks Aftermath runs.

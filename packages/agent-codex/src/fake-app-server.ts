@@ -44,6 +44,8 @@ export class FakeAppServer {
     this.on("turn/interrupt", () => ({}));
     // The account's own Codex config: no MCP servers unless a test sets some.
     this.on("config/read", () => ({ config: {} }));
+    // The network filter is on, as a turn with allowed hosts asks (0.180.0).
+    this.on("experimentalFeature/list", () => ({ data: [{ name: "network_proxy", enabled: true }], nextCursor: null }));
   }
 
   on(method: string, handler: Handler): this {

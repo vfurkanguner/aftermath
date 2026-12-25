@@ -9,7 +9,7 @@ import { DrawerSection } from "./drawer-section";
 
 const COPY = {
   title: "Blocked addresses",
-  hint: "The sandbox stopped the agent from reaching these. An address you allow works from the agent's next turn, for every sandboxed Claude agent of this project.",
+  hint: "The sandbox stopped the agent from reaching these. An address you allow works from the agent's next turn, for every sandboxed Claude and Codex agent of this project.",
   allow: "Allow",
   allowLabel: (host: string) => `Allow ${host}`,
 } as const;

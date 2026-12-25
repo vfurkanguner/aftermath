@@ -7,7 +7,7 @@ import { BlockRow, CheckSwitch, FieldError, Row, useCommitted } from "./rows";
 
 const COPY = {
   title: "Allowed hosts",
-  hint: "Sandboxed Claude shell commands reach only package registries, this project's git server and the hosts below. Background jobs reach only this computer. Web search and fetch, MCP servers, other agents and test suites are not limited, and neither are agent threads while Settings › Sandbox starts them unsandboxed.",
+  hint: "Sandboxed Claude and Codex shell commands reach only package registries, this project's git server and the hosts below. Background jobs reach only this computer. Web search and fetch, MCP servers, other agents and test suites are not limited, and neither are agent threads while Settings › Sandbox starts them unsandboxed.",
   list: "More hosts",
   listHint: "Separated by commas. *.example.com covers its subdomains. Applies from the next turn.",
   placeholder: "api.example.com, *.example.org",
