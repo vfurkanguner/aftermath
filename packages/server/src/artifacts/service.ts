@@ -19,6 +19,7 @@ import {
   type GrantedScreen,
   tweaksTail,
   type HtmlRenderGrant,
+  SHEET_FILE,
   WHITEBOARD_FILE,
 } from "@aftermath/contracts";
 import { Cause, Clock, Effect, Option, Semaphore } from "effect";
@@ -27,7 +28,7 @@ import * as Threads from "../db/threads.js";
 import type { HtmlRendersShape } from "../frames/html-renders.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { applyDesignChange, brokenLinks, type Canvas, canvasText, type DesignChange, DesignRefused, EMPTY_CANVAS, parseCanvas, screenFile, shareLayout } from "./design.js";
-import { readSource, SOURCE_COPY, type SourceFile, SourceRefused } from "./source.js";
+import { readOne, readSource, SOURCE_COPY, type SourceFile, SourceRefused } from "./source.js";
 import * as store from "./store.js";
 
 /*
@@ -100,7 +101,7 @@ export interface DesignChanged {
 }
 
 /** Artifacts that are one document, changed by edits: its file, beside the page a share shows. */
-export const DOC_FILES = { whiteboard: WHITEBOARD_FILE } as const;
+export const DOC_FILES = { whiteboard: WHITEBOARD_FILE, sheet: SHEET_FILE } as const;
 export type DocKind = keyof typeof DOC_FILES;
 /** The file that says what an artifact holds. */
 const fileOf = (kind: ArtifactKind): string => (kind === "page" ? ARTIFACT_ENTRY : kind === "design" ? DESIGN_CANVAS_FILE : DOC_FILES[kind]);
@@ -144,7 +145,9 @@ export interface ArtifactsShape {
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;
   /** The owner's own changes to a design. */
   readonly editDesign: (id: string, edits: ReadonlyArray<DesignEdit>) => Effect.Effect<Artifact, ArtifactFailed>;
-  /** An agent's change to a whiteboard, or a new one. */
+  /** A file of the chat's folder that an agent names, read as `publish` reads one. */
+  readonly projectFile: (projectId: string, threadId: string, path: string, kinds: RegExp, wrong: string) => Effect.Effect<Uint8Array, PublishRefused>;
+  /** An agent's change to a whiteboard or a spreadsheet, or a new one. */
   readonly doc: (input: DocInput) => Effect.Effect<{ readonly artifact: Artifact; readonly opened: boolean }, PublishRefused>;
   /** The owner's own. */
   readonly editDoc: (id: string, kind: DocKind, apply: DocChange) => Effect.Effect<Artifact, ArtifactFailed>;
@@ -243,6 +246,20 @@ export const makeArtifacts = (opts: {
         catch: (error) => new PublishRefused(error instanceof SourceRefused ? error.message : SOURCE_COPY.unreadable(path)),
       });
     });
+
+  const projectFile: ArtifactsShape["projectFile"] = (projectId, threadId, path, kinds, wrong) =>
+    Effect.gen(function* () {
+      const workdir = yield* workdirFor(projectId, threadId);
+      const excluded = yield* excludedFor(threadId);
+      return yield* Effect.tryPromise(async () => readOne(workdir.path, await realpath(workdir.path), excluded, path, kinds, wrong));
+    }).pipe(
+      provide,
+      Effect.catchCause((cause) => {
+        const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+        const from = error instanceof Cause.UnknownError ? error.cause : error;
+        return Effect.fail(new PublishRefused(from instanceof SourceRefused ? from.message : SOURCE_COPY.unreadable(path)));
+      }),
+    );
 
   const replaceFile = async (dir: string, path: string, text: string): Promise<void> => {
     const partial = join(dir, `.partial-${randomUUID()}`);
@@ -570,5 +587,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, editDesign, doc, editDoc, docText, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
+  return { publish, design, editDesign, projectFile, doc, editDoc, docText, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
 };

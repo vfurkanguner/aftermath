@@ -77,6 +77,12 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
     source: "fill-in",
   },
   {
+    name: "sheet",
+    description: "Make a spreadsheet with formulas",
+    argumentHint: "<what it works out>",
+    source: "fill-in",
+  },
+  {
     name: "whiteboard",
     description: "Draw a flow, a plan or notes on a whiteboard",
     argumentHint: "<what to draw>",
@@ -89,6 +95,11 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
  * agent gets this in its place. They need no runner.
  */
 export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>> = {
+  sheet: (args) =>
+    [
+      args === "" ? "The owner wants a spreadsheet and has not said of what. Start an empty one with sheet_create, titled Spreadsheet, and say in one line that they can fill it in or tell you what it should work out." : `The owner asks for a spreadsheet:\n\n${args}`,
+      "Make it in Aftermath's side panel with the sheet_ tools (aftermath-artifacts), not as a file in the project. Name the columns in a first row (header true), keep what is put in apart from what is worked out, write every total and rate as a formula, and give numbers their kind with sheet_format. Read it once at the end and fix any cell that is an error. Then answer in a line or two: what it says, not what you did.",
+    ].join("\n\n"),
   whiteboard: (args) =>
     [
       args === "" ? "The owner wants a whiteboard and has not said of what. Start an empty one with whiteboard_create, titled Whiteboard, and say in one line that they can draw on it or tell you what to put there." : `The owner asks for a whiteboard:\n\n${args}`,

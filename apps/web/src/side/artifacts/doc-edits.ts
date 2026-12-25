@@ -16,6 +16,8 @@ export interface DocIo<D, E> {
   readonly apply: (doc: D, edits: readonly E[]) => D;
   /** The smallest edits that make `to` of `from`: what is stored, so an agent's change beside it stays, and what undoes it. */
   readonly diff: (from: D, to: D) => readonly E[];
+  /** The edits say no more than what was changed: stored as they are, not as a difference. */
+  readonly asGiven?: boolean;
   /** The most edits one call takes. */
   readonly max: number;
 }
@@ -72,8 +74,9 @@ export const useDoc = <D, E>(artifact: Artifact, version: number, attempt: numbe
         pushNoticeToast(FAILED);
         return null;
       }
-      const mine = io.diff(before, next);
-      if (mine.length === 0) return null;
+      const back = io.diff(next, before);
+      if (back.length === 0) return null;
+      const mine = io.asGiven === true ? edits : io.diff(before, next);
       show(next);
       waiting.current++;
       setSaving(true);
@@ -92,7 +95,7 @@ export const useDoc = <D, E>(artifact: Artifact, version: number, attempt: numbe
         setSettled((n) => n + 1);
       };
       line.current = line.current.then(store);
-      return io.diff(next, before);
+      return back;
     },
     [io, id, show],
   );

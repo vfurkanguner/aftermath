@@ -21,6 +21,7 @@ import type { DesignChange } from "./design.js";
 import type { ArtifactsShape, DesignChanged } from "./service.js";
 import type { ArtifactSharesShape } from "./shares.js";
 import { decimalsOf, flagOf, namesOf, NOTE_PARAM, numbersOf, ok, rawOf, refused, textOf, textsOf, wholeOf } from "./tool-input.js";
+import { sheetTools } from "./sheet-tools.js";
 import { whiteboardTools } from "./whiteboard-tools.js";
 
 /*
@@ -72,7 +73,7 @@ export const ARTIFACT_TOOL_COPY = {
 
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : (SHARE_FAILURE_COPY[e.reason] ?? ARTIFACT_TOOL_COPY.failed)));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "projectFile" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
   const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
     const title = textOf(input, "title");
@@ -421,6 +422,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
         }).pipe(Effect.catch(failure)),
     },
     ...whiteboardTools(artifacts, turn),
+    ...sheetTools(artifacts, turn),
     ]),
   };
 };

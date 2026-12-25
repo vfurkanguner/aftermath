@@ -34,6 +34,13 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_page`]: ["Change the pages", "Changed the pages"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_tweak`]: ["Set a tweak", "Set a tweak"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_read`]: ["Read a spreadsheet", "Read a spreadsheet"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_write`]: ["Write cells", "Wrote cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_format`]: ["Format cells", "Formatted cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_rows`]: ["Change rows or columns", "Changed rows or columns"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_sort`]: ["Sort rows", "Sorted rows"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_fill`]: ["Fill cells", "Filled cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_tabs`]: ["Change the tabs", "Changed the tabs"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_read`]: ["Read a whiteboard", "Read a whiteboard"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_put`]: ["Draw on a whiteboard", "Drew on a whiteboard"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_diagram`]: ["Draw a diagram", "Drew a diagram"],
@@ -75,7 +82,7 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__sheet_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];

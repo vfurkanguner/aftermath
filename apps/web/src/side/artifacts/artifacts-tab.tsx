@@ -30,6 +30,7 @@ import { ShareButton } from "./share-button";
 import { CommentsPanel } from "./design-notes";
 import { useDesign } from "./design-edits";
 import { DesignView } from "./design-view";
+import { SheetView } from "./sheet-view";
 import { WhiteboardView } from "./whiteboard-view";
 
 /*
@@ -80,7 +81,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
         className="h-full"
         icon="artifact"
         title="No artifacts yet"
-        description="Ask any agent for a page or a report, type /design for screens on a canvas, or /whiteboard for a board to draw on together. It opens here."
+        description="Ask any agent for a page or a report, type /design for screens on a canvas, /whiteboard for a board to draw on together, or /sheet for a spreadsheet. It opens here."
       />
     );
   }
@@ -142,7 +143,7 @@ function ArtifactView({
   const isDesign = detail?.artifact.kind === "design";
   const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
   /** Shown as what it is, not as the page a link shows. */
-  const isDoc = detail?.artifact.kind === "whiteboard";
+  const isDoc = detail?.artifact.kind === "whiteboard" || detail?.artifact.kind === "sheet";
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && renders ? id : undefined);
   const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
@@ -180,7 +181,10 @@ function ArtifactView({
     if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
     else if (design.design === null) body = <Loading />;
     else body = <DesignView artifact={detail.artifact} design={design.design} edits={design} old={old} notes={notes} onVersion={(v) => onPick(v === newest ? undefined : v)} />;
-  } else if (isDoc && version !== undefined) body = <WhiteboardView key={version === newest ? "newest" : version} artifact={detail.artifact} version={version} old={old} attempt={attempt} />;
+  } else if (isDoc && version !== undefined) {
+    const View = detail.artifact.kind === "sheet" ? SheetView : WhiteboardView;
+    body = <View key={version === newest ? "newest" : version} artifact={detail.artifact} version={version} old={old} attempt={attempt} />;
+  }
   else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {

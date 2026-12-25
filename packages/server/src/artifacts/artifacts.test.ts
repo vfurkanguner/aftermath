@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, parseWhiteboard, ThreadBusy } from "@aftermath/contracts";
+import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, parseWhiteboard, ThreadBusy, parseWorkbook, writeXlsx } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import { sheetChange } from "./sheet-tools.js";
 import { whiteboardChange } from "./whiteboard-tools.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
@@ -406,6 +407,64 @@ test("pages, tweaks and links: agents declare them, the owner sets them, and eac
       const left = yield* artifacts.canvas(id, 5);
       expect([left.pages.length, left.screens.map((s) => s.id)]).toEqual([1, ["wide-cart"]]);
       expect(existsSync(at(id, "v5", "cart.html"))).toBe(false);
+    }),
+  ));
+
+test("a spreadsheet: made from rows, written, formatted, sorted and filled by an agent, edited by the owner", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const made = yield* tool("sheet_create", { title: "Costs", rows: "Item,Qty,Price\nPack,2,44.5\nBottle,3,32", header: "true" });
+      const { id, version } = artifactOfToolResult(made.text)!;
+      expect([version, made.isError]).toEqual([1, false]);
+      const book = Effect.suspend(() => artifacts.docText(id, "sheet")).pipe(Effect.map((d) => parseWorkbook(d.text)));
+
+      const wrote = yield* tool("sheet_write", { sheet: id, cells: '{"D1":"Total","D2":"=B2*C2","E2":"=NOPE(1)"}' });
+      expect(wrote.text).toContain("Cells with errors: E2 #NAME?.");
+      yield* tool("sheet_write", { sheet: id, cells: { E2: "" } });
+      yield* tool("sheet_fill", { sheet: id, from: "D2", to: "D2:D3" });
+      yield* tool("sheet_format", { sheet: id, range: "C:D", kind: "currency", symbol: "€", widths: { A: 200 } });
+      yield* tool("sheet_sort", { sheet: id, by: "A" });
+      yield* tool("sheet_rows", { sheet: id, action: "insert", at: "4", count: 1 });
+      yield* tool("sheet_tabs", { sheet: id, action: "add", tab: "Sum", rows: [["All", "='Sheet 1'!D2+'Sheet 1'!D3"]] });
+      expect((yield* tool("sheet_read", { sheet: id })).text).toContain("Tabs: Sheet 1 (A1:D3, 1 rows frozen), Sum (A1:B1).");
+      expect((yield* tool("sheet_read", { sheet: id })).text).toContain("\tA\tB\tC\tD\n1\tItem\tQty\tPrice\tTotal\n2\tBottle\t3\t€32.00\t€96.00\n3\tPack\t2\t€44.50\t€89.00");
+      expect((yield* tool("sheet_read", { sheet: id, range: "D2:D3", show: "formulas" })).text).toContain("2\t=B2*C2\n3\t=B3*C3");
+      expect((yield* tool("sheet_read", { sheet: id, tab: "sum" })).text).toContain("1\tAll\t185");
+      expect((yield* artifacts.get(id)).versions).toHaveLength(1);
+
+      yield* artifacts.editDoc(id, "sheet", sheetChange(() => [{ do: "cells", tab: "sheet-1", cells: { B2: { v: "10" } } }]));
+      expect((yield* artifacts.get(id)).versions[0]).toMatchObject({ version: 2, note: "Your changes" });
+      expect((yield* book).tabs[0]!.widths).toEqual({ A: 200 });
+      expect(Buffer.from((yield* artifacts.pack(id)).files[0]!.bytes).toString()).toContain("€320.00");
+
+      for (const [name, input, says] of [
+        ["sheet_write", { cells: "{" }, "not valid JSON"],
+        ["sheet_write", { cells: { nowhere: 1 } }, "is not a cell"],
+        ["sheet_write", {}, "Give rows or cells"],
+        ["sheet_write", { tab: "None", cells: { A1: 1 } }, 'no tab "None"'],
+        ["sheet_format", { range: "A1", fill: "teal" }, "fill must be one of"],
+        ["sheet_sort", { by: "Z" }, "columns of the range"],
+        ["sheet_tabs", { action: "add", path: "../secret.csv" }, "outside this chat's folder"],
+      ] as const) {
+        const r = yield* tool(name, { sheet: id, ...input });
+        expect([r.isError, r.text.includes(says)], `${name}: ${r.text}`).toEqual([true, true]);
+      }
+    }),
+  ));
+
+test("a spreadsheet from a file of the project: every tab, by its path inside the chat's folder only", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      writeFileSync(join(project, "plan.xlsx"), writeXlsx({ tabs: [{ id: "a", name: "Plan", cells: { A1: { v: "1" }, A2: { v: "=A1+1" } } }, { id: "b", name: "Notes", cells: {} }] }));
+      writeFileSync(join(project, "more.csv"), "x,1\n");
+      writeFileSync(join(project, "page.txt"), "x");
+      symlinkSync("/etc/hosts", join(project, "link.csv"));
+      const made = yield* tool("sheet_create", { title: "Plan", path: "plan.xlsx" });
+      expect(made.text).toContain("Took in plan.xlsx: Plan (2 rows), Notes (0 rows).");
+      const { id } = artifactOfToolResult(made.text)!;
+      yield* tool("sheet_tabs", { sheet: id, action: "add", path: join(project, "more.csv") });
+      expect(parseWorkbook((yield* artifacts.docText(id, "sheet")).text).tabs.map((t) => t.name)).toEqual(["Plan", "Notes", "more"]);
+      for (const path of ["page.txt", "link.csv", "gone.csv", "/etc/hosts.csv"]) expect((yield* tool("sheet_create", { title: "x", path })).isError, path).toBe(true);
     }),
   ));
 

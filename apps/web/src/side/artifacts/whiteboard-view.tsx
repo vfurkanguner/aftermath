@@ -457,7 +457,7 @@ function BoardCanvas({ title, board, old, saving, edit, undo, redo }: { title: s
           </div>
         )}
         <div role="toolbar" aria-label="Whiteboard tools" className={TOOL_BAR}>
-                      {(old ? (["hand"] as const) : BOARD_TOOLS).map((t) => (
+          {(old ? (["hand"] as const) : BOARD_TOOLS).map((t) => (
             <ToolButton key={t} label={NAMES[t]} hint={boardKeyOf(t)} icon={ICONS[t]} on={tool === t || (old && t === "hand")} testId={`board-tool-${t}`} onClick={() => setTool(t)} />
             ))}
         </div>

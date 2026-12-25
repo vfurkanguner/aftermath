@@ -531,6 +531,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditDesign: HOST_ONLY,
   GetWhiteboard: HOST_ONLY,
   EditWhiteboard: HOST_ONLY,
+  GetSheet: HOST_ONLY,
+  EditSheet: HOST_ONLY,
   RestoreArtifact: HOST_ONLY,
   ShareArtifact: HOST_ONLY,
   UnshareArtifact: HOST_ONLY,
