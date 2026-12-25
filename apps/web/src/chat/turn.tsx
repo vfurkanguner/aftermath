@@ -235,9 +235,13 @@ const Part = memo(function Part({
       return (
         <>
           <ToolRow part={part} turnOpen={turnOpen} />
-          {/* A page the agent wrote: behind the fold only its row stays, the Render moves beside the answer. */}
-          {turnOpen || part.parent !== undefined ? <HtmlFileRender threadId={threadId} part={part} /> : null}
-          <ArtifactCard threadId={threadId} part={part} />
+          {/* A page the agent wrote or published: behind the fold only its row stays, the Render or card moves beside the answer. */}
+          {turnOpen || part.parent !== undefined ? (
+            <>
+              <HtmlFileRender threadId={threadId} part={part} />
+              <ArtifactCard threadId={threadId} part={part} />
+            </>
+          ) : null}
           {/* MCP Apps: the call's view, as soon as the tool runs. */}
           {part.app !== undefined ? <McpAppView threadId={threadId} part={part} turnState={turnState} /> : null}
         </>
@@ -516,7 +520,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    */
   const renderBody = (): ReactNode[] => {
     if (!running) {
-      const { work, threads, shown, answered, pages } = splitTurn(segments);
+      const { work, threads, shown, answered, pages, artifacts } = splitTurn(segments);
       // A turn that stopped early, or said nothing, opens on what it did, unless its card (a
       // restart, a limit, an account) already says why and what is kept.
       const explained = marker !== null && marker.kind !== "stopped" && marker.kind !== "no-reply" && !(marker.kind === "failed" && turn.failureReason === null);
@@ -530,6 +534,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ),
         <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
         ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
+        ...artifacts.map((p) => <ArtifactCard key={`artifact:${p.toolCallId}`} threadId={threadId} part={p} />),
         ...(renderSegments(shown) as ReactNode[]),
         // Threads of their own work on after the turn: they follow what it said about them.
         <SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />,
