@@ -1033,6 +1033,29 @@
     animation: am-step-pulse 1.6s var(--motion-easing) infinite;
   }
 }
+/*
+ * A bar whose amount is unknown (components/ui/progress.tsx, `value` null): a short fill travels
+ * along it. Under Reduce Motion the whole bar is faintly filled instead: neither empty (stuck) nor
+ * a share (a claim).
+ */
+@keyframes am-progress-unknown {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.am-progress-unknown {
+  opacity: 0.4;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-progress-unknown {
+    width: 40%;
+    opacity: 1;
+    animation: am-progress-unknown 1.4s ease-in-out infinite;
+  }
+}
 @keyframes am-dot-grid {
   0%,
   100% {
