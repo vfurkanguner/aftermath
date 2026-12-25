@@ -317,8 +317,8 @@ export const MACHINES_COPY = {
   addShort: "Add",
   /** The ways to add one, shown while there is only this Mac. */
   ways: {
-    mac: { label: "Another Mac", note: "On this network or your Tailscale" },
-    server: { label: "Your own server", note: "With the link it prints, or over SSH" },
+    mac: { label: "Another Mac", note: "Sign in to Aftermath on it" },
+    server: { label: "Your own server", note: "Over SSH, with your own keys" },
     cloud: { label: "Cloud host", note: "Runs agents while your Mac sleeps" },
   },
   cancel: "Cancel",

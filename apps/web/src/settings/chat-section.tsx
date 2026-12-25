@@ -29,7 +29,7 @@ export function ChatSection({ chat }: { readonly chat: ChatPrefs }) {
     });
   };
   return (
-    <Section data-testid="settings-chat" title="Thread">
+    <Section data-testid="settings-chat" title="Threads">
       <SettingRow label={SUGGEST_NEXT_LABEL} hint={SUGGEST_NEXT_HINT}>
         <Switch
           data-testid="chat-suggest-next"

@@ -658,7 +658,7 @@ test("onboarding-every-theme", async () => {
       // A step's first row (the workspace step's first choice card, by its title); the projects
       // step on a fresh home has none, only its "none found" note.
       // Preferences and Phone: a theme's name, a phone line.
-      frame.locator('[data-slot="list-item"], [data-slot="choice-title"], [data-slot="onboarding-row-title"], [data-testid="onboarding-project-none"]').first(),
+      frame.locator('[data-testid="onboarding-step-welcome"] .font-semibold, [data-slot="list-item"], [data-slot="choice-title"], [data-slot="onboarding-row-title"], [data-testid="onboarding-project-none"]').first(),
     ];
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);
