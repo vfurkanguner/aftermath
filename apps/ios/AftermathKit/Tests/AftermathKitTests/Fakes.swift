@@ -96,6 +96,13 @@ final class FakeHost: HostTransport, @unchecked Sendable {
     let hostId = "host-1"
     var contract: String? = "1.1"
     var reachable: Set<String>
+    /// Routes that never answer (an address of another network): a request there waits for its timeout.
+    var silent: Set<String> = []
+    /// How long a route takes to answer `/hello`.
+    var delays: [String: Duration] = [:]
+    private var _dialed: [String] = []
+    /// Every route a `/hello` was sent to, in order.
+    var helloRoutes: [String] { lock.withLock { _dialed } }
     var helloDate: String?
     var upgradeRefusal: String?
     let lock = NSLock()
@@ -110,6 +117,12 @@ final class FakeHost: HostTransport, @unchecked Sendable {
 
     func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         let route = "\(url.host!):\(url.port!)"
+        let (mute, delay) = lock.withLock { () -> (Bool, Duration?) in
+            _dialed.append(route)
+            return (silent.contains(route), delays[route])
+        }
+        if mute { try await Task.sleep(for: .seconds(timeout)); throw URLError(.timedOut) }
+        if let delay { try await Task.sleep(for: delay) }
         guard lock.withLock({ reachable.contains(route) }) else { throw URLError(.cannotConnectToHost) }
         let c = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "c" }!.value!
         let sig = try hostKey.signature(for: Data("aftermath-host-v1\n\(hostId)\n\(c)".utf8))

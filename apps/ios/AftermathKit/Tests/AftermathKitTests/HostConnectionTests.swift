@@ -29,7 +29,7 @@ final class HostConnectionTests: XCTestCase {
 
     func testBackoffDoublesToTheCapWithJitter() {
         var b = Backoff(jitter: { 1 })
-        XCTAssertEqual((0 ..< 9).map { _ in b.next() }, [0.5, 1, 2, 4, 8, 16, 30, 30, 30])
+        XCTAssertEqual((0 ..< 9).map { _ in b.next() }, [0.5, 1, 2, 4, 8, 10, 10, 10, 10])
         b.reset()
         XCTAssertEqual(b.next(), 0.5)
         var low = Backoff(jitter: { 0.8 })

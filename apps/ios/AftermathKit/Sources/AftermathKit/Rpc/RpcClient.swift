@@ -50,6 +50,20 @@ public actor RpcClient {
         finish()
     }
 
+    /// Whether the host still answers: a `Ping` now, and any word back within `limit`.
+    public func answers(within limit: Duration) async -> Bool {
+        if isClosed { return false }
+        let asked = ContinuousClock.now
+        do { try await socket.send(RpcClientMessage.ping.text) } catch { return false }
+        while ContinuousClock.now - asked < limit {
+            if isClosed { return false }
+            if lastHeard > asked { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+            if Task.isCancelled { return !isClosed }
+        }
+        return lastHeard > asked && !isClosed
+    }
+
     // MARK: calls
 
     /// A unary RPC's success value (`nil` for a void success).
