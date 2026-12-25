@@ -144,6 +144,12 @@ export interface SandboxPolicy {
    * why no more). Absent: none. Adapters whose sandbox cannot filter sockets by path ignore it.
    */
   readonly allowUnixSockets?: ReadonlyArray<string>;
+  /**
+   * The only internet hosts a sandboxed command may reach (the project's allowed hosts are on).
+   * Absent: any (ruling R9-4). Set only for an adapter with `limitsHosts`. The suites and merge
+   * checks Aftermath runs under the same policy ignore it.
+   */
+  readonly allowedHosts?: ReadonlyArray<string>;
 }
 
 /** How an adapter runs on an account (spec §10.6 ruling 14). */
@@ -467,6 +473,12 @@ export interface AgentAdapter {
    * the approval gate): the threads the board starts for it always begin sandboxed.
    */
   readonly unwatchedNeedsSandbox?: boolean;
+  /**
+   * The agent's sandbox can hold commands to `SandboxPolicy.allowedHosts`, refusing any other host
+   * without an ask, and the adapter reports each refusal (`NetworkBlockedSignal`). Absent: a
+   * project's allowed hosts do nothing for this agent.
+   */
+  readonly limitsHosts?: boolean;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
   /**

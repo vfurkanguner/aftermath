@@ -18,13 +18,13 @@ import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { delimiter, dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { branches, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
+import { branches, card, cardDetail, drawerTab, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf } from "./helpers/dock";
 import { launchApp, type Launched } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
-import { repoName } from "./helpers/project";
+import { openBoardIn, repoName } from "./helpers/project";
 import { showSidebarTab } from "./helpers/sidebar-tab";
 import { bashTurn, startBlackhole, startFakeAnthropic, type Blackhole, type FakeAnthropic } from "./helpers/fake-anthropic";
 import {
@@ -892,6 +892,45 @@ test("cli-card-env-project-secrets-absent", async () => {
   expect(e.stand.toolResults.join("\n")).not.toContain(PROJECT_SECRET_VALUE);
   await shot(e.page, t, "probed");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), varInAgentEnv: true, secretInAgentEnv: false });
+});
+
+test("cli-card-allowed-hosts", async () => {
+  // A project's allowed hosts under the real CLI: a sandboxed card's Bash reaches a listed host and
+  // no other (the blackhole is the CLI's upstream proxy, so it sees every host that gets out), the
+  // refused one waits on the card, and "Allow" there opens it from the next turn.
+  test.setTimeout(TEST_MS);
+  const t = "cli-card-allowed-hosts";
+  const REGISTRY = "registry.npmjs.org";
+  const OTHER = "blocked.example.com";
+  const probe = `curl -sS -m 20 https://${REGISTRY}/x; curl -sS -m 20 https://${OTHER}/x; echo RAN:ok`;
+  const e = await setupCli();
+  const reached = (host: string) => e.hole.hosts.filter((h) => h === `${host}:443`).length;
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  await rpcValue(e.page, "SetAllowedHosts", { projectId: e.projectId, on: true });
+  e.stand.enqueue(...bashTurn(probe));
+  const c = await rpcCard(e.page, e.projectId, "allowed hosts probe", { accountId: a.id });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const d = await waitCard(e.page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
+  expect(e.stand.toolResults.join("\n")).toContain("RAN:ok");
+  expect(reached(REGISTRY)).toBeGreaterThan(0);
+  expect(reached(OTHER)).toBe(0);
+
+  await openBoardIn(e.page, e.projectId);
+  await card(e.page, "allowed hosts probe").click();
+  await drawerTab(e.page, "overview");
+  const blocked = e.page.getByTestId("drawer-blocked-host");
+  await expect(blocked).toHaveCount(1, { timeout: UI_MS });
+  await expect(blocked).toHaveAttribute("data-host", OTHER);
+  await shot(e.page, t, "blocked");
+  await blocked.getByTestId("drawer-blocked-host-allow").click();
+  await expect(e.page.getByTestId("drawer-blocked-hosts")).toHaveCount(0, { timeout: UI_MS });
+  expect(await rpcValue(e.page, "GetAllowedHosts", { projectId: e.projectId })).toMatchObject({ on: true, hosts: [OTHER] });
+
+  e.stand.enqueue(...bashTurn(probe));
+  const end = await waitTurnEnd(e.dataDir, d.card.threadId!, await sendRpc(e.page, d.card.threadId!, "again"), CLI_TURN_MS);
+  expect(end.type).toBe("turn-completed");
+  expect(reached(OTHER)).toBeGreaterThan(0);
+  evidence(t, { listedReached: true, otherRefused: true, shownOnCard: OTHER, allowedNextTurn: true });
 });
 
 test("cli-sandbox-worktree-commit", async () => {

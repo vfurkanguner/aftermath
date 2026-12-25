@@ -1,3 +1,4 @@
+import { ALLOWED_HOSTS_INPUT_MAX, AllowedHosts } from "./allowed-hosts.js";
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
@@ -2649,6 +2650,7 @@ export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
   "project.profile",
   "goals.autoApprove",
   "agentEnvAllow",
+  "allowedHosts",
   "agentDeny",
   "boardPlugins",
 ];
@@ -2827,6 +2829,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "preset",
     /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
     "agent-env-allow",
+    /** `SetAllowedHosts`: not a host name (or `*.` and one), or more than `ALLOWED_HOSTS_MAX`. */
+    "allowed-hosts",
     /** `SetAgentDenyRules`: a line that is not `Tool` or `Tool(specifier)`, or more than `AGENT_DENY_MAX`. */
     "agent-deny",
     /** `SetBoardRunPlugins`: a key that is not `name@marketplace`, or more than `BOARD_PLUGINS_MAX`. */
@@ -3983,6 +3987,28 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("SetAgentEnvAllow", {
     payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
     success: AgentEnvAllow,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /** The internet hosts the project's sandboxed commands may reach (`allowed-hosts.ts`). The owner's only. */
+  Rpc.make("GetAllowedHosts", {
+    payload: { projectId: Schema.String },
+    success: AllowedHosts,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Turns the list on or off (`on`; the hosts are kept while off), replaces the owner's hosts with
+   * those in `value` (separated by commas or whitespace), or adds one (`add`). A token that is not
+   * a host, or more than `ALLOWED_HOSTS_MAX`, fails `CardInvalid("allowed-hosts")` and writes
+   * nothing. Read afresh at each turn's start: a running turn keeps its list.
+   */
+  Rpc.make("SetAllowedHosts", {
+    payload: {
+      projectId: Schema.String,
+      on: Schema.optionalKey(Schema.Boolean),
+      value: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(ALLOWED_HOSTS_INPUT_MAX))),
+      add: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(ALLOWED_HOSTS_INPUT_MAX))),
+    },
+    success: AllowedHosts,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /**

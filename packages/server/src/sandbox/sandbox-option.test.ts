@@ -1,4 +1,4 @@
-import { policyIsSound, sandboxOption } from "@aftermath/agent-claude";
+import { blockedHostsOf, policyIsSound, sandboxOption } from "@aftermath/agent-claude";
 import type { SandboxPolicy } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 
@@ -65,4 +65,27 @@ test.each([
   ["a sibling that only shares a prefix", { ...withSockets, allowUnixSockets: ["/work/repo-other"] }],
 ])("policyIsSound refuses %s", (_name, bad) => {
   expect(policyIsSound(bad)).toBe(false);
+});
+
+test("without allowed hosts the network is open; with them any other host is refused, never asked about", () => {
+  expect(sandboxOption(policy).network).toMatchObject({ allowedDomains: ["*"], allowLocalBinding: true });
+  expect(sandboxOption(policy).network?.strictAllowlist).toBeUndefined();
+  const limited = sandboxOption({ ...policy, allowedHosts: ["pypi.org", "*.example.com"] }).network;
+  expect(limited).toMatchObject({ allowedDomains: ["pypi.org", "*.example.com"], strictAllowlist: true, allowLocalBinding: true });
+  // An empty list allows nothing: it never falls back to open.
+  expect(sandboxOption({ ...policy, allowedHosts: [] }).network).toMatchObject({ allowedDomains: [], strictAllowlist: true });
+});
+
+const refusal = (host: string) => `deny network-outbound ${host} (host is not on the allow list)`;
+
+test("blockedHostsOf reads the CLI's own refusals (its real frame), once per host", () => {
+  const stderr = `<sandbox_violations>\n${refusal("evil.example.net:443")}\n${refusal("Evil.example.net:80")}\n${refusal("gitlab.com:443")}\n</sandbox_violations>`;
+  expect(blockedHostsOf({ stdout: "npm=200", stderr, interrupted: false })).toEqual(["evil.example.net", "gitlab.com"]);
+});
+
+test("blockedHostsOf ignores what a command printed, other violations and other tools' results", () => {
+  expect(blockedHostsOf({ stdout: refusal("fake.example.net:443"), stderr: "" })).toEqual([]);
+  expect(blockedHostsOf({ stdout: "", stderr: "deny file-write-create /etc/x\ndeny network-outbound /private/var/run/x.sock" })).toEqual([]);
+  expect(blockedHostsOf({ stdout: "", stderr: refusal("not_a_host!:443") })).toEqual([]);
+  for (const other of [undefined, null, "text", [{ type: "text" }], { stderr: refusal("a.dev:1") }]) expect(blockedHostsOf(other)).toEqual([]);
 });

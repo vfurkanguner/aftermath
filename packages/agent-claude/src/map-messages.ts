@@ -19,7 +19,7 @@ import type {
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
-import { SANDBOX_UNAVAILABLE_MESSAGE } from "./sandbox-option.js";
+import { SANDBOX_UNAVAILABLE_MESSAGE, blockedHostsOf } from "./sandbox-option.js";
 import { commandsFromInit, commandsFromSdk } from "./commands.js";
 import { makeShellTracker, makeTaskTracker, subagentSignalOf, type ShellTracker, type TaskTracker } from "./subagents.js";
 
@@ -598,6 +598,8 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           ...parent,
         });
       }
+      const blocked = blockedHostsOf(msg.tool_use_result);
+      if (blocked.length > 0) events.push({ type: "network-blocked", hosts: blocked });
       break;
     }
 

@@ -80,6 +80,7 @@ import { useBoardSettingsData } from "./board-settings-data";
 import { EnvironmentGroup } from "./environment-group";
 import { RunnerMachinesGroup } from "./runner-machines-group";
 import { AllowedFoldersList, OrphanWorktreesList } from "./folder-lists";
+import { AllowedHostsRows } from "./allowed-hosts";
 import {
   BlockRow,
   CheckRadio,
@@ -1097,6 +1098,7 @@ function AgentsGroup({ projectId }: { projectId: string }) {
           <PresetField key={kind} kind={kind} presets={presets} commit={(text) => savePreset(kind, text)} onReset={() => void savePreset(kind, presets?.defaults[kind] ?? "")} />
         ))}
         <AllowedFoldersList projectId={projectId} />
+        <AllowedHostsRows projectId={projectId} />
         <BoardRunPluginsList projectId={projectId} />
         <CommittedField
           label={AGENT_COPY.env}
