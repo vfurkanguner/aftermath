@@ -54,7 +54,7 @@ const RANGE_TAIL_BYTES = 10;
 const MAX_ATTACHMENTS = 10;
 const HTTP = { ok: 200, partial: 206, unauthorized: 401, notFound: 404, method: 405, range: 416 } as const;
 
-const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
+const COPY_IMAGE_TOO_LARGE = "Too large, 3.75 MB at most";
 /** Streamdown (rehype-harden) replaces a `file:` image with this text; no element, no src. */
 const STREAMDOWN_BLOCKED_FILE_URL = "[Image blocked: file url]";
 /** The renderer's internal harden placeholder: never shown, never requested. */
@@ -741,7 +741,7 @@ test("attachment-mention-menu", async () => {
   await page.keyboard.type("@");
   await expect(menu).toBeVisible();
   await expect(menu).toHaveAttribute("role", "listbox");
-  await expect(page.getByRole("listbox", { name: "Attachments" }).getByRole("option")).toHaveCount(2);
+  await expect(page.getByRole("listbox", { name: "Mention" }).getByRole("option")).toHaveCount(2);
   await expect(input).toHaveAttribute("aria-controls", (await menu.getAttribute("id"))!);
   await expect(options).toHaveText(["[Image #1]red.png", "[Image #2]photo.jpg"]);
   await expect(options.first()).toHaveAttribute("aria-selected", "true");

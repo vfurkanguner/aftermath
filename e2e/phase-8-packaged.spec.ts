@@ -28,6 +28,7 @@ import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
 import { signatureOf } from "../scripts/signing.mjs";
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { SETUP_HEAD_ENV } from "./helpers/global-setup";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { E2E_HIDDEN_ENV, isolatedHomeEnv, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
@@ -1215,6 +1216,7 @@ test("dev-adopts-legacy-dir", async () => {
   const firstOutcome = DEV_DIR_LOG.exec(first.output())?.[1] ?? null;
   expect(firstOutcome).toBe("moved");
   await expectConnected(first.page);
+  await showSidebarTab(first.page, "projects");
   await expect(first.page.locator(`[data-testid="sidebar-project"][data-project-name="${project.name}"]`)).toBeAttached({
     timeout: UI_TIMEOUT_MS,
   });

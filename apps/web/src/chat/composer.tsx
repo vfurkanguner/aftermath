@@ -10,7 +10,6 @@ import {
   type AccountKind,
   type AgentInfo,
   type ComposerCommand,
-  type Note,
   type PermissionMode,
   type QueuedMessage,
   effortFor,
@@ -36,7 +35,6 @@ import { createPortal } from "react-dom";
 import {
   PromptInput,
   PromptInputBody,
-  PromptInputHeader,
   PromptInputFooter,
   PromptInputSubmit,
   PromptInputTextarea,
@@ -92,8 +90,7 @@ import { HistoryBanner } from "./history-banner";
 import { getQuote, setQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
 import { ThreadRoom } from "./thread-room";
-import { AttachmentTag, AttachmentTray } from "./attachment-tray";
-import { fileIconOf } from "./attachment-kind";
+import { AttachmentTray } from "./attachment-tray";
 import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
@@ -102,6 +99,7 @@ import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
 import { ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
+import { MentionMenu, type MentionItem, mentionOptionId, mentionText, MentionSearch, NO_HITS } from "./mention-menu";
 import { TagHighlight } from "./tag-highlight";
 import { COUNTDOWN_MS } from "@/voice/auto-send";
 import { getDictationView, setDictationSink, stopDictation, subscribeDictation } from "@/voice/dictation";
@@ -469,88 +467,8 @@ export function FoldButtonSpot({ anchor, children }: { anchor: HTMLElement | nul
   );
 }
 
-const MENTION_MENU_LABEL = "Attachments";
-const MENTION_MENU_NOTES_LABEL = "Attachments and notes";
 /** The keyCode of a key an IME took (`KeyboardEvent.keyCode` is deprecated, but the only signal WebKit gives). */
 const IME_KEY_CODE = 229;
-/** Ids under the composer's own `useId`: several chat panels show at once. */
-const mentionOptionId = (menuId: string, i: number): string => `${menuId}-${i}`;
-
-/** A row of the `@` menu: an attachment in the tray, or a note of the chat's project (or Global). */
-type MentionItem = { readonly kind: "file"; readonly item: TrayItem } | { readonly kind: "note"; readonly note: Note };
-const mentionKey = (m: MentionItem): string => (m.kind === "file" ? m.item.localId : `note:${m.note.id}`);
-
-/**
- * The `@` menu: the tray's attachments (tag and name), then the notes (attached as a text file
- * when chosen). The input keeps focus throughout (the arrows, Enter and Escape are read there,
- * `aria-activedescendant` names the active row), so a row is chosen on mouse down before the
- * input could blur.
- */
-function MentionMenu({
-  id,
-  items,
-  active,
-  onHover,
-  onChoose,
-}: {
-  id: string;
-  items: ReadonlyArray<MentionItem>;
-  active: number;
-  onHover: (i: number) => void;
-  onChoose: (item: MentionItem) => void;
-}) {
-  const list = useRef<HTMLDivElement>(null);
-  // The list scrolls past `max-h-60`; the arrows must never move the active row out of sight.
-  useEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, items.length]);
-  return (
-    <div
-      ref={list}
-      id={id}
-      role="listbox"
-      aria-label={items.some((m) => m.kind === "note") ? MENTION_MENU_NOTES_LABEL : MENTION_MENU_LABEL}
-      data-testid="mention-menu"
-      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-60 w-72 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
-    >
-      {items.map((m, i) => (
-        <div
-          key={mentionKey(m)}
-          id={mentionOptionId(id, i)}
-          role="option"
-          aria-selected={i === active}
-          data-testid="mention-option"
-          data-kind={m.kind}
-          data-note-id={m.kind === "note" ? m.note.id : undefined}
-          className={cn(
-            "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]",
-            i === active ? "bg-surface-2 text-text" : "text-text-muted",
-          )}
-          onMouseEnter={() => onHover(i)}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onChoose(m);
-          }}
-        >
-          {m.kind === "file" ? (
-            <>
-              <Icon name={fileIconOf(m.item.kind, m.item.name)} size="sm" className="shrink-0" aria-hidden="true" />
-              <AttachmentTag tag={m.item.tag} />
-              <span className="min-w-0 truncate">{m.item.name}</span>
-            </>
-          ) : (
-            <>
-              <Icon name={m.note.pinned ? "pin" : "note"} size="sm" className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">{noteTitleOf(m.note)}</span>
-              <span className="shrink-0 text-ui-xs">{m.note.projectId === null ? "Global note" : "Note"}</span>
-            </>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /** Diagnostics: mounted composers holding unsent text (a count, never the text). */
 let composersWithText = 0;
 export const composerDiagnostics = (): { keptText: number } => ({ keptText: composersWithText });
@@ -802,8 +720,9 @@ export function Composer({
     setMention(null);
   };
   const trayTags = useMemo(() => tray.items.map((i) => i.tag), [tray.items]);
-  /** The ready items whose text looks like it holds a secret, and the set the owner was warned of. */
-  const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0);
+  /** The ready items whose text looks like it holds a secret (none the owner said to send anyway), and the set the owner was warned of. */
+  const [secretsAllowed, setSecretsAllowed] = useState<ReadonlySet<string>>(() => new Set());
+  const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0 && !secretsAllowed.has(i.localId));
   const secretKey = secretItems.map((i) => i.localId).join(" ");
   const [secretAsked, setSecretAsked] = useState<string | null>(null);
   const secretNotice =
@@ -911,6 +830,7 @@ export function Composer({
   const notesProjectId = isGeneralProjectId(rawNotesProjectId) ? null : rawNotesProjectId;
   const projectNotes = useNotesWhen(notesProjectId, mention !== null);
   const globalNotes = useNotesWhen(null, mention !== null);
+  const [mentionHits, setMentionHits] = useState(NO_HITS);
   const mentionMatches: MentionItem[] = (() => {
     if (mention === null) return [];
     const q = mention.query.toLowerCase();
@@ -922,7 +842,7 @@ export function Composer({
       .flatMap((s) => s.notes)
       .filter((n) => n.archivedMs === null && noteTitleOf(n).toLowerCase().includes(q))
       .map((note) => ({ kind: "note", note }));
-    return [...files, ...notes];
+    return [...files, ...mentionHits, ...notes];
   })();
   const mentionOpen = mentionMatches.length > 0;
   const activeMention = mentionOpen && mention !== null ? mention.active % mentionMatches.length : 0;
@@ -941,6 +861,10 @@ export function Composer({
     setMention(null);
     if (m.kind === "file") {
       replaceMention(at, query, `${m.item.tag} `);
+      return;
+    }
+    if (m.kind === "hit") {
+      replaceMention(at, query, `${mentionText(m.hit)} `);
       return;
     }
     // A note goes as a markdown file of its text now (unsaved edits included): the agent gets it
@@ -1585,6 +1509,15 @@ export function Composer({
             onChoose={chooseCommand}
           />
         ) : null}
+        {mention === null || mention.query === "" ? null : (
+          <MentionSearch
+            query={mention.query}
+            projectId={notesProjectId}
+            threadId={target.kind === "thread" ? target.threadId : null}
+            worktree={threadMeta?.worktree !== undefined}
+            onHits={setMentionHits}
+          />
+        )}
         {mentionOpen ? (
           <MentionMenu
             id={mentionMenuId}
@@ -1594,6 +1527,13 @@ export function Composer({
             onChoose={chooseMention}
           />
         ) : null}
+        <AttachmentTray
+          tray={tray}
+          asking={secretItems}
+          onRemove={removeAttachment}
+          onAllow={(item) => setSecretsAllowed((s) => new Set(s).add(item.localId))}
+          notice={secretNotice}
+        />
         <ComposerTray tone={trayTone} left={dictation?.kind === "listening" ? (dictation.left ?? 1) : 1} header={trayHeader}>
         <PromptInput
           maxFiles={0}
@@ -1602,11 +1542,6 @@ export function Composer({
           className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
           {quote === null || target.kind !== "thread" ? null : <QuoteRow threadId={target.threadId} quote={quote} />}
-          {tray.items.length > 0 || tray.trayError !== null ? (
-            <PromptInputHeader className="p-0">
-              <AttachmentTray tray={tray} onRemove={removeAttachment} notice={secretNotice} />
-            </PromptInputHeader>
-          ) : null}
           <PromptInputBody>
             <TagHighlight text={shown} tags={trayTags} getInput={inputEl} />
             {live === null ? null : <LiveWords {...live} getInput={inputEl} />}

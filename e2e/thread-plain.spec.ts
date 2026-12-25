@@ -19,6 +19,7 @@ import { expect, test, type Locator } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
 import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, relaunchP13, setupP13, UI_MS, type P13Env } from "./helpers/phase13";
+import { rpcCard } from "./helpers/board";
 import { createReporter } from "./helpers/report";
 import { openSteps } from "./helpers/steps";
 
@@ -271,4 +272,44 @@ test("thread-plain-room", async () => {
   await expect(handed).toContainText(LONG, { timeout: UI_MS });
   await expect(handed).toContainText("and now?");
   await screenshot(e.page, "thread-plain-room", "summed-up");
+});
+
+test("thread-plain-sources", async () => {
+  const e = await setupP13(tr, launchEnv());
+  const id = await newThread(e, "Sources");
+  await turn(e, id, "web-sources");
+  await openThreadById(e.page, id);
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${id}"]`);
+  await expect(panel.getByTestId("turn-source")).toHaveCount(2, { timeout: UI_MS });
+  // Each link to a source carries its card's number; one that was only a number is just that number.
+  await expect(panel.getByTestId("source-number")).toHaveText(["1", "2"]);
+  await expect(panel.getByTestId("source-number").first()).toHaveAttribute("href", "https://shopguide.example/tax");
+  await expect(panel.getByText("ask for tax on every line")).toBeVisible();
+  await screenshot(e.page, "thread-plain-sources", "numbers");
+});
+
+test("thread-plain-mention-files-threads-and-cards", async () => {
+  const e = await setupP13(tr, launchEnv());
+  writeFileSync(join(e.repo, "server.ts"), "export const port = 1;\n");
+  execFileSync("git", ["add", "server.ts"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-qm", "server"], { cwd: e.repo });
+  await newThread(e, "Change the server port");
+  await rpcCard(e.page, e.projectId, "Serve images from the server edge", { column: "backlog" });
+  const id = await newThread(e, "Mention");
+  await openThreadById(e.page, id);
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${id}"]`);
+  const input = panel.getByTestId("composer-input");
+  const options = panel.getByTestId("mention-option");
+  await input.click();
+  await e.page.keyboard.type("echo check @serve");
+  await expect(panel.locator('[data-testid="mention-option"][data-kind="file"]').filter({ hasText: "server.ts" })).toBeVisible({ timeout: UI_MS });
+  await expect(panel.locator('[data-testid="mention-option"][data-kind="thread"]')).toContainText("Change the server port");
+  await expect(panel.locator('[data-testid="mention-option"][data-kind="card"]')).toContainText("Serve images from the server edge");
+  await screenshot(e.page, "thread-plain-mention-files-threads-and-cards", "menu");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await e.page.keyboard.press("Enter");
+  await expect(input).toHaveValue("echo check `server.ts` ");
+  await e.page.keyboard.type("and @port");
+  await panel.locator('[data-testid="mention-option"][data-kind="thread"]').click();
+  await expect(input).toHaveValue("echo check `server.ts` and the thread “Change the server port” ");
 });

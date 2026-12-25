@@ -66,6 +66,8 @@ async function setup(): Promise<{ app: ElectronApplication; page: Page; seed: De
   }, seed.projectIds.comet!);
   await page.reload();
   await expect(page.getByTestId("sidebar")).toBeVisible({ timeout: UI_MS });
+  // A project's row shows while the threads are grouped by project.
+  await showSidebarTab(page, "projects");
   return { app, page, seed };
 }
 
@@ -154,8 +156,9 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await expectCurrent(page, "acme");
   await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
 
-  // Add a project is the last row under Projects: a new
-  // project is a local board, so it lands in Personal and the picker follows.
+  // An organization shares projects: "Add a project" (a local one) is Personal's, its last row.
+  await expect(page.getByTestId("add-project")).toHaveCount(0);
+  await pickWorkspace(page, "personal");
   const repo = repoOf(tr);
   await stubFolderDialog(app, repo);
   await showSidebarTab(page, "projects");

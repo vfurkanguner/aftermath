@@ -12,7 +12,7 @@ import {
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call } from "@/data/connection";
-import { formatBytes, kindNoun } from "./attachment-kind";
+import { formatBytes } from "./attachment-kind";
 import { formatTag, tagLabelOf, type TagLabel } from "./attachment-tags";
 
 export interface TrayItem {
@@ -38,8 +38,8 @@ export interface TrayItem {
 }
 
 export const TRAY_FULL_ERROR = `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`;
-const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
-const COPY_VIDEO_TOO_LARGE = "Too large — videos up to 100 MB";
+const COPY_IMAGE_TOO_LARGE = "Too large, 3.75 MB at most";
+const COPY_VIDEO_TOO_LARGE = "Too large, 100 MB at most";
 const COPY_TOO_LARGE = "Too large";
 const COPY_UNSUPPORTED = "Not a supported image or video (PNG, JPEG, GIF, WebP, MP4, WebM)";
 const COPY_MISMATCH = "The file's content does not match its type";
@@ -64,7 +64,7 @@ export const rejectionCopy = (
       const judged = kind ?? declaredKindOf(fileType, fileName);
       if (judged === "video") return COPY_VIDEO_TOO_LARGE;
       if (judged === "image") return COPY_IMAGE_TOO_LARGE;
-      return maxBytes === undefined ? COPY_TOO_LARGE : `Too large — ${kindNoun(judged)} up to ${formatBytes(maxBytes)}`;
+      return maxBytes === undefined ? COPY_TOO_LARGE : `Too large, ${formatBytes(maxBytes)} at most`;
     }
     case "unsupported-type":
       return COPY_UNSUPPORTED;

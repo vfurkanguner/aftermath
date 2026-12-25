@@ -172,6 +172,18 @@ test("attachment-secret-warns-before-send", async () => {
   await completed(page);
 });
 
+test("attachment-secret-send-anyway", async () => {
+  const { page } = await chatWithProject();
+  await attach(page, [{ name: ".env", bytes: SECRET_ENV, mime: "" }]);
+  await expect(readyChips(page)).toHaveAttribute("data-secret", "true", { timeout: UI_TIMEOUT_MS });
+  // Said on the file itself: the first send goes.
+  await page.getByTestId("attachment-send-anyway").click();
+  await expect(readyChips(page)).not.toHaveAttribute("data-secret", "true");
+  await page.getByTestId("composer-input").fill("see-attachments");
+  await page.getByTestId("composer-send").click();
+  await expect(assistant(page)).toContainText(".env text/plain", { timeout: UI_TIMEOUT_MS });
+});
+
 test("attachment-caps-from-settings", async () => {
   const { page } = await chatWithProject();
   const set = await rawRpc(page, "UpdateSettings", { attachments: { pdfMaxBytes: 1024, textInlineMaxBytes: 2_097_152, fileMaxBytes: 104_857_600 } });
@@ -179,7 +191,7 @@ test("attachment-caps-from-settings", async () => {
   await attach(page, [{ name: "big.pdf", bytes: Buffer.concat([pdfBytes(), Buffer.alloc(2048, 0x20)]), mime: "application/pdf" }]);
   const chip = chips(page);
   await expect(chip).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
-  await expect(chip.getByTestId("attachment-error")).toHaveText("Too large — PDFs up to 1 KB");
+  await expect(chip.getByTestId("attachment-error")).toHaveText("Too large, 1 KB at most");
   await expect(page.getByTestId("composer-send")).toBeDisabled();
   await screenshot(page, "attachment-caps-from-settings", "error-chip");
   await chip.getByTestId("attachment-remove").click();

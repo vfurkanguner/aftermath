@@ -25,7 +25,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { cn } from "@/lib/utils";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
-import { CodeRunThreadContext, ReaderJumpContext } from "@/markdown/contexts";
+import { CodeRunThreadContext, ReaderJumpContext, SourceNumbersContext, sourceKey } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
@@ -584,6 +584,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     return out;
   };
   const sources = useMemo(() => (running ? [] : turnSources(turn.parts)), [running, turn.parts]);
+  const sourceNumbers = useMemo(() => (sources.length === 0 ? null : new Map(sources.map((s, i) => [sourceKey(s.url), i + 1]))), [sources]);
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
   const marker = useMemo(() => turnEndMarker(turn, agentLabel), [turn, agentLabel]);
   useEffect(() => {
@@ -659,6 +660,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       <FromParent threadId={threadId} turnId={turn.turnId} />
       </div>
       <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
+      <SourceNumbersContext.Provider value={sourceNumbers}>
       <ReaderJumpContext.Provider value={announceReaderJump}>
         {showAgent && turn.agent !== null ? (
           <div className="-mb-2.5 flex">
@@ -682,6 +684,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
+      </SourceNumbersContext.Provider>
       {/* A turn cut short ends in its card, with the ways on; its actions show only where they carry its usage. */}
       {running || (turn.usage === null && (copyText === "" || (marker !== null && marker.kind !== "stopped"))) ? null : (
         <MessageActions threadId={threadId} turn={turn} copyText={copyText}>
