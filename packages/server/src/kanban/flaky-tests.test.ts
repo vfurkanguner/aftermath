@@ -206,6 +206,20 @@ describe("the flaky ledger", () => {
     );
   });
 
+  test("a flaky card is as confined as the cards whose runs showed the flakes", async () => {
+    for (const confined of [false, true]) {
+      await boot(
+        Effect.gen(function* () {
+          if (confined) yield* Cards.keepSandboxed("card-2");
+          yield* flakyLedgerWrite(yield* card(), "r1", report(WOBBLY), day(3));
+          yield* flakyLedgerWrite(yield* card("card-2"), "r2", report(WOBBLY), day(5));
+          const id = (yield* flakyLedgerWrite(yield* card(), "r3", report(WOBBLY), day(8)))!;
+          expect(yield* Cards.mustSandbox(id)).toBe(confined);
+        }),
+      );
+    }
+  });
+
   test(`flaky ${FLAKY_THRESHOLD} times in 7 days: one Todo card with the evidence; more flakes join it, never a second card`, async () => {
     await boot(
       Effect.gen(function* () {

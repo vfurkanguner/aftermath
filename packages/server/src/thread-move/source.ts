@@ -153,6 +153,7 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
     const project = yield* Projects.get(root.projectId);
     if (Option.isNone(project)) return yield* Effect.fail(refused("failed"));
     const card = yield* Cards.byThread(root.id);
+    const mustSandbox = Option.isSome(card) && (yield* Cards.mustSandbox(card.value.id));
     const staging = stagingDir(deps.dataDir, "out", moveId);
     const built = yield* Effect.gen(function* () {
       yield* Effect.promise(() => ensureStaging(staging));
@@ -186,7 +187,8 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
           model: row.model,
           ...(row.effort === undefined ? {} : { effort: row.effort }),
           permissionMode: row.permissionMode,
-          sandbox: row.sandbox,
+          // 0101: a card that must stay sandboxed arrives so (its mark is not in the bundle).
+          sandbox: mustSandbox ? "on" : row.sandbox,
           alwaysAllowedTools: [...row.alwaysAllowedTools],
           sessionId: row.agentSessionId,
           accountName: account.accountName,

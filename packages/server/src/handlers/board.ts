@@ -268,7 +268,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             actor !== undefined && nonOwner ? { kind: "person", name: actor.name } : { kind: "owner" };
           const written = yield* engine.withProject(
             row.value.projectId,
-            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null }),
+            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null, nonOwner }),
           );
           if ("refused" in written) return yield* Effect.fail(new CardInvalid({ reason: "comment" }));
           yield* engine.changed(row.value.projectId);

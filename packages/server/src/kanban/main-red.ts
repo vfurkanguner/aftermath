@@ -341,8 +341,11 @@ export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
       yield* CardActivity.add(existing.id, line);
       return { id: existing.id, opened: false };
     }
+    // 0101: the failures are what those cards' runs printed: the card is as confined as they are.
+    const keepSandboxed = yield* Cards.anyConfined(p.cards.map((c) => c.id));
     return yield* mainRedCardWrite(
       {
+        keepSandboxed,
         projectId: p.projectId,
         sha: p.sha,
         failures: p.failures,
@@ -363,6 +366,7 @@ export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
 
 type MainRedCardFields = Pick<MainRedInput, "projectId" | "sha" | "failures" | "failuresOmitted" | "agent" | "model" | "permissionMode" | "accountId"> & {
   readonly createdByTask: { readonly label: string; readonly runId: string | null };
+  readonly keepSandboxed?: boolean;
 };
 
 const mainRedCardWrite = (
@@ -384,6 +388,7 @@ const mainRedCardWrite = (
     const existing = open.find(waiting) ?? open[0];
     if (existing !== undefined) {
       if (waiting(existing)) {
+        if (p.keepSandboxed === true) yield* Cards.keepSandboxed(existing.id);
         yield* Cards.update(existing.id, { title, description });
         // A card still parked in Needs you by the old rule is released to the dispatcher; any other
         // attention (its run failed to start, say) stays the owner's.
@@ -409,6 +414,7 @@ const mainRedCardWrite = (
       createdByTask: p.createdByTask,
       // Card fields: the harness's own cards are urgent bugs.
       ...HARNESS_CARD_FIELDS,
+      ...(p.keepSandboxed === true ? { keepSandboxed: true } : {}),
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* CardActivity.add(opened.value.id, copy?.opened ?? MAIN_RED_OPENED_LINE);

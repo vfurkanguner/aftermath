@@ -172,6 +172,9 @@ export const windowStart = (now: Date): string => new Date(now.getTime() - FLAKY
 
 const waiting = (c: CardRow) => c.column === "backlog" || c.column === "todo";
 
+/** The cards whose runs showed these flakes; one deleted since counts as confined (`Cards.anyConfined`). */
+const cardsOf = (flakes: ReadonlyArray<TestFlake>): ReadonlyArray<string> => flakes.flatMap((f) => (f.cardId === null ? [] : [f.cardId]));
+
 /**
  * The database side of a test run's report (inside the run's end transaction): its flaky tests go
  * into the ledger, and the card's activity says how many. Those now at the threshold open the
@@ -212,10 +215,13 @@ export const flakyLedgerWrite = (
     // Automatic quarantine (owner 2026-12-13): flaky on 2 branches within 24 h → quarantined, with
     // its own fix card (flaky-quarantine.ts). A quarantined test leaves this policy's card to it.
     const names = [...new Set(all.map((f) => f.name))];
+    const seen = yield* TestFlakes.since(card.projectId, since, names);
+    // 0101: names and messages are what those cards' runs printed: a card made from them is as confined.
+    const keepSandboxed = yield* Cards.anyConfined([card.id, ...cardsOf(seen)]);
     const auto = yield* quarantineWrite(
       card.projectId,
-      branchCandidates(yield* TestFlakes.since(card.projectId, since, names), now),
-      { agent: card.agent, model: card.model, permissionMode: card.permissionMode, accountId: card.accountId },
+      branchCandidates(seen, now),
+      { agent: card.agent, model: card.model, permissionMode: card.permissionMode, accountId: card.accountId, keepSandboxed },
       now,
     );
     const quarantined = new Set((yield* TestQuarantine.list(card.projectId)).map((q) => q.name));
@@ -257,6 +263,7 @@ export const flakyLedgerWrite = (
         : target.card.description === flakyCardDescription(listed, flakes.filter((f) => f.runId !== runId));
       const description = ours ? flakyCardDescription(names, flakes) : withSectionsOf(target.card.description, fresh, flakes);
       if (description === null) return fixCard;
+      if (yield* Cards.anyConfined([card.id, ...cardsOf(flakes)])) yield* Cards.keepSandboxed(target.card.id);
       yield* Cards.update(target.card.id, { title: flakyCardTitle(names), description });
       // Not ours: the old (now unmatched) stamp stays, so the card stays the owner's.
       const stale = target.card.followUpKeys.filter((k) => k.startsWith(FLAKY_TEXT_KEY_PREFIX));
@@ -282,6 +289,7 @@ export const flakyLedgerWrite = (
       permissionMode: card.permissionMode,
       accountId: card.accountId,
       followUpKeys: flakyKeys(fresh, description),
+      keepSandboxed,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return fixCard;
     yield* CardActivity.add(opened.value.id, FLAKY_CARD_OPENED_LINE);

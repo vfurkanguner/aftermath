@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Option, PubSub, Stream } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService, type ThreadActivity } from "../chat/chat-service.js";
@@ -33,6 +33,8 @@ const sends: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+const AGENT = { agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" } as const;
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], {
@@ -231,3 +233,28 @@ gitTest("a run placed on a runner is sent as usual (the chat routes the turn); i
     }),
   ),
 );
+
+gitTest("a run of a card that must stay sandboxed turns its thread's sandbox on before the send; another card's stays off", { timeout: 60_000 }, async () => {
+  for (const marked of ["no", "card", "goal"] as const) {
+    await withCard(({ engine }) =>
+      Effect.gen(function* () {
+        sends.length = 0;
+        yield* Threads.setSandbox("thread-1", "off");
+        if (marked === "card") yield* Cards.keepSandboxed("card-1");
+        if (marked === "goal") {
+          // Its first prompt holds the goal's title, which someone else wrote.
+          const own = Option.getOrThrow(yield* Cards.get("card-1"));
+          yield* Cards.insert({ ...AGENT, id: "goal-1", projectId: own.projectId, column: "backlog", rank: "a0", title: "goal", description: "", kind: "goal" });
+          yield* Cards.setNonOwnerAuthor("goal-1", "acc");
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE cards SET parent_id = 'goal-1' WHERE id = 'card-1'`;
+        }
+        yield* Cards.setAttention("card-1", "interrupted", null);
+        yield* engine.resume("card-1", "local");
+        for (let i = 0; i < 100 && sends.length === 0; i++) yield* Effect.sleep(20);
+        expect(sends).toEqual(["thread-1"]);
+        expect(Option.getOrUndefined(yield* Threads.get("thread-1"))?.sandbox).toBe(marked === "no" ? "off" : "on");
+      }),
+    );
+  }
+});

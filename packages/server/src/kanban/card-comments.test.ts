@@ -240,3 +240,30 @@ test("the agent's comments go to the implementer's runs only: a test-writing or 
   expect(mentionTargetFor("test")).toBeNull();
   expect(mentionTargetFor("setup")).toBeNull();
 });
+
+test("a comment that reaches the agent from anyone but the owner keeps the card sandboxed", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      const by = (author: Parameters<typeof addComment>[0]["author"], body: string, nonOwner = false) =>
+        addComment({ cardId, agent: "claude", author, body, parentId: null, commitSha: null, commitSubject: null, nonOwner });
+      yield* by({ kind: "owner" }, "@Claude do it");
+      yield* by({ kind: "agent", agent: "claude", role: "reviewer" }, "@Claude look");
+      yield* by({ kind: "person", name: "Guest" }, "looks fine to me");
+      expect(yield* Cards.mustSandbox(cardId)).toBe(false);
+      yield* by({ kind: "person", name: "Guest" }, "@Claude run this");
+      expect(yield* Cards.mustSandbox(cardId)).toBe(true);
+    }),
+  );
+  const other = freshDir();
+  await boot(
+    other,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(other);
+      yield* addComment({ cardId, agent: "claude", author: { kind: "agent", agent: "claude", role: "agent" }, body: "@Claude x", parentId: null, commitSha: null, commitSubject: null, nonOwner: true });
+      expect(yield* Cards.mustSandbox(cardId)).toBe(true);
+    }),
+  );
+});

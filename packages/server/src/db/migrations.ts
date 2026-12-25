@@ -771,6 +771,23 @@ const cardNonOwnerAuthorMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0101: `cards.keep_sandboxed`, 1 when text from someone the owner's rights do not cover reaches
+ * the card's agent (`Cards.keepSandboxed`): its runs are sandboxed whatever its thread says.
+ * Marked here: cards a remote person's comment waits on or reached, and unstarted cards made by a
+ * thread that is sandboxed or gone. Idempotent.
+ */
+const cardKeepSandboxedMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (columns.some((c) => c.name === "keep_sandboxed")) return;
+  yield* sql`ALTER TABLE cards ADD COLUMN keep_sandboxed INTEGER NOT NULL DEFAULT 0`;
+  yield* sql`UPDATE cards SET keep_sandboxed = 1
+    WHERE id IN (SELECT card_id FROM card_comments WHERE author_kind = 'person' AND mentions <> '[]')
+      OR (thread_id IS NULL AND created_by_thread_id IS NOT NULL
+        AND created_by_thread_id NOT IN (SELECT id FROM threads WHERE sandbox = 'off'))`;
+});
+
+/**
  * 0030 (C1 unattended §1–§3): on `card_runs`, `failure_class` (why a failed run failed:
  * `kanban/failure-class.ts`; NULL for every other run and for runs failed before 0030),
  * `retry_count` (retries spent in the run's retry chain, carried across it; 0 for a fresh run) and
@@ -1816,4 +1833,5 @@ export const migrations = {
   "0098_artifacts": artifactsMigration,
   "0099_design_comments": designCommentsMigration,
   "0100_artifact_shares": artifactSharesMigration,
+  "0101_card_keep_sandboxed": cardKeepSandboxedMigration,
 };

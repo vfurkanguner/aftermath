@@ -131,9 +131,14 @@ export const openHarnessCard = (
 ) =>
   Effect.gen(function* () {
     const found = sameSubjectCard(yield* Cards.listByProject(card.projectId), p.title, p.subject, card.id);
+    // 0101: the evidence is those cards' agents' text: the harness's card is as confined as they are.
+    const keepSandboxed = yield* Cards.anyConfined([card.id, ...(p.allEvidence ?? []).map((e) => e.cardId)]);
     if (found?.match === "exact") {
       const description = harnessCardWithEvidence(found.card.description, card.id, p.evidence);
-      if (description !== null) yield* Cards.update(found.card.id, { description });
+      if (description !== null) {
+        if (keepSandboxed) yield* Cards.keepSandboxed(found.card.id);
+        yield* Cards.update(found.card.id, { description });
+      }
       return { id: found.card.id, title: found.card.title };
     }
     if (found?.match === "similar") {
@@ -162,6 +167,7 @@ export const openHarnessCard = (
       accountId: card.accountId,
       // Card fields: the harness's own cards are urgent bugs.
       ...HARNESS_CARD_FIELDS,
+      keepSandboxed,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* CardActivity.add(opened.value.id, p.openedLine);

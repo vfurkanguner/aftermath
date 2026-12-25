@@ -444,6 +444,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       readonly origin: TurnOrigin;
       /** The turn's thread is a card's: its moves are never the owner's (`ownerChatMove`). */
       readonly cardTurn: boolean;
+      /** The turn runs sandboxed: fixed at its start, whatever its thread says since. */
+      readonly sandboxed: boolean;
       readonly seen: Map<string, BoardColumn>;
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
@@ -590,6 +592,14 @@ export const agentToolsLayer = Layer.effectDiscard(
       turn.caller === "remote-non-owner"
         ? { nonOwnerAuthor: nonOwnerAuthorOf(turn.starterAccountId === undefined ? undefined : { accountId: turn.starterAccountId }) }
         : {};
+
+    /**
+     * 0101: a sandboxed agent writing the prompt of a card that is not its own (`targetId`; null:
+     * a new card) keeps that card sandboxed (`Cards.keepSandboxed`): it cannot get out of its
+     * sandbox through a waiting card.
+     */
+    const keepSandboxedFor = (turn: TurnState, caller: Caller, targetId: string | null): { readonly keepSandboxed?: true } =>
+      (turn.sandboxed || caller.thread.sandbox !== "off") && (targetId === null || caller.own?.id !== targetId) ? { keepSandboxed: true } : {};
 
     /**
      * 2026-12-07: the turn acts for the owner (`ownerChatMove`, the same rule as the rounds reset of
@@ -746,7 +756,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           column: asked,
           by,
           // The trust rules `board_update_card` applies hold on a re-import's update too.
-          agent: { mayManageGoal: (goalId: string) => mayManage(turn, caller, goalId) },
+          agent: { mayManageGoal: (goalId: string) => mayManage(turn, caller, goalId), ...keepSandboxedFor(turn, caller, null) },
           createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
           extra: {
             agent: caller.thread.agent,
@@ -823,6 +833,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             permissionMode: caller.thread.permissionMode === "plan" ? "ask" : caller.thread.permissionMode,
             accountId: caller.thread.accountId,
             createdBy: { runId: null, threadId: turn.threadId, agent: caller.thread.agent },
+            ...keepSandboxedFor(turn, caller, null),
             ...(priority === undefined ? {} : { priority }),
             ...(cardType === undefined ? {} : { cardType }),
           })
@@ -947,6 +958,7 @@ export const agentToolsLayer = Layer.effectDiscard(
               : {}),
             // A non-owner's turn: the dispatcher starts this card as them, never as this Mac.
             ...nonOwnerAuthorFor(turn),
+            ...keepSandboxedFor(turn, caller, null),
             ...(kind === null ? {} : { kind }),
             ...(parentId === null ? {} : { parentId }),
             ...(priority === undefined ? {} : { priority }),
@@ -1306,6 +1318,7 @@ export const agentToolsLayer = Layer.effectDiscard(
                 ...(title === undefined ? {} : { title }),
                 ...(body === undefined ? {} : { description: body }),
                 ...nonOwnerAuthorFor(turn),
+                ...keepSandboxedFor(turn, caller, target.id),
               })
               .pipe(
                 Effect.map(() => ({ done: true }) as const),
@@ -1559,6 +1572,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             parentId: replyTo,
             commitSha: commit,
             commitSubject,
+            nonOwner: turn.caller === "remote-non-owner",
           }).pipe(withDb),
         );
         if ("refused" in written) return refused(written.refused);
@@ -1705,9 +1719,10 @@ export const agentToolsLayer = Layer.effectDiscard(
       starterAccountId: string | undefined,
       origin: TurnOrigin,
       cardTurn: boolean,
+      sandboxed: boolean,
       has: { readonly manage: boolean; readonly progress: boolean; readonly planning?: boolean; readonly problemOnly?: boolean },
     ): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0, problems: 0 };
+      const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, sandboxed, seen: new Map(), starts: 0, problems: 0 };
       const guardedHere = (name: BoardToolName, run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>, always = false) =>
         guarded(name, run, always, projectId);
       const problemTool: TurnTool = {
@@ -2045,23 +2060,23 @@ export const agentToolsLayer = Layer.effectDiscard(
     // alone while its run is live (2026-12-12); an ended review thread gets nothing.
     // The card tools need the setting; C1 §7: a card's turn gets `board_set_progress` regardless.
     // Neither, and the turn gets no server at all.
-    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin }) => {
+    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin, sandboxed }) => {
       if (!board.hasBoard(projectId)) return [];
       // A board's setup chat gets only its own tool (`board_propose_setup`), never the card tools.
       if (setupAgent.projectOfThread(threadId) !== undefined) return [];
       if (engine.isReviewThread(threadId)) {
         return engine.reviewCardOf(threadId) === null
           ? []
-          : [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, problemOnly: true })];
+          : [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, sandboxed, { manage: false, progress: false, problemOnly: true })];
       }
       // Goals 3: a goal's chat (its planning run) gets the planning tools, whatever the setting.
       if (planner.goalOfThread(threadId) !== undefined) {
-        return [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, planning: true })];
+        return [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, sandboxed, { manage: false, progress: false, planning: true })];
       }
       const has = { manage: engine.agentSettings(projectId).agentsManageCards, progress: cardTurn };
       // Scheduled tasks §2: an unattended scheduled chat's moves are never the owner's either.
       const notOwner = cardTurn || unattended;
-      return has.manage || has.progress ? [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, notOwner, has)] : [];
+      return has.manage || has.progress ? [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, notOwner, sandboxed, has)] : [];
     });
   }),
 );

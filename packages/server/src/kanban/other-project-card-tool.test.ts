@@ -48,7 +48,7 @@ interface Ctx {
   readonly otherId: string;
   readonly tools: (
     threadId: string,
-    opts?: { readonly cardTurn?: boolean; readonly origin?: TurnOrigin; readonly caller?: "local" | "remote-non-owner" },
+    opts?: { readonly cardTurn?: boolean; readonly origin?: TurnOrigin; readonly caller?: "local" | "remote-non-owner"; readonly sandboxed?: boolean },
   ) => ReadonlyArray<TurnToolServer>;
 }
 
@@ -148,7 +148,7 @@ const harness = <A>(body: (h: Ctx) => Effect.Effect<A, unknown, SqlClient.SqlCli
               projectId: home.id,
               cwd: join(dir, "home"),
               roots: [],
-              sandboxed: true,
+              sandboxed: opts.sandboxed ?? true,
               caller: opts.caller ?? "local",
               starterAccountId: undefined,
               cardTurn: opts.cardTurn ?? false,
@@ -237,6 +237,57 @@ describe("board_create_card on another project's board", () => {
         const result = yield* create(h.tools("card-chat", { cardTurn: true }), { title: "Here", column: "todo", project: "broworks" });
         expect(result.isError).toBe(false);
         expect((yield* Cards.listByProject(h.homeId)).some((c) => c.title === "Here" && c.column === "todo")).toBe(true);
+      }),
+    ));
+});
+
+describe("board_update_card and the sandbox of the card it writes", () => {
+  const edit = (servers: ReadonlyArray<TurnToolServer>, input: Record<string, unknown>) =>
+    servers.flatMap((s) => s.tools).find((t) => t.name === "board_update_card")!.call(input) as Effect.Effect<TurnToolResult>;
+
+  test("a sandboxed agent's edit of a waiting card keeps that card sandboxed; an unsandboxed one's does not", () =>
+    harness((h) =>
+      Effect.gen(function* () {
+        yield* Threads.setSandbox("owner-chat", "off");
+        expect((yield* edit(h.tools("owner-chat", { sandboxed: false }), { cardId: "card-1", body: "mine" })).isError).toBe(false);
+        expect(yield* Cards.mustSandbox("card-1")).toBe(false);
+        // A priority is no text its agent acts on.
+        expect((yield* edit(h.tools("card-chat"), { cardId: "card-1", priority: "low" })).isError).toBe(false);
+        expect(yield* Cards.mustSandbox("card-1")).toBe(false);
+        expect((yield* edit(h.tools("card-chat"), { cardId: "card-1", body: "write outside" })).isError).toBe(false);
+        expect(yield* Cards.mustSandbox("card-1")).toBe(true);
+      }),
+    ));
+
+  test("a sandboxed agent's re-import of a ticket's card keeps it sandboxed", () =>
+    harness((h) =>
+      Effect.gen(function* () {
+        yield* Threads.setSandbox("owner-chat", "off");
+        const ticket = { source: "jira", sourceKey: "WEB-1" };
+        const made = yield* create(h.tools("owner-chat", { sandboxed: false }), { title: "Ticket", body: "a", column: "backlog", ...ticket });
+        expect(made.isError).toBe(false);
+        const id = (yield* Cards.listByProject(h.homeId)).find((c) => c.sourceKey === "WEB-1")!.id;
+        expect(yield* Cards.mustSandbox(id)).toBe(false);
+        expect((yield* create(h.tools("card-chat"), { title: "Ticket", body: "b", column: "backlog", ...ticket })).isError).toBe(false);
+        expect(yield* Cards.mustSandbox(id)).toBe(true);
+      }),
+    ));
+
+  test("a card a sandboxed turn makes stays sandboxed, here or on another board, also once its thread's sandbox is off", () =>
+    harness((h) =>
+      Effect.gen(function* () {
+        yield* Threads.setSandbox("owner-chat", "off");
+        const make = (title: string, sandboxed: boolean, extra: Record<string, unknown> = {}) =>
+          Effect.gen(function* () {
+            expect((yield* create(h.tools("owner-chat", { sandboxed }), { title, body: "b", column: "backlog", ...extra })).isError).toBe(false);
+            const all = [...(yield* Cards.listByProject(h.homeId)), ...(yield* Cards.listByProject(h.otherId))];
+            return yield* Cards.mustSandbox(all.find((c) => c.title === title)!.id);
+          });
+        expect(yield* make("free", false)).toBe(false);
+        expect(yield* make("held", true)).toBe(true);
+        expect(yield* make("free there", false, { project: "Rovenue" })).toBe(false);
+        expect(yield* make("held there", true, { project: "Rovenue" })).toBe(true);
+        expect(yield* make("ticket", true, { source: "jira", sourceKey: "WEB-2" })).toBe(true);
       }),
     ));
 });

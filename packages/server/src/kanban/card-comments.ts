@@ -38,6 +38,8 @@ export interface CommentInput {
   readonly commitSha: string | null;
   /** The commit's first line (`commitSubjectOf`); null: none or not found. */
   readonly commitSubject: string | null;
+  /** The writer is a remote non-owner, or their turn's agent. */
+  readonly nonOwner?: boolean;
 }
 
 /** The card's agent's name as a mention reads it ("Claude"). */
@@ -75,6 +77,10 @@ export const addComment = (input: CommentInput) =>
       mentions: commentMentions(body, agentName(input.agent)),
       at: new Date().toISOString(),
     };
+    // A mention goes into the agent's next prompt: from anyone but the owner, that run is sandboxed.
+    if ((input.nonOwner === true || input.author.kind === "person") && comment.mentions.length > 0) {
+      yield* Cards.keepSandboxed(input.cardId);
+    }
     yield* CardComments.insert(comment);
     yield* Cards.touch(input.cardId);
     const done: CommentWritten = { id: comment.id };

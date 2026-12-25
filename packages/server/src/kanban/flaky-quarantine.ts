@@ -255,6 +255,8 @@ export interface FixCardTemplate {
   readonly permissionMode: PermissionMode;
   readonly accountId: string;
   readonly createdByTask?: { readonly label: string; readonly runId: string };
+  /** 0101: the test's name comes from a confined card's run (`Cards.anyConfined`). */
+  readonly keepSandboxed?: boolean;
 }
 
 /**
@@ -290,6 +292,7 @@ const ensureFixCard = (
       permissionMode: template.permissionMode,
       accountId: template.accountId,
       ...(template.createdByTask === undefined ? {} : { createdByTask: template.createdByTask }),
+      ...(template.keepSandboxed === true ? { keepSandboxed: true } : {}),
       followUpKeys: [fixKey(c.name)],
       priority: "low",
       cardType: "bug",

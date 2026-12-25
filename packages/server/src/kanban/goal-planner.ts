@@ -212,6 +212,8 @@ export const goalPlannerLayer = Layer.effect(
      */
     const apply = (goal: CardRow, body: PlanBody, by: "owner" | "auto", agentLabel = "the planning run") =>
       Effect.gen(function* () {
+        // 0101: the plan is its planning agent's text: its cards are as confined as that run.
+        const keepSandboxed = yield* Cards.anyConfined([goal.id]).pipe(withDb);
         const idOfKey = new Map<string, string>();
         const touched: string[] = [];
         for (const c of body.cards) if (c.cardId !== undefined) idOfKey.set(c.key, c.cardId);
@@ -226,7 +228,7 @@ export const goalPlannerLayer = Layer.effect(
               // The goal's follow-up child is the harness's (its findings, its dependencies): a plan
               // may name it (as a dependency of others) but never rewrites it.
               if (now.value.kind === "follow-up") return null;
-              yield* board.update({ cardId: entry.cardId, title: entry.title, description: entry.description });
+              yield* board.update({ cardId: entry.cardId, title: entry.title, description: entry.description, keepSandboxed });
               yield* board.setDependsOn(entry.cardId, deps);
               touched.push(entry.cardId);
               return null;
@@ -242,6 +244,7 @@ export const goalPlannerLayer = Layer.effect(
               accountId: goal.accountId,
               parentId: goal.id,
               dependsOn: deps,
+              keepSandboxed,
               // C0 depth cap: an approved plan's cards are the owner's (depth 0); an automatically
               // applied one's are the planning agent's (depth 1, like any agent-made card).
               ...(by === "auto" && goal.threadId !== null
@@ -312,6 +315,13 @@ export const goalPlannerLayer = Layer.effect(
           goalThreads.set(threadId, goal.id);
           yield* GoalPlans.setThread(goal.id, threadId, null).pipe(withDb);
           const prompt = planningPrompt({ goal, children, max });
+          // 0101: the prompt holds the goal and its cards' titles.
+          let confine = yield* Cards.mustSandbox(goal.id).pipe(withDb);
+          for (const c of children) confine ||= yield* Cards.mustSandbox(c.id).pipe(withDb);
+          if (confine) {
+            yield* Threads.setSandbox(threadId, "on").pipe(withDb);
+            yield* chat.workspaceChanged;
+          }
           const sent = yield* chat.sendFromBoard(threadId, prompt, [], undefined, starter.caller, starter.starterAccountId);
           yield* GoalPlans.setThread(goal.id, threadId, sent.turnId).pipe(withDb);
           return null;

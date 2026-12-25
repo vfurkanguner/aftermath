@@ -328,6 +328,8 @@ export const insert = (c: {
   readonly link?: string;
   /** Cloud 4b: the paired account that made it over a remote link (absent: this Mac's own window). */
   readonly createdByAccount?: { readonly accountId: string; readonly name: string };
+  /** 0101: starts marked (`keepSandboxed`). */
+  readonly keepSandboxed?: boolean;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -346,13 +348,13 @@ export const insert = (c: {
     const number = taken[0]?.n ?? null;
     yield* sql`INSERT INTO cards (id, project_id, number, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        parent_id, priority, card_type, source, source_key, source_url, created_by_account_id, created_by_account_name, created_at, updated_at)
+        parent_id, priority, card_type, source, source_key, source_url, created_by_account_id, created_by_account_name, keep_sandboxed, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${number}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
         ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
         ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? c.link ?? null},
-        ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
+        ${account?.accountId ?? null}, ${account?.name ?? null}, ${c.keepSandboxed === true ? 1 : 0}, ${now}, ${now})`;
     }));
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
@@ -844,6 +846,45 @@ export const clearFollowUp = (id: string) =>
 
 export const setNonOwnerAuthor = (cardId: string, accountId: string) =>
   write((sql) => sql`UPDATE cards SET non_owner_author = ${accountId} WHERE id = ${cardId}`);
+
+/**
+ * 0101: from here on the card's runs are sandboxed whatever its thread says: a remote person or a
+ * sandboxed agent wrote text its agent gets. Sticky, like `nonOwnerAuthor`. Written before (or in
+ * one transaction with) that text, so no run reads the text without it.
+ */
+export const keepSandboxed = (cardId: string) =>
+  write((sql) => sql`UPDATE cards SET keep_sandboxed = 1 WHERE id = ${cardId}`);
+
+/** Whether the card's runs must be sandboxed: `keepSandboxed`, or a remote non-owner wrote its prompt. */
+export const mustSandbox = (cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM cards
+      WHERE id = ${cardId} AND (keep_sandboxed = 1 OR non_owner_author IS NOT NULL)`;
+    return (rows[0]?.n ?? 0) > 0;
+  }).pipe(Effect.orDie);
+
+/**
+ * Whether any of these cards is confined, so a card made from their text must be too: it must be
+ * sandboxed, its own thread is sandboxed, the thread that made it is sandboxed or gone, or the
+ * card itself is gone.
+ */
+export const anyConfined = (cardIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of new Set(cardIds)) {
+      const rows = yield* sql<{ readonly free: number }>`SELECT
+          (c.keep_sandboxed = 0 AND c.non_owner_author IS NULL
+            AND (c.thread_id IS NULL OR own.sandbox IS NULL OR own.sandbox = 'off')
+            AND (c.created_by_thread_id IS NULL OR COALESCE(maker.sandbox, 'on') = 'off')) AS free
+        FROM cards c
+        LEFT JOIN threads own ON own.id = c.thread_id
+        LEFT JOIN threads maker ON maker.id = c.created_by_thread_id
+        WHERE c.id = ${id}`;
+      if (rows[0]?.free !== 1) return true;
+    }
+    return false;
+  }).pipe(Effect.orDie);
 
 export const setDependsOn = (cardId: string, ids: ReadonlyArray<string>) =>
   write(
