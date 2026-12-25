@@ -3,10 +3,15 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { kindOf, type SideKindId } from "./side-kinds";
 
 /*
- * The right column's tab sets (side panels, Task 2): one ordered set per chat key (a thread id,
- * or `draft:<panelId>` for a draft), held in renderer memory only. A set is never tied to a dock
- * panel, so a chat's tabs survive closing and reopening its dock tab, and a draft's set moves to
- * the thread id when the first message creates the thread (`rekeySideTabs`).
+ * The right column's tabs. The column is one for the whole window: every tab stays in its strip,
+ * in the order it was opened, whichever chat is in front (`usePanelTabs`); only the owner or an
+ * agent changes which one shows (`activateTab`).
+ *
+ * A tab still belongs to the chat it was opened for, whose checkout, browser session or task list
+ * it shows: `sets` keeps each chat's own tabs under its key (a thread id, or `draft:<panelId>` for
+ * a draft) with the one last used, which is what that chat's agent acts on. All in renderer memory.
+ * A set outlives its dock tab, and a draft's set moves to the thread id when the first message
+ * creates the thread (`rekeySideTabs`).
  */
 
 export interface SideTab {
@@ -50,9 +55,31 @@ const emit = (): void => {
   for (const l of listeners) l();
 };
 
-const put = (key: string, next: SideTabs): void => {
+/** The column itself: every chat's tabs in one strip, and the one that shows. */
+let panel: SideTabs = EMPTY;
+
+/**
+ * The strip after a change of `sets`: known tabs keep their place, new ones go to the end. A shown
+ * tab that is gone gives way to its left neighbour (else the first); `show` brings one to the front.
+ */
+const syncPanel = (show?: string): void => {
+  const alive = new Map<string, SideTab>();
+  for (const set of sets.values()) for (const t of set.tabs) alive.set(t.id, t);
+  const order = panel.tabs.map((t) => t.id);
+  const known = new Set(order);
+  const tabs = [...order.filter((id) => alive.has(id)), ...[...alive.keys()].filter((id) => !known.has(id))].map((id) => alive.get(id)!);
+  let activeId = show ?? panel.activeId;
+  if (activeId === null || !alive.has(activeId)) {
+    const at = activeId === null ? -1 : order.indexOf(activeId);
+    activeId = order.slice(0, Math.max(0, at)).findLast((id) => alive.has(id)) ?? tabs[0]?.id ?? null;
+  }
+  panel = tabs.length === 0 ? EMPTY : { tabs, activeId };
+};
+
+const put = (key: string, next: SideTabs, show?: string): void => {
   if (next.tabs.length === 0) sets.delete(key);
   else sets.set(key, next);
+  syncPanel(show);
   emit();
 };
 
@@ -64,20 +91,27 @@ const subscribe = (cb: () => void): (() => void) => {
 /** Every change to any chat's set (the column terminal holds follow the PTYs the tabs hold). */
 export const subscribeSideTabs = subscribe;
 
+/** One chat's own tabs. */
 export const useSideTabs = (key: string): SideTabs =>
   useSyncExternalStore(subscribe, () => sets.get(key) ?? EMPTY);
+
+/** The column's tabs, every chat's, and the one it shows (outside React). */
+export const panelTabs = (): SideTabs => panel;
+
+export const usePanelTabs = (): SideTabs => useSyncExternalStore(subscribe, panelTabs);
 
 /** Adds a New tab page to the chat's set and activates it; returns its id. */
 export const openNewTab = (key: string): string => {
   const cur = sets.get(key) ?? EMPTY;
   const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind: "new" };
-  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id }, tab.id);
   return tab.id;
 };
 
 /**
- * The New tab page of `tabId` becomes a tab of `kind`, in place (same id, same position). A kind
- * the chat cannot open yet (a worktree draft's terminal) is refused here, whoever asks.
+ * The New tab page of `tabId` becomes a tab of `kind`, in place (same id, same position), and
+ * `chat`'s: the page may have been opened with another chat in front. A kind the chat cannot open
+ * yet (a worktree draft's terminal) is refused here, whoever asks.
  */
 export const chooseKind = (
   chat: ActiveChat,
@@ -86,16 +120,24 @@ export const chooseKind = (
 ): boolean => {
   const key = chat.key;
   if (kindOf(kind)?.enabled(chat) !== true) return false;
-  const cur = sets.get(key);
-  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId && t.kind === "new")) return false;
-  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
+  const from = keyOfTab(tabId);
+  const held = from === null ? undefined : sets.get(from);
+  if (from === null || held === undefined || !held.tabs.some((t) => t.id === tabId && t.kind === "new")) return false;
+  if (from === key) {
+    put(key, { ...held, tabs: held.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
+    return true;
+  }
+  const rest = without(held, tabId);
+  if (rest.tabs.length === 0) sets.delete(from);
+  else sets.set(from, rest);
+  put(key, { tabs: [...sideTabsOf(key), { id: tabId, kind }], activeId: tabId });
   return true;
 };
 
 /**
  * Adds a tab of `kind` at the end of the chat's set WITHOUT activating it (an agent-opened tab
- * never takes the column from what the owner is looking at, nor moves focus); only a set with
- * no tab yet gets it as its active one, as a launcher card would. No-op when the set already
+ * never takes the column from what the owner is looking at, nor moves focus); only an empty
+ * column shows it at once, as a launcher card would. No-op when the set already
  * holds a tab of `kind`. Returns whether it added one.
  */
 export const openBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">): boolean => {
@@ -123,7 +165,7 @@ export const appendBackgroundTab = (key: string, kind: Exclude<SideKindId, "new"
 export const openTabOfKind = (key: string, kind: Exclude<SideKindId, "new">): string => {
   const cur = sets.get(key) ?? EMPTY;
   const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
-  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id }, tab.id);
   return tab.id;
 };
 
@@ -133,7 +175,7 @@ export const openThreadTab = (key: string, thread: SideThreadRef, title: string)
   const known = cur.tabs.find((t) => t.thread?.threadId === thread.threadId && t.thread.toolCallId === thread.toolCallId);
   if (known !== undefined) return activateTab(key, known.id);
   const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind: "thread", thread, title };
-  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id }, tab.id);
 };
 
 /** Every chat's set now, by chat key (outside React). */
@@ -142,10 +184,31 @@ export const allSideTabSets = (): ReadonlyMap<string, SideTabs> => sets;
 /** A chat's tabs now (outside React). */
 export const sideTabsOf = (key: string): readonly SideTab[] => sets.get(key)?.tabs ?? [];
 
+/** Shows a chat's tab in the column. */
 export const activateTab = (key: string, tabId: string): void => {
+  const cur = sets.get(key);
+  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId)) return;
+  if (cur.activeId === tabId && panel.activeId === tabId) return;
+  put(key, { ...cur, activeId: tabId }, tabId);
+};
+
+/** Makes a tab its chat's current one (its agent acts on it) without changing what the column shows. */
+export const selectChatTab = (key: string, tabId: string): void => {
   const cur = sets.get(key);
   if (cur === undefined || cur.activeId === tabId || !cur.tabs.some((t) => t.id === tabId)) return;
   put(key, { ...cur, activeId: tabId });
+};
+
+/** A strip tab was picked: shows it, whichever chat it belongs to. */
+export const showPanelTab = (tabId: string): void => {
+  const key = keyOfTab(tabId);
+  if (key !== null) activateTab(key, tabId);
+};
+
+/** A strip tab was closed. */
+export const closePanelTab = (tabId: string): void => {
+  const key = keyOfTab(tabId);
+  if (key !== null) closeTab(key, tabId);
 };
 
 export const setTabTerminal = (key: string, tabId: string, terminalId: string, shell?: string): void => {
@@ -181,17 +244,21 @@ export const onBeforeTabClose = (guard: (tab: SideTab) => boolean): (() => void)
   return () => closeGuards.delete(guard);
 };
 
-/** Closes a tab; the neighbour to its left (else right) becomes active when it was the active one. */
+/** The set less one tab: the neighbour to its left (else right) becomes active when it was the active one. */
+const without = (set: SideTabs, tabId: string): SideTabs => {
+  const index = set.tabs.findIndex((t) => t.id === tabId);
+  const tabs = set.tabs.filter((t) => t.id !== tabId);
+  return { tabs, activeId: set.activeId !== tabId ? set.activeId : (tabs[Math.max(0, index - 1)]?.id ?? null) };
+};
+
+/** Closes a tab; the column falls back to its neighbour when it showed it. */
 export const closeTab = (key: string, tabId: string): void => {
   const cur = sets.get(key);
   const index = cur?.tabs.findIndex((t) => t.id === tabId) ?? -1;
   if (cur === undefined || index < 0) return;
   const closed = cur.tabs[index]!;
   for (const guard of closeGuards) if (!guard(closed)) return;
-  const tabs = cur.tabs.filter((t) => t.id !== tabId);
-  const activeId =
-    cur.activeId !== tabId ? cur.activeId : (tabs[Math.max(0, index - 1)]?.id ?? null);
-  put(key, { tabs, activeId });
+  put(key, without(cur, tabId));
   announceClosed(key, closed);
 };
 
@@ -252,7 +319,7 @@ export const keyOfTab = (tabId: string): string | null => {
 export const tabOfKind = (key: string, kind: SideKindId): string | null =>
   sets.get(key)?.tabs.find((t) => t.kind === kind)?.id ?? null;
 
-/** The active tab of a chat's set, `null` for none. */
+/** The chat's own current tab (the column may show another chat's), `null` for none. */
 export const activeTabId = (key: string): string | null => sets.get(key)?.activeId ?? null;
 
 /** Every terminal tab of every chat's set, with its chat key. */

@@ -8,7 +8,8 @@ import { getThreadMeta } from "@/data/store";
 import { openDocs, openThread, useActiveChat } from "@/dock/dock-store";
 import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
 import { tabTitle } from "./side-kinds";
-import { clearRevealHint, useRevealHint, useRevealHintElsewhere } from "./side-reveal";
+import { activeTabId, keyOfTab, usePanelTabs } from "./side-tabs-store";
+import { clearRevealHint, showHinted, useRevealHint, useRevealHintElsewhere } from "./side-reveal";
 import { Icon } from "@/components/ui/icon";
 import { NeedsYouBell } from "@/shell/needs-you-bell";
 import { useOnboardingLocal } from "@/onboarding/onboarding-store";
@@ -42,13 +43,21 @@ export function SideToggles() {
   const hint = useRevealHint(chatKey);
   // ... or in another chat while the owner is in this one: named, a click goes there.
   const elsewhere = useRevealHintElsewhere(chatKey);
+  // A hint goes once the open column shows what it points at, never just because its chat is in front.
+  const shownTab = usePanelTabs().activeId;
   useEffect(() => {
-    if (rightOpen && hint !== null) clearRevealHint(chatKey);
-  }, [rightOpen, hint, chatKey]);
+    const key = !rightOpen || shownTab === null ? null : keyOfTab(shownTab);
+    if (key !== null && activeTabId(key) === shownTab) clearRevealHint(key);
+  }, [rightOpen, shownTab, hint, elsewhere]);
+  const showHint = (): void => {
+    if (chatKey !== null) showHinted(chatKey);
+    if (!rightOpen) toggleRight();
+  };
   const goElsewhere = (): void => {
     if (elsewhere === null) return;
     const meta = getThreadMeta(elsewhere.chatKey);
     if (meta !== undefined) openThread(elsewhere.chatKey, meta.projectId);
+    showHinted(elsewhere.chatKey);
     if (!rightOpen) toggleRight();
   };
   const elsewhereTitle = elsewhere === null ? "" : (getThreadMeta(elsewhere.chatKey)?.title.trim() || "another thread");
@@ -83,12 +92,12 @@ export function SideToggles() {
         className={`no-drag absolute right-3 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
         style={{ top: TOGGLE_TOP }}
       >
-        {hint !== null && !rightOpen ? (
+        {hint !== null ? (
           <button
             type="button"
             data-testid="side-reveal-hint"
             data-kind={hint}
-            onClick={toggleRight}
+            onClick={showHint}
             className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-text hover:bg-accent/25"
           >
             Agent opened {tabTitle(hint)}

@@ -829,8 +829,7 @@ export function Composer({
   const inputAnchor = `--composer-input-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
   /** The chat's project (a draft's chosen one), whose notes the `@` menu lists with the Global ones. */
-  const rawNotesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
-  const notesProjectId = isGeneralProjectId(rawNotesProjectId) ? null : rawNotesProjectId;
+  const notesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
   const projectNotes = useNotesWhen(notesProjectId, mention !== null);
   const globalNotes = useNotesWhen(null, mention !== null);
   const [mentionHits, setMentionHits] = useState(NO_HITS);
@@ -1520,7 +1519,7 @@ export function Composer({
         {mention === null || mention.query === "" ? null : (
           <MentionSearch
             query={mention.query}
-            projectId={notesProjectId}
+            projectId={isGeneralProjectId(notesProjectId) ? null : notesProjectId}
             threadId={target.kind === "thread" ? target.threadId : null}
             worktree={threadMeta?.worktree !== undefined}
             onHits={setMentionHits}

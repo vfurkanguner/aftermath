@@ -13,8 +13,8 @@ import { closeTab, setTabArtifact, sideTabsOf } from "./side-tabs-store";
 /*
  * What an agent's finished tool call asks of the side panel (contracts `panel-tools.ts`): open it on
  * a tab and what the tab shows, close it, close a tab; and the notes and artifacts it changed, read
- * again wherever they show. It acts on the agent's own chat only: the panel the owner has open for
- * another chat never moves.
+ * again wherever they show. It acts on the tabs of the agent's own chat only; `side-reveal.ts`
+ * says when one of them may take the front.
  */
 
 const openCommand = (threadId: string, c: Extract<PanelCommand, { do: "open" }>): void => {
