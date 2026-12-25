@@ -843,6 +843,20 @@ const focusTerminalPanel = (panelId: string): void => {
   attempt();
 };
 
+/** Focuses the active chat's composer, waiting a few frames for its panel to mount; nothing on another tab. */
+export const focusActiveComposer = (): void => {
+  let tries = 0;
+  const attempt = (): void => {
+    const id = activeChatPanelId();
+    if (id === null) return;
+    const root = document.querySelector<HTMLElement>(`[data-testid="chat-panel"][data-panel-id="${CSS.escape(id)}"]`);
+    if (root !== null && focusComposerIn(root)) return;
+    tries += 1;
+    if (tries < TERMINAL_FOCUS_MAX_FRAMES) requestAnimationFrame(attempt);
+  };
+  attempt();
+};
+
 /** Closes the dock terminal panels of `threadId` (each removal ends its PTY). */
 export const closeDockTerminalsOf = (threadId: string): void => {
   for (const panel of [...(dockApi?.panels ?? [])]) {

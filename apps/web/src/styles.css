@@ -947,6 +947,18 @@
   contain-intrinsic-size: none;
 }
 
+/* ⌘ held: the key of each of the sidebar's first rows, over what its right end says (`installRowHints`). */
+[data-row-key] > :last-child {
+  visibility: hidden;
+}
+[data-row-key]::after {
+  content: attr(data-row-key);
+  position: absolute;
+  right: 0.625rem;
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-xs);
+}
+
 /*
  * Motion (phase 10). `transform` and `opacity` only, the one exception being a collapsible's
  * `grid-template-rows`. Nothing here loops, nothing transitions `all`, and nothing exits: Radix

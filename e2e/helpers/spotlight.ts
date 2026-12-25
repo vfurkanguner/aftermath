@@ -217,6 +217,36 @@ const sideToggleEffect = (elementTestId: string, toggleTestId: string): CommandE
   undo: async ({ page }) => page.getByTestId(toggleTestId).click(),
 });
 
+/** A tool of the side panel: its tab shows there; undo closes the panel. */
+const sideToolEffect = (selector: string): CommandEffect => ({
+  prepare: async () => undefined,
+  before: async () => 0,
+  check: async ({ page }) => expect(page.locator(`#side-panel ${selector}`).first()).toBeVisible({ timeout: UI_MS }),
+  undo: async ({ page }) => {
+    await page.keyboard.press("Escape");
+    if ((await page.getByTestId("side-panel").getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
+  },
+});
+
+/** Something that opens over the page and goes with Escape. */
+const overlayEffect = (testId: string): CommandEffect => ({
+  prepare: async () => undefined,
+  before: async () => 0,
+  check: async ({ page }) => expect(page.getByTestId(testId)).toBeVisible({ timeout: UI_MS }),
+  undo: async ({ page }) => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(testId)).toHaveCount(0, { timeout: UI_MS });
+  },
+});
+
+const pinnedRows = (page: Page) => page.locator('[data-testid="thread-row"][data-pinned="true"]');
+const pinEffect: CommandEffect = {
+  prepare: async () => undefined,
+  before: async ({ page }) => pinnedRows(page).count(),
+  check: async ({ page }, before) => expect(pinnedRows(page)).toHaveCount(before > 0 ? before - 1 : 1, { timeout: UI_MS }),
+  undo: async () => undefined,
+};
+
 /** Effects by `ShortcutId` (a command row's `data-shortcut`). */
 export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
   "split-right": splitEffect,
@@ -240,6 +270,15 @@ export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
 export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: RegExp; effect: CommandEffect }> = [
   { ids: ["new-chat", "new-thread", "new-draft"], title: /^new thread$/i, effect: newTabEffect },
   { ids: ["new-chat-worktree", "new-worktree-chat", "worktree-chat"], title: /new thread in a worktree/i, effect: newTabEffect },
+  { ids: ["open-git"], title: /^open git$/i, effect: panelEffect("scm", "scm-panel") },
+  { ids: ["open-changes"], title: /^open changes$/i, effect: sideToolEffect('[data-testid="changes-tab"]') },
+  { ids: ["go-to-file"], title: /^go to file$/i, effect: sideToolEffect('[data-testid="editor-tab"]') },
+  { ids: ["open-browser"], title: /^open browser$/i, effect: sideToolEffect('[data-testid="browser-tab"]') },
+  { ids: ["needs-you"], title: /needs you$/i, effect: overlayEffect("sidebar-needs-you-popover") },
+  { ids: ["rename-thread"], title: /^rename thread$/i, effect: overlayEffect("rename-tab-dialog") },
+  { ids: ["pin-thread"], title: /^pin or unpin thread$/i, effect: pinEffect },
+  { ids: ["choose-model"], title: /^choose a model$/i, effect: overlayEffect("agent-model-menu") },
+  { ids: ["keyboard-shortcuts"], title: /^keyboard shortcuts$/i, effect: overlayEffect("keyboard-shortcuts") },
   { ids: ["open-board", "board"], title: /board/i, effect: SHORTCUT_EFFECTS.board! },
   { ids: ["open-usage", "usage"], title: /usage/i, effect: SHORTCUT_EFFECTS.usage! },
   { ids: ["open-settings", "settings"], title: /settings/i, effect: SHORTCUT_EFFECTS.settings! },

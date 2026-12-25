@@ -1,3 +1,4 @@
+import { ariaShortcut, formatShortcut } from "@/dock/shortcuts";
 import { type Account, type AgentInfo, type AgentModel, type DetectedAgent, effortLabel, isGeneralProject } from "@aftermath/contracts";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -74,7 +75,8 @@ export function ProjectChip({
         data-testid="composer-project"
         disabled={disabled}
         aria-label={isNone ? "No project" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
-        title={isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`}
+        title={`${isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`} ${formatShortcut("choose-project")}`}
+        aria-keyshortcuts={ariaShortcut("choose-project")}
         className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink data-[state=open]:bg-s3-fill")}
       >
         {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
@@ -265,6 +267,7 @@ export function AgentModelPill({
                 type="button"
                 data-testid="effort-picker"
                 aria-label={`Effort: ${effortLabel(shown)}`}
+                aria-keyshortcuts={ariaShortcut("choose-effort")}
                 className="flex shrink-0 items-center gap-1 rounded-sm hover:text-text focus-visible:outline-2 focus-visible:outline-text-muted"
               >
                 <EffortText effort={shown} />
@@ -287,7 +290,8 @@ export function AgentModelPill({
         size="sm"
         data-testid="agent-picker"
         aria-label={label}
-        title={title}
+        title={`${title} ${formatShortcut("choose-model")}`}
+        aria-keyshortcuts={`${ariaShortcut("choose-model")} ${ariaShortcut("choose-effort")}`}
         className={cn(CHIP_CLASS, CHIP_FACE_CLASS, "data-[state=open]:bg-s3-fill")}
       >
         <ChipFace agent={agent} modelLabel={modelLabel} fixed={false} />

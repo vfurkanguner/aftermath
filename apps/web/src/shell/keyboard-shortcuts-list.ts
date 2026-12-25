@@ -14,6 +14,9 @@ export interface ShortcutGroup {
 
 const line = (label: string, id: ShortcutId): ShortcutLine => ({ label, keys: shortcutKeys(id) });
 
+/** Keys the panel in use reads itself (`chat-area`, `composer`): they are in no table. */
+const own = (label: string, ...keys: string[]): ShortcutLine => ({ label, keys });
+
 export const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
   {
     title: "General",
@@ -23,11 +26,16 @@ export const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
       line("Settings", "settings"),
       line("Show or hide the sidebar", "toggle-sidebar"),
       line("Show or hide the side panel", "toggle-side-panel"),
+      line("Side panel at full width", "maximise-side-panel"),
+      line("Go to the next area", "next-area"),
+      line("Keyboard shortcuts", "shortcuts"),
     ],
   },
   {
     title: "Tabs",
     lines: [
+      line("Next tab", "next-tab"),
+      line("Previous tab", "previous-tab"),
       line("Close tab", "close-tab"),
       line("Reopen closed tab", "reopen-tab"),
       line("Split right", "split-right"),
@@ -35,7 +43,43 @@ export const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
       line("Move tab", "move-tab-left"),
     ],
   },
-  { title: "Open", lines: [line("Board", "board"), line("Terminal", "terminal"), line("Usage", "usage")] },
+  {
+    title: "Threads",
+    lines: [
+      { label: "Open one from the sidebar", keys: ["⌘", "1 – 9"] },
+      line("Next thread", "next-thread"),
+      line("Previous thread", "previous-thread"),
+      line("Next one that needs you", "needs-you"),
+      line("Rename", "rename-thread"),
+      line("Pin or unpin", "pin-thread"),
+      own("Find in thread", "⌘", "F"),
+      own("Stop the agent", "Esc"),
+    ],
+  },
+  {
+    title: "Message",
+    lines: [
+      line("Write a message", "focus-composer"),
+      line("Model", "choose-model"),
+      line("Effort", "choose-effort"),
+      line("Access", "choose-access"),
+      line("Project", "choose-project"),
+      line("Worktree on or off", "toggle-worktree"),
+      own("New line", "⇧", "↵"),
+    ],
+  },
+  {
+    title: "Open",
+    lines: [
+      line("Board", "board"),
+      line("Terminal", "terminal"),
+      line("Changes", "changes"),
+      line("File", "go-to-file"),
+      line("Browser", "browser"),
+      line("Git", "git"),
+      line("Usage", "usage"),
+    ],
+  },
   {
     title: "Git",
     lines: [

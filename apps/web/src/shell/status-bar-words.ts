@@ -16,7 +16,7 @@ export const USAGE_HINT = usageHint("claude");
 export const USAGE_EMPTY_HINT = "Usage";
 export const REFRESH_HINT = "Refresh";
 export const KEEP_AWAKE_HINT = "Keep this Mac awake while agents run";
-export const SHORTCUTS_HINT = "Keyboard shortcuts";
+export const SHORTCUTS_HINT = "Keyboard shortcuts ⌘/";
 
 /** Stands for a share with no reading. */
 export const NO_READING = "—";

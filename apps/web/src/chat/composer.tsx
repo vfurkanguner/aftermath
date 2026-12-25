@@ -1,3 +1,4 @@
+import { ariaShortcut, formatShortcut } from "@/dock/shortcuts";
 import { suggestionKey } from "./suggestion";
 import "./composer.css";
 import {
@@ -374,6 +375,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
           variant="ghost"
           size="sm"
           data-testid="composer-worktree-toggle"
+          aria-keyshortcuts={ariaShortcut("toggle-worktree")}
           aria-pressed={on}
           aria-disabled={disabled}
           // Like the model picker, a very narrow panel drops it while it is off (the New-chat menu
@@ -561,7 +563,8 @@ const ComposerModeControls = memo(function ComposerModeControls({
         size="sm"
         data-testid="permission-toggle"
         data-mode={mode}
-        title={MODE_HINT[mode]}
+        title={`${MODE_HINT[mode]} ${formatShortcut("choose-access")}`}
+        aria-keyshortcuts={ariaShortcut("choose-access")}
         className={cn(CHIP_CLASS, CHIP_QUIET_CLASS, "shrink-0")}
         onClick={onToggleMode}
       >

@@ -11,6 +11,7 @@ import {
   toggleActiveReview,
 } from "@/dock/dock-store";
 import { addLocalProject } from "@/shell/add-local-project";
+import { runAppShortcut } from "@/shell/shortcut-actions";
 import type { ShortcutId } from "@/dock/shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { peekProjectHead } from "@/data/project-head";
@@ -197,6 +198,85 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: "toggle-side-panel",
     keywords: ["hide", "show", "right", "column", "terminal"],
     run: () => toggleRightWithFocus(),
+  },
+  {
+    id: "open-git",
+    icon: "branch",
+    title: "Open Git",
+    shortcut: "git",
+    keywords: ["source control", "commit", "push", "pull"],
+    run: () => void runAppShortcut("git"),
+    enabled: hasProject,
+  },
+  {
+    id: "open-changes",
+    icon: "diff",
+    title: "Open changes",
+    shortcut: "changes",
+    keywords: ["diff", "files"],
+    run: () => void runAppShortcut("changes"),
+    enabled: (ctx) => ctx.activeKind === "thread" || ctx.activeKind === "draft",
+  },
+  {
+    id: "go-to-file",
+    icon: "file",
+    title: "Go to file",
+    shortcut: "go-to-file",
+    keywords: ["open", "editor", "find"],
+    run: () => void runAppShortcut("go-to-file"),
+    enabled: (ctx) => ctx.activeKind === "thread" || ctx.activeKind === "draft",
+  },
+  {
+    id: "open-browser",
+    icon: "web",
+    title: "Open browser",
+    shortcut: "browser",
+    keywords: ["web", "preview", "page"],
+    run: () => void runAppShortcut("browser"),
+    enabled: (ctx) => ctx.activeKind === "thread" || ctx.activeKind === "draft",
+  },
+  {
+    id: "needs-you",
+    icon: "notifications",
+    title: "Next thread that needs you",
+    shortcut: "needs-you",
+    keywords: ["approval", "question", "waiting"],
+    run: () => void runAppShortcut("needs-you"),
+  },
+  {
+    id: "rename-thread",
+    icon: "rename",
+    title: "Rename thread",
+    shortcut: "rename-thread",
+    keywords: ["title", "name"],
+    run: () => void runAppShortcut("rename-thread"),
+    enabled: (ctx) => ctx.activeKind === "thread",
+  },
+  {
+    id: "pin-thread",
+    icon: "pin",
+    title: "Pin or unpin thread",
+    shortcut: "pin-thread",
+    keywords: ["favorite", "top"],
+    run: () => void runAppShortcut("pin-thread"),
+    enabled: (ctx) => ctx.activeKind === "thread",
+  },
+  {
+    id: "choose-model",
+    icon: "model",
+    title: "Choose a model",
+    shortcut: "choose-model",
+    keywords: ["agent", "claude", "codex", "effort"],
+    run: () => void runAppShortcut("choose-model"),
+    enabled: (ctx) => ctx.activeKind === "thread" || ctx.activeKind === "draft",
+  },
+  {
+    id: "keyboard-shortcuts",
+    icon: "keyboard",
+    title: "Keyboard shortcuts",
+    shortcut: "shortcuts",
+    keywords: ["keys", "hotkeys", "help"],
+    run: () => void runAppShortcut("shortcuts"),
   },
   {
     id: "add-project",

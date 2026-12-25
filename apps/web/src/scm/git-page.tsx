@@ -720,6 +720,7 @@ export function GitPage({
       data-state={status === null ? "loading" : status.state}
       data-busy={busy ?? undefined}
       data-tab={tab}
+      data-scm-keys=""
       onKeyDown={onPanelKey}
       className="@container flex h-full min-h-0 flex-col overflow-hidden bg-bg text-ui-base text-text"
     >

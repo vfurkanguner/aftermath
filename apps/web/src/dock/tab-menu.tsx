@@ -132,6 +132,14 @@ const setRenaming = (panelId: string | null): void => {
   renaming = panelId;
   for (const l of renameListeners) l();
 };
+/** Opens the Rename dialog on the active tab; `false` when that tab has no name of its own to change. */
+export const renameActiveTab = (): boolean => {
+  const active = getDockApi()?.activePanel;
+  const kind = panelParams(active)?.kind;
+  if (active === undefined || (kind !== "thread" && kind !== "terminal")) return false;
+  setRenaming(active.id);
+  return true;
+};
 const subscribeRenaming = (cb: () => void): (() => void) => {
   renameListeners.add(cb);
   return () => renameListeners.delete(cb);

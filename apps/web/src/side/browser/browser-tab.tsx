@@ -23,6 +23,8 @@ export const BROWSER_KIND_TITLE = "Browser";
 const ADDRESS_LABEL = "Address";
 const ADDRESS_PLACEHOLDER = "Type an address (localhost:5173, example.com)";
 const REFUSED_COPY = "Only http:// and https:// addresses open here.";
+/** The browser's own keys, with ⌘. */
+const PAGE_KEYS: Readonly<Record<string, "reload" | "back" | "forward">> = { r: "reload", "[": "back", "]": "forward" };
 const EMPTY_COPY = "Type an address above, or ask Claude to open a page.";
 const NO_BRIDGE_COPY = "The browser is available in this Mac's own Aftermath window.";
 /** What the download notice says of a page's file (saved into ~/Downloads, never opened). */
@@ -174,6 +176,13 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       data-shown={visible ? "true" : "false"}
       data-discarded={state?.discarded === true ? "true" : "false"}
       className="flex h-full min-h-0 flex-col"
+      onKeyDown={(e) => {
+        // As in the page itself (the desktop shell's `PAGE_ACTIONS`).
+        const action = !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ? undefined : PAGE_KEYS[e.key];
+        if (action === undefined) return;
+        e.preventDefault();
+        b.action(chat.key, tab.id, action);
+      }}
     >
       <form onSubmit={go} className="flex shrink-0 items-center gap-1 border-b border-border py-1.5 pr-2">
         <Button

@@ -13,7 +13,7 @@ describe("the shortcuts dialog", () => {
   test("search keeps the groups that still have a line; a group's name finds all of it", () => {
     expect(filterShortcuts("  ")).toBe(SHORTCUT_GROUPS);
     expect(filterShortcuts("split").map((g) => [g.title, g.lines.length])).toEqual([["Tabs", 2]]);
-    expect(filterShortcuts("git")[0]?.lines).toHaveLength(3);
+    expect(filterShortcuts("git").find((g) => g.title === "Git")?.lines).toHaveLength(3);
     expect(filterShortcuts("⌘K").flatMap((g) => g.lines)).toHaveLength(1);
     expect(filterShortcuts("nothing like it")).toEqual([]);
   });

@@ -170,7 +170,11 @@ test("ui-9-empty-states", async () => {
   await openSpotlight(page);
   await typeQuery(page, "zz no such thing qq");
   await expect(page.getByTestId("spotlight-empty")).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(page.getByTestId("spotlight-empty-illustration"), "noResults", [96, 72]);
+  const tile = page.getByTestId("spotlight-empty-illustration");
+  await expect(tile).toBeVisible({ timeout: UI_MS });
+  await expect(tile).toHaveAttribute("aria-hidden", "true");
+  const tileBox = await boxOf(tile, "noResults");
+  expect([Math.round(tileBox.width), Math.round(tileBox.height)], "noResults tile").toEqual([48, 48]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
     await p10.screenshot(page, "ui-9-empty-states", `no-results-${theme.id}`);

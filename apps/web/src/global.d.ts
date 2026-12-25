@@ -112,7 +112,7 @@ declare global {
     | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
     | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
     | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
-    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
     | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
   /** A file a page downloaded into ~/Downloads (saved there, never opened). */
   interface BrowserDownload {

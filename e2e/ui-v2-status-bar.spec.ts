@@ -107,7 +107,7 @@ test("status-bar-layout", async () => {
 
   await expectHint(page, "status-refresh", "Refresh");
   await expectHint(page, "status-keep-awake", /^Keep this Mac awake while agents run/);
-  await expectHint(page, "status-shortcuts", "Keyboard shortcuts");
+  await expectHint(page, "status-shortcuts", "Keyboard shortcuts ⌘/");
   await expectHint(page, "status-terminals", /^Terminal sessions: \d+$/);
   await expectHint(page, "status-mcp", /^MCP servers connected: \d+$/);
   await expectHint(page, "status-machines", /^Machines busy: \d+$/);

@@ -21,6 +21,7 @@ import { selectedClaudeAccount } from "@/usage/selected-account";
 import { updateTile } from "./rail-update";
 import { useUpdatePutOff } from "./update-toast";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
+import { closeKeyboardShortcuts, openKeyboardShortcuts, useKeyboardShortcutsOpen } from "./keyboard-shortcuts-open";
 import { shortAgo } from "./sidebar-details";
 import { ResourcesItem } from "./resources/resources-item";
 import { StatusPorts } from "./status-ports";
@@ -424,7 +425,7 @@ export function StatusBar() {
   useEffect(() => onConnected(() => Effect.sync(() => setConnectedAt(Date.now()))), []);
   const [tick, setTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpen = useKeyboardShortcutsOpen();
   const refreshSeq = useRef(0);
   const autoCheckedRef = useRef<Map<string, number>>(new Map());
   const terminals = useTerminalCount(tick, connectedAt);
@@ -504,8 +505,8 @@ export function StatusBar() {
           data-awake={keepingAwake === undefined ? undefined : keepingAwake ? "true" : "false"}
         />
       )}
-      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={() => setShortcutsOpen(true)} />
-      <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={openKeyboardShortcuts} />
+      <KeyboardShortcutsDialog open={shortcutsOpen} onClose={closeKeyboardShortcuts} />
       {remote ? null : <ResourcesItem className={BUTTON} tick={tick} connectedAt={connectedAt} />}
       {terminals === null ? null : (
         <Hint text={terminalsHint(terminals)}>

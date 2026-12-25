@@ -257,7 +257,7 @@ export type BrowserEvent =
   /** The agent (or a foreground open) selected a browser tab of the chat. */
   | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
   /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
-  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
   /** A page of the tab downloaded a file into ~/Downloads: sent when it starts and when it ends. */
   | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
 
