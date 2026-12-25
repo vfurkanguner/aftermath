@@ -295,7 +295,7 @@ export function More({ testId, holds = [], label = "More", children }: { readonl
         data-testid={testId}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="flex h-10 items-center gap-1.5 px-3.5 text-left text-ui-sm text-text-muted outline-none hover:text-text focus-visible:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="flex h-10 items-center gap-1.5 px-3.5 text-left text-ui-sm text-text-muted outline-none hover:text-text focus-visible:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <Icon name="chevronRight" size="sm" aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
         {label}

@@ -46,7 +46,7 @@ export function CommitBox({
     <div data-testid="scm-commit-card" className="flex shrink-0 flex-col gap-2 border-t border-sidebar-line p-3">
       <div className="flex items-center gap-2">
         {author === "" ? null : <Initial name={author} size="md" title={`Commits as ${author}`} />}
-        <div className="flex h-8.5 min-w-0 flex-1 items-center rounded-lg pr-1 pl-2.5 shadow-outline focus-within:ring-2 focus-within:ring-ring/60">
+        <div className="relative flex h-8.5 min-w-0 flex-1 items-center">
           <input
             data-testid="scm-message"
             aria-label="Commit summary"
@@ -62,7 +62,7 @@ export function CommitBox({
               }
               onKey(e);
             }}
-            className="h-full min-w-0 flex-1 bg-transparent text-ui-base text-text outline-none placeholder:text-s3-muted"
+            className="h-full w-full min-w-0 rounded-lg bg-transparent pr-9 pl-2.5 text-ui-base text-text shadow-outline outline-none placeholder:text-s3-muted focus:ring-2 focus:ring-ring/60"
           />
           <Tooltip>
             <TooltipTrigger asChild>
@@ -74,7 +74,7 @@ export function CommitBox({
                 aria-label={drafting ? "Writing the message…" : "Write the message"}
                 disabled={blocked || staged === 0 || drafting || busy !== null}
                 onClick={onDraft}
-                className="size-6.5 text-s3-muted"
+                className="absolute right-1 size-6.5 text-s3-muted"
               >
                 {drafting ? <Spinner className="size-icon-sm" /> : <Icon name="ai" size="sm" />}
               </Button>

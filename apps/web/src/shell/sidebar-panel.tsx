@@ -525,7 +525,7 @@ export const boardCardNames = (boardName: string) =>
  * `outline-2` only sets the width, so without it the keyboard ring never draws.
  */
 const BOARD_CARD_PART =
-  "flex text-text outline-none transition-colors hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
+  "flex text-text outline-none transition-colors hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
  * The Board card (UI v3, SidebarSlack.dc.html), under the workspace header: a split control on a

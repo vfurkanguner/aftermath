@@ -53,7 +53,7 @@ function Guides({ depth }: { depth: number }) {
 }
 
 const ROW =
-  "relative z-10 flex h-6.5 w-full min-w-0 shrink-0 items-center gap-2 pr-3 text-left text-ui-base text-text outline-none -outline-offset-2 hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-ring data-[active=true]:bg-s3-fill";
+  "relative z-10 flex h-6.5 w-full min-w-0 shrink-0 items-center gap-2 pr-3 text-left text-ui-base text-text outline-none -outline-offset-2 hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring data-[active=true]:bg-s3-fill";
 
 /** A changed entry's name takes its change's colour. */
 const MARK_TEXT: Readonly<Partial<Record<EditorGitMark, string>>> = {

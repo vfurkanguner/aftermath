@@ -348,7 +348,7 @@ function SpotlightBody({
         {showEmpty ? (
           <>
             <span data-testid="spotlight-empty-illustration" aria-hidden="true" className="mt-2 mb-4 flex size-12 items-center justify-center rounded-card border border-sidebar-line bg-s3-fill text-text">
-              <Icon name="noResults" size="auto" className="size-6.5" />
+              <Icon name="noResults" size="auto" className="size-6" />
             </span>
             <div data-testid="spotlight-empty">{emptyText(parsed.query)}</div>
             <div data-testid="spotlight-empty-hint" className="mt-1 text-xs">
