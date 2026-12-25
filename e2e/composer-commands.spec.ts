@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { git } from "./helpers/board";
 import { assistantMessages } from "./helpers/phase10";
+import { newChatIn } from "./helpers/project";
 import { disposeTracker, newTracker, openThreadPanel, p11, setupP10, threadOf, UI_MS } from "./helpers/phase11";
 
 const { screenshot, record, writeReport } = p11;
@@ -51,9 +52,9 @@ test("composer-commands-slash-menu-runs-a-project-command", async () => {
   await expect(option("release-notes")).toHaveAttribute("data-source", "skill");
   // A Claude chat runs Claude Code's own /loop: a built-in, never Aftermath's fill-in.
   await expect(option("loop")).toHaveAttribute("data-source", "builtin");
-  await expect(menu.locator('[data-source="fill-in"]')).toHaveCount(0);
+  await expect(menu.locator('[data-source="fill-in"]:not([data-command="design"])')).toHaveCount(0);
   await expect(option("config")).toHaveCount(0);
-  await expect(menu.getByTestId("command-group")).toHaveText(["Built-in", "Project", "Skills"]);
+  await expect(menu.getByTestId("command-group")).toHaveText(["Built-in", "Project", "Skills", "Aftermath"]);
   await screenshot(e.page, "composer-commands-slash-menu-runs-a-project-command", "menu");
 
   // Typing narrows it; Escape closes it without clearing the text.
@@ -97,4 +98,28 @@ test("composer-commands-slash-menu-runs-a-project-command", async () => {
   await expect(assistantMessages(panel).last()).toHaveText("You said: /release-notes", { timeout: UI_MS });
   const exactSent = panel.getByTestId("message-user").last();
   await expect(exactSent.getByTestId("message-command")).toHaveText("/release-notes");
+});
+
+// How this can fail: "/" opens nothing before a chat exists; the menu is cut off or lists another
+// project's commands; a picked command does not reach the agent as the new chat's first message.
+test("composer-commands-slash-menu-in-a-new-chat", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP10(tr);
+  mkdirSync(join(e.repo, ".claude", "skills", "release-notes"), { recursive: true });
+  writeFileSync(join(e.repo, ".claude", "skills", "release-notes", "SKILL.md"), "---\nname: release-notes\ndescription: Write the changes up\n---\nSteps\n");
+  await newChatIn(e.page, e.projectId);
+  const input = e.page.getByTestId("composer-input").last();
+  const menu = e.page.getByTestId("command-menu");
+  const option = menu.locator('[data-testid="command-option"][data-command="release-notes"]');
+
+  await input.click();
+  await e.page.keyboard.type("/skills");
+  await expect(option).toBeVisible({ timeout: UI_MS });
+  await expect(option).toBeInViewport({ ratio: 1 });
+  await expect(option).toHaveAttribute("data-source", "skill");
+  await screenshot(e.page, "composer-commands-slash-menu-in-a-new-chat", "menu");
+  await option.click();
+  await expect(input).toHaveValue("/release-notes ");
+  await e.page.keyboard.press("Enter");
+  await expect(assistantMessages(e.page).last()).toHaveText("You said: /release-notes", { timeout: UI_MS });
 });

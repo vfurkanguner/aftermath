@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AgentId } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -214,13 +215,17 @@ export const commandQuery = (text: string): string | null => {
   return m === null ? null : m[1]!;
 };
 
-/** Ranks `commands` for a query: a name starting with it first, then a name containing it, then a description containing it. */
+/**
+ * Ranks `commands` for a query: a name starting with it first, then a name containing it, then a
+ * description containing it. "/skills" also lists every skill, a plugin's included, last.
+ */
 export const filterCommands = (
   commands: ReadonlyArray<ComposerCommand>,
   query: string,
 ): ReadonlyArray<ComposerCommand> => {
   const q = query.toLowerCase();
   if (q === "") return commands;
+  const allSkills = q === "skill" || q === "skills";
   const rank = (c: ComposerCommand): number => {
     const name = c.name.toLowerCase();
     if (name.startsWith(q)) return 0;
@@ -228,6 +233,7 @@ export const filterCommands = (
     if (name.includes(`:${q}`)) return 1;
     if (name.includes(q)) return 2;
     if (c.description.toLowerCase().includes(q)) return 3;
+    if (allSkills && c.source === "skill") return 4;
     return -1;
   };
   return commands
@@ -254,6 +260,19 @@ export const CommandsRpcs = RpcGroup.make(
    */
   Rpc.make("ListComposerCommands", {
     payload: { threadId: Schema.String },
+    success: CommandCatalog,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * The catalog a chat not started yet would have: what the picked agent loads from the project
+   * (null: a project-free chat) and the account (absent: the agent's default) on disk.
+   */
+  Rpc.make("ListDraftCommands", {
+    payload: {
+      projectId: Schema.NullOr(Schema.String),
+      agent: AgentId,
+      accountId: Schema.optionalKey(Schema.String),
+    },
     success: CommandCatalog,
     error: Schema.Union([NotFound, DbError]),
   }),

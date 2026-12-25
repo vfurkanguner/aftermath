@@ -47,6 +47,41 @@ describe("a chat's commands before its agent announced any", () => {
     expect(codex.map((c) => c.name)).toEqual(["prompts:acct"]);
   });
 
+  it("Claude: the commands and skills of its enabled plugins, their own folders too", async () => {
+    const { project, home } = tree();
+    const claudeDir = join(home, ".claude");
+    const records: Record<string, unknown> = {};
+    for (const name of ["on", "off"]) {
+      const installPath = join(home, name);
+      mkdirSync(join(installPath, "commands"), { recursive: true });
+      mkdirSync(join(installPath, "skills", "plan"), { recursive: true });
+      writeFileSync(join(installPath, "commands", "go.md"), "Go\n");
+      writeFileSync(join(installPath, "skills", "plan", "SKILL.md"), "---\nname: plan\ndescription: Plan it\n---\n");
+      mkdirSync(join(installPath, "commands", "db"), { recursive: true });
+      writeFileSync(join(installPath, "commands", "db", "seed.md"), "Seed\n");
+      mkdirSync(join(installPath, "extra", "ship"), { recursive: true });
+      writeFileSync(join(installPath, "extra", "ship", "SKILL.md"), "---\nname: ship\ndescription: Ship it\n---\n");
+      mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
+      writeFileSync(join(installPath, ".claude-plugin", "plugin.json"), JSON.stringify({ name, skills: ["./extra", "../../project/.claude/skills"] }));
+      records[`${name}@market`] = [{ scope: "user", installPath }];
+    }
+    mkdirSync(join(claudeDir, "plugins"), { recursive: true });
+    writeFileSync(join(claudeDir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: records }));
+    writeFileSync(join(claudeDir, "settings.json"), JSON.stringify({ enabledPlugins: { "on@market": true, "off@market": false } }));
+    const commands = await diskCommands({ agent: "claude", cwd: project, claudeDir, codexHome: null, home });
+    expect(commands.filter((c) => /^(on|off):/.test(c.name)).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: "on:db:seed", description: "Seed", argumentHint: "", source: "plugin" },
+      { name: "on:go", description: "Go", argumentHint: "", source: "plugin" },
+      { name: "on:plan", description: "Plan it", argumentHint: "", source: "skill" },
+      { name: "on:ship", description: "Ship it", argumentHint: "", source: "skill" },
+    ]);
+    // The project's own settings win over the owner's.
+    writeFileSync(join(project, ".claude", "settings.local.json"), JSON.stringify({ enabledPlugins: { "on@market": false, "off@market": true } }));
+    const local = await diskCommands({ agent: "claude", cwd: project, claudeDir, codexHome: null, home });
+    expect(local.some((c) => c.name.startsWith("on:"))).toBe(false);
+    expect(local.some((c) => c.name === "off:plan")).toBe(true);
+  });
+
   it("Codex: its prompts; an ACP agent: none until its session announces them", async () => {
     const { project, home } = tree();
     expect(await diskCommands({ agent: "codex", cwd: project, claudeDir: join(home, ".claude"), codexHome: null, home })).toEqual([

@@ -108,6 +108,11 @@ describe("the composer's text", () => {
     expect(filterCommands(all, "")).toBe(all);
   });
 
+  it("/skills lists every skill, a plugin's too, after the matches", () => {
+    const all = [cmd("deploy", "project"), cmd("gh:review-pr", "plugin"), cmd("pdf", "skill"), cmd("gh:triage", "skill"), cmd("find-skills", "skill")];
+    expect(filterCommands(all, "skills").map((c) => c.name)).toEqual(["find-skills", "pdf", "gh:triage"]);
+  });
+
   it("completes a pick to the command and a space, and parses what is sent", () => {
     expect(completeCommand(cmd("review", "builtin"))).toBe("/review ");
     expect(parseCommand("/review  src/a.ts now ")).toEqual({ name: "review", args: "src/a.ts now" });

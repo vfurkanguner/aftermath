@@ -103,8 +103,8 @@ const skillsIn = async (dir: string): Promise<Array<{ name: string; description:
 };
 
 /** `settings.json` of the owner's config: `{}` when absent; null when it is not a JSON object. */
-const readSettings = async (configDir: string): Promise<Record<string, unknown> | null> => {
-  const file = join(configDir, "settings.json");
+const readSettings = async (configDir: string, name = "settings.json"): Promise<Record<string, unknown> | null> => {
+  const file = join(configDir, name);
   const exists = await lstat(file).then(
     () => true,
     () => false,
@@ -445,6 +445,41 @@ export const createSkill = async (skillsDir: string, name: string, description: 
   const path = join(dir, "SKILL.md");
   await writeFile(path, newSkillFile(name, description), { encoding: "utf8", flag: "wx" });
   return path;
+};
+
+export interface EnabledPlugin {
+  readonly name: string;
+  /** Folders of commands and of skills: the default ones and those its plugin.json names. */
+  readonly commandDirs: ReadonlyArray<string>;
+  readonly skillDirs: ReadonlyArray<string>;
+}
+
+/** `sub` and the manifest's own paths (one or a list), inside the plugin's folder only. */
+const componentDirs = (root: string, sub: string, declared: unknown): string[] => {
+  const own = (Array.isArray(declared) ? declared : [declared]).filter((p): p is string => typeof p === "string");
+  return [...new Set([sub, ...own].map((p) => resolve(root, p)))].filter((p) => p === resolve(root) || inside(resolve(root), p));
+};
+
+/** The plugins a chat in `cwd` loads: switched on in the config, or by the project's own settings. */
+export const enabledPluginsFor = async (configDir: string, cwd: string): Promise<ReadonlyArray<EnabledPlugin>> => {
+  const project = join(cwd, ".claude");
+  const on: Record<string, unknown> = {
+    ...enabledPlugins(await readSettings(configDir)),
+    ...enabledPlugins(await readSettings(project)),
+    ...enabledPlugins(await readSettings(project, "settings.local.json")),
+  };
+  const out: EnabledPlugin[] = [];
+  for (const p of await installedPlugins(configDir)) {
+    if (on[p.key] !== true) continue;
+    const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
+    const m = isRecord(manifest) ? manifest : {};
+    out.push({
+      name: p.name,
+      commandDirs: componentDirs(p.installPath, "commands", m["commands"]),
+      skillDirs: componentDirs(p.installPath, "skills", m["skills"]),
+    });
+  }
+  return out;
 };
 
 /**
