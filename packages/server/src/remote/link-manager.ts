@@ -299,6 +299,8 @@ export interface HostLink {
    * and the routes failing now (`kind|address|port`).
    */
   readonly via: () => RouteKind | undefined;
+  /** What a window shows of it now: every published value has this shape. */
+  readonly view: () => RemoteLink;
   readonly activity: () => ObservedActivity | undefined;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
@@ -914,6 +916,7 @@ const makeLink = (
       return () => downs.delete(listener);
     },
     via: () => (state === "online" ? via : undefined),
+    view,
     activity: () => (state === "online" ? observed : undefined),
     health: () => (state === "online" ? hostHealth : undefined),
     capabilities: () => hostCapabilities,
@@ -1025,7 +1028,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
               Effect.acquireRelease(
                 Effect.sync(() => {
                   const release = l.acquire();
-                  Queue.offerUnsafe(queue, { hostId: l.hostId, hostName: l.hostName, state: l.current() });
+                  Queue.offerUnsafe(queue, l.view());
                   const unsubscribe = l.subscribe(
                     (v) => Queue.offerUnsafe(queue, v),
                     () => Queue.endUnsafe(queue),

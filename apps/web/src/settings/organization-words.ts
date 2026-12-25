@@ -26,6 +26,27 @@ export const isFullOwner = (permissions: readonly string[]): boolean => expandRo
 /** The presets the caller may give: only those within their own permissions (the Worker refuses others). */
 export const roleChoices = (team: Team): RolePreset[] => ROLE_PRESETS.filter((r) => expandRole(r).every((p) => team.permissions.includes(p)));
 
+/** What each role may do, under its name in the role menu. */
+export const ROLE_MEANING: Readonly<Record<RolePreset, string>> = {
+  owner: "Everything, also billing and deletion",
+  admin: "Invites people, manages projects",
+  member: "Works on the projects they were given",
+  viewer: "Reads the projects they were given",
+};
+
+/** What leaving asks for first: an organization keeps an owner, so its only one names the next. */
+export type LeaveStep = { readonly kind: "ready" } | { readonly kind: "choose-owner"; readonly from: readonly TeamMember[] } | { readonly kind: "alone" };
+
+export const leaveStep = (team: Team, me: TeamMember): LeaveStep => {
+  const others = team.members.filter((m) => m.accountId !== me.accountId);
+  if (!isFullOwner(me.permissions) || others.some((m) => isFullOwner(m.permissions))) return { kind: "ready" };
+  return others.length === 0 ? { kind: "alone" } : { kind: "choose-owner", from: others };
+};
+
+/** "You lose access to its 2 projects. The code on this Mac stays." (`count`: the ones known here). */
+export const leaveBody = (count: number): string =>
+  `You lose access to ${count === 0 ? "its projects" : count === 1 ? "its project" : `its ${count} projects`}. The code on this Mac stays.`;
+
 export const roleLabel = (role: RolePreset | "custom"): string => ROLE_LABELS[role];
 
 /** "5 members · you are the owner" (design: the organization's header line). */
