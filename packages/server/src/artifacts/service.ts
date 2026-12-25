@@ -97,6 +97,12 @@ export interface ArtifactFiles {
   readonly bytes: Uint8Array | null;
 }
 
+export interface ArtifactPack {
+  readonly artifact: Artifact;
+  readonly files: ReadonlyArray<SourceFile>;
+  readonly screens: ReadonlyArray<{ readonly file: string; readonly name: string; readonly x: number; readonly y: number; readonly width: number; readonly height: number }>;
+}
+
 export interface ArtifactsShape {
   readonly publish: (input: PublishInput) => Effect.Effect<Artifact, PublishRefused>;
   readonly design: (input: DesignInput) => Effect.Effect<DesignChanged, PublishRefused>;
@@ -107,6 +113,8 @@ export interface ArtifactsShape {
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;
   /** One version of a design, each drawn screen with its frame URL. */
   readonly screens: (id: string, version: number) => Effect.Effect<ReadonlyArray<GrantedScreen>, ArtifactFailed>;
+  /** The newest version whole, to share: its files, and a design's drawn screens with the file of each. */
+  readonly pack: (id: string) => Effect.Effect<ArtifactPack, ArtifactFailed>;
   /** The version a turn drew in a design, when it was the last to change it; else null. */
   readonly drawnIn: (id: string, turnId: string) => number | null;
   /** The owner's: an earlier version's files, published again as the newest. */
@@ -369,6 +377,22 @@ export const makeArtifacts = (opts: {
       return canvas.screens.map((s): GrantedScreen => ({ ...s, url: s.rev === null ? null : `${folder}${encodeURIComponent(screenFile(s.id))}` }));
     });
 
+  const pack: ArtifactsShape["pack"] = (id) =>
+    Effect.gen(function* () {
+      const { artifact, dir } = yield* versionOf(id, undefined);
+      return yield* Effect.tryPromise({
+        try: async (): Promise<ArtifactPack> => {
+          const all = await filesOf(dir);
+          if (artifact.kind === "page") return { artifact, files: all, screens: [] };
+          const drawn = (await canvasIn(dir)).screens.filter((s) => s.rev !== null);
+          const screens = drawn.map(({ id: screen, name, x, y, width, height }) => ({ file: screenFile(screen), name, x, y, width, height }));
+          return { artifact, files: all.filter((f) => screens.some((s) => s.file === f.path)), screens };
+        },
+        catch: () => new ArtifactFailed({ reason: "storage" }),
+      });
+      // Not while a turn draws into this version.
+    }).pipe(publishing.withPermits(1));
+
   /** The project's own artifact, or `not-found`. */
   const owned = (projectId: string, id: string) =>
     get(id).pipe(Effect.flatMap((d) => (d.artifact.projectId === projectId ? Effect.succeed(d.artifact) : fail("not-found"))));
@@ -419,5 +443,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, screens, list: (projectId) => db(store.list(projectId)), get, read, grant, drawnIn, restore, rename: retitle, remove, sweep };
+  return { publish, design, screens, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
 };

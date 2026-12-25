@@ -52,7 +52,7 @@ export const d1 = (db: DatabaseSync): D1Database => ({
 });
 
 export const ISSUER = "https://auth.example.test";
-export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_push_devices.sql", "0009_relay_access.sql", "0010_team_logo_invite_links.sql"];
+export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_push_devices.sql", "0009_relay_access.sql", "0010_team_logo_invite_links.sql", "0011_shares.sql"];
 export const DESKTOP_REDIRECT = "http://127.0.0.1:51234/api/auth/oauth2/callback/aftermath";
 export const START_MS = Date.UTC(2026, 11, 11, 12, 0, 0);
 
@@ -187,7 +187,7 @@ export const setup = async (overrides: Partial<Env> = {}) => {
   const deferred = { cutOff: false, pending: [] as (() => Promise<unknown>)[] };
 
   const call = async (path: string, init: RequestInit = {}): Promise<Response> => {
-    const response = await handle(new Request(`${ISSUER}${path}`, { ...init, headers: { "cf-connecting-ip": "203.0.113.7", ...(init.headers as Record<string, string> | undefined) } }), env, {
+    const response = await handle(new Request(path.startsWith("https://") ? path : `${ISSUER}${path}`, { ...init, headers: { "cf-connecting-ip": "203.0.113.7", ...(init.headers as Record<string, string> | undefined) } }), env, {
       now: () => nowMs,
       fetch: providerFetch as typeof fetch,
       cloud: cloud.provider,

@@ -1,8 +1,10 @@
 import { rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { DB_FILE } from "../packages/contracts/src/index";
 import { openThreadPanel, threadOf } from "./helpers/phase10";
 import { setWindowSize, sideTabsOf, WIDE_WINDOW } from "./helpers/phase11";
 import { addProjectRpc, sendRpc, waitTurnEnd } from "./helpers/phase9";
@@ -66,6 +68,28 @@ test("artifact-publish-opens-and-updates", async () => {
   await screenshot(page, t, "versions");
   await page.getByTestId("artifact-version-item").last().click();
   await expect(frame(page).locator("#v")).toHaveText("Version one", { timeout: UI_MS });
+  // Sharing asks for an account first; a shared one shows its link (its row put in place here: the
+  // link itself is `share-pages.spec.ts`), and stays shared when ending it does not go through.
+  const share = page.getByTestId("artifact-share-panel");
+  await page.getByTestId("artifact-share").click();
+  await page.getByTestId("artifact-share-start").click();
+  await expect(share.getByRole("alert")).toContainText("Sign in", { timeout: UI_MS });
+  await screenshot(page, t, "share-signed-out");
+  await page.keyboard.press("Escape");
+  const link = "https://share.example.test/abc";
+  const db = new DatabaseSync(join(launched.dataDir, DB_FILE));
+  db.prepare("INSERT INTO artifact_shares (artifact_id, share_id, url, version, updated_at) VALUES (?, 'abc', ?, 1, 1)").run(id, link);
+  db.close();
+  await turn(`again ${id}`);
+  await page.getByTestId("artifact-share").click();
+  await expect(share.getByTestId("artifact-share-link")).toHaveValue(link, { timeout: UI_MS });
+  await expect(share.getByTestId("artifact-share-start")).toHaveText("Update link");
+  await share.getByTestId("artifact-unshare").click();
+  await expect(share.getByRole("alert")).toBeVisible({ timeout: UI_MS });
+  await expect(share.getByTestId("artifact-share-link")).toHaveValue(link);
+  await screenshot(page, t, "shared");
+  await page.keyboard.press("Escape");
+
   await page.getByTestId("artifact-back").click();
   await expect(page.getByTestId("artifact-row")).toHaveCount(1);
   await screenshot(page, t, "list");

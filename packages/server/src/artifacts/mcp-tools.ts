@@ -10,6 +10,7 @@ import {
   artifactMarker,
   ARTIFACTS_SERVER_NAME,
   targetText,
+  SHARE_FAILURE_COPY,
   type TurnToolResult,
   type TurnToolServer,
   withSideRevealParam,
@@ -19,6 +20,7 @@ import type { TurnCaller } from "../chat/chat-service.js";
 import type { DesignCommentsShape } from "./comments.js";
 import type { DesignChange } from "./design.js";
 import type { ArtifactsShape, DesignChanged } from "./service.js";
+import type { ArtifactSharesShape } from "./shares.js";
 
 /*
  * The agents' artifact tools (`aftermath-artifacts`), the same for every agent: each adapter already
@@ -57,6 +59,8 @@ export const ARTIFACT_TOOL_COPY = {
   },
   renamed: (a: Artifact) => `${artifactChangedMarker(a.id)} Renamed to "${a.title}".`,
   deleted: (a: Artifact) => `${artifactChangedMarker(a.id)} Deleted "${a.title}" and all its versions.`,
+  shared: (id: string, url: string, version: number) => `${artifactChangedMarker(id)} Shared version ${version}: ${url}\nAnyone who has the link and signs in to an Aftermath account sees it. It stays at this version until you share it again.`,
+  unshared: (a: Artifact) => `${artifactChangedMarker(a.id)} "${a.title}" is no longer shared; its link stopped working.`,
   none: "This project has no artifacts yet.",
   notFound: "There is no such artifact or version in this project. artifact_list lists them.",
   failed: "Aftermath could not reach its artifacts; try again.",
@@ -111,9 +115,9 @@ const numbersOf = <K extends string>(input: Readonly<Record<string, unknown>>, k
 };
 const NOTE_PARAM = { name: "note", description: `What this turn changes, in a few words (at most ${ARTIFACT_NOTE_MAX} characters). The first change of a turn names the version.`, required: false } as const;
 
-const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : ARTIFACT_TOOL_COPY.failed));
+const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : (SHARE_FAILURE_COPY[e.reason] ?? ARTIFACT_TOOL_COPY.failed)));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename" | "remove">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
   const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
     const title = textOf(input, "title");
@@ -260,8 +264,31 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
       description: "Delete an artifact with every version of it. This cannot be undone: only when the owner asked for it, or for one you published by mistake in this chat.",
       params: [{ name: "artifact", description: "The artifact's id.", required: true }],
       call: (input) =>
-        artifacts.remove(turn.projectId, textOf(input, "artifact")?.trim() ?? "").pipe(
+        shares.remove(turn.projectId, textOf(input, "artifact")?.trim() ?? "").pipe(
           Effect.map((a) => ok(ARTIFACT_TOOL_COPY.deleted(a))),
+          Effect.catch(failure),
+        ),
+    },
+    {
+      name: "artifact_share",
+      description:
+        "Share an artifact by link, or put its newest version behind the link it has: a copy goes to the owner's Aftermath account online, for anyone who has the link and signs in. Only when the owner asked for it in this chat. Answers with the link.",
+      params: [{ name: "artifact", description: "The artifact's id.", required: true }],
+      call: (input) => {
+        const id = textOf(input, "artifact")?.trim() ?? "";
+        return shares.share(id, turn.projectId).pipe(
+          Effect.map((s) => ok(ARTIFACT_TOOL_COPY.shared(id, s.url, s.version))),
+          Effect.catch(failure),
+        );
+      },
+    },
+    {
+      name: "artifact_unshare",
+      description: "Stop sharing an artifact: its link stops working and the online copy is deleted. The artifact stays.",
+      params: [{ name: "artifact", description: "The artifact's id.", required: true }],
+      call: (input) =>
+        shares.unshare(textOf(input, "artifact")?.trim() ?? "", turn.projectId).pipe(
+          Effect.map((a) => ok(ARTIFACT_TOOL_COPY.unshared(a))),
           Effect.catch(failure),
         ),
     },
@@ -381,9 +408,9 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
 };
 
 export const artifactToolsProvider =
-  (artifacts: ArtifactsShape, comments: DesignCommentsShape) =>
+  (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape) =>
   (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> => {
     if (!artifactToolsAllowedFor(turn)) return [];
-    const server = artifactToolServer(artifacts, comments, turn);
+    const server = artifactToolServer(artifacts, comments, shares, turn);
     return [turn.cardTurn ? { ...server, tools: server.tools.filter((t) => CARD_TOOLS.includes(t.name)) } : server];
   };

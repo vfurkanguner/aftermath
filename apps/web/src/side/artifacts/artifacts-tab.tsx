@@ -25,6 +25,7 @@ import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
 import { BuildDialog } from "./build-dialog";
+import { ShareButton } from "./share-button";
 import { CommentsPanel } from "./design-notes";
 import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
 
@@ -217,6 +218,7 @@ function ArtifactView({
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
               ) : null}
+              <ShareButton detail={detail} />
               {isDesign && renders && !old && design.screens?.some((s) => s.rev !== null) === true ? (
                 <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
                   Build

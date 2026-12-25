@@ -188,6 +188,7 @@ import { artifactHandlersLayer } from "./artifacts/handlers.js";
 import { makeDesignComments } from "./artifacts/comments.js";
 import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
 import { makeArtifacts } from "./artifacts/service.js";
+import { makeArtifactShares } from "./artifacts/shares.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
 import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
@@ -853,10 +854,13 @@ export const startServer = (
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
     const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
     yield* artifacts.sweep;
+    // Shared by link through the signed-in account; links whose artifact went with its project are ended.
+    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
+    yield* artifactShares.sweep.pipe(Effect.forkIn(scope));
     // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
     const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
     yield* designComments.follow.pipe(Effect.forkIn(scope));
-    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments));
+    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments, artifactShares));
     // The side panel itself (open, close, what a tab shows) and its notes, for any agent.
     const sqlClient = Context.get(db, SqlClient.SqlClient);
     chatService.addTurnTools(notesToolsProvider(sqlClient));
@@ -1574,7 +1578,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      artifactHandlersLayer(artifacts, designComments),
+      artifactHandlersLayer(artifacts, designComments, artifactShares),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),

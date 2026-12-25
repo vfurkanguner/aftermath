@@ -15,6 +15,7 @@ import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
 import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
+import { type ArtifactSharesShape, makeArtifactShares } from "./shares.js";
 import { SOURCE_COPY } from "./source.js";
 
 /** Artifacts: migration 0098, publishing and its confinement, versions, the agents' tools. */
@@ -33,6 +34,7 @@ afterEach(() => {
 interface Env {
   readonly artifacts: ArtifactsShape;
   readonly comments: DesignCommentsShape;
+  readonly shares: ArtifactSharesShape;
   /** What the chat was asked: agent switches and messages, in order. */
   readonly chat: { readonly calls: string[]; busy: boolean; down: boolean; readonly ended: PubSub.PubSub<ThreadActivity> };
   readonly projectId: string;
@@ -67,11 +69,13 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
           queueMessage: (_id, text) => Effect.sync(() => (chat.calls.push(`queued ${text}`), { id: "q" })),
         },
       });
+      // No account is signed in (`shares.test.ts` has the ones that are).
+      const shares = makeArtifactShares({ sql, artifacts, request: () => Effect.succeed(undefined) });
       const tool: Env["tool"] = (name, input, p = projectId, turnId = "turn-1") => {
         const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
-        return artifactToolsProvider(artifacts, comments)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
+        return artifactToolsProvider(artifacts, comments, shares)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
-      return yield* body({ artifacts, comments, chat, projectId, sql, granted, tool });
+      return yield* body({ artifacts, comments, shares, chat, projectId, sql, granted, tool });
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
@@ -248,9 +252,9 @@ test("a deleted chat leaves its artifacts; a removed project takes them, and the
   ));
 
 test("owner chats get the tools, with every agent; a card's turn only reads, a remote non-owner has none", () =>
-  run(({ artifacts, comments, tool, sql, projectId }) =>
+  run(({ artifacts, comments, shares, tool, sql, projectId }) =>
     Effect.gen(function* () {
-      const provider = artifactToolsProvider(artifacts, comments);
+      const provider = artifactToolsProvider(artifacts, comments, shares);
       const turn: ArtifactToolsTurn = { threadId: "t1", turnId: "turn-1", projectId, caller: "local", cardTurn: false };
       expect(provider(turn).map((s) => s.name)).toEqual(["aftermath-artifacts"]);
       expect(provider({ ...turn, cardTurn: true })[0]!.tools.map((t) => t.name), "a card only reads the design it builds").toEqual(["artifact_read"]);

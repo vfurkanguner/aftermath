@@ -72,17 +72,52 @@ export const ArtifactVersion = Schema.Struct({
 });
 export type ArtifactVersion = typeof ArtifactVersion.Type;
 
+/** An artifact's link, and what it shows. */
+export const ArtifactShare = Schema.Struct({
+  url: Schema.String,
+  version: Schema.Number,
+  /** The artifact's `updatedMs` when it was copied: another one now, and the link shows an older state. */
+  updatedMs: Schema.Number,
+});
+export type ArtifactShare = typeof ArtifactShare.Type;
+
 export const ArtifactDetail = Schema.Struct({
   artifact: Artifact,
   /** Newest first. */
   versions: Schema.Array(ArtifactVersion),
   /** A design's newest version: how many screens it has, and how many are drawn. */
   screens: Schema.optionalKey(Schema.Struct({ total: Schema.Number, drawn: Schema.Number })),
+  /** Present while it is shared by link. */
+  share: Schema.optionalKey(ArtifactShare),
 });
 export type ArtifactDetail = typeof ArtifactDetail.Type;
 
-export const ARTIFACT_FAILURE_REASONS = ["db", "not-found", "storage", "not-sent"] as const;
+export const ARTIFACT_FAILURE_REASONS = [
+  "db",
+  "not-found",
+  "storage",
+  "not-sent",
+  // Sharing by link.
+  "signed-out",
+  "offline",
+  "other-account",
+  "too-large",
+  "share-full",
+  "sharing-off",
+  "nothing-drawn",
+] as const;
 export type ArtifactFailureReason = (typeof ARTIFACT_FAILURE_REASONS)[number];
+
+/** Why sharing, or ending a share, did not go through; the owner and the agents read the same words. */
+export const SHARE_FAILURE_COPY: Partial<Record<ArtifactFailureReason, string>> = {
+  "signed-out": "Sharing needs an Aftermath account. Sign in in Settings › Accounts.",
+  offline: "Aftermath's server did not answer. Try again in a moment.",
+  "other-account": "Another account made this link. Sign in to that one to change it or end it.",
+  "too-large": "This artifact is too large to share.",
+  "share-full": "This account shares as much as it may. Stop sharing something first.",
+  "sharing-off": "Sharing is not available on this server yet.",
+  "nothing-drawn": "Nothing is drawn yet, so there is nothing to share.",
+};
 
 export class ArtifactFailed extends Schema.TaggedError<ArtifactFailed>()("ArtifactFailed", {
   reason: Schema.Literals(ARTIFACT_FAILURE_REASONS),
@@ -115,6 +150,10 @@ export const ArtifactRpcs = RpcGroup.make(
   }),
   /** Publishes an earlier version again, as the newest. */
   Rpc.make("RestoreArtifact", { payload: { id: Schema.String, version: Schema.Number }, success: Artifact, error: ArtifactFailed }),
+  /** Shares the newest version by link, or puts it behind the link there is. */
+  Rpc.make("ShareArtifact", { payload: { id: Schema.String }, success: ArtifactShare, error: ArtifactFailed }),
+  /** Ends the link and deletes the online copy. */
+  Rpc.make("UnshareArtifact", { payload: { id: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
   /** A design's comments and who follows them, now and as they change. */
   Rpc.make("WatchDesignComments", { payload: { id: Schema.String }, success: DesignComments, error: ArtifactFailed, stream: true }),
   Rpc.make("SetDesignFollower", { payload: { id: Schema.String, follower: DesignFollower }, success: Schema.Void, error: ArtifactFailed }),
@@ -139,7 +178,7 @@ export const ArtifactRpcs = RpcGroup.make(
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_comments", "design_comment_update"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_comments", "design_comment_update"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;

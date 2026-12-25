@@ -28,6 +28,8 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_rename`]: ["Rename an artifact", "Renamed an artifact"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`]: ["Restore an artifact's version", "Restored an artifact's version"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_delete`]: ["Delete an artifact", "Deleted an artifact"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_share`]: ["Share an artifact", "Shared an artifact"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_unshare`]: ["Stop sharing an artifact", "Stopped sharing an artifact"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_edit`]: ["Change a screen", "Changed a screen"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
   [`mcp__${NOTES_SERVER_NAME}__note_list`]: ["List notes", "Listed notes"],

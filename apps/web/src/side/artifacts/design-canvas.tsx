@@ -129,13 +129,13 @@ export function ZoomControls({ canvas }: { canvas: CanvasControls }) {
   if (canvas.view === null) return null;
   return (
     <>
-      <ToolbarButton aria-label="Zoom out" data-testid="design-zoom-out" className="w-7 px-0" onClick={() => canvas.zoom(-1)}>
+      <ToolbarButton aria-label="Zoom out" data-testid="design-zoom-out" className="hidden w-7 px-0 @md/design:inline-flex" onClick={() => canvas.zoom(-1)}>
         <Icon name="minus" />
       </ToolbarButton>
       <ToolbarButton aria-label="Fit to the panel" title="Fit to the panel" data-testid="design-zoom" className="w-12 px-0 tabular-nums" onClick={canvas.fit}>
         {Math.round(canvas.view.scale * 100)}%
       </ToolbarButton>
-      <ToolbarButton aria-label="Zoom in" data-testid="design-zoom-in" className="w-7 px-0" onClick={() => canvas.zoom(1)}>
+      <ToolbarButton aria-label="Zoom in" data-testid="design-zoom-in" className="hidden w-7 px-0 @md/design:inline-flex" onClick={() => canvas.zoom(1)}>
         <Icon name="add" />
       </ToolbarButton>
     </>

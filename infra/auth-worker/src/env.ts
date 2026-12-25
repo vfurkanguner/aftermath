@@ -31,6 +31,13 @@ export interface RateLimit {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** An R2 bucket (`r2_buckets`): only what sharing uses. */
+export interface Bucket {
+  put(key: string, value: Uint8Array): Promise<unknown>;
+  get(key: string, options: { range: { offset: number; length: number } }): Promise<{ body: ReadableStream } | null>;
+  delete(key: string): Promise<void>;
+}
+
 /** A Durable Object namespace (`durable_objects.bindings`): only what the relay uses. */
 export interface DurableObjectNamespace {
   idFromName(name: string): unknown;
@@ -39,6 +46,14 @@ export interface DurableObjectNamespace {
 
 export interface Env {
   DB: D1Database;
+  /** Shared artifacts' files. Absent, or without `SHARE_URL`: sharing answers 503. */
+  SHARES?: Bucket;
+  /** The origin shared artifacts are shown on: a second host of this Worker, never the sign-in's. */
+  SHARE_URL?: string;
+  /** This Worker's own origin (the issuer), for the shares' host to send people to sign in at. */
+  AUTH_URL?: string;
+  /** Shares made, replaced and ended, per account. */
+  SHARE_LIMITER?: RateLimit;
   /** AFT-546: one relay room (`RelayObject`) per host Mac. Absent: the relay routes answer 503. */
   RELAY?: DurableObjectNamespace;
   /** Relay tickets minted per account (wrangler.jsonc `ratelimits`). */

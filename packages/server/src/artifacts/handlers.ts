@@ -1,12 +1,21 @@
 import { ArtifactRpcs } from "@aftermath/contracts";
+import { Effect } from "effect";
 import type { DesignCommentsShape } from "./comments.js";
 import type { ArtifactsShape } from "./service.js";
+import type { ArtifactSharesShape } from "./shares.js";
 
 /** Artifact RPCs (the side panel's Artifacts tab, the chat's artifact card). */
-export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: DesignCommentsShape) =>
+export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape) =>
   ArtifactRpcs.toLayer({
     ListArtifacts: ({ projectId }) => artifacts.list(projectId),
-    GetArtifact: ({ id }) => artifacts.get(id),
+    GetArtifact: ({ id }) =>
+      Effect.gen(function* () {
+        const detail = yield* artifacts.get(id);
+        const share = yield* shares.get(id);
+        return share === null ? detail : { ...detail, share };
+      }),
+    ShareArtifact: ({ id }) => shares.share(id),
+    UnshareArtifact: ({ id }) => shares.unshare(id).pipe(Effect.asVoid),
     GetDesign: ({ id, version }) => artifacts.screens(id, version),
     RestoreArtifact: ({ id, version }) => artifacts.restore(id, version),
     WatchDesignComments: ({ id }) => comments.watch(id),

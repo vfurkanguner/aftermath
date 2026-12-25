@@ -75,7 +75,11 @@ test("design-drawn-on-the-canvas", async () => {
   const fitted = await zoom.textContent();
   const left = async () => (await screenOf(page, "cart").boundingBox())!.x;
   const start = await left();
-  await page.getByTestId("design-zoom-in").click();
+  // The panel is narrow here: the plus and minus buttons give way to Share and Build, which fit whole; the keys zoom.
+  await expect(page.getByTestId("design-zoom-in")).toBeHidden();
+  const [build, view] = await Promise.all([page.getByTestId("design-build").boundingBox(), page.getByTestId("design-canvas").boundingBox()]);
+  expect(build!.x + build!.width).toBeLessThanOrEqual(view!.x + view!.width);
+  await page.getByTestId("design-canvas").press("+");
   await expect(zoom).not.toHaveText(fitted!);
   await page.getByTestId("design-canvas").hover();
   await page.mouse.wheel(-120, 0);
