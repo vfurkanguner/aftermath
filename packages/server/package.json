@@ -36,6 +36,7 @@
     "fractional-indexing": "^4.0.0",
     "jose": "6.2.19",
     "kysely": "0.29.9",
+    "pdfjs-dist": "6.5.438",
     "protobufjs": "7.6.6"
   }
 }

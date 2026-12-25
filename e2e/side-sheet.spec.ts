@@ -121,7 +121,7 @@ test("sheet-worked-on-together", async () => {
 
   // The Excel file has it all. The app would ask where to save it: the test takes the bytes.
   await page.evaluate(() => {
-    document.addEventListener("click", (e) => (e.target as HTMLElement).dataset["testid"] === "sheet-download-link" && e.preventDefault(), true);
+    document.addEventListener("click", (e) => (e.target as HTMLElement).dataset["testid"] === "artifact-download-link" && e.preventDefault(), true);
     const made = URL.createObjectURL.bind(URL);
     URL.createObjectURL = (blob: Blob) => {
       void blob.arrayBuffer().then((b) => {
@@ -136,4 +136,11 @@ test("sheet-worked-on-together", async () => {
   const { book } = readXlsx(new Uint8Array(bytes!));
   expect(book.tabs.map((x) => x.name)).toEqual(["Costs", "Summary"]);
   expect([book.tabs[0]!.cells["D5"]?.v, book.tabs[1]!.cells["A1"]?.v]).toEqual(["=SUM(D2:D4)", "=Costs!D5/2"]);
+
+  // The same, on paper.
+  await page.evaluate(() => void ((window as unknown as { taken?: number[] }).taken = undefined));
+  await page.getByTestId("artifact-print").hover();
+  await page.getByTestId("artifact-print").click();
+  const paper = await (await page.waitForFunction(() => (window as unknown as { taken?: number[] }).taken, undefined, { timeout: 30_000 })).jsonValue();
+  expect(String.fromCharCode(...paper!.slice(0, 5))).toBe("%PDF-");
 });

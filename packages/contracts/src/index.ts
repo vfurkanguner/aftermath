@@ -30,6 +30,7 @@ export * from "./artifacts.js";
 export * from "./design-model.js";
 export * from "./doc-edit.js";
 export * from "./whiteboard.js";
+export * from "./pdf.js";
 export * from "./sheet-formula.js";
 export * from "./sheet-model.js";
 export * from "./sheet-xlsx.js";

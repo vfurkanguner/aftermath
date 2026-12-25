@@ -1,5 +1,6 @@
 import { shortcutKeys, type ShortcutId } from "@/dock/shortcuts";
 import { designShortcutLines } from "@/side/artifacts/design-keys";
+import { pdfShortcutLines } from "@/side/artifacts/pdf-keys";
 import { sheetShortcutLines } from "@/side/artifacts/sheet-keys";
 import { whiteboardShortcutLines } from "@/side/artifacts/whiteboard-keys";
 import { SCM_KEYS } from "@/scm/scm-keys";
@@ -94,6 +95,7 @@ export const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
   { title: "Design", lines: designShortcutLines() },
   { title: "Whiteboard", lines: whiteboardShortcutLines() },
   { title: "Spreadsheet", lines: sheetShortcutLines() },
+  { title: "PDF", lines: pdfShortcutLines() },
 ];
 
 /** The groups with only the lines whose words (or whose group's title) hold every word of `query`. */

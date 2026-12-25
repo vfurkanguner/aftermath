@@ -1,5 +1,7 @@
-import { ArtifactFailed, ArtifactRpcs, parseWhiteboard, parseWorkbook } from "@aftermath/contracts";
+import { ArtifactFailed, ArtifactRpcs, PRINT_A4, parseWhiteboard, parseWorkbook } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { pdfWork } from "../pdf/pdf.js";
+import { ARTIFACT_COPY } from "./service.js";
 import { sheetChange } from "./sheet-tools.js";
 import { whiteboardChange } from "./whiteboard-tools.js";
 import type { DesignCommentsShape } from "./comments.js";
@@ -25,6 +27,13 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: Desig
     GetSheet: ({ id, version }) =>
       artifacts.docText(id, "sheet", version).pipe(Effect.flatMap((d) => Effect.try({ try: () => parseWorkbook(d.text), catch: () => new ArtifactFailed({ reason: "storage" }) }))),
     EditSheet: ({ id, edits }) => artifacts.editDoc(id, "sheet", sheetChange(() => edits)),
+    GetPdf: ({ id, version }) => artifacts.pdfFile(id, version).pipe(Effect.map(({ bytes }) => ({ bytes }))),
+    EditPdf: ({ id, edits }) => artifacts.editPdf(id, async (file) => (await pdfWork("edit", file ?? new Uint8Array(), { edits })).file),
+    PrintArtifact: ({ id, version }) =>
+      artifacts.print(null, { artifactId: id, version }, PRINT_A4).pipe(
+        Effect.map((bytes) => ({ bytes })),
+        Effect.mapError((e) => new ArtifactFailed({ reason: e.message === ARTIFACT_COPY.noPrinter ? "no-printer" : e.message === ARTIFACT_COPY.notFound ? "not-found" : "refused" })),
+      ),
     EditWhiteboard: ({ id, edits }) => artifacts.editDoc(id, "whiteboard", whiteboardChange(() => edits)),
     RestoreArtifact: ({ id, version }) => artifacts.restore(id, version),
     WatchDesignComments: ({ id }) => comments.watch(id),

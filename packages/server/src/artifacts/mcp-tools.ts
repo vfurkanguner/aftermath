@@ -21,6 +21,7 @@ import type { DesignChange } from "./design.js";
 import type { ArtifactsShape, DesignChanged } from "./service.js";
 import type { ArtifactSharesShape } from "./shares.js";
 import { decimalsOf, flagOf, namesOf, NOTE_PARAM, numbersOf, ok, rawOf, refused, textOf, textsOf, wholeOf } from "./tool-input.js";
+import { pdfTools } from "./pdf-tools.js";
 import { sheetTools } from "./sheet-tools.js";
 import { whiteboardTools } from "./whiteboard-tools.js";
 
@@ -67,13 +68,14 @@ export const ARTIFACT_TOOL_COPY = {
   noComments: "This design has no comments.",
   noComment: "There is no comment with that number on this design. design_comments lists them.",
   commented: (id: string, n: number) => `${artifactChangedMarker(id)} Updated comment ${n}.`,
+  isPdf: "That is a PDF: read it with pdf_read.",
   notText: (file: string) => `${file} is not a text file.`,
 } as const;
 
 
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : (SHARE_FAILURE_COPY[e.reason] ?? ARTIFACT_TOOL_COPY.failed)));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "projectFile" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "pdf" | "pdfFile" | "print" | "projectFile" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
   const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
     const title = textOf(input, "title");
@@ -170,6 +172,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
           Effect.map((r) => {
             const file = r.file;
             if (r.bytes === null) return refused(ARTIFACT_TOOL_COPY.noFile(file, r.files));
+            if (r.artifact.kind === "pdf") return refused(ARTIFACT_TOOL_COPY.isPdf);
             if (!TEXT_FILE.test(file)) return refused(ARTIFACT_TOOL_COPY.notText(file));
             const text = Buffer.from(r.bytes).toString("utf8");
             const end = Math.min(text.length, offset + READ_MAX_CHARS);
@@ -423,6 +426,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
     },
     ...whiteboardTools(artifacts, turn),
     ...sheetTools(artifacts, turn),
+    ...pdfTools(artifacts, turn),
     ]),
   };
 };

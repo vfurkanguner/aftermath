@@ -77,6 +77,12 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
     source: "fill-in",
   },
   {
+    name: "pdf",
+    description: "Make a PDF, or open one and work on it",
+    argumentHint: "<what it should say, or which file>",
+    source: "fill-in",
+  },
+  {
     name: "sheet",
     description: "Make a spreadsheet with formulas",
     argumentHint: "<what it works out>",
@@ -95,6 +101,11 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
  * agent gets this in its place. They need no runner.
  */
 export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>> = {
+  pdf: (args) =>
+    [
+      args === "" ? "The owner wants to work on a PDF and has not said which. Ask them in one short question whether to open a file or to make one, and make nothing yet." : `The owner asks about a PDF:\n\n${args}`,
+      "Use the pdf_ tools (aftermath-artifacts); it shows in Aftermath's side panel. One that is there: open it with pdf_open and read it with pdf_read before you say anything about it, and give the page with each thing you say. To point something out, highlight it with a note (pdf_highlight), then bring the owner to it (pdf_show). One to make: write the page as HTML for paper and make it with pdf_create, then read it back and fix what falls badly between pages. Do not change the project's files.",
+    ].join("\n\n"),
   sheet: (args) =>
     [
       args === "" ? "The owner wants a spreadsheet and has not said of what. Start an empty one with sheet_create, titled Spreadsheet, and say in one line that they can fill it in or tell you what it should work out." : `The owner asks for a spreadsheet:\n\n${args}`,

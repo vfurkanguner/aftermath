@@ -1,4 +1,4 @@
-import type { Artifact, ArtifactVersion } from "@aftermath/contracts";
+import { type Artifact, ArtifactFailed, type ArtifactVersion } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { kindIcon } from "@/artifacts/gallery-view";
 import { Button } from "@/components/ui/button";
@@ -27,9 +27,10 @@ import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
 import { BuildDialog } from "./build-dialog";
 import { ShareButton } from "./share-button";
-import { CommentsPanel } from "./design-notes";
 import { useDesign } from "./design-edits";
 import { DesignView } from "./design-view";
+import { PdfView } from "./pdf-view";
+import { download, fileNameOf, PDF_TYPE } from "./download";
 import { SheetView } from "./sheet-view";
 import { WhiteboardView } from "./whiteboard-view";
 
@@ -81,7 +82,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
         className="h-full"
         icon="artifact"
         title="No artifacts yet"
-        description="Ask any agent for a page or a report, type /design for screens on a canvas, /whiteboard for a board to draw on together, or /sheet for a spreadsheet. It opens here."
+        description="Ask any agent for a page or a report, type /design for screens on a canvas, /whiteboard for a board to draw on together, /sheet for a spreadsheet, or /pdf for a document. It opens here."
       />
     );
   }
@@ -143,7 +144,7 @@ function ArtifactView({
   const isDesign = detail?.artifact.kind === "design";
   const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
   /** Shown as what it is, not as the page a link shows. */
-  const isDoc = detail?.artifact.kind === "whiteboard" || detail?.artifact.kind === "sheet";
+  const isDoc = detail?.artifact.kind === "whiteboard" || detail?.artifact.kind === "sheet" || detail?.artifact.kind === "pdf";
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && renders ? id : undefined);
   const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
@@ -158,6 +159,16 @@ function ArtifactView({
       onPick(undefined);
     } else pushNoticeToast("Couldn't restore this version.");
     setRestoring(false);
+  };
+  const [printing, setPrinting] = useState(false);
+  /** The version that shows, as a PDF: a design has a page per screen. */
+  const print = async (): Promise<void> => {
+    if (version === undefined || detail === null || printing) return;
+    setPrinting(true);
+    const r = await call<{ readonly bytes: Uint8Array }, unknown>((c) => c.PrintArtifact({ id, version }));
+    if (r.ok) download(`${fileNameOf(detail.artifact.title)}.pdf`, r.value.bytes, PDF_TYPE);
+    else pushNoticeToast(r.error instanceof ArtifactFailed && r.error.reason === "no-printer" ? "Only the Mac app makes PDFs." : "Couldn't make a PDF of this.");
+    setPrinting(false);
   };
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
@@ -182,7 +193,7 @@ function ArtifactView({
     else if (design.design === null) body = <Loading />;
     else body = <DesignView artifact={detail.artifact} design={design.design} edits={design} old={old} notes={notes} onVersion={(v) => onPick(v === newest ? undefined : v)} />;
   } else if (isDoc && version !== undefined) {
-    const View = detail.artifact.kind === "sheet" ? SheetView : WhiteboardView;
+    const View = detail.artifact.kind === "sheet" ? SheetView : detail.artifact.kind === "pdf" ? PdfView : WhiteboardView;
     body = <View key={version === newest ? "newest" : version} artifact={detail.artifact} version={version} old={old} attempt={attempt} />;
   }
   else if (src === undefined) body = <Loading />;
@@ -213,7 +224,8 @@ function ArtifactView({
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
               ) : null}
-              <ShareButton detail={detail} />
+              {renders && detail.artifact.kind !== "pdf" ? <Action label={printing ? "Making the PDF…" : "Download as PDF"} icon="filePdf" testId="artifact-print" onClick={() => void print()} /> : null}
+              {detail.artifact.kind === "pdf" ? null : <ShareButton detail={detail} />}
               {isDesign && renders && !old && buildable.length > 0 ? (
                 <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
                   Build

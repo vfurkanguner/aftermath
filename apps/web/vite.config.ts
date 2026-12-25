@@ -92,6 +92,8 @@ export const phosphorWeights = (): Plugin => ({
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
+  // What pdf.js reads (`side/artifacts/pdf-cmaps.ts` and beside it).
+  assetsInclude: ["**/pdfjs-dist/**/*.{bcmap,pfb,wasm}"],
   plugins: [react(), tailwindcss(), phosphorWeights(), launchScreen(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

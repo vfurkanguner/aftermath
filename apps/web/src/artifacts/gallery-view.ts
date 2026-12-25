@@ -10,10 +10,12 @@ export const GALLERY_KINDS: ReadonlyArray<{ readonly value: GalleryKind; readonl
   { value: "page", label: "Pages" },
   { value: "whiteboard", label: "Whiteboards" },
   { value: "sheet", label: "Spreadsheets" },
+  { value: "pdf", label: "PDFs" },
 ];
 const KINDS: Readonly<Record<ArtifactKind, { readonly label: string; readonly icon: IconName }>> = {
   page: { label: "Page", icon: "artifact" },
   design: { label: "Design", icon: "design" },
+  pdf: { label: "PDF", icon: "filePdf" },
   sheet: { label: "Spreadsheet", icon: "table" },
   whiteboard: { label: "Whiteboard", icon: "whiteboard" },
 };

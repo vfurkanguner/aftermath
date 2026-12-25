@@ -15,9 +15,11 @@ export type PanelCommand =
   | {
       readonly do: "open";
       readonly tab: PanelTab;
-      /** What the tab shows: a file (Editor), a note's id or an artifact's id. */
+      /** What the tab shows: a file (Editor), a note's id or an artifact's id. `line`: a file's line, a PDF's page. */
       readonly item?: string;
       readonly line?: number;
+      /** With a PDF, whose page is `line`: words to light up there. */
+      readonly find?: string;
       readonly version?: number;
       /** The note is a Global one. */
       readonly global?: true;
@@ -61,12 +63,14 @@ const commandOf = (encoded: string): PanelCommand | null => {
     const whole = (key: string): number | undefined => (Number.isInteger(raw[key]) && (raw[key] as number) > 0 ? (raw[key] as number) : undefined);
     const line = whole("line");
     const version = whole("version");
+    const find = typeof raw["find"] === "string" && raw["find"] !== "" ? raw["find"].slice(0, 200) : undefined;
     return {
       do: "open",
       tab: raw["tab"],
       ...(typeof raw["item"] === "string" ? { item: raw["item"] } : {}),
       ...(line === undefined ? {} : { line }),
       ...(version === undefined ? {} : { version }),
+      ...(find === undefined ? {} : { find }),
       ...(raw["global"] === true ? { global: true as const } : {}),
     };
   } catch {

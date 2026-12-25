@@ -4,6 +4,7 @@ import { loadNotes } from "@/data/notes";
 import { getThreadMeta } from "@/data/store";
 import { getActiveChat } from "@/dock/dock-store";
 import { tabOfArtifact } from "./artifacts/artifact-reveal";
+import { showPdfPlace } from "./artifacts/pdf-place";
 import { closeFile, editorTabSnapshot, ensureEditorTab, openFile, saveFile, setCloseAsk } from "./editor/editor-store";
 import { showNote } from "./notes/note-memory";
 import { getSideLayout, toggleRight } from "./side-layout-store";
@@ -22,6 +23,8 @@ const openCommand = (threadId: string, c: Extract<PanelCommand, { do: "open" }>)
   if (c.tab === "artifacts" && c.item !== undefined) {
     const tabId = tabOfArtifact(threadId, c.item);
     setTabArtifact(threadId, tabId, c.item, c.version);
+    // A PDF's page, and the words on it.
+    if (c.line !== undefined) showPdfPlace(c.item, { page: c.line, ...(c.find === undefined ? {} : { find: c.find }) });
     showTab(threadId, tabId, "artifacts");
     return;
   }

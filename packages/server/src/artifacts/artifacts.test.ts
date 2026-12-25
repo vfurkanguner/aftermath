@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, parseWhiteboard, ThreadBusy, parseWorkbook, writeXlsx } from "@aftermath/contracts";
+import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, panelEffectOf, parseWhiteboard, PRINT_A4, type PrintPaper, ThreadBusy, parseWorkbook, writeXlsx } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { sheetChange } from "./sheet-tools.js";
+import { pdfWork } from "../pdf/pdf.js";
 import { whiteboardChange } from "./whiteboard-tools.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
@@ -16,6 +17,7 @@ import type { ThreadActivity } from "../chat/chat-service.js";
 import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
 import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
+import { samplePdf } from "../test-support/sample-pdf.js";
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
 import { type ArtifactSharesShape, makeArtifactShares } from "./shares.js";
 import { SOURCE_COPY } from "./source.js";
@@ -41,6 +43,8 @@ interface Env {
   readonly chat: { readonly calls: string[]; busy: boolean; down: boolean; readonly ended: PubSub.PubSub<ThreadActivity> };
   readonly projectId: string;
   readonly sql: SqlClient.SqlClient;
+  /** Pages the desktop was asked to print; it answers with a PDF of one page a call. */
+  readonly printed: { url: string; paper: PrintPaper }[];
   readonly granted: { projectId: string; dir: string; entry: string }[];
   /** Calls a tool as an owner chat's turn would. */
   readonly tool: (name: string, input: Record<string, unknown>, projectId?: string, turnId?: string) => Effect.Effect<{ text: string; isError: boolean }>;
@@ -53,10 +57,17 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
       const { id: projectId } = yield* Projects.insertOrGet({ name: "p", path: project });
       yield* Threads.insert({ id: "t1", projectId, title: "t", agent: "claude", model: "m", permissionMode: "ask", accountId: DEFAULT_CLAUDE_ACCOUNT_ID });
       const granted: Env["granted"] = [];
+      const printed: Env["printed"] = [];
       const artifacts = makeArtifacts({
         dataDir,
         sql,
         renders: { grantArtifact: (p, dir, entry) => (granted.push({ projectId: p, dir, entry }), "/frame/x/index.html") },
+        printer: (url, paper) => {
+          printed.push({ url, paper });
+          const { dir, entry } = granted.at(-1)!;
+          const text = readFileSync(join(dir, entry), "utf8").replace(/<[^>]+>/g, "");
+          return Promise.resolve(text.includes("blank") ? null : samplePdf([[text]]));
+        },
       });
       const chat: Env["chat"] = { calls: [], busy: false, down: false, ended: yield* PubSub.unbounded<ThreadActivity>() };
       const comments = yield* makeDesignComments({
@@ -77,7 +88,7 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
         const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
         return artifactToolsProvider(artifacts, comments, shares)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
-      return yield* body({ artifacts, comments, shares, chat, projectId, sql, granted, tool });
+      return yield* body({ artifacts, comments, shares, chat, projectId, sql, granted, printed, tool });
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
@@ -465,6 +476,85 @@ test("a spreadsheet from a file of the project: every tab, by its path inside th
       yield* tool("sheet_tabs", { sheet: id, action: "add", path: join(project, "more.csv") });
       expect(parseWorkbook((yield* artifacts.docText(id, "sheet")).text).tabs.map((t) => t.name)).toEqual(["Plan", "Notes", "more"]);
       for (const path of ["page.txt", "link.csv", "gone.csv", "/etc/hosts.csv"]) expect((yield* tool("sheet_create", { title: "x", path })).isError, path).toBe(true);
+    }),
+  ));
+
+test("a PDF of the project: opened, read, searched, highlighted, filled and taken apart, by the owner too", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const file = samplePdf([["Lease of the flat", "The rent is due monthly."], ["Notice is thirty days."], ["Annex"]], true);
+      writeFileSync(join(project, "lease.pdf"), file);
+      writeFileSync(join(project, "fake.pdf"), "not one");
+      const made = yield* tool("pdf_open", { path: "lease.pdf" });
+      const { id, version } = artifactOfToolResult(made.text)!;
+      expect([version, made.text]).toEqual([1, expect.stringContaining('PDF "lease"')]);
+      expect(made.text).toContain("3 pages, 595 × 842 pt.");
+      expect(made.text).toContain('  term (choice, page 1: 1 year | 2 years) = "1 year"');
+      expect((yield* tool("pdf_open", { path: "fake.pdf" })).text).toContain("not a PDF");
+      expect((yield* tool("pdf_open", { path: "/etc/hosts.pdf" })).isError).toBe(true);
+      expect((yield* tool("artifact_read", { artifact: id })).text).toContain("pdf_read");
+      expect(yield* artifacts.list()).toHaveLength(1);
+
+      const read = yield* tool("pdf_read", { pdf: id, pages: "2-" });
+      expect(read.text).toContain("--- page 2 ---\nNotice is thirty days.\n\n--- page 3 ---\nAnnex");
+      expect((yield* tool("pdf_read", { pdf: id, pages: "4" })).text).toBe("pages must be like 1-3, 7, within 1 to 3.");
+      expect((yield* tool("pdf_search", { pdf: id, text: "THIRTY  days" })).text).toContain("once.\npage 2:");
+
+      const marked = yield* tool("pdf_highlight", { pdf: id, passages: '[{"text":"thirty days","note":"Usual: 90","color":"pink"},{"text":"rent","page":1}]' });
+      expect(marked.text).toContain("Highlighted 2 places.");
+      expect((yield* tool("pdf_highlight", { pdf: id, passages: [{ text: "ninety days" }] })).text).toContain('"ninety days" is not in this PDF.');
+      yield* tool("pdf_fill", { pdf: id, fields: { Tenant: "Ada Park", agree: true, term: "2 years" } });
+      expect((yield* tool("pdf_fill", { pdf: id, fields: { term: "9 years" } })).text).toContain("takes one of: 1 year, 2 years");
+      const after = (yield* tool("pdf_read", { pdf: id })).text;
+      expect(after).toContain('page 2: "thirty days." (note: Usual: 90)');
+      expect(after).toContain('tenant (text, page 1) = "Ada Park"');
+      expect(after).toContain('agree (checkbox, page 1) = "on"');
+      expect((yield* artifacts.get(id)).versions).toHaveLength(1);
+
+      // The owner's highlight is a version of its own; the agent takes its own away in it.
+      yield* artifacts.editPdf(id, async (now) => (await pdfWork("edit", now!, { edits: [{ do: "mark", page: 3, rects: [[72, 750, 110, 775]], color: "blue", note: "" }] })).file);
+      expect((yield* artifacts.get(id)).versions[0]).toMatchObject({ version: 2, note: "Your changes" });
+      const mark = /(\d+R), page 2:/.exec((yield* tool("pdf_read", { pdf: id })).text)![1]!;
+      expect((yield* tool("pdf_highlight", { pdf: id, remove: [{ id: mark, page: 2 }] })).text).toContain("Removed 1. PDF");
+      expect((yield* tool("pdf_read", { pdf: id })).text).toMatch(/Highlights:\n {2}\d+R, page 1: "rent"\n {2}\d+R, page 3: "Annex"\n\n/);
+
+      writeFileSync(join(project, "annex.pdf"), samplePdf([["Annex A"], ["Annex B"]]));
+      expect((yield* tool("pdf_pages", { pdf: id, parts: '[{"pages":"2,1"},{"path":"annex.pdf"},{"pages":"2"}]' })).text).toContain("It has 5 pages now.");
+      expect((yield* tool("pdf_read", { pdf: id, pages: "1-" })).text).toMatch(/page 1 ---\nNotice[^-]*--- page 2 ---\nLease[^-]*--- page 3 ---\nAnnex A[^-]*--- page 4 ---\nAnnex B[^-]*--- page 5 ---\nNotice/);
+      const part = yield* tool("pdf_pages", { pdf: id, parts: '[{"pages":"3-4"}]', title: "Annexes" });
+      expect(artifactOfToolResult(part.text)!.id).not.toBe(id);
+
+      expect(panelEffectOf("mcp__aftermath-artifacts__pdf_show", (yield* tool("pdf_show", { pdf: id, text: "annex b" })).text, false)).toEqual({
+        type: "panel",
+        command: { do: "open", tab: "artifacts", item: id, line: 4, find: "annex b" },
+      });
+      expect((yield* tool("artifact_share", { artifact: id })).isError).toBe(true);
+      expect((yield* tool("pdf_read", { pdf: id }, "another project")).text).toBe("There is no PDF with that id in this project. artifact_list lists them.");
+      // The project's own file is as it was.
+      expect(readFileSync(join(project, "lease.pdf")).equals(Buffer.from(file))).toBe(true);
+    }),
+  ));
+
+test("a PDF made of a page: from html, from a design with a page a screen, and refused when it did not print", () =>
+  run(({ artifacts, printed, granted, tool }) =>
+    Effect.gen(function* () {
+      const made = yield* tool("pdf_create", { title: "Invoice", html: "<p>Invoice 7</p>", paper: "letter", page_numbers: "true" });
+      expect(made.text).toContain("Made it.");
+      expect(printed[0]!.paper).toMatchObject({ width: 8.5, height: 11, numbers: true, own: true });
+      expect(existsSync(granted[0]!.dir)).toBe(false);
+      const { id } = artifactOfToolResult(made.text)!;
+      expect(artifactOfToolResult((yield* tool("pdf_create", { pdf: id, html: "<p>Invoice 8</p>" })).text)).toEqual({ id, version: 2 });
+      expect((yield* tool("pdf_read", { pdf: id })).text).toContain("Invoice 8");
+      expect((yield* tool("pdf_create", { title: "x", html: "<p>blank</p>" })).text).toBe(ARTIFACT_COPY.notPrinted);
+      expect((yield* tool("pdf_create", { title: "x", artifact: id })).text).toBe(ARTIFACT_COPY.printsItself);
+      expect((yield* tool("pdf_create", { title: "x", html: "a", path: "b" })).isError).toBe(true);
+
+      const design = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart\nPayment", width: 480, height: 960 })).text)!.id;
+      yield* tool("design_screen", { design, screen: "Cart", html: "<html><body>Cart</body></html>" });
+      yield* tool("design_screen", { design, screen: "Payment", html: "<html><body>Payment</body></html>" });
+      const both = yield* artifacts.print(null, { artifactId: design }, PRINT_A4);
+      expect(printed.at(-1)!.paper).toMatchObject({ width: 5, height: 10, margin: 0 });
+      expect((yield* Effect.promise(() => pdfWork("text", both, { pages: "1-", max: 1_000 }))).pages.map((p) => p.text)).toEqual([expect.stringContaining("Cart"), expect.stringContaining("Payment")]);
     }),
   ));
 

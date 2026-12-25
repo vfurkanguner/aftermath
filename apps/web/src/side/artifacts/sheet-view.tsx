@@ -37,6 +37,7 @@ import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { openKeyboardShortcuts } from "@/shell/keyboard-shortcuts-open";
+import { download, fileNameOf } from "./download";
 import { type DocIo, useDoc } from "./doc-edits";
 import { DocFrame } from "./doc-frame";
 import { SheetGrid } from "./sheet-grid";
@@ -76,19 +77,6 @@ const KIND_NAMES: ReadonlyArray<readonly [kind: NonNullable<CellFormat["kind"]> 
   ["text", "Text", "as typed"],
 ];
 const ALIGNS = [[null, "Automatic"], ["left", "Left"], ["center", "Centre"], ["right", "Right"]] as const;
-
-const download = (name: string, bytes: Uint8Array | string, type: string): void => {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.dataset["testid"] = "sheet-download-link";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
-};
-const fileNameOf = (title: string): string => title.replace(/[/\\:*?"<>|]+/g, " ").trim() || "Spreadsheet";
 
 type Change = { readonly [K in keyof CellFormat]?: CellFormat[K] | null };
 /** Written in the cell or in the bar over the grid; both show it. */
@@ -490,10 +478,10 @@ export function SheetBody({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuItem data-testid="sheet-download-xlsx" onSelect={() => download(`${fileNameOf(title)}.xlsx`, writeXlsx(book), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}>
+            <DropdownMenuItem data-testid="sheet-download-xlsx" onSelect={() => download(`${fileNameOf(title, "Spreadsheet")}.xlsx`, writeXlsx(book), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}>
               Excel (.xlsx)
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => download(`${fileNameOf(book.tabs.length === 1 ? title : `${title} ${tab.name}`)}.csv`, delimited(shownRows(values, tab), ","), "text/csv")}>This tab as CSV</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => download(`${fileNameOf(book.tabs.length === 1 ? title : `${title} ${tab.name}`, "Spreadsheet")}.csv`, delimited(shownRows(values, tab), ","), "text/csv")}>This tab as CSV</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

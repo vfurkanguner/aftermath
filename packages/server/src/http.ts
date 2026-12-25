@@ -187,6 +187,7 @@ import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { artifactHandlersLayer } from "./artifacts/handlers.js";
 import { makeDesignComments } from "./artifacts/comments.js";
 import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
+import { makePagePrinter } from "./artifacts/printer.js";
 import { makeArtifacts } from "./artifacts/service.js";
 import { makeArtifactShares } from "./artifacts/shares.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
@@ -852,7 +853,14 @@ export const startServer = (
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
-    const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
+    const printer = makePagePrinter(opts.shellPort.post);
+    if (opts.shellPort.connected) yield* Stream.runForEach(opts.shellPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
+    const artifacts = makeArtifacts({
+      dataDir: opts.dataDir,
+      sql: Context.get(db, SqlClient.SqlClient),
+      renders: Context.get(renders, HtmlRenders),
+      printer: opts.shellPort.connected ? printer.run : undefined,
+    });
     yield* artifacts.sweep;
     // Shared by link through the signed-in account; links whose artifact went with its project are ended.
     const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });

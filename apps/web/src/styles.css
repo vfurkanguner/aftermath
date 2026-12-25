@@ -1799,3 +1799,131 @@
   background-image: radial-gradient(circle, var(--border) 1px, transparent 1.5px);
   background-size: 24px 24px;
 }
+
+/* A PDF's page (pdf.js): the drawn page is always paper, whatever the theme; its text lies over it,
+   unseen, to be selected. The sizes are pdf.js's own (`--total-scale-factor` is set by the page). */
+.pdf-page {
+  --total-scale-factor: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  background: #fff;
+  color-scheme: only light;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+}
+.pdf-text {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+  user-select: text;
+}
+.pdf-text > :not(.markedContent, .pdf-text-end),
+.pdf-text .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-text .markedContent {
+  display: contents;
+}
+.pdf-text ::selection {
+  background: rgb(60 130 250 / 0.3);
+  color: transparent;
+}
+.pdf-text br::selection {
+  background: transparent;
+}
+.pdf-text-end {
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.pdf-text.selecting .pdf-text-end {
+  top: 0;
+}
+.pdf-hit {
+  position: absolute;
+  border-radius: 2px;
+  background: rgb(255 196 0 / 0.35);
+}
+.pdf-hit-current {
+  background: rgb(255 130 0 / 0.5);
+}
+.pdf-press {
+  position: absolute;
+  cursor: pointer;
+}
+.pdf-press:is(:hover, :focus-visible) {
+  outline: 1px solid rgb(60 130 250 / 0.7);
+}
+.pdf-note {
+  position: absolute;
+  z-index: 3;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: rgb(255 226 89);
+  color: #222;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+}
+/* A highlight with no note: its end takes a press, the rest stays text to select. */
+.pdf-mark-corner {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #555;
+  opacity: 0;
+  pointer-events: auto;
+}
+.pdf-page:hover .pdf-mark-corner,
+.pdf-mark-corner:focus-visible {
+  opacity: 1;
+}
+.pdf-field {
+  position: absolute;
+  z-index: 2;
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  background: rgb(60 130 250 / 0.1);
+  color: #111;
+  resize: none;
+}
+.pdf-field:is(:hover, :focus) {
+  border-color: rgb(60 130 250);
+  outline: none;
+}
+.pdf-field[type="checkbox"],
+.pdf-field[type="radio"] {
+  accent-color: #2563eb;
+}
