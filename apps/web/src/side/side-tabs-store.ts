@@ -18,6 +18,10 @@ export interface SideTab {
   readonly shell?: string;
   /** A terminal tab whose open failed (no PTY ever ran): it holds no shell in any checkout. */
   readonly failed?: true;
+  /** The artifact an Artifacts tab shows; absent: the project's list. */
+  readonly artifactId?: string;
+  /** The version it shows; absent: the newest, as it changes. */
+  readonly artifactVersion?: number;
   /** A thread tab: the sub-thread it shows, and its title when it was opened. */
   readonly thread?: SideThreadRef;
   readonly title?: string;
@@ -149,6 +153,19 @@ export const setTabTerminal = (key: string, tabId: string, terminalId: string, s
   const tab = cur?.tabs.find((t) => t.id === tabId);
   if (cur === undefined || tab === undefined || (tab.terminalId === terminalId && tab.shell === shell)) return;
   const next: SideTab = { ...tab, terminalId, ...(shell === undefined ? {} : { shell }) };
+  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? next : t)) });
+};
+
+/** The artifact (and version: absent, the newest) an Artifacts tab shows; null: the project's list. */
+export const setTabArtifact = (key: string, tabId: string, artifactId: string | null, version?: number): void => {
+  const cur = sets.get(key);
+  const tab = cur?.tabs.find((t) => t.id === tabId);
+  if (cur === undefined || tab === undefined || ((tab.artifactId ?? null) === artifactId && tab.artifactVersion === version)) return;
+  const next: SideTab = {
+    id: tab.id,
+    kind: tab.kind,
+    ...(artifactId === null ? {} : { artifactId, ...(version === undefined ? {} : { artifactVersion: version }) }),
+  };
   put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? next : t)) });
 };
 

@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_edit",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "payment",
+        "old_text": "Pay $84",
+        "new_text": "Pay now",
+        "note": "The button says what happens"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The button says Pay now."
+    }
+  ]
+}

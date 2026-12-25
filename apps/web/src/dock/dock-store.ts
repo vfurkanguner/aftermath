@@ -50,6 +50,8 @@ export const PULL_REQUESTS_COMPONENT = "prs";
 /** UI v2: the Skills and Plugins panels, singletons like Docs. */
 export const SKILLS_COMPONENT = "skills";
 export const PLUGINS_COMPONENT = "plugins";
+/** The Artifacts gallery, a singleton like Docs. */
+export const ARTIFACTS_COMPONENT = "artifacts";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
 /**
@@ -160,7 +162,7 @@ export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams 
  */
 type ProjectlessParams = Extract<
   DockPanelParams,
-  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "settings" | "account-terminal" }
+  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "artifacts" | "settings" | "account-terminal" }
 >;
 export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "usage" ||
@@ -170,6 +172,7 @@ export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "prs" ||
   p.kind === "skills" ||
   p.kind === "plugins" ||
+  p.kind === "artifacts" ||
   p.kind === "settings" ||
   p.kind === "account-terminal";
 
@@ -1130,7 +1133,7 @@ export const openUsage = (): void => {
 };
 
 /** The sidebar's Scheduled / From terminal: activates the singleton panel, or adds it (as Usage). */
-const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins"): void => {
+const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "artifacts"): void => {
   const api = dockApi;
   if (api === null) return;
   const existing = api.getPanel(kind);
@@ -1144,6 +1147,8 @@ export const openScheduled = (): void => openSingleton(SCHEDULED_COMPONENT);
 export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONENT);
 /** The sidebar's Docs: activates the singleton Docs panel, or adds it. */
 export const openDocs = (): void => openSingleton(DOCS_COMPONENT);
+/** The sidebar's Artifacts: every project's artifacts in one singleton panel. */
+export const openArtifacts = (): void => openSingleton(ARTIFACTS_COMPONENT);
 /** The sidebar's Pull requests (UI v2): every project's pull requests in one singleton panel. */
 export const openPullRequests = (): void => openSingleton(PULL_REQUESTS_COMPONENT);
 /**

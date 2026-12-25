@@ -94,7 +94,7 @@ const DIST_INPUTS = {
   },
   web: {
     dist: "apps/web/dist",
-    inputs: [...ROOT_INPUTS, ...builtPackage("apps/web"), "apps/web/index.html", ...bundledLibrary("packages/contracts")],
+    inputs: [...ROOT_INPUTS, ...builtPackage("apps/web"), "apps/web/index.html", "apps/web/guest.html", "apps/web/vite.guest.config.ts", ...bundledLibrary("packages/contracts")],
   },
   // Device panel Task 5: the iOS device helper, built by the root `build:device-helper` script
   // (swift, release, arm64). Only the one binary is its dist (`files`): SwiftPM's build dir holds
@@ -163,6 +163,7 @@ const ASAR_REQUIRED = [
   "/apps/desktop/dist/main.js",
   "/apps/desktop/dist/preload.cjs",
   "/apps/web/dist/index.html",
+  "/apps/web/dist/guest/guest.html",
   "/packages/server/dist/main.js",
   "/packages/server/package.json",
 ];

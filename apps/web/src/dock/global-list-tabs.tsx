@@ -29,6 +29,11 @@ export function PluginsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) 
   return <DockTab api={api} title="Plugins" attrs={PLUGINS_ATTRS} icon="plugins" showIcon />;
 }
 
+const ARTIFACTS_ATTRS = { "data-kind": "artifacts" } as const;
+export function ArtifactsGalleryTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
+  return <DockTab api={api} title="Artifacts" attrs={ARTIFACTS_ATTRS} icon="artifact" showIcon />;
+}
+
 const PULL_REQUESTS_ATTRS = { "data-kind": "prs" } as const;
 export function PullRequestsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
   return <DockTab api={api} title="Git" attrs={PULL_REQUESTS_ATTRS} icon="branch" showIcon />;

@@ -17,6 +17,8 @@ import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verify
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 import { relayRoute } from "./relay.js";
+import { sharePages } from "./share-pages.js";
+import { sharesRoute } from "./shares.js";
 
 /*
  * The auth Worker's routes (spec 2026-12-11, "The Worker"). Pure Web `Request`/`Response`, with the
@@ -44,6 +46,9 @@ const route = async (ctx: Ctx): Promise<Response> => {
   const { pathname } = ctx.url;
   const method = ctx.request.method;
   const get = method === "GET" || method === "HEAD";
+
+  // The shares' own host shows shares and nothing else; the sign-in's never shows one.
+  if (ctx.env.SHARE_URL !== undefined && ctx.url.origin === ctx.env.SHARE_URL.trim()) return sharePages(ctx);
 
   if (pathname === "/.well-known/openid-configuration" && get) return discovery(ctx);
   if (pathname === "/jwks" && get) return jwks(ctx);
@@ -80,6 +85,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? (await logoRoute(ctx)) ?? (await inviteLinkRoute(ctx)) ?? (await useLinkRoute(ctx)) ?? notFound();
   }
 
+  if (pathname === "/shares" || pathname.startsWith("/shares/")) return sharesRoute(ctx);
   if (pathname.startsWith("/relay/")) return (await relayRoute(ctx)) ?? notFound();
   if (pathname === "/push/devices" && method === "POST") return registerDevice(ctx);
   if (pathname === "/push/devices" && method === "DELETE") return unregisterDevice(ctx);

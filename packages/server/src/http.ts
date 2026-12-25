@@ -111,7 +111,7 @@ import { syncBeforeMerge } from "./git/sync.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
-import { htmlRendersLayer } from "./frames/html-renders.js";
+import { HtmlRenders, htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
@@ -133,7 +133,7 @@ import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { machineMemoryBytes, machineTestRunsDefault, startMachineSampler } from "./kanban/machine-load.js";
 import { transientMergeWait } from "./kanban/merge-queue.js";
-import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
+import { TestReportCaps, testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { relocateLegacyWorktrees } from "./kanban/relocate-worktrees.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
@@ -184,6 +184,13 @@ import type { AppLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
+import { artifactHandlersLayer } from "./artifacts/handlers.js";
+import { makeDesignComments } from "./artifacts/comments.js";
+import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
+import { makeArtifacts } from "./artifacts/service.js";
+import { makeArtifactShares } from "./artifacts/shares.js";
+import { notesToolsProvider } from "./notes/mcp-tools.js";
+import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { generalDirFor, setGeneralDir } from "./general-dir.js";
@@ -844,6 +851,20 @@ export const startServer = (
     // Card AFT-548: `aftermath-terminal` on an owner chat's turn: a shell in the chat's Terminal tab
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
+    // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
+    const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
+    yield* artifacts.sweep;
+    // Shared by link through the signed-in account; links whose artifact went with its project are ended.
+    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
+    yield* artifactShares.sweep.pipe(Effect.forkIn(scope));
+    // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
+    const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
+    yield* designComments.follow.pipe(Effect.forkIn(scope));
+    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments, artifactShares));
+    // The side panel itself (open, close, what a tab shows) and its notes, for any agent.
+    const sqlClient = Context.get(db, SqlClient.SqlClient);
+    chatService.addTurnTools(notesToolsProvider(sqlClient));
+    chatService.addTurnTools(panelToolsProvider({ sql: sqlClient, artifacts }));
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),
@@ -1211,6 +1232,11 @@ export const startServer = (
       self: Effect.sync(() => ({ hostId: moveMe.hostId, name: moveMe.name })),
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
+      // As `ForgetHost`: the live link, the pairing, and the copies of its reports.
+      forget: (hostId) =>
+        Context.get(links, LinkManager)
+          .forget(hostId)
+          .pipe(Effect.andThen(Context.get(pairingClient, PairingClient).forget(hostId)), Effect.andThen(Effect.sync(() => Context.get(kanban, TestReportCaps).dropHostCopies(hostId)))),
       auth: Context.get(auth, AuthService),
       cloud: {
         gate: cloudGate,
@@ -1552,6 +1578,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      artifactHandlersLayer(artifacts, designComments, artifactShares),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),

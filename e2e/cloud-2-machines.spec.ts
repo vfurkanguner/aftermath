@@ -54,7 +54,7 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(mine.getByTestId("machine-state")).toHaveText(/^(Online|Working|Waiting for you)$/);
   await expect(mine.getByTestId("machine-subtitle")).toHaveText("This Mac");
   await expect(mine.getByTestId("machine-route")).toHaveCount(0);
-  await expect(mine.getByTestId("machine-forget")).toHaveCount(0);
+  await expect(page.getByTestId("machine-remove")).toHaveCount(0);
   await expect(mine.getByTestId("machine-diagnose")).toHaveCount(0);
   // Alone, its card shows how busy it is, and the ways to add another machine follow.
   await expect(mine.getByTestId("machine-meter").first()).toContainText("Memory", { timeout: UI_MS });
@@ -215,9 +215,9 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
       [down.getByTestId("machine-open"), "height", "28px"],
       [down.getByTestId("machine-open"), "font-size", "12px"],
     ]);
-    // Forget sits in the row's More menu (UI v2).
+    // Remove sits in the row's More menu (UI v2).
     await down.getByTestId("machine-more").click();
-    await expect(page.getByTestId("machine-forget")).toBeVisible();
+    await expect(page.getByTestId("machine-remove")).toBeVisible();
     await down.getByTestId("machine-more").click();
 
     // Nothing listens: the network step names the address and what the OS said, with a fix;
@@ -254,18 +254,18 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await diagnosis.getByTestId("diagnosis-close").click();
     await expect(diagnosis).toHaveCount(0);
 
-    // Forget asks first and says what stays; Cancel keeps it, then it leaves the list.
+    // Remove asks first and says what stays; Cancel keeps it, then it leaves the list.
     await down.getByTestId("machine-more").click();
-    await page.getByTestId("machine-forget").click();
+    await page.getByTestId("machine-remove").click();
     const leave = page.getByTestId("machine-leave-dialog");
-    await expect(leave).toContainText(/Forget .+\?/, { timeout: UI_MS });
-    await expect(leave).toContainText("Its files and threads stay on");
-    await page.screenshot({ path: join(SHOTS, "forget.png") });
+    await expect(leave).toContainText(/Remove .+\?/, { timeout: UI_MS });
+    await expect(leave).toContainText("Its files and threads stay on it");
+    await page.screenshot({ path: join(SHOTS, "remove.png") });
     await leave.getByTestId("machine-leave-cancel").click();
     await expect(leave).toHaveCount(0, { timeout: UI_MS });
     await expect(down).toBeVisible();
     await down.getByTestId("machine-more").click();
-    await page.getByTestId("machine-forget").click();
+    await page.getByTestId("machine-remove").click();
     await leave.getByTestId("machine-leave-confirm").click();
     await expect(down).toHaveCount(0, { timeout: UI_MS });
     await expect(quiet).toBeVisible();

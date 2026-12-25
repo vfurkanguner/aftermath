@@ -1,4 +1,4 @@
-import { isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { artifactOfToolCall, isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import type { PartView } from "@/data/thread-view";
 import { type BatchKind, batchKind, type ToolPart } from "./steps";
 
@@ -122,6 +122,8 @@ export interface SplitTurn {
   readonly answered: boolean;
   /** Pages (`.html`) written behind the fold: their Render stays on show. */
   readonly pages: readonly ToolPart[];
+  /** Artifacts published behind the fold, each by its newest call: their card stays on show. */
+  readonly artifacts: readonly ToolPart[];
 }
 
 /** A finished turn: the agent's last run of words is its answer; the work before it folds away. */
@@ -138,8 +140,11 @@ export const splitTurn = (segments: readonly PartSegment[]): SplitTurn => {
     else if (role === "shown" || (role === "text" && i >= first && i <= last)) shown.push(s);
     else work.push(s);
   });
-  const pages = work
-    .flatMap((s) => (s.kind === "batch" ? s.parts : s.kind === "part" && s.part.kind === "tool" ? [s.part] : []))
-    .filter((p) => writtenHtmlPath(p) !== null);
-  return { work, threads, shown, answered: last !== -1, pages };
+  const calls = work.flatMap((s) => (s.kind === "batch" ? s.parts : s.kind === "part" && s.part.kind === "tool" ? [s.part] : []));
+  const published = new Map<string, ToolPart>();
+  for (const p of calls) {
+    const artifact = artifactOfToolCall(p.name, p.output, p.isError);
+    if (artifact !== null) published.set(artifact.id, p);
+  }
+  return { work, threads, shown, answered: last !== -1, pages: calls.filter((p) => writtenHtmlPath(p) !== null), artifacts: [...published.values()] };
 };

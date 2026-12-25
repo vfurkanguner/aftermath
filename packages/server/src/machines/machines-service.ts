@@ -104,9 +104,12 @@ export interface MachinesDeps {
   readonly self: Effect.Effect<{ readonly hostId: string | null; readonly name: string }>;
   readonly workspace: () => Stream.Stream<Workspace>;
   readonly localNetwork: Stream.Stream<LocalNetworkState>;
+  /** Ends this Mac's pairing with a host and drops what it kept of it (`ForgetHost`). */
+  readonly forget: (hostId: string) => Effect.Effect<void>;
   readonly auth: {
     readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
     readonly directoryMachines: Effect.Effect<readonly DirectoryEntry[] | undefined>;
+    readonly removeDirectoryMachine: (hostId: string) => Effect.Effect<boolean | undefined>;
   };
   /** Cloud 3: the control plane's view of cloud hosts (states, wake); absent: none is known. */
   readonly cloud?:
@@ -476,6 +479,23 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       directory = undefined;
     });
 
+  /**
+   * Takes another Mac or an own server off the account and this Mac. The account's row first: when
+   * it cannot be deleted nothing changes, else the machine would come back unconnected.
+   */
+  const remove = (machineId: string) =>
+    Effect.gen(function* () {
+      const self = yield* deps.self;
+      const known = (yield* snapshot).find((m) => m.id === machineId);
+      // This Mac leaves by signing out; a cloud host the control plane runs by `removeCloud`.
+      if (known === undefined || machineId === self.hostId || known.kind === "this-mac" || known.cloud != null) {
+        return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
+      }
+      if ((yield* deps.auth.removeDirectoryMachine(machineId)) === false) return yield* Effect.fail(new MachineConnectFailed({ reason: "unreachable" }));
+      if (known.connected) yield* deps.forget(machineId);
+      directory = undefined;
+    });
+
   /** Cloud 3: this month's usage and the limits (null: not signed in, not set up, unreadable). */
   const cloudUsage = Effect.gen(function* () {
     const read = deps.cloud?.usage;
@@ -723,7 +743,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, remove, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

@@ -320,7 +320,8 @@ const startClient = async (
     self: Effect.succeed({ hostId: null, name: "Studio" }),
     workspace: () => Stream.empty,
     localNetwork: Stream.empty,
-    auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed(directory) },
+    forget: () => Effect.void,
+    auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed(directory), removeDirectoryMachine: () => Effect.succeed(undefined) },
     ...extra,
   });
   return { service, sql: runtime };
@@ -389,7 +390,8 @@ describe("the Machines service against the fake host", () => {
         self: Effect.succeed({ hostId: null, name: "Studio" }),
         workspace: () => Stream.empty,
         localNetwork: Stream.empty,
-        auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(host.issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed([entry]) },
+        forget: () => Effect.void,
+        auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(host.issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed([entry]), removeDirectoryMachine: () => Effect.succeed(undefined) },
       }).connect(HOST_ID),
     );
     const refused = await Effect.runPromise(Effect.flip(changed.service.connect(HOST_ID)));
@@ -397,6 +399,46 @@ describe("the Machines service against the fake host", () => {
     const diagnosis = await Effect.runPromise(changed.service.diagnose(HOST_ID));
     expect(diagnosis.identity?.saved).not.toBe(diagnosis.identity?.fresh);
     expect(diagnosis.stages.find((s) => s.stage === "host")).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("removing a machine", () => {
+  const mac = { hostId: "old-mac-000000", name: "Old Mac", noisePub: "x", routes: ["10.0.0.9:52345"] };
+
+  test("one this Mac never connected to leaves the account; this Mac and an unknown one are refused", async () => {
+    const rows = [mac];
+    const removed: string[] = [];
+    const client = await startClient("", rows, undefined, {
+      self: Effect.succeed({ hostId: "this-mac-000000", name: "Studio" }),
+      auth: {
+        machineHostToken: () => Effect.succeed(undefined),
+        directoryMachines: Effect.sync(() => [...rows]),
+        removeDirectoryMachine: (id) => Effect.sync(() => (removed.push(id), rows.splice(0), true)),
+      },
+    });
+    for (const id of ["this-mac-000000", "nobody"]) expect(await Effect.runPromise(Effect.flip(client.service.remove(id)))).toMatchObject({ _tag: "NotFound" });
+    expect(removed).toEqual([]);
+    await Effect.runPromise(client.service.remove(mac.hostId));
+    expect(removed).toEqual([mac.hostId]);
+    expect((await Effect.runPromise(client.service.snapshot)).map((m) => m.kind)).toEqual(["this-mac"]);
+  });
+
+  test("a connected one is forgotten here too, but only once the account let it go", async () => {
+    const host = await startHost({ owner: "unclaimed" });
+    const code = (await Effect.runPromise(host.claim.currentCode))!;
+    let answer: boolean | undefined = false;
+    const forgotten: string[] = [];
+    const client = await startClient(host.issuer, [], undefined, {
+      forget: (id) => Effect.sync(() => void forgotten.push(id)),
+      auth: { machineHostToken: (id, nonce) => Effect.promise(() => hostToken(host.issuer, OWNER, id)(nonce)), directoryMachines: Effect.succeed([]), removeDirectoryMachine: () => Effect.sync(() => answer) },
+    });
+    await Effect.runPromise(client.service.addServer(serverPairLinkText({ hostId: HOST_ID, noisePub: host.noisePub, address: "127.0.0.1", port: host.route.port, code })));
+    expect(await Effect.runPromise(Effect.flip(client.service.remove(HOST_ID)))).toMatchObject({ reason: "unreachable" });
+    expect(forgotten).toEqual([]);
+    // No account on this Mac: there is only its own pairing to end.
+    answer = undefined;
+    await Effect.runPromise(client.service.remove(HOST_ID));
+    expect(forgotten).toEqual([HOST_ID]);
   });
 });
 

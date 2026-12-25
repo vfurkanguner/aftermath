@@ -24,6 +24,7 @@ export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<
         ConnectMachine: ({ machineId }) => machines.connect(machineId).pipe(dbBoundary("ConnectMachine")),
         CreateCloudHost: ({ name }) => machines.createCloud(name).pipe(dbBoundary("CreateCloudHost")),
         RemoveCloudHost: ({ machineId }) => machines.removeCloud(machineId).pipe(dbBoundary("RemoveCloudHost")),
+        RemoveMachine: ({ machineId }) => machines.remove(machineId).pipe(dbBoundary("RemoveMachine")),
         GetCloudUsage: () => machines.cloudUsage.pipe(dbBoundary("GetCloudUsage")),
         SetCloudLimit: ({ period, usd }) => machines.setCloudLimit(period, usd).pipe(dbBoundary("SetCloudLimit")),
         WakeMachine: ({ machineId }) => machines.wake(machineId).pipe(dbBoundary("WakeMachine")),

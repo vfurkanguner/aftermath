@@ -1,0 +1,172 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_CLAUDE_ACCOUNT_ID } from "@aftermath/contracts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import type { Bucket } from "../../../../infra/auth-worker/src/env.js";
+import { ISSUER, setup } from "../../../../infra/auth-worker/test/harness.js";
+import { makeAccountClient } from "../auth/account-client.js";
+import { makeAccountTokenStore } from "../auth/account-token.js";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
+import { artifactToolsProvider } from "./mcp-tools.js";
+import { type ArtifactsShape, makeArtifacts } from "./service.js";
+import { type ArtifactSharesShape, makeArtifactShares } from "./shares.js";
+
+/** Sharing by link: this Mac's side against the real auth Worker's routes, with R2 in memory. */
+
+const SHARE = "https://share.example.test";
+let dir: string;
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "artifact-shares-")));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+interface Env {
+  readonly artifacts: ArtifactsShape;
+  readonly shares: ArtifactSharesShape;
+  readonly projectId: string;
+  readonly objects: Map<string, Uint8Array>;
+  readonly net: { down: boolean };
+  /** Signs this Mac in to another account (null: out). */
+  readonly signIn: (who: string | null) => Promise<void>;
+  readonly tool: (name: string, input: Record<string, unknown>) => Effect.Effect<{ text: string; isError: boolean }>;
+  readonly links: () => number;
+}
+
+const run = async (body: (env: Env) => Effect.Effect<void, unknown, SqlClient.SqlClient>): Promise<void> => {
+  const objects = new Map<string, Uint8Array>();
+  const r2: Bucket = {
+    put: async (key, value) => void objects.set(key, Uint8Array.from(value)),
+    get: async () => null,
+    delete: async (key) => void objects.delete(key),
+  };
+  const w = await setup({ SHARES: r2, SHARE_URL: SHARE, AUTH_URL: ISSUER });
+  const refreshOf = async (sub: string) => (await w.tokensFor({ sub, email: `${sub}@example.com`, email_verified: true })).refresh_token;
+  const net = { down: false };
+  const tokens = makeAccountTokenStore(await refreshOf("ada"), null);
+  const client = makeAccountClient({ authUrl: ISSUER, tokens, log: () => undefined, fetch: (url, init) => (net.down ? Promise.reject(new Error("down")) : w.call(url.slice(ISSUER.length), init)) });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { id: projectId } = yield* Projects.insertOrGet({ name: "p", path: dir });
+      yield* Threads.insert({ id: "t1", projectId, title: "t", agent: "claude", model: "m", permissionMode: "ask", accountId: DEFAULT_CLAUDE_ACCOUNT_ID });
+      const artifacts = makeArtifacts({ dataDir: dir, sql, renders: { grantArtifact: () => "" } });
+      const shares = makeArtifactShares({ sql, artifacts, request: (...args) => Effect.promise(async () => (tokens.get() === null ? undefined : client.shareRequest(...args))) });
+      const server = artifactToolsProvider(artifacts, {} as never, shares)({ threadId: "t1", turnId: "u1", projectId, caller: "local", cardTurn: false })[0]!;
+      yield* body({
+        artifacts,
+        shares,
+        projectId,
+        objects,
+        net,
+        signIn: async (who) => {
+          tokens.set(who === null ? null : await refreshOf(who));
+          client.reset();
+        },
+        tool: (name, input) => server.tools.find((t) => t.name === name)!.call(input),
+        links: () => Number(w.sqlite.prepare("SELECT COUNT(*) AS n FROM shares").get()!.n),
+      });
+    }).pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+  );
+};
+const page = (env: Env, html: string, artifactId?: string) =>
+  env.artifacts.publish({ threadId: "t1", projectId: env.projectId, title: "Report", html, ...(artifactId === undefined ? {} : { artifactId }) });
+const reason = <A, R>(effect: Effect.Effect<A, { readonly reason: string }, R>) =>
+  effect.pipe(
+    Effect.as("done"),
+    Effect.catch((e) => Effect.succeed(e.reason)),
+  );
+const text = (bytes: Uint8Array | undefined): string => Buffer.from(bytes ?? []).toString("utf8");
+
+test("shares the newest version, updates behind the same link, and ends it", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const a = yield* page(env, "<p>öne</p>");
+      expect(yield* env.shares.get(a.id)).toBeNull();
+      const first = yield* env.shares.share(a.id);
+      expect(first).toMatchObject({ version: 1, updatedMs: a.updatedMs });
+      expect(first.url.startsWith(`${SHARE}/`)).toBe(true);
+      expect([...env.objects.values()].map(text)).toEqual(["<p>öne</p>"]);
+      yield* page(env, "two", a.id);
+      // A new version stays on this Mac until it is shared.
+      expect([...env.objects.values()].map(text)).toEqual(["<p>öne</p>"]);
+      const second = yield* env.shares.share(a.id);
+      expect(second).toMatchObject({ url: first.url, version: 2 });
+      expect([...env.objects.values()].map(text)).toEqual(["two"]);
+      yield* env.shares.unshare(a.id);
+      expect(yield* env.shares.get(a.id)).toBeNull();
+      expect([env.objects.size, env.links()]).toEqual([0, 0]);
+    }),
+  ));
+
+test("a design shares its drawn screens only", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const base = { threadId: "t1", turnId: "u1", projectId: env.projectId };
+      const { artifact } = yield* env.artifacts.design({ ...base, title: "Checkout", change: { do: "plan", names: ["Cart", "Pay"] } });
+      expect(yield* reason(env.shares.share(artifact.id))).toBe("nothing-drawn");
+      yield* env.artifacts.design({ ...base, artifactId: artifact.id, change: { do: "screen", screen: "Pay", html: "<p>pay</p>" } });
+      yield* env.shares.share(artifact.id);
+      expect([...env.objects.values()].map(text)).toEqual(["<p>pay</p>"]);
+    }),
+  ));
+
+test("signed out, offline and another account's link are told apart, and none loses the link", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const a = yield* page(env, "x");
+      yield* Effect.promise(() => env.signIn(null));
+      expect(yield* reason(env.shares.share(a.id))).toBe("signed-out");
+      yield* Effect.promise(() => env.signIn("ada"));
+      const { url } = yield* env.shares.share(a.id);
+      env.net.down = true;
+      expect(yield* reason(env.shares.unshare(a.id))).toBe("offline");
+      env.net.down = false;
+      yield* Effect.promise(() => env.signIn("bo"));
+      expect(yield* reason(env.shares.share(a.id))).toBe("other-account");
+      expect(yield* reason(env.shares.unshare(a.id))).toBe("other-account");
+      expect((yield* env.shares.get(a.id))?.url).toBe(url);
+    }),
+  ));
+
+test("deleting ends the link first; a link left by a removed project ends at the next boot", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const a = yield* page(env, "a");
+      const b = yield* page(env, "b");
+      yield* env.shares.share(a.id);
+      yield* env.shares.share(b.id);
+      env.net.down = true;
+      const refused = yield* env.tool("artifact_delete", { artifact: a.id });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("did not answer");
+      expect((yield* env.artifacts.get(a.id)).artifact.id).toBe(a.id);
+      env.net.down = false;
+      expect((yield* env.tool("artifact_delete", { artifact: a.id })).isError).toBe(false);
+      expect(env.links()).toBe(1);
+      yield* sql`DELETE FROM artifacts WHERE id = ${b.id}`;
+      env.net.down = true;
+      yield* env.shares.sweep;
+      expect(env.links()).toBe(1);
+      env.net.down = false;
+      yield* env.shares.sweep;
+      expect([env.links(), env.objects.size]).toEqual([0, 0]);
+    }),
+  ));
+
+test("an agent shares and stops sharing, in its own project only", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const a = yield* page(env, "a");
+      const shared = yield* env.tool("artifact_share", { artifact: a.id });
+      expect(shared.text).toContain((yield* env.shares.get(a.id))!.url);
+      expect(yield* reason(env.shares.share(a.id, "another-project"))).toBe("not-found");
+      expect((yield* env.tool("artifact_unshare", { artifact: a.id })).isError).toBe(false);
+      expect(env.links()).toBe(0);
+    }),
+  ));

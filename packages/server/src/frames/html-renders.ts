@@ -43,6 +43,10 @@ export type RenderEntry =
       readonly entry: string;
       readonly confinement: Confinement;
       readonly projectId: string;
+      /** An artifact's version: shown without the owner asking, so its frame reaches no network. */
+      readonly closed?: true;
+      /** A design's screens: each page gets `PICKER`, so the canvas can ask what is under the pointer. */
+      readonly pick?: true;
     }
   | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string }
   /** MCP Apps (spec 2026-12-07): a tool's view, served with the CSP its server declared. */
@@ -54,6 +58,8 @@ export interface HtmlRendersShape {
   readonly lookup: (cap: string) => Option.Option<RenderEntry>;
   /** A cap for an MCP App view's HTML (the caller checked the thread); its URL. */
   readonly grantApp: (projectId: string, html: string, csp: McpUiCsp) => string;
+  /** A cap for an artifact version's own folder (the caller checked it; a real path); its URL. */
+  readonly grantArtifact: (projectId: string, dir: string, entry: string, pick?: boolean) => string;
 }
 
 export class HtmlRenders extends Context.Service<HtmlRenders, HtmlRendersShape>()("aftermath/HtmlRenders") {}
@@ -164,6 +170,9 @@ export const htmlRendersLayer = Layer.effect(
     const grantApp: HtmlRendersShape["grantApp"] = (projectId, html, csp) =>
       frameUrl(store.put({ kind: "mcp-app", html: Buffer.from(html, "utf8"), csp, projectId }), MCP_APP_VIEW_FILE);
 
-    return HtmlRenders.of({ grantFile, grantBlock, grantApp, lookup: store.lookup });
+    const grantArtifact: HtmlRendersShape["grantArtifact"] = (projectId, dir, entry, pick = false) =>
+      frameUrl(store.put({ kind: "file", dir, entry, confinement: { roots: [dir], excluded: [] }, projectId, closed: true, ...(pick ? { pick: true as const } : {}) }), entry);
+
+    return HtmlRenders.of({ grantFile, grantBlock, grantApp, grantArtifact, lookup: store.lookup });
   }),
 );

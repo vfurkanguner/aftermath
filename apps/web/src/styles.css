@@ -1792,3 +1792,10 @@
   line-height: 34px;
   letter-spacing: -0.02em;
 }
+
+/* A design's canvas: a quiet dot grid behind the screens. */
+.design-canvas {
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.5px);
+  background-size: 24px 24px;
+}

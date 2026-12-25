@@ -1,4 +1,4 @@
-import type { MediaSource, QueuedAttachment, QueuedMessage, QueuePauseReason } from "@aftermath/contracts";
+import { type MediaSource, type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
 import { useMemo } from "react";
@@ -125,7 +125,7 @@ export function QueuedMessages({
       </header>
       <ol className="flex flex-col divide-y divide-sidebar-line">
         {queue.map((message, index) => {
-          const line = preview(message.text);
+          const line = preview(withoutNoteMarker(message.text));
           return (
             <li
               key={message.id}
@@ -136,7 +136,7 @@ export function QueuedMessages({
               <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
                 {index + 1}
               </span>
-              <span data-testid="queued-message-text" title={message.text} className={cn("min-w-0 flex-1 truncate", line === "" && "text-text-muted")}>
+              <span data-testid="queued-message-text" title={withoutNoteMarker(message.text)} className={cn("min-w-0 flex-1 truncate", line === "" && "text-text-muted")}>
                 {line === "" ? EMPTY_TEXT : line}
               </span>
               {message.attachments.length > 0 ? (

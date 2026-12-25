@@ -114,6 +114,9 @@ export const checksItself = (m: Machine): boolean => (m.kind === "mac" || m.kind
 export const stageTitle = (s: StageResult, m: Pick<Machine, "name" | "kind">): string =>
   s.status !== "ok" && m.kind === "cloud" ? s.text : MACHINES_COPY.diagnosis[s.status === "ok" ? "ok" : "bad"][s.stage].replace("{name}", m.name);
 
+/** Any other machine can be taken off the account and this Mac, connected or not; one the control plane runs is removed there (`canRemoveCloud`). */
+export const canRemove = (m: Machine): boolean => m.kind !== "this-mac" && m.cloud == null;
+
 /** Cloud hosts can be removed from their row (the control plane checks who may). */
 export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
 
