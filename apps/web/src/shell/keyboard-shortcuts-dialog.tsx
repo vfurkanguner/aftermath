@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { filterShortcuts } from "./keyboard-shortcuts-list";
+import { keyboardShortcutsQuery } from "./keyboard-shortcuts-open";
 
 /** Every key the app has, in groups, with a search over them (the status bar's keyboard button). */
 export function KeyboardShortcutsDialog({ open, onClose }: { readonly open: boolean; readonly onClose: () => void }) {
@@ -20,7 +21,7 @@ export function KeyboardShortcutsDialog({ open, onClose }: { readonly open: bool
 }
 
 function ShortcutList() {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(keyboardShortcutsQuery);
   const groups = filterShortcuts(query);
   return (
     <>

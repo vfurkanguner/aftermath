@@ -187,6 +187,8 @@ import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { artifactHandlersLayer } from "./artifacts/handlers.js";
 import { makeDesignComments } from "./artifacts/comments.js";
 import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
+import { makePagePrinter } from "./artifacts/printer.js";
+import { makeDesignLive } from "./artifacts/live.js";
 import { makeArtifacts } from "./artifacts/service.js";
 import { makeArtifactShares } from "./artifacts/shares.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
@@ -852,7 +854,17 @@ export const startServer = (
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
-    const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
+    const printer = makePagePrinter(opts.shellPort.post);
+    if (opts.shellPort.connected) yield* Stream.runForEach(opts.shellPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
+    const designLive = makeDesignLive();
+    const artifacts = makeArtifacts({
+      changed: designLive.changed,
+      dataDir: opts.dataDir,
+      sql: Context.get(db, SqlClient.SqlClient),
+      renders: Context.get(renders, HtmlRenders),
+      printer: opts.shellPort.connected ? printer.run : undefined,
+      drawer: opts.shellPort.connected ? printer.draw : undefined,
+    });
     yield* artifacts.sweep;
     // Shared by link through the signed-in account; links whose artifact went with its project are ended.
     const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
@@ -860,7 +872,7 @@ export const startServer = (
     // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
     const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
     yield* designComments.follow.pipe(Effect.forkIn(scope));
-    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments, artifactShares));
+    chatService.addTurnTools(artifactToolsProvider(artifacts, designComments, artifactShares, designLive));
     // The side panel itself (open, close, what a tab shows) and its notes, for any agent.
     const sqlClient = Context.get(db, SqlClient.SqlClient);
     chatService.addTurnTools(notesToolsProvider(sqlClient));
@@ -1578,7 +1590,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      artifactHandlersLayer(artifacts, designComments, artifactShares),
+      artifactHandlersLayer(artifacts, designComments, artifactShares, designLive, Context.get(db, SqlClient.SqlClient)),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),
@@ -1670,6 +1682,7 @@ export const startServer = (
           Layer.provide(Layer.succeedContext(links)),
           Layer.provide(Layer.succeedContext(pairingClient)),
           Layer.provide(Layer.succeedContext(kanban)),
+          Layer.provide(Layer.succeedContext(renders)),
           Layer.provide(Layer.succeedContext(db)),
         ),
       ),

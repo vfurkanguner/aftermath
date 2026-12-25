@@ -1,10 +1,10 @@
-import type { Artifact, ArtifactDetail } from "@aftermath/contracts";
+import type { ArtifactKind, Artifact, ArtifactDetail } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 import { call } from "./connection";
 
 /*
  * Artifacts in the renderer: each project's list and each artifact's versions, read from the server
- * when something shows them and again when an agent publishes (`artifactPublished`). Only agents
+ * when something shows them and again when an agent publishes or someone changes one (`artifactPublished`). Only agents
  * change artifacts, so nothing here writes.
  */
 
@@ -73,7 +73,7 @@ export const loadArtifacts = (projectId: string): Promise<void> =>
     emit();
   });
 
-const notFound = (error: unknown): boolean => typeof error === "object" && error !== null && "reason" in error && error.reason === "not-found";
+const notFound = (error: unknown): boolean => typeof error === "object" && error !== null && (("reason" in error && error.reason === "not-found") || ("_tag" in error && error._tag === "NotFound"));
 
 export const loadArtifact = (id: string): Promise<void> =>
   once(`one:${id}`, async () => {
@@ -123,5 +123,5 @@ export const useArtifactsVersion = (): number => useSyncExternalStore(subscribe,
 /** An artifact's title as held now, or null. */
 export const artifactTitle = (id: string): string | null => details.get(id)?.detail?.artifact.title ?? null;
 
-/** The artifact is a design, as held now. */
-export const isDesignArtifact = (id: string): boolean => details.get(id)?.detail?.artifact.kind === "design";
+/** What an artifact is, as held now. */
+export const artifactKindOf = (id: string): ArtifactKind | undefined => details.get(id)?.detail?.artifact.kind;

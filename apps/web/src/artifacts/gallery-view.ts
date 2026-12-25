@@ -1,4 +1,5 @@
 import type { Artifact, ArtifactKind } from "@aftermath/contracts";
+import type { IconName } from "@/components/ui/icon";
 
 /* What the Artifacts gallery shows, pure. */
 
@@ -7,8 +8,21 @@ export const GALLERY_KINDS: ReadonlyArray<{ readonly value: GalleryKind; readonl
   { value: "all", label: "All" },
   { value: "design", label: "Designs" },
   { value: "page", label: "Pages" },
+  { value: "whiteboard", label: "Whiteboards" },
+  { value: "sheet", label: "Spreadsheets" },
+  { value: "pdf", label: "PDFs" },
+  { value: "system", label: "Design systems" },
 ];
-export const kindLabel = (kind: ArtifactKind): string => (kind === "design" ? "Design" : "Page");
+const KINDS: Readonly<Record<ArtifactKind, { readonly label: string; readonly icon: IconName }>> = {
+  page: { label: "Page", icon: "artifact" },
+  design: { label: "Design", icon: "design" },
+  pdf: { label: "PDF", icon: "filePdf" },
+  sheet: { label: "Spreadsheet", icon: "table" },
+  system: { label: "Design system", icon: "system" },
+  whiteboard: { label: "Whiteboard", icon: "whiteboard" },
+};
+export const kindLabel = (kind: ArtifactKind): string => KINDS[kind].label;
+export const kindIcon = (kind: ArtifactKind | undefined): IconName => KINDS[kind ?? "page"].icon;
 
 /** `projectId` null: every project's. */
 export const filterArtifacts = (all: readonly Artifact[], by: { readonly kind: GalleryKind; readonly projectId: string | null; readonly query: string }): Artifact[] => {

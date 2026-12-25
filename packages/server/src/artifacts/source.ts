@@ -79,8 +79,8 @@ const filesUnder = async (dir: string): Promise<string[]> => {
   return out;
 };
 
-/** The files at `path` (relative to `cwd`, or absolute inside `root`, `cwd`'s real path). */
-export const readSource = async (cwd: string, root: string, excluded: ReadonlyArray<string>, path: string): Promise<SourceFile[]> => {
+/** `path` as it really is, once it lies where a chat's agent may point. */
+const confined = (cwd: string, root: string, excluded: ReadonlyArray<string>, path: string): string => {
   let real: string;
   try {
     // Joined by hand, not `resolve`d: `..` is applied physically, after symlinks.
@@ -89,6 +89,21 @@ export const readSource = async (cwd: string, root: string, excluded: ReadonlyAr
     throw new SourceRefused(SOURCE_COPY.outside);
   }
   if (!isInsideDir(root, real) || excluded.some((dir) => isInsideExcluded(dir, real))) throw new SourceRefused(SOURCE_COPY.outside);
+  return real;
+};
+
+/** One file at `path`, with a name `kinds` allows. */
+export const readOne = async (cwd: string, root: string, excluded: ReadonlyArray<string>, path: string, kinds: RegExp, wrong: string): Promise<Uint8Array> => {
+  const real = confined(cwd, root, excluded, path);
+  const stats = await lstatOf(real);
+  if (stats === null) throw new SourceRefused(SOURCE_COPY.missing);
+  if (!stats.isFile() || !kinds.test(real)) throw new SourceRefused(wrong);
+  return reader({ roots: [root], excluded })(real, basename(real));
+};
+
+/** The files at `path` (relative to `cwd`, or absolute inside `root`, `cwd`'s real path). */
+export const readSource = async (cwd: string, root: string, excluded: ReadonlyArray<string>, path: string): Promise<SourceFile[]> => {
+  const real = confined(cwd, root, excluded, path);
   const stats = await lstatOf(real);
   if (stats === null) throw new SourceRefused(SOURCE_COPY.missing);
   const read = reader({ roots: [root], excluded });

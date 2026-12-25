@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, defineConfig } from "vite-plus";
 
@@ -49,10 +51,18 @@ const CEREMONY_RESOLVED = `\0${CEREMONY_MODULE}`;
 const CEREMONY_ENTRY = fileURLToPath(new URL("./src/auth/ceremony-client.ts", import.meta.url));
 const CEREMONY_TARGET = "es2022";
 /**
- * Server sources built for the browser, never loaded by the server process: the bundling rule
+ * The PDF worker (`src/pdf/worker.ts`) with pdf.js, and pdf.js's character tables: strings in chunks
+ * of their own, loaded with the first PDF. pdf.js's licence ships beside the bundle.
+ */
+const PDF_WORKER_MODULE = "virtual:aftermath-pdf-worker";
+const PDF_CMAPS_MODULE = "virtual:aftermath-pdf-cmaps";
+const PDF_WORKER_ENTRY = fileURLToPath(new URL("./src/pdf/worker.ts", import.meta.url));
+const PDFJS = dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
+/**
+ * Server sources built apart from it, never loaded by the server process itself: the bundling rule
  * (scripts/check-packaging-externals.mjs) leaves their imports out.
  */
-export const BROWSER_ENTRIES: ReadonlyArray<string> = [CEREMONY_ENTRY];
+export const BROWSER_ENTRIES: ReadonlyArray<string> = [CEREMONY_ENTRY, PDF_WORKER_ENTRY];
 const ceremonyBundle = {
   name: "aftermath-ceremony-bundle",
   resolveId(id: string) {
@@ -79,8 +89,37 @@ const ceremonyBundle = {
   },
 };
 
+const pdfBundles = {
+  name: "aftermath-pdf-bundles",
+  resolveId(id: string) {
+    return id === PDF_WORKER_MODULE || id === PDF_CMAPS_MODULE ? `\0${id}` : null;
+  },
+  async load(this: { addWatchFile: (file: string) => void }, id: string) {
+    if (id === `\0${PDF_CMAPS_MODULE}`) {
+      const dir = join(PDFJS, "cmaps");
+      const names = readdirSync(dir).filter((n) => n.endsWith(".bcmap"));
+      return `export default ${JSON.stringify(Object.fromEntries(names.map((n) => [n, readFileSync(join(dir, n)).toString("base64")])))};`;
+    }
+    if (id !== `\0${PDF_WORKER_MODULE}`) return null;
+    for (const name of ["worker.ts", "worker-quiet.ts"]) this.addWatchFile(join(dirname(PDF_WORKER_ENTRY), name));
+    const result = await build({
+      configFile: false,
+      logLevel: "error",
+      ssr: { noExternal: true },
+      build: { write: false, ssr: true, target: "node22", minify: true, sourcemap: false, lib: { entry: PDF_WORKER_ENTRY, formats: ["cjs"], fileName: "worker" } },
+    });
+    const outputs = Array.isArray(result) ? result : [result];
+    const chunks = outputs.flatMap((o) => ("output" in o ? o.output : [])).filter((c) => c.type === "chunk");
+    if (chunks.length !== 1 || chunks[0]?.type !== "chunk") throw new Error(`aftermath-pdf-bundles: expected one chunk, got ${chunks.length}`);
+    return `export default ${JSON.stringify(chunks[0].code)};`;
+  },
+  generateBundle(this: { emitFile: (file: { type: "asset"; fileName: string; source: string }) => string }) {
+    this.emitFile({ type: "asset", fileName: "licenses/pdfjs-dist/LICENSE", source: readFileSync(join(PDFJS, "LICENSE"), "utf8") });
+  },
+};
+
 export default defineConfig({
-  plugins: [protoNotices, literalNodeSqlite, ceremonyBundle],
+  plugins: [protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
   build: {
     ssr: true,
     target: "node22",
@@ -114,6 +153,11 @@ export default defineConfig({
       // Pure JS: bundled, so the packaged app's runtime externals stay the four in
       // scripts/check-externals.mjs (RUNTIME_EXTERNALS).
       "fractional-indexing",
+      // Excel files (contracts `sheet-xlsx.ts`).
+      "fflate",
+      // A screen's HTML, read to change one element of it (`artifacts/screen-html.ts`).
+      "parse5",
+      "entities",
       // The emulator's gRPC client (device panel): pure JS, bundled with its whole tree.
       "@grpc/grpc-js",
       "@grpc/proto-loader",

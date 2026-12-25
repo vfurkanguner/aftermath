@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.1.6"
+    "effect": "4.1.6",
+    "fflate": "0.8.3"
   }
 }

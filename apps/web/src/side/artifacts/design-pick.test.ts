@@ -1,6 +1,7 @@
 import type { GrantedScreen } from "@aftermath/contracts";
 import { expect, it } from "vite-plus/test";
-import { pickedOf, screenAt, within } from "./design-pick";
+import { layersOf, saidOf, pickedOf, screenAt, within } from "./design-pick";
+import { playStep } from "./design-play";
 
 const screen: GrantedScreen = { id: "a", name: "A", x: 100, y: 0, width: 200, height: 400, rev: "r", url: null };
 
@@ -18,4 +19,24 @@ it("a page's answer is checked, cut and kept inside the screen", () => {
   expect(pickedOf(answer, 4, screen)).toBeUndefined();
   expect(pickedOf({ ...answer, target: { ...answer.target, kind: "<b>" } }, 3, screen)).toBeUndefined();
   expect(within({ x: 500, y: 0, width: 10, height: 10 }, screen).width).toBe(0);
+});
+
+it("what a played screen says is a link or one of Play's keys, nothing else", () => {
+  expect(saidOf({ aftermath: "go", to: "payment" })).toEqual({ aftermath: "go", to: "payment" });
+  expect(saidOf({ aftermath: "key", key: "Escape" })).toEqual({ aftermath: "key", key: "Escape" });
+  for (const no of [null, "go", { aftermath: "go" }, { aftermath: "key", key: "a" }, { aftermath: "run", to: "x" }]) expect(saidOf(no)).toBeNull();
+});
+
+it("a link leads to a screen there is, back, or to the start", () => {
+  const known = (id: string) => ["a", "b"].includes(id);
+  expect(playStep(["a"], "b", known)).toEqual(["a", "b"]);
+  expect(playStep(["a", "b"], "back", known)).toEqual(["a"]);
+  expect(playStep(["a", "b", "a"], "restart", known)).toEqual(["a"]);
+  expect([playStep(["a"], "zzz", known), playStep(["a"], "back", known), playStep(["a"], "a", known)]).toEqual([null, null, null]);
+});
+
+it("a page's outline is cut and checked", () => {
+  const node = { label: "", kind: "area", selector: "body > x{}", tag: "nav", depth: 40, box: { x: -5, y: 0, width: 999, height: 10 } };
+  expect(layersOf({ aftermath: "outlined", n: 1, nodes: [node] }, 1, screen)).toEqual([{ name: "Navigation", depth: 12, target: { label: "", kind: "area", selector: "" }, box: { x: 0, y: 0, width: 200, height: 10 } }]);
+  expect(layersOf({ aftermath: "outlined", n: 2, nodes: [] }, 1, screen)).toBeUndefined();
 });

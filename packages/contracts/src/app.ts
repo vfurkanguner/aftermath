@@ -142,6 +142,21 @@ export const SERVER_CONFIG = Schema.Struct({
 });
 export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;
 
+/** The sheet a page is printed on; lengths in inches. */
+export const PrintPaper = Schema.Struct({
+  width: Schema.Number,
+  height: Schema.Number,
+  landscape: Schema.Boolean,
+  margin: Schema.Number,
+  /** Page numbers at the foot of each page. */
+  numbers: Schema.Boolean,
+  /** The page's own `@page` size, when it sets one, wins. */
+  own: Schema.Boolean,
+});
+export type PrintPaper = typeof PrintPaper.Type;
+export const PRINT_A4: PrintPaper = { width: 8.27, height: 11.69, landscape: false, margin: 0.4, numbers: false, own: true };
+export const PRINT_LETTER: PrintPaper = { ...PRINT_A4, width: 8.5, height: 11 };
+
 /**
  * Server → desktop main over the same `parentPort` (phase 9, ruling 1): show or close a
  * notification. Text is built by the server's fixed copy only and length-checked here.
@@ -172,6 +187,22 @@ export const SERVER_TO_SHELL = Schema.Union([
     args: Schema.Record(Schema.String, Schema.String),
     allowlist: Schema.Array(Schema.String),
     tabCap: Schema.Number,
+  }),
+  /** Makes a PDF of a page the server holds; the main answers with one `print-result` of the same `id`. */
+  Schema.Struct({ type: Schema.Literal("print-page"), id: Schema.String, url: Schema.String, paper: PrintPaper }),
+  /**
+   * Makes a picture of a page the server holds, or of the element at `selector`; one `draw-result` of
+   * the same `id` answers. No `height`: the page's own.
+   */
+  Schema.Struct({
+    type: Schema.Literal("draw-page"),
+    id: Schema.String,
+    url: Schema.String,
+    as: Schema.Literals(["png", "svg"]),
+    width: Schema.Number,
+    height: Schema.NullOr(Schema.Number),
+    selector: Schema.NullOr(Schema.String),
+    scale: Schema.Number,
   }),
   /** MCP servers: the managed servers' secrets changed; the main keeps all of them in the Keychain. */
   Schema.Struct({ type: Schema.Literal("mcp-secrets"), values: McpSecrets }),
@@ -215,6 +246,10 @@ export const SHELL_TO_SERVER = Schema.Union([
     /** The page's URL after the op, when there is a page. */
     url: Schema.optionalKey(Schema.String),
   }),
+  /** The answer to the `print-page` of `id`: the PDF in base64, or null when the page could not be made one. */
+  Schema.Struct({ type: Schema.Literal("print-result"), id: Schema.String, pdf: Schema.NullOr(Schema.String) }),
+  /** The answer to the `draw-page` of `id`: a PNG in base64 or an SVG's text, or null when there is none. */
+  Schema.Struct({ type: Schema.Literal("draw-result"), id: Schema.String, drawn: Schema.NullOr(Schema.String) }),
   /** AFT-657: a menu bar item: the page acts on it, now or once its window is open. */
   Schema.Struct({ type: Schema.Literal("open"), target: ShellEvent }),
   /** AFT-657: the menu bar's "Check for Updates…": a check now, its result as a notification. */

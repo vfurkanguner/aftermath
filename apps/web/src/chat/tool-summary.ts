@@ -32,6 +32,39 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_unshare`]: ["Stop sharing an artifact", "Stopped sharing an artifact"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_edit`]: ["Change a screen", "Changed a screen"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_page`]: ["Change the pages", "Changed the pages"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_tweak`]: ["Set a tweak", "Set a tweak"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_style`]: ["Style an element", "Styled an element"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_arrange`]: ["Arrange screens", "Arranged screens"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_find`]: ["Find words in a design", "Found words in a design"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_guides`]: ["Set the guides", "Set the guides"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_use_system`]: ["Use a design system", "Used a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_look`]: ["Look at a design", "Looked at a design"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_people`]: ["See who has a design open", "Saw who has a design open"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_export`]: ["Export a screen", "Exported a screen"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_read`]: ["Read a design system", "Read a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_set`]: ["Change a design system", "Changed a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__system_remove`]: ["Remove from a design system", "Removed from a design system"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_open`]: ["Open a PDF", "Opened a PDF"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_create`]: ["Make a PDF", "Made a PDF"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_read`]: ["Read a PDF", "Read a PDF"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_search`]: ["Search a PDF", "Searched a PDF"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_highlight`]: ["Highlight a PDF", "Highlighted a PDF"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_fill`]: ["Fill a form", "Filled a form"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_pages`]: ["Arrange pages", "Arranged pages"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__pdf_show`]: ["Show a page", "Showed a page"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_read`]: ["Read a spreadsheet", "Read a spreadsheet"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_write`]: ["Write cells", "Wrote cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_format`]: ["Format cells", "Formatted cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_rows`]: ["Change rows or columns", "Changed rows or columns"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_sort`]: ["Sort rows", "Sorted rows"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_fill`]: ["Fill cells", "Filled cells"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__sheet_tabs`]: ["Change the tabs", "Changed the tabs"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_read`]: ["Read a whiteboard", "Read a whiteboard"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_put`]: ["Draw on a whiteboard", "Drew on a whiteboard"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_diagram`]: ["Draw a diagram", "Drew a diagram"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_remove`]: ["Remove items", "Removed items"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_order`]: ["Reorder items", "Reordered items"],
   [`mcp__${NOTES_SERVER_NAME}__note_list`]: ["List notes", "Listed notes"],
   [`mcp__${NOTES_SERVER_NAME}__note_read`]: ["Read a note", "Read a note"],
   [`mcp__${NOTES_SERVER_NAME}__note_create`]: ["Write a note", "Wrote a note"],
@@ -68,7 +101,7 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "a design"}`;
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__sheet_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__system_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];

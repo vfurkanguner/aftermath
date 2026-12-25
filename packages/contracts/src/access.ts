@@ -52,6 +52,8 @@ export const RESOLVER_IDS = [
   "device-session",
   /** `TakeOverDevice`: the session's project, and `chatKey` (where it goes) must be granted too. */
   "device-take-over",
+  /** `id`: a design, and so its project; one made in a chat not shared with the caller is a missing one. */
+  "design",
 ] as const;
 export type ResolverId = (typeof RESOLVER_IDS)[number];
 
@@ -524,12 +526,29 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UpdateNote: OWNER_REMOTE,
   SetNotePinned: OWNER_REMOTE,
   SetNoteArchived: OWNER_REMOTE,
-  // Artifacts (side panel): what the owner's agents made; shown in this Mac's own window only (`/frame` is loopback-only).
-  ListArtifacts: OWNER_REMOTE,
-  GetArtifact: OWNER_REMOTE,
+  // Artifacts (side panel): what the owner's agents made. A design is worked on together: a project's
+  // people see and change it, in a host's window too, which shows its screens from its own Mac. A person's
+  // list holds only designs. The rest shows in this Mac's own window (`/frame` is loopback-only).
+  ListArtifacts: project("project"),
+  GetArtifact: project("design"),
+  ReadDesignScreen: project("design"),
+  WatchDesign: project("design"),
+  PointInDesign: project("design"),
   GrantArtifact: HOST_ONLY,
-  GetDesign: HOST_ONLY,
-  RestoreArtifact: HOST_ONLY,
+  GetDesign: project("design"),
+  EditDesign: project("design"),
+  GetWhiteboard: HOST_ONLY,
+  EditWhiteboard: HOST_ONLY,
+  GetPdf: HOST_ONLY,
+  EditPdf: HOST_ONLY,
+  PrintArtifact: HOST_ONLY,
+  ExportArtifact: HOST_ONLY,
+  FindInDesign: project("design"),
+  GetDesignSystem: HOST_ONLY,
+  EditDesignSystem: HOST_ONLY,
+  GetSheet: HOST_ONLY,
+  EditSheet: HOST_ONLY,
+  RestoreArtifact: project("design"),
   ShareArtifact: HOST_ONLY,
   UnshareArtifact: HOST_ONLY,
   WatchDesignComments: HOST_ONLY,
@@ -704,6 +723,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorGitStatus: OWNER_REMOTE,
   EditorListFiles: OWNER_REMOTE,
   EditorReadFile: OWNER_REMOTE,
+  EditorReadBytes: OWNER_REMOTE,
   EditorDocInfo: OWNER_REMOTE,
   EditorWriteFile: OWNER_REMOTE,
   EditorCreate: OWNER_REMOTE,

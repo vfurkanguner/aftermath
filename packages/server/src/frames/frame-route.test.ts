@@ -108,6 +108,18 @@ test("block renders serve index.html only", async () => {
   expect((await serve(store, `/frame/${cap}/style.css`)).status).toBe(404);
 });
 
+test("a screen from another Mac is served as this Mac's designs are: closed, with the picker", async () => {
+  const store = makeRenderStore();
+  const cap = store.put({ kind: "block", html: Buffer.from("<p>screen</p>"), projectId: "h", screen: true });
+  const page = await serve(store, `/frame/${cap}/index.html`);
+  expect(page.csp).toBe(artifactCsp(`http://${HOST}/frame/${cap}/`));
+  expect(page.csp).not.toContain("https:");
+  expect(page.body.startsWith("<p>screen</p>")).toBe(true);
+  expect(page.body).toContain("<script>");
+  store.drop(cap);
+  expect((await serve(store, `/frame/${cap}/index.html`)).status).toBe(404);
+});
+
 test("MCP App views serve view.html only, under the view's own CSP", async () => {
   const store = makeRenderStore();
   const cap = store.put({ kind: "mcp-app", html: Buffer.from("<p>app</p>"), csp: { connectDomains: ["https://api.x.test"] }, projectId: "p" });

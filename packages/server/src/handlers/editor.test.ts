@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EditorTarget } from "@aftermath/contracts";
@@ -130,6 +130,21 @@ test("targets: the project root and the card's worktree; listing respects .gitig
       // The project root never reaches into a card's worktree.
       const exit = yield* Effect.exit(h.EditorReadFile({ projectId: f.projectId, target: PROJECT, path: ".aftermath/worktrees/t/src/a.ts" }));
       expect(failure(exit)).toContain("bad-path");
+    }),
+  );
+});
+
+test("a PDF and a spreadsheet are read whole; no other file is, nor one outside", async () => {
+  await run("review", (f, h) =>
+    Effect.gen(function* () {
+      const read = (path: string) => h.EditorReadBytes({ projectId: f.projectId, target: PROJECT, path });
+      writeFileSync(join(f.repo, "lease.PDF"), Uint8Array.of(37, 80, 0, 255));
+      expect([...(yield* read("lease.PDF")).bytes]).toEqual([37, 80, 0, 255]);
+      expect(failure(yield* Effect.exit(read("src/a.ts")))).toContain("not one the editor shows");
+      expect(failure(yield* Effect.exit(read("gone.xlsx")))).toContain("not-found");
+      expect(failure(yield* Effect.exit(read("../x.pdf")))).toContain("bad-path");
+      symlinkSync("/etc/hostname", join(f.repo, "out.pdf"));
+      expect(failure(yield* Effect.exit(read("out.pdf")))).toContain("bad-path");
     }),
   );
 });

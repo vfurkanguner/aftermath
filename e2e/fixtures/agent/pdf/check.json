@@ -1,0 +1,36 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "pdf_highlight",
+      "input": {
+        "pdf": "{{promptLast}}",
+        "passages": "[{\"text\": \"thirty days\", \"page\": 2, \"note\": \"The usual is ninety.\", \"color\": \"pink\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "pdf_fill",
+      "input": {
+        "pdf": "{{promptLast}}",
+        "fields": "{\"term\": \"2 years\"}"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "pdf_show",
+      "input": {
+        "pdf": "{{promptLast}}",
+        "page": "3",
+        "text": "annex"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Marked the notice period."
+    }
+  ]
+}

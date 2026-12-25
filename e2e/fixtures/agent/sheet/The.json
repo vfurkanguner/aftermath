@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "sheet_create",
+      "input": {
+        "title": "Launch costs",
+        "rows": "Item,Qty,Price,Total\nPackaging,120,1.8,=B2*C2\nPhotos,1,450,=B3*C3\nBottles,120,6.25,=B4*C4\nSum,,,=SUM(D2:D4)",
+        "header": "true",
+        "tab": "Costs"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The launch costs 1,416."
+    }
+  ]
+}

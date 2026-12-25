@@ -83,7 +83,7 @@ const LOCAL_ACTOR: Actor | undefined = undefined;
 
 export const makeDesignComments = (opts: {
   readonly sql: SqlClient.SqlClient;
-  readonly artifacts: Pick<ArtifactsShape, "get" | "screens" | "drawnIn">;
+  readonly artifacts: Pick<ArtifactsShape, "get" | "canvas" | "drawnIn">;
   readonly chat: Chat;
 }): Effect.Effect<DesignCommentsShape> =>
   Effect.gen(function* () {
@@ -193,8 +193,8 @@ export const makeDesignComments = (opts: {
       );
 
     const screenOf = (artifact: Artifact, screenId: string) =>
-      artifacts.screens(artifact.id, artifact.version).pipe(
-        Effect.map((all) => all.find((s) => s.id === screenId)),
+      artifacts.canvas(artifact.id, artifact.version).pipe(
+        Effect.map((all) => all.screens.find((s) => s.id === screenId)),
         Effect.flatMap((s) => (s === undefined ? fail("not-found") : Effect.succeed(s))),
       );
 

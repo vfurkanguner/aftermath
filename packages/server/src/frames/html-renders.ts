@@ -32,6 +32,8 @@ import { excludedFor, workdirFor } from "../workdir.js";
 
 const CAP_BYTES = 32;
 export const MAX_RENDERS = 256;
+/** What the screens of other Macs' designs may hold in memory, together. */
+const SCREENS_MAX_BYTES = 128 * 1024 * 1024;
 const DB_MESSAGE = "A database error occurred.";
 
 export type RenderEntry =
@@ -48,7 +50,8 @@ export type RenderEntry =
       /** A design's screens: each page gets `PICKER`, so the canvas can ask what is under the pointer. */
       readonly pick?: true;
     }
-  | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string }
+  /** `screen`: a design's from another Mac, served as an artifact is: no network, and the picker at its end. */
+  | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string; readonly screen?: true }
   /** MCP Apps (spec 2026-12-07): a tool's view, served with the CSP its server declared. */
   | { readonly kind: "mcp-app"; readonly html: Buffer; readonly csp: McpUiCsp; readonly projectId: string };
 
@@ -60,6 +63,8 @@ export interface HtmlRendersShape {
   readonly grantApp: (projectId: string, html: string, csp: McpUiCsp) => string;
   /** A cap for an artifact version's own folder (the caller checked it; a real path); its URL. */
   readonly grantArtifact: (projectId: string, dir: string, entry: string, pick?: boolean) => string;
+  /** A cap for one screen of a design another Mac holds; its URL. */
+  readonly grantScreen: (hostId: string, html: Buffer) => string;
 }
 
 export class HtmlRenders extends Context.Service<HtmlRenders, HtmlRendersShape>()("aftermath/HtmlRenders") {}
@@ -92,6 +97,7 @@ export const makeRenderStore = (max = MAX_RENDERS) => {
       byKey.set(key, entry);
       return Option.some(entry);
     },
+    drop: (cap: string): void => void byKey.delete(keyOf(cap)),
     size: () => byKey.size,
   };
 };
@@ -173,6 +179,21 @@ export const htmlRendersLayer = Layer.effect(
     const grantArtifact: HtmlRendersShape["grantArtifact"] = (projectId, dir, entry, pick = false) =>
       frameUrl(store.put({ kind: "file", dir, entry, confinement: { roots: [dir], excluded: [] }, projectId, closed: true, ...(pick ? { pick: true as const } : {}) }), entry);
 
-    return HtmlRenders.of({ grantFile, grantBlock, grantApp, grantArtifact, lookup: store.lookup });
+    /** Bytes held for hosts' designs: the oldest go first, so none can fill this Mac's memory. */
+    const held = new Map<string, number>();
+    const grantScreen: HtmlRendersShape["grantScreen"] = (hostId, html) => {
+      const cap = store.put({ kind: "block", html, projectId: hostId, screen: true });
+      held.set(cap, html.byteLength);
+      let bytes = [...held.values()].reduce((a, b) => a + b, 0);
+      for (const [old, size] of held) {
+        if (bytes <= SCREENS_MAX_BYTES || old === cap) break;
+        store.drop(old);
+        held.delete(old);
+        bytes -= size;
+      }
+      return frameUrl(cap, HTML_BLOCK_FILE);
+    };
+
+    return HtmlRenders.of({ grantFile, grantBlock, grantApp, grantArtifact, grantScreen, lookup: store.lookup });
   }),
 );

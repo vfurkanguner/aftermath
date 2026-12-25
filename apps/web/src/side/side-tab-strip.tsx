@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { getThreadMeta } from "@/data/store";
+import { kindIcon } from "@/artifacts/gallery-view";
 import { cn } from "@/lib/utils";
-import { artifactTitle, isDesignArtifact, useArtifactsVersion } from "@/data/artifacts";
+import { artifactTitle, artifactKindOf, useArtifactsVersion } from "@/data/artifacts";
 import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./browser/browser-store";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
@@ -93,7 +94,7 @@ export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
           >
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
-              const glyph = tab.artifactId !== undefined && isDesignArtifact(tab.artifactId) ? "design" : kindOf(tab.kind)?.icon;
+              const glyph = tab.artifactId !== undefined ? kindIcon(artifactKindOf(tab.artifactId)) : kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
               const chatKey = keyOfTab(tab.id) ?? "";
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;

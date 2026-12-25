@@ -1,9 +1,11 @@
-import type { Artifact, ArtifactVersion } from "@aftermath/contracts";
+import { type Artifact, ArtifactFailed, type ArtifactVersion, designValues, type ExportKind } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
+import { kindIcon } from "@/artifacts/gallery-view";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -21,13 +23,21 @@ import { useDesignComments } from "@/data/design-comments";
 import type { ActiveChat } from "@/dock/dock-store";
 import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
 import { cn } from "@/lib/utils";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
 import { BuildDialog } from "./build-dialog";
 import { ShareButton } from "./share-button";
-import { CommentsPanel } from "./design-notes";
-import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
+import { useDesign } from "./design-edits";
+import { useDesignLive } from "./design-live";
+import { EXPORT_NAMES, saveExport } from "./design-export";
+import { DesignView } from "./design-view";
+import { PdfView } from "./pdf-view";
+import { download, fileNameOf, PDF_TYPE } from "./download";
+import { SheetView } from "./sheet-view";
+import { SystemView } from "./system-view";
+import { WhiteboardView } from "./whiteboard-view";
 
 /*
  * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
@@ -46,6 +56,7 @@ export function ArtifactsTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
     <ArtifactView
       key={tab.artifactId}
       chat={chat}
+      tabId={tab.id}
       id={tab.artifactId}
       picked={tab.artifactVersion}
       onBack={() => show(null)}
@@ -77,7 +88,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
         className="h-full"
         icon="artifact"
         title="No artifacts yet"
-        description="Ask any agent for a page or a report, or type /design for screens on a canvas. It opens here."
+        description="Ask any agent for a page or a report, type /design for screens on a canvas, /whiteboard for a board to draw on together, /sheet for a spreadsheet, or /pdf for a document. Ask for a design system too, and every design can share its colours and type. It opens here."
       />
     );
   }
@@ -85,7 +96,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
     <ul data-testid="artifacts-list" aria-label="Artifacts" className="flex h-full flex-col gap-0.5 overflow-y-auto p-2">
       {list.map((a: Artifact) => (
         <li key={a.id} data-testid="artifact-row" data-artifact-id={a.id} className="flex">
-          <ListItem asChild icon={<Icon name={a.kind === "design" ? "design" : "artifact"} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
+          <ListItem asChild icon={<Icon name={kindIcon(a.kind)} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
             <button type="button" onClick={() => onOpen(a.id)} />
           </ListItem>
         </li>
@@ -119,12 +130,14 @@ type Frame = { readonly key: string; readonly src: string | null };
 
 function ArtifactView({
   chat,
+  tabId,
   id,
   picked,
   onBack,
   onPick,
 }: {
   chat: ActiveChat;
+  tabId: string;
   id: string;
   picked: number | undefined;
   onBack: () => void;
@@ -135,13 +148,18 @@ function ArtifactView({
   const version = picked ?? newest;
   const [attempt, setAttempt] = useState(0);
   const [frame, setFrame] = useState<Frame | null>(null);
-  const renders = canRender();
   const isDesign = detail?.artifact.kind === "design";
-  const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
-  const canvas = useCanvas(design.screens);
-  const tools = useDesignTools();
+  const remote = isRemoteWindow();
+  /** This Mac's own window; a host's shows its designs too. */
+  const own = canRender();
+  const renders = own || (isDesign && remote);
+  const live = useDesignLive(isDesign && renders ? id : undefined);
+  const design = useDesign(renders ? detail?.artifact : undefined, version, attempt, live.others);
+  /** Shown as what it is, not as the page a link shows. */
+  const isDoc = detail?.artifact.kind === "whiteboard" || detail?.artifact.kind === "sheet" || detail?.artifact.kind === "pdf" || detail?.artifact.kind === "system";
   const old = newest !== undefined && version !== newest;
-  const notes = useDesignComments(isDesign && renders ? id : undefined);
+  const notes = useDesignComments(isDesign && own ? id : undefined);
+  const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
   const [building, setBuilding] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const restore = async (): Promise<void> => {
@@ -154,10 +172,26 @@ function ArtifactView({
     } else pushNoticeToast("Couldn't restore this version.");
     setRestoring(false);
   };
+  const [printing, setPrinting] = useState(false);
+  /** The version that shows, as a PDF: a design has a page per screen. */
+  const print = async (): Promise<void> => {
+    if (version === undefined || detail === null || printing) return;
+    setPrinting(true);
+    const r = await call<{ readonly bytes: Uint8Array }, unknown>((c) => c.PrintArtifact({ id, version }));
+    if (r.ok) download(`${fileNameOf(detail.artifact.title)}.pdf`, r.value.bytes, PDF_TYPE);
+    else pushNoticeToast(r.error instanceof ArtifactFailed && r.error.reason === "no-printer" ? "Only the Mac app makes PDFs." : "Couldn't make a PDF of this.");
+    setPrinting(false);
+  };
+  const save = async (as: ExportKind): Promise<void> => {
+    if (version === undefined || printing) return;
+    setPrinting(true);
+    await saveExport({ id, version }, as);
+    setPrinting(false);
+  };
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
   useEffect(() => {
-    if (!renders || detail === null || isDesign || version === undefined || wanted === null) return;
+    if (!renders || detail === null || isDesign || isDoc || version === undefined || wanted === null) return;
     let stale = false;
     void call((c) => c.GrantArtifact({ id, version })).then((r) => {
       if (!stale) setFrame({ key: wanted, src: r.ok ? frameSrc(r.value.url) : null });
@@ -165,27 +199,22 @@ function ArtifactView({
     return () => {
       stale = true;
     };
-  }, [renders, detail === null, isDesign, id, version, wanted]);
+  }, [renders, detail === null, isDesign, isDoc, id, version, wanted]);
 
   const src = frame !== null && frame.key === wanted ? frame.src : undefined;
   let body: ReactNode;
   if (gone) body = <EmptyState className="flex-1" icon="artifact" title={GONE} />;
   else if (detail === null) body = load === "failed" ? <Retry text={FAILED} onRetry={() => void loadArtifact(id)} /> : <Loading />;
-  else if (!renders) body = <EmptyState className="flex-1" icon="artifact" title="Open this on the Mac that runs Aftermath" description="Artifacts show only in that Mac's own window for now." />;
+  else if (!renders) body = <EmptyState className="flex-1" icon="artifact" title="Open this on the Mac that runs Aftermath" description="Only designs show in another Mac's window for now." />;
   else if (isDesign) {
     if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
-    else if (design.screens === null) body = <Loading />;
-    else {
-      body = (
-        <div className="flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
-          <DesignCanvas artifact={detail.artifact} newest={!old} screens={design.screens} canvas={canvas} tools={old ? null : tools} notes={notes} />
-          {tools.mode === "comment" && !old && notes !== null ? (
-            <CommentsPanel artifact={detail.artifact} notes={notes} selected={tools.comment} onSelect={tools.openComment} onVersion={(v) => onPick(v === newest ? undefined : v)} />
-          ) : null}
-        </div>
-      );
-    }
-  } else if (src === undefined) body = <Loading />;
+    else if (design.design === null) body = <Loading />;
+    else body = <DesignView artifact={detail.artifact} design={design.design} edits={design} live={live} old={old} notes={notes} onVersion={(v) => onPick(v === newest ? undefined : v)} version={version!} onOpen={(other) => setTabArtifact(chat.key, tabId, other)} />;
+  } else if (isDoc && version !== undefined) {
+    const View = detail.artifact.kind === "sheet" ? SheetView : detail.artifact.kind === "pdf" ? PdfView : detail.artifact.kind === "system" ? SystemView : WhiteboardView;
+    body = <View key={version === newest ? "newest" : version} artifact={detail.artifact} version={version} old={old} attempt={attempt} />;
+  }
+  else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {
     body = (
@@ -202,24 +231,20 @@ function ArtifactView({
         </ToolbarGroup>
         {detail === null || version === undefined ? null : (
           <>
-            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @xl/design:inline")} title={detail.artifact.title}>
+            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @sm/design:inline")} title={detail.artifact.title}>
               {detail.artifact.title}
             </span>
             <ToolbarGroup align="end">
-              {isDesign && renders && !old ? <ModeButtons tools={tools} /> : null}
-              {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
               <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
               {renders ? (
-                // A narrow design panel has room for one of Reload and Build; a design refreshes itself.
-                <span className={isDesign ? "hidden @md/design:contents" : "contents"}>
-                  <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
-                </span>
+                <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
               ) : null}
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
               ) : null}
-              <ShareButton detail={detail} />
-              {isDesign && renders && !old && design.screens?.some((s) => s.rev !== null) === true ? (
+              {own && detail.artifact.kind !== "pdf" ? <DownloadMenu busy={printing} design={isDesign} onPrint={() => void print()} onSave={(as) => void save(as)} /> : null}
+              {detail.artifact.kind === "pdf" || remote ? null : <ShareButton detail={detail} />}
+              {isDesign && own && !old && buildable.length > 0 ? (
                 <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
                   Build
                 </Button>
@@ -234,8 +259,34 @@ function ArtifactView({
         )}
       </Toolbar>
       {body}
-      {building && detail !== null && design.screens !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={design.screens} onClose={() => setBuilding(false)} /> : null}
+      {building && detail !== null && design.design !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={buildable} tweaks={designValues(design.design)} onClose={() => setBuilding(false)} /> : null}
     </div>
+  );
+}
+
+/** What the artifact can be taken out as; a design's pictures are one a screen. */
+function DownloadMenu({ busy, design, onPrint, onSave }: { busy: boolean; design: boolean; onPrint: () => void; onSave: (as: ExportKind) => void }) {
+  const about: Readonly<Record<ExportKind, string>> = design
+    ? { png: "A picture of each screen", svg: "Shapes and words a drawing tool can edit", html: "A page for each screen", zip: "Every screen, with the links between them" }
+    : { png: "A picture of the page", svg: "Shapes and words a drawing tool can edit", html: "The page as one file", zip: "The page with its files" };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <ToolbarButton aria-label={busy ? "Making the file…" : "Download"} title={busy ? "Making the file…" : "Download"} disabled={busy} data-testid="artifact-download">
+          <Icon name="download" />
+        </ToolbarButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        {(["png", "svg", "html", "zip"] as const).map((as) => (
+          <DropdownMenuItem key={as} data-testid={`artifact-export-${as}`} description={about[as]} onSelect={() => onSave(as)}>
+            {EXPORT_NAMES[as]}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuItem data-testid="artifact-print" description={design ? "A page for each screen" : "The page, on paper"} onSelect={onPrint}>
+          PDF
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

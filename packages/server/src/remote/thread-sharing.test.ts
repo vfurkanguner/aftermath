@@ -109,6 +109,10 @@ describe("who a thread is for", () => {
         yield* seedPeople;
         yield* insert("mine");
         const sql = yield* SqlClient.SqlClient;
+        for (const [id, thread, kind] of [["d1", "mine", "design"], ["d2", "open", "design"], ["p2", "open", "page"], ["d3", null, "design"]] as const) {
+          if (id === "d2") yield* insert("open", { shared: true });
+          yield* sqlRun(`INSERT INTO artifacts (id, project_id, thread_id, kind, title, agent, version, created_at, updated_at) VALUES (?, 'web', ?, ?, ?, 'claude', 1, 0, 0)`, [id, thread, kind, id]);
+        }
         yield* sqlRun(`INSERT INTO attachments (id, thread_id, turn_id, name, mime, kind, size, file_name, created_at) VALUES ('a1', 'mine', 't', 'a.png', 'image/png', 'image', 1, 'a1.png', ?)`, [AT]);
         const deps = {
           sql,
@@ -124,6 +128,9 @@ describe("who a thread is for", () => {
         expect(yield* ask("project", { projectId: "web", threadId: "mine" })).toMatchObject({ _tag: "NotFound", what: "thread", id: "mine" });
         expect(yield* ask("chat-key", { chatKey: "mine" })).toMatchObject({ _tag: "NotFound", what: "chat" });
         expect(yield* ask("device-session", { deviceSessionId: "s" })).toMatchObject({ _tag: "NotFound", what: "device-session" });
+        // A design is its chat's: seen once that is shared, never after it is deleted; nothing but a design.
+        for (const id of ["d1", "p2", "d3", "nope"]) expect(yield* ask("design", { id })).toMatchObject({ _tag: "NotFound", what: "artifact", id });
+        expect(yield* resolveProject("design", { id: "d2" }, person("bob"), deps)).toMatchObject({ projectId: "web", threadId: "open" });
         expect(yield* ask("attachment", { attachmentId: "a1" })).toMatchObject({ _tag: "NotFound", what: "attachment" });
         expect(yield* ask("media-source", { source: { kind: "path", threadId: "mine", path: "x" } })).toMatchObject({ _tag: "NotFound", what: "thread" });
       }),
