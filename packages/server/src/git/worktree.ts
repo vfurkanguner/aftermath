@@ -2611,6 +2611,8 @@ export interface HarnessGit {
       readonly readOnly?: boolean;
       readonly owner?: boolean;
       readonly input?: string;
+      /** The most stdout kept, in bytes (`GIT_MAX_BUFFER`); more fails. */
+      readonly maxBuffer?: number;
       /** Thread move: `GIT_INDEX_FILE` (a temporary index), added to the hardened env. */
       readonly indexFile?: string;
       /** Turn checkpoints: new objects go into `dir`; `alternate` (the repository's own) is only read. */
@@ -2682,6 +2684,7 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
         }),
       run: (dir, args, o = {}) =>
         runGit(dir, args, withObjects(withIndexFile(o.owner === true ? ownerEnv : env, o.indexFile), o.objects), {
+          ...(o.maxBuffer === undefined ? {} : { maxBuffer: o.maxBuffer }),
           ...opts,
           ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
           ...(o.readOnly === true ? { readOnly: true } : {}),

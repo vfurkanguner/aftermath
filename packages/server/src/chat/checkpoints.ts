@@ -21,7 +21,13 @@ import { harnessGit, type HarnessGit } from "../git/worktree.js";
  */
 
 const SNAPSHOT_TIMEOUT_MS = 10_000;
-/** Untracked files past these are left out of both trees: neither listed nor ever undone. */
+/** File lists: a repository with tens of thousands of scattered untracked or ignored files. */
+const LIST_MAX_BYTES = 16 * 1024 * 1024;
+/**
+ * Untracked files past these are left out of the trees. A file can enter or leave a tree without the
+ * turn having made or removed it (an edited `.gitignore`, a file that shrank, the cap), so `end`
+ * offers no undo when one did.
+ */
 const UNTRACKED_MAX_FILES = 2_000;
 const UNTRACKED_MAX_BYTES = 1024 * 1024;
 /** Turns per thread whose changes can be undone. */
@@ -61,6 +67,10 @@ interface Before {
   readonly store: string;
   readonly head: string;
   readonly tree: string;
+  /** Files that were there but are not in the tree (ignored, large, past the cap), `x/` a whole folder; null: too many to list. */
+  readonly left: ReadonlySet<string> | null;
+  /** When it was taken: a file made before is not the turn's, wherever it is now. */
+  readonly at: number;
 }
 
 interface Meta {
@@ -117,12 +127,13 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
     f.git.run(f.dir, args, {
       owner: true,
       timeoutMs: SNAPSHOT_TIMEOUT_MS,
+      maxBuffer: LIST_MAX_BYTES,
       indexFile: join(store, name),
       objects: { dir: join(store, "objects"), alternate: f.alternate },
       ...(input === undefined ? {} : { input }),
     });
 
-  /** The folder as it is now, as a tree id. The owner's files, index and repository are only read. */
+  /** The folder as it is now: its tree id, and the files left out of it. The owner's files, index and repository are only read. */
   const snapshot = (f: Folder, store: string) =>
     Effect.gen(function* () {
       yield* io(() => mkdir(join(store, "objects"), { recursive: true, mode: 0o700 }));
@@ -148,20 +159,26 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
       // A merge in progress has no single tree: no checkpoint.
       if ((yield* run(["ls-files", "-u", "-z"])) !== "") return yield* Effect.fail("unmerged" as const);
       yield* run(["add", "-u", ...PATHS]);
-      const untracked = splitZ(yield* run(["ls-files", "--others", "--exclude-standard", "-z", ...PATHS])).filter((p) => !p.endsWith("/") && isInside(p));
+      const others = splitZ(yield* run(["ls-files", "--others", "--exclude-standard", "-z", ...PATHS]));
+      const untracked = others.filter((p) => !p.endsWith("/") && isInside(p));
+      const left = new Set(others.filter((p) => p.endsWith("/") || !isInside(p)));
       const small = yield* io(async () => {
         const out: string[] = [];
         for (const path of untracked) {
-          if (out.length >= UNTRACKED_MAX_FILES) break;
-          const s = await lstatOrNull(join(f.dir, path));
+          const s = out.length < UNTRACKED_MAX_FILES ? await lstatOrNull(join(f.dir, path)) : null;
           if (s !== null && (s.isSymbolicLink() || (s.isFile() && s.size <= UNTRACKED_MAX_BYTES))) out.push(path);
+          else left.add(path);
         }
         return out;
       });
       if (small.length > 0) yield* run(["update-index", "--add", "-z", "--stdin"], `${small.join("\0")}\0`);
       const tree = (yield* run(["write-tree"])).trim();
-      return FULL_SHA.test(tree) ? tree : yield* Effect.fail("no-tree" as const);
+      return FULL_SHA.test(tree) ? { tree, left } : yield* Effect.fail("no-tree" as const);
     });
+
+  /** The ignored files, a folder that holds nothing else as `x/` (so `node_modules` is one entry). */
+  const ignored = (f: Folder, store: string) =>
+    Effect.map(own(f, store)(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", ...PATHS]), splitZ);
 
   /** The files that differ between two trees; `undoable` false for what git could not put back exactly. */
   const changesBetween = (f: Folder, store: string, from: string, to: string) =>
@@ -229,10 +246,12 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         const store = turnDir(p.threadId, p.turnId);
         if (!p.keep || store === null) return;
         yield* Effect.gen(function* () {
+          const at = Date.now();
           const folder = yield* openFolder(p.folder);
           const head = yield* headOf(folder);
-          const tree = yield* snapshot(folder, store);
-          before.set(p.turnId, { folder, store, head, tree });
+          const { tree, left } = yield* snapshot(folder, store);
+          const hidden = yield* ignored(folder, store).pipe(Effect.orElseSucceed(() => null));
+          before.set(p.turnId, { folder, store, head, tree, left: hidden === null ? null : new Set([...left, ...hidden]), at });
         }).pipe(Effect.timeout(SNAPSHOT_TIMEOUT_MS), Effect.catch(() => drop(p.turnId, store)));
       }),
     ).pipe(Effect.catchDefect(() => log(`turn ${p.turnId} has no checkpoint`)));
@@ -251,8 +270,10 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
       return locked(
         me.cwd,
         Effect.gen(function* () {
-          const after = yield* snapshot(folder, store);
-          const all = after === start.tree ? [] : yield* changesBetween(folder, store, start.tree, after);
+          const { tree: after } = yield* snapshot(folder, store);
+          const found = after === start.tree ? [] : yield* changesBetween(folder, store, start.tree, after);
+          const all = yield* io(() => madeByTurn(folder.dir, found, start.left ?? new Set()));
+          const whole = yield* io(() => nothingElseMoved(folder.dir, all, start));
           const mine = me.shared ? all.filter((c) => p.named.has(c.path)) : all;
           if (mine.length === 0) {
             yield* drop(p.turnId, store);
@@ -260,7 +281,7 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
           }
           const lines = yield* linesBetween(folder, store, start.tree, after);
           const committed = (yield* headOf(folder)) !== start.head;
-          const undo = !me.shared && !committed && all.every((c) => c.undoable);
+          const undo = !me.shared && !committed && whole && all.length === found.length && all.every((c) => c.undoable);
           if (undo) {
             const meta: Meta = { cwd: me.cwd, head: start.head, before: start.tree, after };
             yield* io(() => writeFile(join(store, META), JSON.stringify(meta), { mode: 0o600 }));
@@ -310,12 +331,19 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         if (meta.cwd !== p.folder.cwd) return yield* Effect.fail(refused("gone"));
         if ((yield* headOf(folder).pipe(Effect.mapError(failed))) !== meta.head) return yield* Effect.fail(refused("moved"));
 
-        const now = yield* snapshot(folder, store).pipe(Effect.mapError(failed));
+        const { tree: now } = yield* snapshot(folder, store).pipe(Effect.mapError(failed));
         const changed = yield* changesBetween(folder, store, meta.before, meta.after).pipe(Effect.mapError(() => refused("gone")));
         const paths = new Set(changed.map((c) => c.path));
         const since = (yield* changesBetween(folder, store, meta.after, now).pipe(Effect.mapError(failed))).find((c) => paths.has(c.path));
         if (since !== undefined) return yield* Effect.fail(refused("changed", since.path));
         if (changed.length === 0 || !changed.every((c) => c.undoable)) return yield* Effect.fail(failed());
+
+        // A file the turn deleted and someone made again since: too large or ignored, `now` does not hold it.
+        for (const c of changed) {
+          if (c.status !== "deleted") continue;
+          const s = yield* io(() => lstatOrNull(join(folder.dir, c.path)));
+          if (s !== null && !s.isDirectory()) return yield* Effect.fail(refused("changed", c.path));
+        }
 
         const added = new Set(changed.filter((c) => c.status === "added").map((c) => c.path));
         const back = changed.filter((c) => c.status !== "added").map((c) => c.path);
@@ -337,6 +365,49 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
     SAFE_ID.test(threadId) ? io(() => rm(join(storeRoot, threadId), { recursive: true, force: true }).catch(() => undefined)) : Effect.void;
 
   return { begin, end, leave, undo, forget };
+};
+
+/**
+ * The changes without the files that only entered or left the tree: "added" though it was there
+ * before the turn, "deleted" though it is still there.
+ */
+const madeByTurn = async (dir: string, changes: readonly Change[], left: ReadonlySet<string>): Promise<Change[]> => {
+  const wasThere = (path: string): boolean => {
+    if (left.has(path)) return true;
+    for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) if (left.has(path.slice(0, at + 1))) return true;
+    return false;
+  };
+  const out: Change[] = [];
+  for (const c of changes) {
+    if (c.status === "added" && wasThere(c.path)) continue;
+    if (c.status === "deleted") {
+      const s = await lstatOrNull(join(dir, c.path));
+      if (s !== null && !s.isDirectory()) continue;
+    }
+    out.push(c);
+  }
+  return out;
+};
+
+/**
+ * False when a file outside the trees may have been moved or removed by the turn: undo could not put
+ * it back, and would remove the only copy where it went (`mv .env env.txt`). One is gone, or an
+ * "added" file is older than the turn.
+ */
+const nothingElseMoved = async (dir: string, changes: readonly Change[], start: Pick<Before, "left" | "at">): Promise<boolean> => {
+  if (start.left === null) return false;
+  for (const c of changes) {
+    if (c.status !== "added") continue;
+    const s = await lstatOrNull(join(dir, c.path));
+    // 0: a filesystem that keeps no creation time.
+    if (s !== null && s.birthtimeMs !== 0 && s.birthtimeMs < start.at) return false;
+  }
+  const left = [...start.left];
+  for (let i = 0; i < left.length; i += 256) {
+    const there = await Promise.all(left.slice(i, i + 256).map((p) => lstatOrNull(join(dir, p.replace(/\/$/, "")))));
+    if (there.includes(null)) return false;
+  }
+  return true;
 };
 
 /**

@@ -73,6 +73,7 @@ import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import { RemoteAccessRegistry } from "../remote/registry.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
@@ -106,6 +107,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const setupAgent = yield* BoardSetupAgent;
     // Card keys: a new project key reaches every window through the workspace (its projects).
     const chat = yield* Effect.serviceOption(ChatService);
+    const registry = yield* Effect.serviceOption(RemoteAccessRegistry);
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -582,7 +584,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const wasArchived = project.archivedAt !== undefined;
           // Archived first, so the dispatcher starts none of its cards meanwhile; undone when refused.
           yield* Projects.setArchived(projectId, true).pipe(Effect.provideContext(db));
-          return yield* removeProject({ projectId, keepThreads, board, engine, chat: chat.value }).pipe(
+          const service = chat.value;
+          return yield* removeProject({
+            projectId,
+            keepThreads,
+            board,
+            engine,
+            chat: {
+              deleteThread: service.deleteThread,
+              isIdle: service.isIdle,
+              // As `MoveThreadToProject`: private again, so what others have open of it ends.
+              moveToProject: (id, to) => service.moveToProject(id, to).pipe(Effect.tap(() => (Option.isSome(registry) ? registry.value.endThread(id) : Effect.void))),
+            },
+          }).pipe(
             Effect.provideContext(db),
             Effect.tapError(() => (wasArchived ? Effect.void : Projects.setArchived(projectId, false).pipe(Effect.provideContext(db)))),
             Effect.ensuring(chat.value.workspaceChanged),

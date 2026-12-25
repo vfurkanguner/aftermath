@@ -20,7 +20,8 @@ import { closeProjectPanels, closeThreadPanels, openBoard, openDraft, openScm } 
 import { cn } from "@/lib/utils";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { hasScm } from "./project-git-words";
-import { removeProjectLines } from "./project-remove-words";
+import { useScheduledLists } from "./global-lists";
+import { removedTasksLine, removeProjectLines } from "./project-remove-words";
 
 /*
  * A project's right-click (and Shift+F10) menu on its heading in the sidebar (Project-menu.dc.html):
@@ -101,6 +102,9 @@ function RemoveProjectDialog({ project, onClose }: { readonly project: Project; 
   const cards = meta.state === "ready" ? listed + meta.followUps.length : null;
   const lines = removeProjectLines({ cards, threads: shown.length, movable: threads.filter((t) => canLeaveProject(t, parents.has(t.id))).length, keep });
 
+  const projectIds = useMemo(() => [project.id], [project.id]);
+  const tasks = removedTasksLine(useScheduledLists(projectIds, true).get(project.id)?.items?.length ?? 0);
+
   const remove = async (): Promise<void> => {
     setBusy(true);
     const ids = threads.map((t) => t.id);
@@ -134,6 +138,7 @@ function RemoveProjectDialog({ project, onClose }: { readonly project: Project; 
             {lines.deleted}
           </Line>
         )}
+        {tasks === null ? null : <Line icon="close">{tasks}</Line>}
       </ul>
       {lines.canKeep ? (
         <label className="flex items-center gap-2.5 text-ui-base text-text">

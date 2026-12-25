@@ -178,8 +178,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // UI v3 P8d (chat details): the owner's, like pins.
       SetThreadArchived: ({ threadId, archived }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setArchived(threadId, archived)), dbBoundary("SetThreadArchived")),
+      // It is private again there, and its starter may not have that project: what anyone has open of it ends.
       MoveThreadToProject: ({ threadId, projectId }) =>
-        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.moveToProject(threadId, projectId)), dbBoundary("MoveThreadToProject")),
+        ownerOnlyUnless(threadId, false).pipe(
+          Effect.andThen(chat.moveToProject(threadId, projectId)),
+          Effect.tap(() => registry.endThread(threadId)),
+          dbBoundary("MoveThreadToProject"),
+        ),
       SetThreadTriage: ({ threadId, mark }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setTriage(threadId, mark)), dbBoundary("SetThreadTriage")),
       // The owner's, or its starter's. Written first, then what other people have open of it ends.

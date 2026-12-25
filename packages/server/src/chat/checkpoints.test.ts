@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
@@ -218,4 +218,73 @@ test("a folder that is no repository, or has no commit, has no checkpoint", asyn
   expect(await turn("t1", () => write("a.txt", "x\n"))).toBeNull();
   git("init", "-q");
   expect(await turn("t2", () => write("a.txt", "y\n"))).toBeNull();
+});
+
+test("a file that was ignored before the turn is never the turn's to remove", async () => {
+  write(".gitignore", ".env\nbuild/\n");
+  git("commit", "-qam", "ignore");
+  write(".env", "SECRET=1\n");
+  write("build/out.js", "x\n");
+  const changes = await turn("t1", () => write(".gitignore", "\n"));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: ".gitignore" }] });
+  expect(changes?.files).toHaveLength(1);
+  expect(await undo("t1")).toMatchObject({ reason: "gone" });
+  expect(read(".env")).toBe("SECRET=1\n");
+  expect(read("build/out.js")).toBe("x\n");
+});
+
+test("a file the turn made ignored is not a deleted one", async () => {
+  write("notes.txt", "mine\n");
+  const changes = await turn("t1", () => write(".gitignore", "ignored.log\nnotes.txt\n"));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: ".gitignore" }] });
+  write("notes.txt", "mine, later\n");
+  expect(await undo("t1")).toMatchObject({ reason: "gone" });
+  expect(read("notes.txt")).toBe("mine, later\n");
+});
+
+test("a file that shrinks into the size limit was not made by the turn", async () => {
+  write("big.txt", "x".repeat(1024 * 1024 + 1));
+  const changes = await turn("t1", () => {
+    write("big.txt", "small\n");
+    write("a.txt", "agent\n");
+  });
+  expect(changes).toMatchObject({ undo: false, files: [{ path: "a.txt" }] });
+  expect(read("big.txt")).toBe("small\n");
+});
+
+test("past the cap, a file that takes a deleted one's place is not the turn's", async () => {
+  for (let i = 0; i < 2_001; i += 1) write(`many/${String(i).padStart(4, "0")}.txt`, "x\n");
+  const changes = await turn("t1", () => rmSync(at("many/0000.txt")));
+  expect(changes).toMatchObject({ undo: false, files: [{ path: "many/0000.txt", status: "deleted" }] });
+  expect(existsSync(at("many/2000.txt"))).toBe(true);
+});
+
+test("a file the turn moved out of the ignored ones keeps its only copy", async () => {
+  write(".gitignore", ".env\ndata/\n");
+  git("commit", "-qam", "ignore");
+  write(".env", "SECRET=1\n");
+  write("data/a.csv", "rows\n");
+  expect(await turn("t1", () => renameSync(at(".env"), at("env.txt")))).toMatchObject({ undo: false, files: [{ path: "env.txt", status: "added" }] });
+  expect(await turn("t2", () => renameSync(at("data/a.csv"), at("a.csv")))).toMatchObject({ undo: false, files: [{ path: "a.csv", status: "added" }] });
+  expect(await undo("t2")).toMatchObject({ reason: "gone" });
+  expect(read("env.txt")).toBe("SECRET=1\n");
+  expect(read("a.csv")).toBe("rows\n");
+});
+
+test("a file made again since is not written over, though too large to be in the tree", async () => {
+  write("data.txt", "old\n");
+  await turn("t1", () => rmSync(at("data.txt")));
+  const again = "y".repeat(2 * 1024 * 1024);
+  write("data.txt", again);
+  expect(await undo("t1")).toEqual({ reason: "changed", file: "data.txt" });
+  expect(read("data.txt")).toBe(again);
+});
+
+test("thousands of ignored files beside the sources keep the card and its undo", async () => {
+  write(".gitignore", "*.o\n");
+  git("commit", "-qam", "ignore");
+  for (let i = 0; i < 3_000; i += 1) write(`src/some-longer-name-for-an-object-file-${i}.o`, "");
+  expect(await turn("t1", () => write("a.txt", "agent\n"))).toMatchObject({ undo: true });
+  expect(await undo("t1")).toBe(1);
+  expect(read("a.txt")).toBe("one\ntwo\n");
 });
