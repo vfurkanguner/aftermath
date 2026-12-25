@@ -126,7 +126,7 @@ export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar"
         sideOffset={6}
         data-testid="sidebar-needs-you-popover"
         aria-label="Needs you"
-        className="flex w-100 max-w-full flex-col rounded-xl p-1.5"
+        className={cn("flex max-w-full flex-col rounded-xl p-1.5", n === 0 ? "w-80" : "w-100")}
       >
         <div className="flex h-8.5 items-center gap-1.75 px-2.5 text-ui-base font-semibold text-text">
           Needs you

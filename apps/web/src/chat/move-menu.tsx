@@ -63,7 +63,7 @@ export function MoveMenu({ thread, running }: { readonly thread: Thread; readonl
   // A worktree and a schedule belong to their project: such a thread stays in it.
   const fixed = thread.worktree !== undefined || thread.scheduledTask !== undefined || thread.card !== undefined;
   const options: ComboboxOption[] = [
-    { value: HERE, label: remote ? (remoteHost()?.hostName ?? "") : MOVE_COPY.picker.thisMac, icon: remote ? "monitor" : "computer", group: COPY.machine, meta: check, testId: "move-menu-current" },
+    { value: HERE, label: remote ? (remoteHost()?.hostName ?? "") : MOVE_COPY.picker.thisMac, icon: remote ? "monitor" : "computer", group: COPY.machine, testId: "move-menu-current" },
     ...(rows ?? []).map((r) => ({
       value: r.value,
       label: r.label,
