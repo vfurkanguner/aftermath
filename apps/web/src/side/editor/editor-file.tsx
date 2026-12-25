@@ -86,7 +86,7 @@ export function DocTabs({
                   variant="quiet"
                   size="icon-xs"
                   aria-label={`Close ${nameOf(d.path)}`}
-                  className={cn("size-5.5 text-s3-muted", d.dirty && "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100")}
+                  className={cn("text-s3-muted", d.dirty && "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100")}
                   onClick={() => onClose(d.path)}
                 >
                   <Icon name="close" size="sm" />

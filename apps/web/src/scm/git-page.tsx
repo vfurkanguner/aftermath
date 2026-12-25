@@ -908,13 +908,13 @@ export function GitPage({
             />
           </aside>
           {clean ? (
-            <main data-testid="scm-clean" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3.5 overflow-auto px-6 py-10 text-center">
+            <div data-testid="scm-clean" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3.5 overflow-auto px-6 py-10 text-center">
               <GitEmptyArt />
               <h2 className="text-ui-headline font-bold">Nothing to commit</h2>
               <span className="-mt-1.5 text-ui-sm text-s3-muted">{cleanText(ok.header)}</span>
-            </main>
+            </div>
           ) : selected !== null && diff !== null ? (
-            <main data-testid="scm-diff" data-path={diff.file.path} className="flex min-h-80 min-w-0 flex-1 flex-col @2xl:min-h-0">
+            <div data-testid="scm-diff" data-path={diff.file.path} className="flex min-h-80 min-w-0 flex-1 flex-col @2xl:min-h-0">
               <FileHead path={diff.file.path} note={<Counts additions={diff.file.additions} deletions={diff.file.deletions} />}>
                 {/* Which side shows: said for screen readers; a file picked in part switches between its two halves. */}
                 <span data-testid="scm-diff-side" className="sr-only">
@@ -965,9 +965,9 @@ export function GitPage({
                   onAction={onLinesAction}
                 />
               </div>
-            </main>
+            </div>
           ) : (
-            <main className="hidden min-h-0 flex-1 items-center justify-center text-ui-sm text-s3-muted @2xl:flex">{selected === null ? "Pick a file to see its changes." : <Spinner />}</main>
+            <div className="hidden min-h-0 flex-1 items-center justify-center text-ui-sm text-s3-muted @2xl:flex">{selected === null ? "Pick a file to see its changes." : <Spinner />}</div>
           )}
         </div>
       ) : null}

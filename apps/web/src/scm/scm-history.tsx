@@ -229,7 +229,7 @@ export function ScmHistory({
         </div>
       </aside>
       {open !== null ? (
-        <main data-testid="scm-commit-detail" data-sha={open.sha} className="flex min-h-96 min-w-0 flex-1 flex-col @2xl:min-h-0">
+        <div data-testid="scm-commit-detail" data-sha={open.sha} className="flex min-h-96 min-w-0 flex-1 flex-col @2xl:min-h-0">
           <div className="flex shrink-0 items-center gap-3 border-b border-sidebar-line py-3.5 pr-3 pl-4">
             <div className="flex min-w-0 flex-1 flex-col gap-1.25">
               <h2 className="text-ui-lg font-semibold break-words text-text">{message.subject}</h2>
@@ -309,9 +309,9 @@ export function ScmHistory({
               <GitNote>No file changed in this commit.</GitNote>
             )}
           </div>
-        </main>
+        </div>
       ) : (
-        <main className="hidden flex-1 @2xl:block" />
+        <div className="hidden flex-1 @2xl:block" />
       )}
       <ConfirmDialog
         open={reverting !== null}

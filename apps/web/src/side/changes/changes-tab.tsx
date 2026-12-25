@@ -186,7 +186,7 @@ function FileRow({
   const change = row?.change === "untracked" ? "added" : changeOfDiffStatus(file.status);
   const { dir, name } = splitPath(file.path);
   const from = file.oldPath !== undefined && file.oldPath !== file.path ? file.oldPath : null;
-  const action = "relative z-10 size-5.5 text-s3-muted opacity-0 group-hover/row:opacity-100 group-data-[selected]/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100";
+  const action = "relative z-10 size-6 text-s3-muted opacity-0 group-hover/row:opacity-100 group-data-[selected]/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100";
   return (
     <li
       data-testid="changes-row"
@@ -469,7 +469,7 @@ function ChangesBody({
         )}
         <span className="flex-1" />
         <HeadButton icon="folder" label={tree ? "View as list" : "View as tree"} data-testid="changes-tree" aria-pressed={tree} onClick={pickTree} />
-        <HeadButton icon="reload" label="Refresh" data-testid="changes-refresh" onClick={refresh} className={loading ? "[&_svg]:animate-spin" : undefined} />
+        <HeadButton icon="reload" label="Refresh" data-testid="changes-refresh" onClick={refresh} className={loading ? "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none" : undefined} />
         <GitRowMenu label="More" data-testid="changes-more">
           <DropdownMenuItem data-testid="changes-open-git" disabled={checkout?.scm == null} onSelect={() => openSourceControl(null)}>
             <Icon name="sourceControl" size="sm" />

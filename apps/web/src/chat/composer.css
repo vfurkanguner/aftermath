@@ -63,8 +63,8 @@
 }
 /* The dictation options' chevron: there once the pointer or the caret is in the composer. */
 .am-dictation-options {
-  width: 1.25rem;
-  margin-left: -0.25rem;
+  width: 1.5rem;
+  margin-left: -0.5rem;
 }
 .am-composer-frame:not(:hover, :focus-within) .am-dictation-options:not([data-state="open"]),
 .am-dictation-options:disabled {
