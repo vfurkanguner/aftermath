@@ -1847,8 +1847,7 @@ test("question-card-answers", async () => {
   await expect(answered.getByTestId("approval-decision")).toHaveText("Answered");
   await expect(answered.getByTestId("question-answer")).toHaveText(["Library: luxon", "Features: Dark mode, Sync, Offline"]);
   await page.reload();
-  await expect(panelOf(page, thread.id).getByTestId("turn-steps-toggle").first()).toBeVisible({ timeout: UI_MS });
-  await openEndedSteps(panelOf(page, thread.id));
+  // The answers stay on show: they are not a step to open.
   await expect(panelOf(page, thread.id).locator('[data-testid="approval-card"][data-question]').getByTestId("question-answer")).toHaveCount(2, {
     timeout: UI_MS,
   });

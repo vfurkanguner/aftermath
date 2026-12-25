@@ -39,3 +39,10 @@ test("only words: nothing to fold", () => {
   expect(s.work).toEqual([]);
   expect(names(s.shown)).toEqual(["a", "b"]);
 });
+
+test("a question's call is not a step beside its card; without a card it stays", () => {
+  const ask = tool("q", "AskUserQuestion", { output: null });
+  const card = { kind: "approval", requestId: "r", toolName: "AskUserQuestion", input: {}, decision: null } as unknown as PartView;
+  expect(names(segmentParts([text("t"), ask, card]))).toEqual(["t", "approval"]);
+  expect(names(segmentParts([text("t"), ask]))).toEqual(["t", "q"]);
+});

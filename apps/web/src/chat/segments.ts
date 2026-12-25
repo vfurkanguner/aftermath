@@ -34,7 +34,10 @@ export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
   // unknown parent, a call of another name, a loop) stays at the top, so no step is ever hidden.
   const subagentCalls = new Set<string>();
   const byParent = new Map<string | undefined, number[]>();
+  // A question or a plan has its own card: its call is not a step as well.
+  const asked = new Set(parts.flatMap((p) => (p.kind === "approval" && (p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL) ? [p.toolName] : [])));
   parts.forEach((part, index) => {
+    if (part.kind === "tool" && asked.has(part.name)) return;
     const parent = parentOf(part);
     const key = parent !== undefined && subagentCalls.has(parent) ? parent : undefined;
     if (isSubagentPart(part)) subagentCalls.add(part.toolCallId);
