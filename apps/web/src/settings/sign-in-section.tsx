@@ -194,7 +194,7 @@ function AccountRows() {
       ) : null}
     </>
   );
-  // Signed out with nothing under way: the UI 8 sign-in drawing, what signing in gives, and how.
+  // Signed out with nothing under way: what signing in gives, and how.
   if (!state.signedIn && !pending) {
     return (
       <div className="flex min-h-15 items-center gap-3 px-3.5 py-2">

@@ -1088,7 +1088,8 @@ test("passkey-add-sign-out-in", async () => {
 const denizSignsUp = async (inst: Instance, t: string): Promise<{ section: Locator; credentials: VirtualCredential[] }> => {
   const section = await signInSection(inst.page);
   await expect(section.getByTestId("sign-in-aftermath")).toHaveCount(0);
-  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
+  // The only way in on a build with no Worker, so it is plainly "Sign in".
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText("Sign in", { timeout: UI_MS });
   await screenshot(inst.page, t, `${inst.name}-fresh`);
   const url = await startPasskey(inst, section, "sign-in-passkey", 1);
   const page = await openPasskeyPage(url, "register");
