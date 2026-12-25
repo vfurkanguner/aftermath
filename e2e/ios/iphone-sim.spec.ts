@@ -1000,8 +1000,8 @@ test("ios-sim-suggestion-chip", async () => {
 
 // The Board's lanes swiped sideways, and voice mode in the phone's own language.
 // How this can fail: a swipe scrolls the lane instead of turning the page, the switcher does not
-// follow it, a lane picked in the switcher leaves the page behind; voice mode hears English on a
-// phone set to Turkish.
+// follow it, a lane picked in the switcher leaves the page behind; a message can only be
+// copied whole; voice mode hears English on a phone set to Turkish, or downloads a voice unasked.
 test("ios-sim-board-swipe", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-board-swipe";
@@ -1012,8 +1012,14 @@ test("ios-sim-board-swipe", async () => {
   for (const title of ["Swipe card one", "Swipe card two"]) {
     cards.push((await rpcValue<{ id: string }>(host!.page, "CreateCard", { projectId, column: "backlog", title })).id);
   }
-  const { phone, simShot } = startFlow(t, "testBoardSwipe", { AFTERMATH_E2E_LISTED_THREAD_ID: thread.id, AFTERMATH_E2E_CARD_ID: cards[0]! });
-  const shots = ["board-backlog", "board-between", "board-todo", "voice-tr"];
+  const { phone, simShot } = startFlow(t, "testBoardSwipe", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: thread.id,
+    AFTERMATH_E2E_CARD_ID: cards[0]!,
+    AFTERMATH_E2E_WORDS: OPENER.slice(0, 12),
+    // 139 MB over the network: only when asked.
+    AFTERMATH_E2E_VOICE_DOWNLOAD: process.env.AFTERMATH_E2E_VOICE_DOWNLOAD ?? "0",
+  });
+  const shots = ["board-backlog", "board-between", "board-todo", "select", "voice-tr", "voice-sheet"];
   for (const name of shots) {
     await phone.says(`shot-${name}`);
     simShot(name);

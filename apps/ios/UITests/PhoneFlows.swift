@@ -688,6 +688,7 @@ final class PhoneFlows: XCTestCase {
 
         showChats()
         try openThread(listed)
+        try await selectWords()
         element("composer-voice").tap()
         for _ in 0 ..< 2 {
             let alert = springboard.alerts.firstMatch
@@ -699,9 +700,50 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(language.label.contains("Türkçe"), "it is the phone's own: \(language.label)")
         try await Task.sleep(for: .seconds(1))
         try await shot("voice-tr")
+        try await chooseVoice(from: language)
         element("voice-end").tap()
         goBack()
         try await rig.say("done")
+    }
+
+    /// A word of a message is selected on its own, with the handles to take more.
+    private func selectWords() async throws {
+        let words = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", try Rig.env("AFTERMATH_E2E_WORDS"))).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: uiWait), "the message shows as selectable text")
+        words.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 14, dy: 12)).press(forDuration: 1)
+        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 5) || app.buttons["Copy"].firstMatch.exists, "a word can be copied")
+        try await shot("select")
+        app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.tap() : app.swipeDown()
+    }
+
+    /// The voice sheet: the iPhone's own is in use and the natural ones wait for a download. With
+    /// `AFTERMATH_E2E_VOICE_DOWNLOAD` they are really downloaded, played and removed.
+    private func chooseVoice(from language: XCUIElement) async throws {
+        language.tap()
+        let open = app.buttons["Voice: iPhone"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "voice mode offers its voice")
+        open.tap()
+        let download = element("voice-download")
+        XCTAssertTrue(download.waitForExistence(timeout: uiWait), "nothing is downloaded unasked")
+        XCTAssertTrue(element("voice-iphone").isSelected, "the iPhone's own voice is in use")
+        try await Task.sleep(for: .seconds(1))
+        try await shot("voice-sheet")
+        if try Rig.env("AFTERMATH_E2E_VOICE_DOWNLOAD") == "1" {
+            download.tap()
+            let first = element("voice-F1")
+            XCTAssertTrue(first.waitForExistence(timeout: 240), "the voices come")
+            XCTAssertTrue(first.isSelected, "and the first one is in use")
+            attach("voice-ready")
+            element("voice-M2").tap()
+            try await Task.sleep(for: .seconds(6))
+            XCTAssertTrue(element("voice-M2").isSelected)
+            let remove = element("voice-remove")
+            if !remove.isHittable { app.swipeUp() }
+            remove.tap()
+            XCTAssertTrue(download.waitForExistence(timeout: 5), "removed, it is offered again")
+        }
+        element("sheet-close").tap()
+        XCTAssertTrue(waitGone(download, timeout: uiWait), "the sheet closes")
     }
 
     private func shot(_ name: String) async throws {
@@ -762,7 +804,7 @@ final class PhoneFlows: XCTestCase {
     }
 
     private func text(containing s: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", s, s)).firstMatch
     }
 
     private func openThread(_ id: String) throws {

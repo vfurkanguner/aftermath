@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(MessageSizeSetting.matchKey) private var match: Bool?
     @Environment(\.dynamicTypeSize) private var type
     @State private var sizing = false
+    @State private var voicing = false
 
     var body: some View {
         NavigationStack {
@@ -38,6 +39,19 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-text-size")
                         RowDivider()
+                        if ReadingVoice.offered {
+                            Button { voicing = true } label: {
+                                SettingsRow(icon: .waveform, title: "Voice") {
+                                    HStack(spacing: Theme.Space.s2) {
+                                        Text(ReadingVoice.shared.name).font(Theme.Typeface.body).foregroundStyle(Theme.textTertiary)
+                                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings-voice")
+                            RowDivider()
+                        }
                         SettingsRow(icon: .phone, title: "Version") {
                             Text(AppModel.appVersion).font(Theme.Typeface.body).monospacedDigit().foregroundStyle(Theme.textTertiary)
                         }
@@ -55,6 +69,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .tabRoot()
             .sheet(isPresented: $sizing) { TextSizeSheet() }
+            .sheet(isPresented: $voicing) { VoiceSheet() }
         }
     }
 }

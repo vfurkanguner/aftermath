@@ -200,7 +200,7 @@ private struct StepRow: View {
             }
         case let .thought(text):
             row { Icon(.thinking, size: .sm).foregroundStyle(Theme.iconMuted) } title: { Text("Thought about it") } time: { EmptyView() } content: {
-                Text(text).messageFont(.sub, leading: MessageText.bubbleLeading).foregroundStyle(Theme.textTertiary).textSelection(.enabled)
+                SelectableWords(text: text, role: .sub, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
             }
         case let .text(text):
             MarkdownView(text: text, prose: true)
@@ -280,11 +280,9 @@ private struct ToolLog: View {
         let command = tool.input["command"]?.stringValue ?? tool.input["file_path"]?.stringValue ?? tool.input["pattern"]?.stringValue ?? tool.input["url"]?.stringValue
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.s1) {
-                if let command { Text(command).foregroundStyle(Theme.text) }
-                Text(output).foregroundStyle(tool.isError ? Theme.status(.danger).fg : Theme.textTertiary)
+                if let command { SelectableWords(text: command, role: .meta, mono: true) }
+                SelectableWords(text: output, role: .meta, mono: true, color: tool.isError ? Theme.status(.danger).fg : Theme.textTertiary)
             }
-            .messageFont(.meta, mono: true)
-            .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.Space.s4)
         }
@@ -485,7 +483,7 @@ private struct FailedCard: View {
                             .messageFont(.step, weight: .bold)
                             .foregroundStyle(Theme.text)
                         if let error = turn.error, !error.isEmpty {
-                            Text(error).messageFont(.sub).foregroundStyle(Theme.textTertiary).textSelection(.enabled)
+                            SelectableWords(text: error, role: .sub, color: Theme.textTertiary)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -549,9 +547,7 @@ struct BubbleText: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .messageFont(leading: MessageText.bubbleLeading)
-            .foregroundStyle(Theme.text)
+        SelectableWords(text: text, leading: MessageText.bubbleLeading)
             .padding(.horizontal, Theme.Space.s4)
             .padding(.vertical, Theme.Space.s3)
             .background(Theme.bubble, in: BubbleShape())
@@ -565,7 +561,7 @@ struct UserBubble: View {
     var body: some View {
         TrailingFraction {
             VStack(alignment: .trailing, spacing: Theme.Space.s1) {
-                if !turn.userText.isEmpty { BubbleText(text: turn.userText).textSelection(.enabled) }
+                if !turn.userText.isEmpty { BubbleText(text: turn.userText) }
                 ForEach(turn.userAttachments, id: \.id) { a in
                     if a.kind == "image" { AttachmentImage(attachment: a) } else { AttachmentFileRow(attachment: a) }
                 }

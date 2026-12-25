@@ -100,6 +100,7 @@ final class SpeechListener {
     /// Called once when a run ends on its own (an error, a final result, a timeout).
     @ObservationIgnored var onEnd: ((SpeechEnd) -> Void)?
 
+    @ObservationIgnored private var tapped = false
     @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
@@ -143,6 +144,7 @@ final class SpeechListener {
             request.shouldReportPartialResults = true
             request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
             self.request = request
+            tapped = true
             input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(request) { [weak self] level in
                 guard let self, self.generation == run, self.listening else { return }
                 self.level = level
@@ -174,6 +176,9 @@ final class SpeechListener {
         }
     }
 
+    /// Drops the words heard so far.
+    func forget() { text = "" }
+
     /// Stops hearing, keeping the words. `release` gives the audio session back (dictation);
     /// voice mode keeps it between turns and releases it when it closes.
     func stop(release: Bool = true) {
@@ -186,7 +191,9 @@ final class SpeechListener {
     private func stopAudio(release: Bool) {
         let wasRunning = engine.isRunning || request != nil
         if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        // Only one that heard: asking an unused engine for its input opens the audio hardware for nothing.
+        if tapped { engine.inputNode.removeTap(onBus: 0) }
+        tapped = false
         request?.endAudio()
         request = nil
         listening = false
@@ -227,66 +234,5 @@ final class SpeechListener {
         for i in 0 ..< n { sum += data[i] * data[i] }
         let rms = (sum / Float(n)).squareRoot()
         return Double(min(max(rms * 12, 0), 1))
-    }
-}
-
-/// Reads the agent's answer aloud; `speaking` while it does.
-@MainActor
-@Observable
-final class AnswerSpeaker: NSObject, AVSpeechSynthesizerDelegate {
-    private(set) var speaking = false
-    @ObservationIgnored private let synth = AVSpeechSynthesizer()
-    @ObservationIgnored private var finished: (() -> Void)?
-
-    override init() {
-        super.init()
-        synth.delegate = self
-    }
-
-    func speak(_ text: String, then: @escaping () -> Void) {
-        stop()
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { then(); return }
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            // The synthesizer still speaks on the session as it is.
-            VoiceSupport.log.error("audio session not set for speech: \(error.localizedDescription, privacy: .public)")
-        }
-        finished = then
-        speaking = true
-        let utterance = AVSpeechUtterance(string: words)
-        utterance.voice = Self.voice(for: words)
-        synth.speak(utterance)
-    }
-
-    /// A voice for the language the answer is written in (the voice language when that is unclear),
-    /// the best one on the iPhone.
-    private static func voice(for words: String) -> AVSpeechSynthesisVoice? {
-        let spoken = VoiceLanguage.current
-        let written = VoiceChoice.language(of: words, else: spoken)
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(written.prefix { $0 != "-" } + "-") && !$0.voiceTraits.contains(.isNoveltyVoice) }
-        let best = voices.map(\.quality.rawValue).max() ?? 0
-        guard best > AVSpeechSynthesisVoiceQuality.default.rawValue else { return AVSpeechSynthesisVoice(language: written) }
-        let good = voices.filter { $0.quality.rawValue == best }
-        return good.first { $0.language == written } ?? good.first
-    }
-
-    func stop() {
-        finished = nil
-        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        speaking = false
-    }
-
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.done() }
-    }
-
-    private func done() {
-        speaking = false
-        let then = finished
-        finished = nil
-        then?()
     }
 }

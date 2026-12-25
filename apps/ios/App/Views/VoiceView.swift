@@ -19,6 +19,10 @@ struct VoiceView: View {
     @State private var phase: Phase = .starting
     @State private var muted = false
     @State private var denied = false
+    /// The voice sheet is up: it plays samples, so nothing is heard or read meanwhile.
+    @State private var choosing = false
+    /// Words heard before the sheet opened, said on after it.
+    @State private var kept = ""
     /// What was said last, shown over its answer.
     @State private var said = ""
     /// The transcript's turn count when the last words were sent: the answer is a later turn.
@@ -109,6 +113,7 @@ struct VoiceView: View {
         // A send that failed: the words went nowhere, so listen again (the error shows on return).
         .onChange(of: model.actionError) { if model.actionError != nil, phase == .answering, answerTurn == nil { listen() } }
         .onDisappear { release() }
+        .sheet(isPresented: $choosing, onDismiss: chosen) { VoiceSheet(inVoiceMode: true) }
     }
 
     private var answers: Bool { phase == .answering || phase == .speaking }
@@ -139,6 +144,10 @@ struct VoiceView: View {
                     ForEach(VoiceLanguage.all.filter { !near.contains($0) }, id: \.self) { Text(VoiceLanguage.name($0)).tag($0) }
                 }
             }
+            if ReadingVoice.offered {
+                Divider()
+                Button("Voice: \(ReadingVoice.shared.name)") { chooseVoice() }
+            }
         }
         .accessibilityLabel("Language, \(VoiceLanguage.name(current))")
     }
@@ -147,6 +156,28 @@ struct VoiceView: View {
         guard language != VoiceLanguage.current else { return }
         picked = language
         if phase == .listening, !muted, !denied { listener.start() }
+    }
+
+    /// The words heard and not sent yet.
+    private var heard: String {
+        [kept, listener.text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private func chooseVoice() {
+        if phase == .listening { kept = heard }
+        listener.stop(release: false)
+        listener.forget()
+        if phase == .speaking { listen(quietly: true) }
+        choosing = true
+    }
+
+    private func chosen() {
+        choosing = false
+        if phase == .answering, answerDone {
+            speakAnswer()
+        } else if phase == .listening, !muted, !denied {
+            listener.start()
+        }
     }
 
     // MARK: words
@@ -165,7 +196,7 @@ struct VoiceView: View {
         if denied { return VoiceSupport.deniedText }
         switch phase {
         case .starting: return " "
-        case .listening: return listener.text.isEmpty ? " " : listener.text
+        case .listening: return heard.isEmpty ? " " : heard
         case .answering, .speaking: return answer.isEmpty ? " " : answer
         }
     }
@@ -173,6 +204,7 @@ struct VoiceView: View {
     // MARK: flow
 
     private func begin() async {
+        ReadingVoice.shared.wake()
         guard await VoiceSupport.authorize() else {
             denied = true
             return
@@ -185,8 +217,7 @@ struct VoiceView: View {
     /// The recognizer stopped on its own (final words, a timeout, an error): send what was heard;
     /// with nothing heard, hear again; on an error, show it and wait muted (unmute tries again).
     private func heardEnd(_ ended: SpeechEnd) {
-        guard phase == .listening, !muted else { return }
-        let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard phase == .listening, !muted, !choosing else { return }
         if !heard.isEmpty {
             send(heard)
         } else if ended == .failed {
@@ -196,10 +227,10 @@ struct VoiceView: View {
         }
     }
 
-    private func listen() {
+    private func listen(quietly: Bool = false) {
         speaker.stop()
         phase = .listening
-        if !muted { listener.start() }
+        if !muted, !quietly, !choosing { listener.start() }
     }
 
     /// While listening, sends once the words stop changing for `pause`.
@@ -207,7 +238,6 @@ struct VoiceView: View {
         guard phase == .listening else { return }
         while !Task.isCancelled, phase == .listening {
             try? await Task.sleep(for: .milliseconds(250))
-            let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !listener.listening { continue }
             if !heard.isEmpty, !muted, Date().timeIntervalSince(listener.lastChange) >= Self.pause {
                 send(heard)
@@ -218,6 +248,7 @@ struct VoiceView: View {
 
     private func send(_ heard: String) {
         listener.stop(release: false)
+        kept = ""
         sentAt = model.view.turns.count
         said = heard
         model.draft = heard
@@ -226,7 +257,7 @@ struct VoiceView: View {
     }
 
     private func speakAnswer() {
-        guard phase == .answering else { return }
+        guard phase == .answering, !choosing else { return }
         phase = .speaking
         speaker.speak(answer) { listen() }
     }
@@ -243,11 +274,12 @@ struct VoiceView: View {
         listener.stop(release: false)
         speaker.stop()
         VoiceSupport.releaseAudio { !listener.listening && !speaker.speaking }
+        ReadingVoice.shared.rest()
     }
 
     /// Leaves voice mode; `keep` puts words heard but not sent into the composer.
     private func end(keep: Bool) {
-        let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heard = heard
         release()
         if keep, phase == .listening, !heard.isEmpty, model.draft.isEmpty { model.draft = heard }
         dismiss()

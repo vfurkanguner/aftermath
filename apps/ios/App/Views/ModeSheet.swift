@@ -136,7 +136,8 @@ struct FittedSheet<Content: View, Footer: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            footer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+            // In a stack: an empty footer alone measures as all the room there is.
+            VStack(spacing: 0) { footer }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .appSheet([.height(height + footerHeight)])
     }
