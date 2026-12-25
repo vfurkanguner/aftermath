@@ -1,5 +1,6 @@
 import { COMMAND_SOURCE_LABELS, type ComposerCommand } from "@aftermath/contracts";
 import { useEffect, useRef } from "react";
+import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
 /** Ids under the composer's own `useId`: several chat panels show at once. */
@@ -35,12 +36,12 @@ export function CommandMenu({
       role="listbox"
       aria-label="Commands"
       data-testid="command-menu"
-      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-72 w-104 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
+      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-80 w-full flex-col overflow-y-auto rounded-card border border-control-ring bg-surface p-1.5 shadow-lg [scrollbar-width:none]"
     >
       {items.map((c, i) => (
         <div key={`${c.source}:${c.name}`} role="presentation">
           {i === 0 || items[i - 1]!.source !== c.source ? (
-            <div role="presentation" data-testid="command-group" className="px-2 pt-1.5 pb-0.5 text-ui-xs font-medium text-text-muted">
+            <div role="presentation" data-testid="command-group" className="px-2.5 pt-2 pb-1 text-ui-sm text-text-muted">
               {COMMAND_SOURCE_LABELS[c.source]}
             </div>
           ) : null}
@@ -52,8 +53,8 @@ export function CommandMenu({
             data-command={c.name}
             data-source={c.source}
             className={cn(
-              "flex cursor-default items-baseline gap-2 rounded-md px-2 py-1.5 text-ui-base",
-              i === active ? "bg-surface-2 text-text" : "text-text-muted",
+              "flex h-8.5 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-ui-base text-text",
+              i === active && "bg-s3-fill",
             )}
             onMouseEnter={() => onHover(i)}
             onMouseDown={(e) => {
@@ -61,9 +62,10 @@ export function CommandMenu({
               onChoose(c);
             }}
           >
-            <span className="shrink-0 font-mono text-text">/{c.name}</span>
-            {c.argumentHint !== "" ? <span className="shrink-0 font-mono text-ui-xs text-text-muted">{c.argumentHint}</span> : null}
-            <span className="min-w-0 flex-1 truncate text-ui-xs">{c.description}</span>
+            <span className="shrink-0 font-medium">/{c.name}</span>
+            {c.argumentHint !== "" ? <span className="shrink-0 text-text-muted">{c.argumentHint}</span> : null}
+            <span className="min-w-0 flex-1 truncate text-text-muted">{c.description}</span>
+            {i === active ? <Icon name="enter" size="sm" aria-hidden="true" className="shrink-0 text-text-muted" /> : null}
           </div>
         </div>
       ))}
