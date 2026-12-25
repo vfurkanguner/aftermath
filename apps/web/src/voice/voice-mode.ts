@@ -12,6 +12,7 @@ import {
   startDictation,
   subscribeDictation,
 } from "./dictation";
+import { getDictationPrefs } from "./dictation-prefs";
 import { type VoiceSent, voiceReplyStep } from "./voice-loop";
 
 /*
@@ -224,7 +225,7 @@ const speak = (text: string): void => {
     return;
   }
   void api
-    .speak(id, text)
+    .speak(id, text, getDictationPrefs().replyVoice)
     .catch((): SpeechOutResult => ({ ok: false, reason: "failed" }))
     .then((result) => {
       if (speaking !== id) return;

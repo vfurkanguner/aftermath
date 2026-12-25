@@ -28,6 +28,7 @@ import {
   DICTATION_START_CHANNEL,
   DICTATION_STOP_CHANNEL,
 } from "./ipc.js";
+import { installWhisperIpc, whisperModel } from "./whisper-model.js";
 import { e2eHidden, isAppPage } from "./window.js";
 
 /*
@@ -75,7 +76,7 @@ const helperCommand = (binary: string): { command: string; args: string[]; env?:
  * app's `Contents/Resources`, also when stock Electron runs the shipped asar), the app's
  * `resourcesPath`, and (dev only) the workspace build. The same places the server looks.
  */
-const helperBinary = (): string | null => {
+export const speechHelperBinary = (): string | null => {
   const testHelper = standIn();
   if (testHelper !== undefined) return path.isAbsolute(testHelper) && existsSync(testHelper) ? testHelper : null;
   const candidates: string[] = [];
@@ -86,6 +87,8 @@ const helperBinary = (): string | null => {
   if (asarAt < 0) candidates.push(path.resolve(here, "../../device-helper/.build/release", HELPER_NAME));
   return candidates.find((p) => existsSync(p)) ?? null;
 };
+
+const whisper = whisperModel(speechHelperBinary, () => standIn() !== undefined);
 
 type Ensured = HelperReady | "no-helper" | "helper-failed";
 
@@ -99,7 +102,7 @@ class SpeechHelper {
   /** The helper's `ready`, spawning it first if it is not running. */
   ensure(): Promise<Ensured> {
     if (this.ready !== null) return this.ready;
-    const binary = helperBinary();
+    const binary = speechHelperBinary();
     if (binary === null) return Promise.resolve("no-helper");
     const ready = new Promise<Ensured>((resolve) => {
       let settled = false;
@@ -162,7 +165,8 @@ class SpeechHelper {
       return;
     }
     this.owners.set(request.id, owner);
-    this.write(startLine(request));
+    // Chosen but not downloaded (yet): Apple's recogniser runs meanwhile.
+    this.write(startLine(request, request.engine === "whisper" ? whisper.readyFolder() : null));
   }
 
   audio(owner: WebContents, id: string, pcm: Uint8Array): void {
@@ -245,6 +249,7 @@ const prepare = async (askMicrophone: boolean): Promise<DictationReadiness> => {
 
 /** Dictation's IPC for `win`: only its own page's main frame is heard. */
 export const installDictationIpc = (win: BrowserWindow): void => {
+  installWhisperIpc(win, whisper);
   const contents = win.webContents;
   const ownPage = (frame: Electron.WebFrameMain | null): boolean =>
     frame !== null && frame.parent === null && isAppPage(frame.url);

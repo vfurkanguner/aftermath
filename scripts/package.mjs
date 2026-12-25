@@ -102,7 +102,7 @@ const DIST_INPUTS = {
   deviceHelper: {
     dist: "apps/device-helper/.build/release",
     files: ["aftermath-device-helper"],
-    inputs: ["package.json", "apps/device-helper/Package.swift", "apps/device-helper/Sources"],
+    inputs: ["package.json", "apps/device-helper/Package.swift", "apps/device-helper/Package.resolved", "apps/device-helper/Sources"],
   },
   server: {
     dist: "packages/server/dist",

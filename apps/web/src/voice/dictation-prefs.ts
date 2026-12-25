@@ -20,6 +20,10 @@ export interface DictationPrefs {
   readonly autoSendMs: AutoSendDelay;
   /** The microphone's name as macOS gives it, or "" for the system's. */
   readonly microphone: string;
+  /** The recogniser: Apple's, or Whisper once its model is downloaded (Apple's until then). */
+  readonly engine: "apple" | "whisper";
+  /** The voice that reads voice mode's replies (macOS's identifier), or "" for one of each reply's language. */
+  readonly replyVoice: string;
 }
 
 export const DEFAULT_PREFS: DictationPrefs = {
@@ -29,12 +33,15 @@ export const DEFAULT_PREFS: DictationPrefs = {
   words: [],
   autoSendMs: DEFAULT_AUTO_SEND_MS,
   microphone: "",
+  engine: "apple",
+  replyVoice: "",
 };
 const STORAGE_KEY = "aftermath.dictation";
 const MAX_WORDS = 200;
 const MAX_MICROPHONE_NAME = 200;
 const MAX_WORD_LENGTH = 64;
 const LOCALE_PATTERN = /^(?:[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,3})?$/;
+const VOICE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 
 /** The list as typed in Settings (commas or new lines), cleaned: trimmed, no repeats, capped. */
 export const parseWords = (text: string): string[] => {
@@ -67,7 +74,8 @@ export const sanitizePrefs = (v: unknown): DictationPrefs => {
     ? (o.autoSendMs as AutoSendDelay)
     : DEFAULT_AUTO_SEND_MS;
   const microphone = typeof o.microphone === "string" && o.microphone.length <= MAX_MICROPHONE_NAME ? o.microphone : "";
-  return { hotkey, commandHotkey, locale, words, autoSendMs, microphone };
+  const replyVoice = typeof o.replyVoice === "string" && VOICE_PATTERN.test(o.replyVoice) ? o.replyVoice : "";
+  return { hotkey, commandHotkey, locale, words, autoSendMs, microphone, engine: o.engine === "whisper" ? "whisper" : "apple", replyVoice };
 };
 const sanitize = sanitizePrefs;
 

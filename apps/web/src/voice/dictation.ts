@@ -90,6 +90,11 @@ const commandWords: readonly string[] = [...new Set(Object.values(COMMAND_PHRASE
 const TICK_MS = 100;
 /** After a stop, the final text comes within this or the live text is taken as it is. */
 const FINISH_TIMEOUT_MS = 8_000;
+/**
+ * The same while the recogniser is still loading: Whisper takes seconds, and a minute or two after a
+ * macOS update (it is compiled again). The audio waits in it, so what was said isn't lost.
+ */
+const LOADING_TIMEOUT_MS = 180_000;
 /** An error message clears itself after this. */
 const ERROR_SHOWN_MS = 8_000;
 
@@ -111,6 +116,7 @@ export const DICTATION_MESSAGES = {
   "speech-denied":
     "Aftermath can't use speech recognition. Allow it in System Settings › Privacy & Security › Speech Recognition.",
   analyzer: "Speech recognition failed. Try again.",
+  "whisper-failed": "Whisper couldn't run. Try again, or remove and download it in Settings › Voice.",
   nothingHeard: "Nothing was heard to send. Try again.",
 } as const;
 
@@ -140,6 +146,8 @@ interface Session {
   stopWanted: boolean;
   /** The recogniser was told to start (`api.start`): a stop from here on finishes at once. */
   started: boolean;
+  /** The recogniser said it is listening (its model is loaded). */
+  loaded: boolean;
   cancelled: boolean;
   /** The recogniser's last error, shown if the dictation ends with no text. */
   error: string | null;
@@ -320,6 +328,7 @@ const listen = (): void => {
     if (s === null || event.id !== s.id || s.cancelled) return;
     switch (event.type) {
       case "state":
+        if (event.state === "listening") s.loaded = true;
         if (event.state === "downloading") set({ phase: "downloading" });
         else if (event.state === "listening" && view.phase === "downloading") set({ phase: "listening" });
         break;
@@ -361,6 +370,7 @@ export const startDictation = async (
     recorder: null,
     stopWanted: false,
     started: false,
+    loaded: false,
     cancelled: false,
     error: null,
     limit: null,
@@ -390,7 +400,7 @@ export const startDictation = async (
   // A command's own phrases go first: the recogniser then expects "gönder", not "gönderen".
   const words = purpose === "command" ? [...new Set([...commandWords, ...prefs.words])].slice(0, MAX_CONTEXT_WORDS) : prefs.words;
   // The recogniser gets ready while the microphone opens; audio that comes first waits in it.
-  api.start(s.id, prefs.locale, words);
+  api.start(s.id, prefs.locale, words, prefs.engine);
   s.started = true;
   try {
     const onChunk = (pcm: Uint8Array): void => {
@@ -458,7 +468,7 @@ export const stopDictation = (options?: { readonly send?: boolean }): void => {
     bridge()?.cancel(s.id);
     deliver(s, joinTranscript(view.settled, view.volatile));
     end(s);
-  }, FINISH_TIMEOUT_MS);
+  }, s.loaded || getDictationPrefs().engine === "apple" ? FINISH_TIMEOUT_MS : LOADING_TIMEOUT_MS);
 };
 
 /** Drops the dictation: nothing goes into the composer. */
