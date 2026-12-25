@@ -123,7 +123,11 @@ final class ThreadCacheTests: XCTestCase {
         v.fold(ThreadEvent(seq: 4, turnId: "d", body: .turnsRewound(fromTurnId: "b")))
         v.fold(ThreadEvent(seq: 5, turnId: "d", body: .userMessage(text: "d", attachments: [])))
         XCTAssertEqual(v.turns.map(\.turnId), ["a", "d"])
-        v.fold(ThreadEvent(seq: 6, turnId: "e", body: .turnsRewound(fromTurnId: "missing")))
+        // A late event for a turn edited away does not bring it back.
+        let kept = v.turns.map(\.turnId)
+        v.fold(ThreadEvent(seq: 6, turnId: "b", body: .notice(text: "late")))
+        XCTAssertEqual(v.turns.map(\.turnId), kept)
+        v.fold(ThreadEvent(seq: 7, turnId: "e", body: .turnsRewound(fromTurnId: "missing")))
         XCTAssertEqual(v.turns.map(\.turnId), ["a", "d", "e"])
     }
 }

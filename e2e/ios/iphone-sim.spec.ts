@@ -623,7 +623,7 @@ test("ios-sim-attach-pdf", async () => {
 
 // iPhone M5 follow-up (spec §6.5, §7.3): Settings → the host's Notifications group. The phone reads
 // its switches (`GetPushPrefs`) and saves a flip (`SetPushPrefs`) into the host's `push_prefs`; with
-// the host's APNs key cleared it says "Notifications need an APNs key on <host>" instead.
+// the host's APNs key cleared it says "<host> can't send notifications: it has no APNs key." instead.
 // How this can fail: no group, or no switches with a key set (`configured` misread); a flip that
 // never reaches `push_prefs`, or touches the other switches; the switches still shown without a key,
 // or the no-key words without the host's name; the saved switch not read back after the key returns.
@@ -656,7 +656,7 @@ test("ios-sim-notification-switches", async () => {
   rig!.toPhone("key-cleared");
 
   // The phone says the key is missing, naming the host, instead of the switches.
-  expect(await phone.says("nokey")).toBe(`Notifications need an APNs key on ${hostName}.`);
+  expect(await phone.says("nokey")).toBe(`${hostName} can't send notifications: it has no APNs key.`);
   simShot("nokey");
 
   // Key back (this phone is registered): the switches return with Turns still off; the phone turns it on.
@@ -698,6 +698,7 @@ test("ios-sim-ui-snapshots", async () => {
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
 
   await pairWithDesign(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
+  expectBothSchemes(t, SNAPSHOT_SCREENS);
 });
 
 // Calm redesign card 7 (2026-12-16): the setup's steps, Add a Mac's steps and the Unpair
@@ -901,6 +902,7 @@ test("ios-sim-approval-snapshots", async () => {
   await expectDecided(planAuto.id, "Start with Auto", { decision: "approve", mode: "auto" });
   await expectDecided(planRevise.id, "Revise", { decision: "deny", feedback: REVISE_TEXT });
   await pairWithDesign(t, WAITING_SCREENS);
+  expectBothSchemes(t, Object.keys(WAITING_SCREENS));
 });
 
 // Calm redesign 4 (the queue): a thread waiting on an approval; the phone queues a message, stops
@@ -944,6 +946,7 @@ test("ios-sim-queue-snapshots", async () => {
   expect(texts, "the removed message was never sent").not.toContain(asTyped(QUEUE_TEXT));
   expect(texts, "the draft stays a draft").not.toContain(asTyped(DRAFT_TEXT));
   await pairWithDesign(t, { queue: "Queue" });
+  expectBothSchemes(t, ["queue"]);
 });
 
 // AFT-539: after a turn ends, the phone offers the desktop composer's suggested next message

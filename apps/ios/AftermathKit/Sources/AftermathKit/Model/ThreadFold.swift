@@ -25,6 +25,9 @@ public struct ToolPart: Codable, Equatable, Sendable {
     public var parent: String?
     /// MCP Apps: the call has a view.
     public var app: ToolApp?
+    /// When it was called, and when it answered.
+    public var startedAt: Date?
+    public var endedAt: Date?
 }
 
 public struct ApprovalPart: Codable, Equatable, Sendable {
@@ -132,6 +135,12 @@ public struct TurnView: Codable, Equatable, Sendable, Identifiable {
     public var usage: TurnUsage?
     /// AFT-530: the agent's suggested next message once the turn ended (nil: none).
     public var suggestion: String?
+    public var startedAt: Date?
+    public var endedAt: Date?
+    /// The files it changed; nil when none (or an older Mac).
+    public var changes: TurnChanges?
+    /// They were put back.
+    public var undone = false
 
     public var id: String { turnId }
 
@@ -142,6 +151,8 @@ public struct ThreadView: Codable, Equatable, Sendable {
     public var lastSeq = 0
     public var turns: [TurnView] = []
     public var sessionId: String?
+    /// Turns edited away: an event that still comes for one is not a new turn.
+    var rewound: Set<String> = []
 
     public init() {}
 
@@ -164,22 +175,30 @@ public struct ThreadView: Codable, Equatable, Sendable {
         default:
             break
         }
+        guard !rewound.contains(e.turnId) else { return }
         let t = turnIndex(e.turnId)
         switch e.body {
         case let .userMessage(text, attachments):
             turns[t].userText = text
             turns[t].userActor = e.actor
             turns[t].userAttachments = attachments
-        case .turnStarted, .session, .unknown:
+            if turns[t].startedAt == nil { turns[t].startedAt = e.at.flatMap(ThreadList.date) }
+        case .turnStarted:
+            turns[t].startedAt = e.at.flatMap(ThreadList.date) ?? turns[t].startedAt
+        case let .turnChanges(changes):
+            turns[t].changes = changes
+        case .turnUndone:
+            turns[t].undone = true
+        case .session, .unknown:
             break
         case let .textDelta(partId, text, parent):
             appendText(t, reasoning: false, partId: partId, text: text, parent: parent)
         case let .reasoningDelta(partId, text, parent):
             appendText(t, reasoning: true, partId: partId, text: text, parent: parent)
         case let .toolCall(id, name, input, parent):
-            turns[t].parts.append(.tool(ToolPart(toolCallId: id, name: name, input: input, output: nil, isError: false, parent: parent, app: nil)))
+            turns[t].parts.append(.tool(ToolPart(toolCallId: id, name: name, input: input, output: nil, isError: false, parent: parent, app: nil, startedAt: e.at.flatMap(ThreadList.date))))
         case let .toolResult(id, output, isError):
-            changeTools(t, id) { $0.output = output; $0.isError = isError }
+            changeTools(t, id) { $0.output = output; $0.isError = isError; $0.endedAt = e.at.flatMap(ThreadList.date) }
         case let .approvalRequest(requestId, _, toolName, input, reason, path, allowAlways, folder, app):
             turns[t].parts.append(.approval(ApprovalPart(requestId: requestId, toolName: toolName, input: input, reason: reason, path: path, allowAlways: allowAlways, folder: folder, decision: nil, decidedBy: nil, answers: nil, planMode: nil, feedback: nil, app: app)))
         case let .approvalResolved(requestId, decision, answers, mode, feedback):
@@ -196,13 +215,16 @@ public struct ThreadView: Codable, Equatable, Sendable {
             turns[t].usage = turns[t].usage?.adding(body) ?? TurnUsage(body)
         case .turnCompleted:
             turns[t].state = .completed
+            turns[t].endedAt = e.at.flatMap(ThreadList.date)
         case let .turnFailed(message, reason, accountId):
             turns[t].state = .failed
+            turns[t].endedAt = e.at.flatMap(ThreadList.date)
             turns[t].error = message
             turns[t].failureReason = reason
             turns[t].failureAccountId = accountId
         case let .turnInterrupted(reason):
             turns[t].state = .interrupted
+            turns[t].endedAt = e.at.flatMap(ThreadList.date)
             turns[t].interruptedBy = reason
             turns[t].interruptActor = e.actor
         case let .notice(text):
@@ -213,7 +235,10 @@ public struct ThreadView: Codable, Equatable, Sendable {
             turns[t].suggestion = text
         case let .turnsRewound(from):
             // The turns from there up to this one were edited away.
-            if let i = turns.firstIndex(where: { $0.turnId == from }), i < t { turns.removeSubrange(i ..< t) }
+            if let i = turns.firstIndex(where: { $0.turnId == from }), i < t {
+                rewound.formUnion(turns[i ..< t].map(\.turnId))
+                turns.removeSubrange(i ..< t)
+            }
         }
     }
 
@@ -378,4 +403,126 @@ public extension TurnView {
             return t.isEmpty ? nil : t
         }.joined(separator: "\n\n")
     }
+}
+
+// MARK: how a turn reads (iPhone redesign)
+
+/// One thing the agent did, as one line: a tool call, a subagent with its own steps, a thought.
+public struct TurnStep: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable {
+        case tool(ToolPart)
+        case subagent(ToolPart, [TurnStep])
+        case thought(String)
+        /// Words the agent wrote on the way, and an approval already answered.
+        case text(String)
+        case approval(ApprovalPart)
+    }
+
+    public let id: Int
+    public let kind: Kind
+
+    public var tool: ToolPart? {
+        switch kind {
+        case let .tool(t), let .subagent(t, _): return t
+        default: return nil
+        }
+    }
+}
+
+/// A turn in reading order: the words, and between them the work, folded into one line.
+public enum TurnBlock: Equatable, Sendable, Identifiable {
+    case text(id: Int, String)
+    case steps(id: Int, [TurnStep])
+    case approval(id: Int, ApprovalPart)
+    case notice(id: Int, String)
+
+    public var id: Int {
+        switch self {
+        case let .text(id, _), let .steps(id, _), let .approval(id, _), let .notice(id, _): return id
+        }
+    }
+}
+
+public extension TurnView {
+    /// Whether an approval still waits for an answer here.
+    private func waits(_ a: ApprovalPart) -> Bool { a.decision == nil && (state == .running || a.app) }
+
+    /// The turn as it is drawn. While it runs, work folds between the words around it. Once it ended,
+    /// all of it folds into one ("Worked for 1m 12s") over the last words.
+    var blocks: [TurnBlock] {
+        var out: [TurnBlock] = []
+        func add(_ step: TurnStep) {
+            if case let .steps(id, steps)? = out.last { out[out.count - 1] = .steps(id: id, steps + [step]) } else { out.append(.steps(id: step.id, [step])) }
+        }
+        for segment in segmentParts(parts) {
+            switch segment {
+            case let .commands(tools, first):
+                for (i, t) in tools.enumerated() { add(TurnStep(id: first + i, kind: .tool(t))) }
+            case .subagent:
+                if let step = Self.step(segment) { add(step) }
+            case let .part(part, index):
+                switch part {
+                case let .text(_, text, _):
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.text(id: index, text)) }
+                case let .approval(a) where waits(a): out.append(.approval(id: index, a))
+                case let .notice(_, text): out.append(.notice(id: index, text))
+                default: if let step = Self.step(segment) { add(step) }
+                }
+            }
+        }
+        guard state != .running else { return out }
+        let hasWork = out.contains { if case .steps = $0 { true } else { false } }
+        guard hasWork, let last = out.lastIndex(where: { if case .text = $0 { true } else { false } }) else { return out }
+        // The answer: the last words, with those right before them.
+        var first = last
+        while first > 0, case .text = out[first - 1] { first -= 1 }
+        var steps: [TurnStep] = []
+        var kept: [TurnBlock] = []
+        for (i, block) in out.enumerated() {
+            switch block {
+            case let .steps(_, s): steps += s
+            case let .text(id, text): if i < first { steps.append(TurnStep(id: id, kind: .text(text))) } else { kept.append(block) }
+            case .approval, .notice: kept.append(block)
+            }
+        }
+        // Notices from before the work stay first.
+        return [.steps(id: -1, steps)] + kept
+    }
+
+    private static func step(_ segment: PartSegment) -> TurnStep? {
+        switch segment {
+        case .commands: return nil
+        case let .subagent(call, index, children, _):
+            var steps: [TurnStep] = []
+            for child in children {
+                if case let .commands(tools, first) = child {
+                    for (i, t) in tools.enumerated() { steps.append(TurnStep(id: first + i, kind: .tool(t))) }
+                } else if let s = step(child) { steps.append(s) }
+            }
+            return TurnStep(id: index, kind: .subagent(call, steps))
+        case let .part(part, index):
+            switch part {
+            case let .text(_, text, _): return TurnStep(id: index, kind: .text(text))
+            case let .reasoning(_, text, _): return TurnStep(id: index, kind: .thought(text))
+            case let .tool(t): return TurnStep(id: index, kind: .tool(t))
+            case let .approval(a): return TurnStep(id: index, kind: .approval(a))
+            case let .notice(_, text): return TurnStep(id: index, kind: .text(text))
+            }
+        }
+    }
+
+    /// How long it worked, in seconds; nil when the Mac didn't say.
+    var worked: TimeInterval? {
+        if let ms = usage?.durationMs, state != .running { return Double(ms) / 1000 }
+        guard let startedAt, let endedAt else { return nil }
+        return endedAt.timeIntervalSince(startedAt)
+    }
+}
+
+/// "8s", "1m 12s", "1h 4m".
+public func shortDuration(_ seconds: TimeInterval) -> String {
+    let s = max(0, Int(seconds.rounded()))
+    if s < 60 { return "\(s)s" }
+    if s < 3600 { return s % 60 == 0 ? "\(s / 60)m" : "\(s / 60)m \(s % 60)s" }
+    return s % 3600 < 60 ? "\(s / 3600)h" : "\(s / 3600)h \(s % 3600 / 60)m"
 }

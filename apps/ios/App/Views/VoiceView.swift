@@ -3,10 +3,9 @@ import AftermathKit
 import AVFoundation
 import SwiftUI
 
-/// Voice mode (Calm card 4c, `iOS-Voice.png` / `iOS-VoiceSpeaking.png`): full screen on black. The
-/// mark's sun over its horizon breathes with the voice, thin bars on the horizon; under it the
-/// state ("Listening", or the agent's name while it answers) and the live words. Mute and end at
-/// the bottom; the keyboard button goes back to text.
+/// Voice mode: what is heard, large, over a horizon lit in the voice gradient, and the voice as bars
+/// under it. While the agent answers, what was said stays small above its words. Mute and end at the
+/// bottom; the keyboard button goes back to text.
 ///
 /// What the owner says is sent as a normal message after a short pause (`ThreadModel.send`, so it
 /// queues while a turn runs, as typing would); the agent's answer is read aloud when its turn
@@ -15,12 +14,13 @@ struct VoiceView: View {
     let host: HostModel
     let model: ThreadModel
     let agentName: String
-    let projectName: String?
     @State private var listener = SpeechListener()
     @State private var speaker = AnswerSpeaker()
     @State private var phase: Phase = .starting
     @State private var muted = false
     @State private var denied = false
+    /// What was said last, shown over its answer.
+    @State private var said = ""
     /// The transcript's turn count when the last words were sent: the answer is a later turn.
     @State private var sentAt: Int?
     @Environment(\.dismiss) private var dismiss
@@ -51,60 +51,54 @@ struct VoiceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: Theme.Space.s4)
-            VStack(spacing: Theme.Space.s8) {
-                SunHorizon(level: reduceMotion ? 0 : listener.level, active: !reduceMotion && phase != .starting && !muted)
-                VStack(spacing: Theme.Space.s4) {
+            HStack {
+                CircleButton(.chevronLeft, label: "Back") { end(keep: true) }
+                    .accessibilityIdentifier("voice-back")
+                Spacer(minLength: 0)
+                CircleButton(.keyboard, label: "Type instead") { end(keep: true) }
+                    .accessibilityIdentifier("voice-keyboard")
+            }
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.top, Theme.Space.s1_5)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    if answers, !said.isEmpty {
+                        Text(said).font(Theme.Typeface.body).foregroundStyle(Theme.textTertiary).padding(.bottom, Theme.Space.s4)
+                    }
                     Text(stateText)
-                        .font(Theme.Typeface.base.weight(.medium))
+                        .font(Theme.Typeface.md.weight(.semibold))
                         .foregroundStyle(Theme.textSecondary)
                         .accessibilityIdentifier("voice-state")
                     Text(words)
-                        .font(Theme.Typeface.display)
-                        .foregroundStyle(bright ? Theme.text : Theme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(6)
-                        .truncationMode(.head)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, Theme.Space.s8)
+                        .font(Theme.Typeface.hero)
+                        .foregroundStyle(Theme.text)
                         .accessibilityIdentifier("voice-words")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.Space.s6)
+                .padding(.vertical, Theme.Space.s8)
             }
-            Spacer(minLength: Theme.Space.s4)
-            HStack(spacing: Theme.Space.s12) {
-                Button { toggleMute() } label: {
-                    Icon(muted ? .mic : .micOff, size: .lg)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: Theme.Space.s16, height: Theme.Space.s16)
-                        .calmGlass(in: Circle(), shadow: false)
-                        .contentShape(Circle())
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(answers ? .top : .bottom)
+            .scrollIndicators(.hidden)
+            VStack(spacing: Theme.Space.s10) {
+                VoiceBars(level: speaks ? 0.7 : listener.level, moving: moves, count: 31)
+                    .frame(width: Theme.Size.voiceBars.width, height: Theme.Size.voiceBars.height)
+                    .opacity(muted || denied ? Theme.dimmedOpacity : 1)
+                HStack(spacing: Theme.Space.s6) {
+                    round(muted ? .mic : .micOff, label: muted ? "Unmute" : "Mute", white: false) { toggleMute() }
+                        .disabled(denied)
+                        .accessibilityIdentifier("voice-mute")
+                    round(.close, label: "End voice", white: true) { end(keep: false) }
+                        .accessibilityIdentifier("voice-end")
                 }
-                .buttonStyle(.plain)
-                .disabled(denied)
-                .accessibilityLabel(muted ? "Unmute" : "Mute")
-                .accessibilityIdentifier("voice-mute")
-                Button { end(keep: false) } label: {
-                    Icon(.close, size: .lg)
-                        .foregroundStyle(Theme.onTint)
-                        .frame(width: Theme.Space.s16, height: Theme.Space.s16)
-                        .background(SheenFill(shape: Circle()))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("End voice")
-                .accessibilityIdentifier("voice-end")
             }
+            .padding(.top, Theme.Space.s8)
             .padding(.bottom, Theme.Space.s8)
+            .frame(maxWidth: .infinity)
+            .background(alignment: .top) { VoiceHorizon(level: speaks ? 0.6 : listener.level, lit: !denied && !muted) }
         }
-        .background(alignment: .center) {
-            ZStack {
-                Theme.bg
-                RadialGradient(colors: [Theme.Chrome.pool, Theme.bg], center: .center, startRadius: 0, endRadius: Theme.Size.emptyPool.width / 2)
-                    .offset(y: -Theme.Space.s16)
-            }
-            .ignoresSafeArea()
-        }
+        .background(Theme.bg.ignoresSafeArea())
         .accessibilityIdentifier("voice-screen")
         .task { await begin() }
         .task(id: phase) { await watchPause() }
@@ -114,38 +108,20 @@ struct VoiceView: View {
         .onDisappear { release() }
     }
 
-    private var topBar: some View {
-        HStack(spacing: Theme.Space.s3) {
-            roundButton(.chevronRight, label: "Back", id: "voice-back", flip: true) { end(keep: true) }
-            Spacer(minLength: 0)
-            VStack(spacing: Theme.Space.s0_5) {
-                Text("Voice").font(Theme.Typeface.title).foregroundStyle(Theme.text)
-                Text([projectName, agentName].compactMap { $0 }.joined(separator: " · "))
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .lineLimit(1)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            roundButton(.keyboard, label: "Type instead", id: "voice-keyboard") { end(keep: true) }
-        }
-        .padding(.horizontal, Theme.Layout.screenEdge)
-        .padding(.top, Theme.Space.s2)
-    }
+    private var answers: Bool { phase == .answering || phase == .speaking }
+    private var speaks: Bool { phase == .speaking }
+    private var moves: Bool { !reduceMotion && !muted && !denied && (phase == .listening || phase == .speaking) }
 
-    private func roundButton(_ icon: IconName, label: String, id: String, flip: Bool = false, action: @escaping () -> Void) -> some View {
+    private func round(_ icon: IconName, label: String, white: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Icon(icon)
-                .scaleEffect(x: flip ? -1 : 1)
-                .foregroundStyle(Theme.text)
-                .frame(width: Theme.Size.touch, height: Theme.Size.touch)
-                .background(Circle().fill(Theme.hover))
+            Icon(icon, size: .lg)
+                .foregroundStyle(white ? Theme.onTint : Theme.text)
+                .frame(width: Theme.Size.voiceButton, height: Theme.Size.voiceButton)
+                .background(Circle().fill(white ? Theme.tint : Theme.hover))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
     }
 
     // MARK: words
@@ -168,8 +144,6 @@ struct VoiceView: View {
         case .answering, .speaking: return answer.isEmpty ? " " : answer
         }
     }
-
-    private var bright: Bool { denied || phase == .answering || phase == .speaking }
 
     // MARK: flow
 
@@ -220,6 +194,7 @@ struct VoiceView: View {
     private func send(_ heard: String) {
         listener.stop(release: false)
         sentAt = model.view.turns.count
+        said = heard
         model.draft = heard
         model.send(on: host.connection, summary: host.thread(model.threadId))
         phase = .answering
@@ -254,64 +229,48 @@ struct VoiceView: View {
     }
 }
 
-/// The mark's sun over its horizon (no reflections), the core breathing with `level`, and a row
-/// of thin bars on the horizon that move while `active`.
-private struct SunHorizon: View {
+/// A planet's edge with the voice gradient rising behind it, brighter with the voice.
+private struct VoiceHorizon: View {
     let level: Double
-    let active: Bool
+    let lit: Bool
 
-    private var width: CGFloat { Theme.Size.emptyIllustration.width * 0.8 }
+    /// The planet's width as a share of the screen's, and the light's height over it.
+    private static let planet: CGFloat = 2.6
+    private static let light: CGFloat = 0.62
 
     var body: some View {
-        VStack(spacing: Theme.Space.s12) {
-            Canvas { ctx, size in
-                let stroke = size.width * 0.08
-                let ring = size.width * 0.31
-                let core = size.width * (0.14 + 0.03 * level)
-                let base = CGPoint(x: size.width / 2, y: size.height - stroke / 2)
-                var arc = Path()
-                arc.addArc(center: base, radius: ring, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
-                ctx.stroke(arc, with: .color(Theme.text), style: StrokeStyle(lineWidth: stroke, lineCap: .butt))
-                var sun = Path()
-                sun.addArc(center: base, radius: core, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
-                sun.closeSubpath()
-                ctx.fill(sun, with: .color(Theme.text))
-                var horizon = Path()
-                horizon.move(to: CGPoint(x: stroke / 2, y: base.y))
-                horizon.addLine(to: CGPoint(x: size.width - stroke / 2, y: base.y))
-                ctx.stroke(horizon, with: .color(Theme.text), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+        GeometryReader { geo in
+            let w = geo.size.width
+            let side = w * Self.planet
+            ZStack(alignment: .top) {
+                VoiceGradient.line
+                    .frame(width: w * 1.2, height: w * Self.light * 1.4)
+                    .mask {
+                        EllipticalGradient(colors: [Theme.text, Theme.text.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5)
+                    }
+                    .blur(radius: Theme.Size.voiceGlow)
+                    .opacity(lit ? 0.72 + 0.28 * level : 0.2)
+                    .offset(y: -w * Self.light * 0.62)
+                Circle()
+                    .fill(Theme.bg)
+                    .overlay(Circle().strokeBorder(VoiceGradient.line, lineWidth: Theme.Size.voiceLine).mask(alignment: .top) {
+                        // Only the part of the edge on the screen, and white where it is highest.
+                        Rectangle().frame(width: w, height: w / 2)
+                    })
+                    .overlay(alignment: .top) {
+                        Circle().strokeBorder(Theme.knob, lineWidth: Theme.Size.voiceLine)
+                            .mask(alignment: .top) {
+                                LinearGradient(colors: [Theme.text.opacity(0), Theme.text, Theme.text.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: w * 0.6, height: w / 4)
+                            }
+                    }
+                    .frame(width: side, height: side)
             }
-            .frame(width: width, height: width * 0.4)
-            .animation(Theme.Motion.ease(Theme.Motion.fast), value: level)
-
-            TimelineView(.animation(paused: !active)) { context in
-                WaveBars(level: level, time: active ? context.date.timeIntervalSinceReferenceDate : 0)
-                    .frame(width: width, height: Theme.Space.s8)
-            }
+            .frame(width: w, alignment: .top)
         }
+        .animation(Theme.Motion.ease(Theme.Motion.slow), value: level)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// Thin round bars, tallest in the middle, moving with the voice.
-private struct WaveBars: View {
-    let level: Double
-    let time: Double
-    private static let count = 25
-
-    var body: some View {
-        Canvas { ctx, size in
-            let step = size.width / CGFloat(Self.count)
-            let bar = max(step * 0.45, Theme.hairline * 2)
-            for i in 0 ..< Self.count {
-                let x = CGFloat(i) * step + step / 2
-                let middle = 1 - abs(Double(i) - Double(Self.count - 1) / 2) / (Double(Self.count) / 2)
-                let wave = (sin(time * 6 + Double(i) * 0.9) + 1) / 2
-                let amount = 0.12 + middle * (0.25 + 0.65 * level) * (0.55 + 0.45 * wave)
-                let h = max(bar, size.height * min(amount, 1))
-                let rect = CGRect(x: x - bar / 2, y: (size.height - h) / 2, width: bar, height: h)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: bar / 2), with: .color(Theme.textSecondary))
-            }
-        }
+        .ignoresSafeArea(edges: .bottom)
     }
 }

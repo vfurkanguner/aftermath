@@ -14,7 +14,7 @@ public enum IconName: String, CaseIterable, Sendable {
     case add, close, check, edit, delete, copy, search, send, stop, refresh, discard
     case attach, addImage, more, compose, queue, ai, clock
     // Navigation
-    case chevronDown, chevronRight, arrowUp, dot, spinner
+    case chevronDown, chevronRight, chevronLeft, arrowUp, arrowDown, dot, spinner
     // Things
     case folder, file, fileText, image, code, web, tool, computer, model
     case fileCode, fileData, fileImage, fileVideo, filePdf, fileZip
@@ -26,7 +26,7 @@ public enum IconName: String, CaseIterable, Sendable {
     /// Claude's thinking (reasoning parts).
     case thinking
     /// A LAN route.
-    case lan
+    case lan, offline
     /// Scanning the Mac's pairing code.
     case scan
     /// Unpairing this iPhone.
@@ -47,6 +47,9 @@ public enum IconName: String, CaseIterable, Sendable {
     case pause
     /// Voice (phone): dictation's mic, voice mode's mute, its entry, and back to the keyboard.
     case mic, micOff, waveform, keyboard
+    /// The iPhone redesign: Pinned, the filter, a suggested next message, the text size, Archive.
+    case thread, asleep, group, calendar, share
+    case pin, unpin, filter, suggestion, textSize, archive
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -58,6 +61,7 @@ public enum IconName: String, CaseIterable, Sendable {
         case .card: return .cards
         case .terminal: return .terminalWindow
         case .chat: return .chat
+        case .thread: return .chatCircle
         case .settings: return .gear
         case .merge: return .gitMerge
         case .review: return .eye
@@ -81,7 +85,7 @@ public enum IconName: String, CaseIterable, Sendable {
         case .lock: return .lock
         case .trusted: return .shieldCheck
         case .ask: return .hand
-        case .auto: return .lightning
+        case .auto: return .shieldCheck
         case .approveFolder: return .folderOpen
         case .plan: return .clipboardText
         case .goal: return .target
@@ -106,6 +110,8 @@ public enum IconName: String, CaseIterable, Sendable {
         case .pause: return .pause
         case .chevronDown: return .caretDown
         case .chevronRight: return .caretRight
+        case .chevronLeft: return .caretLeft
+        case .arrowDown: return .arrowDown
         case .arrowUp: return .arrowUp
         case .dot: return .circle
         case .spinner: return .circleNotch
@@ -128,6 +134,7 @@ public enum IconName: String, CaseIterable, Sendable {
         case .question: return .question
         case .thinking: return .brain
         case .lan: return .wifiHigh
+        case .offline: return .wifiSlash
         case .scan: return .qrCode
         case .unpair: return .linkBreak
         case .notifications: return .bell
@@ -144,18 +151,28 @@ public enum IconName: String, CaseIterable, Sendable {
         case .micOff: return .microphoneSlash
         case .waveform: return .waveform
         case .keyboard: return .keyboard
+        case .asleep: return .moon
+        case .group: return .folder
+        case .calendar: return .calendarBlank
+        case .share: return .export
+        case .pin: return .pushPin
+        case .unpin: return .pushPinSlash
+        case .filter: return .funnelSimple
+        case .suggestion: return .arrowElbowDownRight
+        case .textSize: return .textAa
+        case .archive: return .archive
         }
     }
 }
 
 /// The icon sizes (points): `sm` 16 inline with meta, `md` 20 the default, `lg` 24 in toolbars and
-/// buttons, `tab` 30 the icon-only tab bar (Calm v2), `illustration` for an empty state. Scaled
+/// buttons, `tab` 26 the icon-only tab bar, `illustration` for an empty state. Scaled
 /// with Dynamic Type.
 public enum IconSize: CGFloat, CaseIterable, Sendable {
     case sm = 16
     case md = 20
     case lg = 24
-    case tab = 30
+    case tab = 26
     case illustration = 48
 }
 

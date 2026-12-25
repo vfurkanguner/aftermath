@@ -32,7 +32,7 @@ final class ChatOptionsLoader {
 /// One new-chat sheet (spec §12): the draft (kept as it changes), the options, Send.
 @MainActor
 @Observable
-final class NewChatModel {
+final class NewChatModel: TakesAttachments {
     private(set) var host: HostModel
     var draft: NewChatDraft {
         didSet { if draft != oldValue { DraftStore.saveChat(draft, hostId: host.id) } }

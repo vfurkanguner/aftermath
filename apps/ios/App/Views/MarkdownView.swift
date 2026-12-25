@@ -5,8 +5,8 @@ import UIKit
 
 /// Markdown as blocks (spec §7.4): inline runs through `AttributedString(markdown:)`, code blocks
 /// in SF Mono with Copy, horizontally scrollable, tables as monospaced text.
-/// `prose`: the agent's words in a thread (Calm `.prose`), plain on the canvas at 16/24; otherwise
-/// the body size (a plan inside its card).
+/// Its size is the reader's (`MessageText`). `prose`: the agent's words in a thread, with roomier
+/// lines than text inside a card.
 /// `streaming`: splits completed leading blocks from the live trailing block so deltas only
 /// re-parse the tail and never pollute `MarkdownCache` with transient streaming prefixes.
 struct MarkdownView: View {
@@ -34,8 +34,7 @@ struct MarkdownView: View {
                 }
             }
         }
-        .font(prose ? Theme.Typeface.callout : Theme.Typeface.body)
-        .lineSpacing(prose ? Theme.Size.proseLineSpacing : 0)
+        .messageFont(leading: prose ? MessageText.proseLeading : MessageText.bubbleLeading)
         .foregroundStyle(Theme.text)
         .tint(Theme.link)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -54,12 +53,12 @@ struct BlockView: View, Equatable {
     var body: some View {
         switch block {
         case let .heading(level, text):
-            Text(inline(text)).font(level <= 1 ? Theme.Typeface.display : level == 2 ? Theme.Typeface.title : Theme.Typeface.md.weight(.semibold))
+            Text(inline(text)).messageFont(level <= 1 ? .heading : .body, weight: .bold)
                 .padding(.top, Theme.Space.s1)
         case let .paragraph(text):
             Text(inline(text))
         case let .list(ordered, start, items):
-            VStack(alignment: .leading, spacing: Theme.Space.s1) {
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
                         Text(marker(ordered: ordered, number: start + i, item: item))
@@ -82,7 +81,7 @@ struct BlockView: View, Equatable {
             }
         case let .table(text):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text).font(Theme.Typeface.monoSmall)
+                Text(text).messageFont(.meta, mono: true)
             }
         case .rule:
             Hairline()
@@ -146,45 +145,36 @@ enum MarkdownCache {
     }
 }
 
-/// Code (a fenced block, a tool's output): SF Mono on `surface`, a header with its language and
-/// Copy, scrolling sideways rather than wrapping.
+/// Code (a fenced block): mono on the card grey, scrolling sideways rather than wrapping, with Copy
+/// in its corner.
 struct CodeBlock: View {
     let text: String
     let language: String?
-    var tone: StatusTone?
     @Environment(\.showToast) private var showToast
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.Space.s2) {
-                Icon(.code, size: .sm)
-                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "Output")
-                    .font(Theme.Typeface.sm)
+                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "Code")
+                    .messageFont(.meta)
+                    .foregroundStyle(Theme.textTertiary)
                 Spacer(minLength: 0)
-                Button {
+                IconButton(.copy, label: "Copy code", size: .sm) {
                     UIPasteboard.general.string = text
                     showToast("Copied")
-                } label: {
-                    ButtonLabel("Copy", icon: .copy).font(Theme.Typeface.sm.weight(.medium))
                 }
-                .buttonStyle(.text)
-                .frame(minHeight: Theme.Size.touch)
-                .accessibilityLabel("Copy code")
                 .accessibilityIdentifier("code-copy")
             }
-            .foregroundStyle(Theme.textMuted)
-            .padding(.leading, Theme.Space.s3)
-            .padding(.trailing, Theme.Space.s2)
-            Hairline()
+            .padding(.leading, Theme.Space.s4)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(text)
-                    .font(Theme.Typeface.mono)
-                    .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
+                    .messageFont(.meta, mono: true)
+                    .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
-                    .padding(Theme.Space.s3)
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.bottom, Theme.Space.s4)
             }
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
     }
 }

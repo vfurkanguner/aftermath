@@ -394,6 +394,8 @@ final class AppModel {
         markManuallyUnpaired(host.id)
         host.stop()
         try? store.remove(host.id)
+        host.outbox.clear()
+        DraftStore.clear(host.id)
         Task { await ThreadCache.app.remove(host: host.id) }
         hosts.removeAll { $0.id == host.id }
         if chosenHostId == host.id { chosenHostId = nil }

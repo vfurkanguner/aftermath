@@ -133,13 +133,16 @@ public struct ChatChoice: Codable, Equatable, Sendable {
     public var accountId: String?
     public var mode: ChatMode
     public var worktree: Bool
+    /// How hard the model thinks; nil: its own default.
+    public var effort: String?
 
-    public init(agent: String, model: String, accountId: String? = nil, mode: ChatMode = .auto, worktree: Bool = false) {
+    public init(agent: String, model: String, accountId: String? = nil, mode: ChatMode = .auto, worktree: Bool = false, effort: String? = nil) {
         self.agent = agent
         self.model = model
         self.accountId = accountId
         self.mode = mode
         self.worktree = worktree
+        self.effort = effort
     }
 }
 
@@ -197,6 +200,7 @@ public struct NewChatOptions: Decodable, Equatable, Sendable {
     public func resolve(_ kept: ChatChoice?) -> ChatChoice {
         guard var c = kept, let agent = agent(c.agent) else { return initialChoice }
         if !agent.models.isEmpty, !agent.models.contains(where: { $0.id == c.model }) { c.model = agent.models[0].id }
+        if let e = c.effort, agent.models.first(where: { $0.id == c.model })?.efforts?.contains(e) != true { c.effort = nil }
         c.accountId = account(for: c)?.id
         return c
     }
@@ -348,6 +352,7 @@ public enum NewChatCall: Equatable, Sendable {
                 "title": .string(title),
             ]
             if let a = choice.accountId { o["accountId"] = .string(a) }
+            if let e = choice.effort { o["effort"] = .string(e) }
             // As the Mac: the key only when on, so a plain chat is today's create.
             if choice.worktree { o["worktree"] = .bool(true) }
             return .object(o)

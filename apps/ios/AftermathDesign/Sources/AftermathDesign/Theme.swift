@@ -39,42 +39,33 @@ public enum Theme {
     public static let tintFill = dynamic(\.tintFill)
     public static let onTint = dynamic(\.onTint)
     public static let dangerFill = dynamic(\.dangerFill)
+    /// The screen's main action button and the tab bar's count: Apple blue, and nothing else.
+    public static let action = dynamic(\.action)
+    public static let actionPressed = dynamic(\.actionPressed)
+    public static let onAction = dynamic(\.onAction)
+    /// A switch that is on.
+    public static let on = dynamic(\.on)
+    /// The owner's message.
+    public static let bubble = dynamic(\.hover)
+    public static let avatar = dynamic(\.avatar)
+    public static let ink = dynamic(\.ink)
     public static let brandClaude = dynamic(\.brandClaude)
     public static let selection = dynamic(\.selection)
     public static let shadow = dynamic(\.shadow)
-    /// Dividers and card edges (`hairline`, the same as `border`).
-    public static let hairlineColor = dynamic(\.hairline)
 
-    /// Calm v2's neutral light: glass, raised surfaces, sheens, wells, the illustrations' greys
-    /// (`ChromeColors`). Use the modifiers in `App/DesignSystem/Glass.swift` rather than these.
-    public enum Chrome {
-        public static let glassTint = dynamic(\.chrome.glassTint)
-        public static let glassSheenTop = dynamic(\.chrome.glassSheenTop)
-        public static let glassSheenBottom = dynamic(\.chrome.glassSheenBottom)
-        public static let glassHighlight = dynamic(\.chrome.glassHighlight)
-        public static let glassEdge = dynamic(\.chrome.glassEdge)
-        public static let glassShadow = dynamic(\.chrome.glassShadow)
-        public static let selectedTop = dynamic(\.chrome.selectedTop)
-        public static let selectedBottom = dynamic(\.chrome.selectedBottom)
-        public static let selectedHighlight = dynamic(\.chrome.selectedHighlight)
-        public static let raisedTop = dynamic(\.chrome.raisedTop)
-        public static let raisedBottom = dynamic(\.chrome.raisedBottom)
-        public static let raisedHighlight = dynamic(\.chrome.raisedHighlight)
-        public static let raisedEdge = dynamic(\.chrome.raisedEdge)
-        public static let sheenTop = dynamic(\.chrome.sheenTop)
-        public static let sheenBottom = dynamic(\.chrome.sheenBottom)
-        public static let sheenEdge = dynamic(\.chrome.sheenEdge)
-        public static let sheenShadow = dynamic(\.chrome.sheenShadow)
-        public static let wellTop = dynamic(\.chrome.wellTop)
-        public static let wellBottom = dynamic(\.chrome.wellBottom)
-        public static let wellHighlight = dynamic(\.chrome.wellHighlight)
-        public static let pool = dynamic(\.chrome.pool)
-        public static let band = dynamic(\.chrome.band)
-        public static let sunGlow = dynamic(\.chrome.sunGlow)
-        public static let fade = dynamic(\.chrome.fade)
-        public static let scrim = dynamic(\.chrome.scrim)
-        public static let illustrationShadow = dynamic(\.chrome.illustrationShadow)
+    /// The voice gradient (voice mode's horizon, dictation's frame): the same in both schemes.
+    public static let voice: [Color] = ([0x1FB6FF, 0x3D7BFF, 0x8B5CFF, 0xFF4F9A, 0xFF7A45, 0xFFC04A] as [UInt32]).map { hex in
+        let c = RGB(hex: hex)
+        return Color(.sRGB, red: c.r, green: c.g, blue: c.b, opacity: 1)
     }
+    /// The colours that tell projects and people apart: blue, lilac, mint, yellow, coral.
+    public static let tiles: [Color] = [state(.working), avatar, on, state(.needsYou), state(.failed)]
+
+    /// Colours that are the same in both schemes (`SetupTokens.swift`).
+    public enum Chrome {}
+
+    /// The colour of a work state's shape (`StateShape`).
+    public static func state(_ state: WorkState) -> Color { resolve { $0.state(state) } }
 
     /// A status tone's colours (`--status-{tone}-fg/bg/border`).
     public static func status(_ tone: StatusTone) -> ToneColors { ToneColors(tone: tone) }
@@ -113,20 +104,21 @@ public enum Theme {
         /// An inset grouped list.
         public static let lg: CGFloat = 16
         /// A card.
-        public static let xl: CGFloat = 22
+        public static let xl: CGFloat = 26
         public static let all: [CGFloat] = [sm, md, lg, xl]
         /// A 38 pt row tile.
-        public static let tile: CGFloat = 10
+        public static let tile: CGFloat = 12
         /// A selected segment (the track's radius less its padding).
-        public static let segment: CGFloat = 9
+        public static let segment: CGFloat = 17
         /// A field (input, text area) and a sign-in button.
-        public static let field: CGFloat = 14
+        public static let field: CGFloat = 22
         /// A sheet's top corners, a modal, the scanner frame.
-        public static let sheet: CGFloat = 28
+        public static let sheet: CGFloat = 38
         /// A message bubble's tail corner (bottom trailing; the others are `xl`).
-        public static let bubbleTail: CGFloat = 6
+        public static let bubbleTail: CGFloat = 8
+        public static let bubble: CGFloat = 24
         /// The thread's composer pill (Calm `.cmp`).
-        public static let composer: CGFloat = 26
+        public static let composer: CGFloat = 30
     }
 
     /// A card's padding: 20 all round (Calm v2 roomy pass, `.ios-card`).
@@ -144,14 +136,11 @@ public enum Theme {
         public static let rowVertical: CGFloat = 14
         public static let rowHorizontal: CGFloat = 18
         /// A card's padding and radius.
-        public static let cardPadding: CGFloat = 20
-        public static let cardRadius: CGFloat = Radius.xl
+        public static let cardPadding: CGFloat = 16
         /// A grouped list's radius (Calm `.ios-group`, roomy pass).
-        public static let groupRadius: CGFloat = 20
-        /// Between sections.
-        public static let sectionGap: CGFloat = 28
+        public static let groupRadius: CGFloat = 26
         /// Between two stacked cards.
-        public static let cardGap: CGFloat = 12
+        public static let cardGap: CGFloat = 10
     }
 
     /// A hairline (`border` width).
@@ -159,13 +148,8 @@ public enum Theme {
 
     /// A pressed text button's opacity, and how much a pressed filled button darkens.
     public static let pressedOpacity: Double = 0.6
-    public static let pressedBrightness: Double = -0.06
     /// Content shown but not current (an answered pairing code, a done chip).
     public static let dimmedOpacity: Double = 0.5
-    /// A breathing dot at the bottom of its breath (Calm `ios-breathe`), and the needs-you ring's
-    /// starting opacity (`ios-ring`).
-    public static let breathOpacity: Double = 0.35
-    public static let ringOpacity: Double = 0.55
 
     // MARK: sizes the phone adds (each a token, not a number in a view)
 
@@ -173,35 +157,57 @@ public enum Theme {
         /// The smallest touch target (Apple HIG).
         public static let touch: CGFloat = 44
         /// A round composer action (send, stop) and an icon button's circle.
-        public static let action: CGFloat = 36
+        public static let action: CGFloat = 42
         /// A status lamp.
         public static let dot: CGFloat = 8
         /// A large pill button (a screen's main action).
-        public static let buttonLarge: CGFloat = 50
+        public static let buttonLarge: CGFloat = 54
         /// A small pill button, a filter pill, a segment.
-        public static let buttonSmall: CGFloat = 36
+        public static let buttonSmall: CGFloat = 42
+        /// A work state's shape in a row, and the column it sits in.
+        public static let state: CGFloat = 22
+        public static let stateColumn: CGFloat = 26
+        /// The shape beside a line of small text.
+        public static let pillShape: CGFloat = 18
         /// A StatePill: its height and its dot.
         public static let pill: CGFloat = 24
-        public static let pillDot: CGFloat = 6
         /// A count badge ("needs you" on a tab), at least.
         public static let countBadge: CGFloat = 18
         /// The tab bar's smaller count badge (Calm `.ios-tabs .bd`).
-        public static let tabBadge: CGFloat = 16
+        public static let tabBadge: CGFloat = 18
         /// A filter / choice chip (Calm v2 `.chip`, roomy pass) and its compact fact size.
-        public static let chip: CGFloat = 34
+        public static let chip: CGFloat = 36
         public static let chipCompact: CGFloat = 26
+        /// A Mac's tile: on an empty screen, in a list.
+        public static let macTile: CGFloat = 132
+        public static let macRow: CGFloat = 76
+        /// An empty screen's shapes.
+        public static let emptyShape: CGFloat = 92
+        public static let emptyDot: CGFloat = 72
+        public static let emptyBar = CGSize(width: 54, height: 20)
+        /// The text size sheet, and a slider's track.
+        public static let textSizeSheet: CGFloat = 320
+        public static let slider: CGFloat = 46
+        /// The grey behind the composer that carries what waits or runs, past the composer's edge.
+        public static let composerRim: CGFloat = 5
+        /// An account's round.
+        public static let avatar: CGFloat = 48
+        /// The mark over "What should we build?".
+        public static let startMark: CGFloat = 88
+        /// The most the "/" menu and an open log take.
+        public static let menuBox: CGFloat = 240
+        public static let dictationRim: CGFloat = 3
+        /// A thread's row, and one under another thread (it starts further in).
+        public static let listRow: CGFloat = 48
+        public static let subRow: CGFloat = 44
+        public static let subRowInset: CGFloat = 22
         /// A row's leading tile.
         public static let tile: CGFloat = 38
         /// A grouped list's row, at least.
         public static let row: CGFloat = 52
-        /// A thread row (Calm `.ios-row`): at least 56 pt tall, 10 pt in from top and bottom, with a
-        /// 14 pt column for its status mark (spinner or dot).
-        public static let threadRow: CGFloat = 56
-        public static let threadRowInset: CGFloat = 10
-        public static let statusMark: CGFloat = 14
         /// The switch: its track and its knob (2 pt in from the track's edge).
-        public static let switchTrack = CGSize(width: 50, height: 30)
-        public static let switchKnob: CGFloat = 26
+        public static let switchTrack = CGSize(width: 51, height: 31)
+        public static let switchKnob: CGFloat = 27
         /// A segmented control's padding around its segments.
         public static let segmentInset: CGFloat = 3
         /// A photo thumbnail in the new-chat strip.
@@ -214,111 +220,84 @@ public enum Theme {
         public static let attachmentPlaceholder = CGSize(width: 160, height: 120)
         /// The QR scanner's height, at most.
         public static let scanner: CGFloat = 420
-        /// A plan's scroll box, at most.
-        public static let planBox: CGFloat = 320
         /// A quote's bar.
         public static let quoteBar: CGFloat = 3
         /// A list item's nesting step.
         public static let indent: CGFloat = 16
-        /// Room left beside a bubble so it never runs edge to edge.
-        public static let bubbleGutter: CGFloat = 48
         /// The splash mark.
         public static let mark: CGFloat = 132
         /// A meter's track.
-        public static let meter: CGFloat = 6
+        public static let meter: CGFloat = 10
         /// The floating tab bar (Calm v2): icon-only glass capsule, 58 pt tall, inset 40 pt from the
         /// sides and 28 pt from the screen's bottom edge, its items 4 pt inside it on a 50 pt tile.
-        public static let tabBar: CGFloat = 58
-        /// The icon in the system tab bar (Calm v2, icons only).
-        public static let nativeTabIcon: CGFloat = 26
-        public static let tabBarSideInset: CGFloat = 40
-        public static let tabBarBottomInset: CGFloat = 28
-        public static let tabBarPadding: CGFloat = 4
+        public static let tabBar: CGFloat = 64
+        public static let tabBarSideInset: CGFloat = 28
+        public static let tabBarBottomInset: CGFloat = 26
+        public static let tabBarPadding: CGFloat = 6
         /// The selected item's capsule tile (the bar less its padding).
-        public static let tabBarItem: CGFloat = 50
+        public static let tabBarItem: CGFloat = 52
         /// The fade from content into the canvas behind the tab bar (Calm `.ios-fade`).
-        public static let tabBarFade: CGFloat = 130
-        /// The tab bar's floating shadow (blur radius; it falls `floatingShadowY`).
-        public static let tabBarShadow: CGFloat = 16
-        /// A floating surface's shadow (glass: tab bar, composer, wait bar).
-        public static let floatingShadow: CGFloat = 16
-        public static let floatingShadowY: CGFloat = 12
-        /// A primary pill's sheen shadow (Calm `0 1px 2px`).
-        public static let sheenShadow: CGFloat = 1
+        public static let tabBarFade: CGFloat = 150
         /// The horizon line (Calm v2 signature): a 2 pt track, an 8 pt sun with a 3 pt ring in the
         /// surface's colour and a 12 pt glow; 10 pt above it in a row, 14 pt in a card.
         public static let horizon: CGFloat = 2
-        public static let horizonSun: CGFloat = 8
-        public static let horizonRing: CGFloat = 3
-        public static let horizonGlow: CGFloat = 6
-        /// An empty state's illustration (240 × 180, `ill.py`'s viewBox) and the pool of light
-        /// behind it.
-        public static let emptyIllustration = CGSize(width: 240, height: 180)
-        public static let emptyPool = CGSize(width: 420, height: 300)
-        /// The illustration's drop shadow (Calm `0 18px 30px`).
-        public static let illustrationShadow: CGFloat = 15
-        public static let illustrationShadowY: CGFloat = 18
         /// An empty state's room at the sides, and the most its copy runs.
         public static let emptySide: CGFloat = 36
         public static let emptyCopy: CGFloat = 300
-        /// The "needs you" dot (6 pt in a pill, 10 pt on a row's tile) and how far its ring grows.
-        public static let needsDot: CGFloat = 10
-        public static let needsRingScale: CGFloat = 2.8
         /// The owner's message bubble, at most this share of the transcript's width (Calm `.bub`).
-        public static let bubbleMaxFraction: CGFloat = 0.72
+        public static let bubbleMaxFraction: CGFloat = 0.78
         /// The fade from the transcript into the composer's canvas (Calm `.composer`).
         public static let composerFade: CGFloat = 22
         /// The composer pill's insets (Calm `.cmp`: 12 top, 16 leading, 8 bottom and trailing).
         public static let composerInsets = EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 8)
         /// The composer's room at the screen's sides (Calm `.composer`: 10).
-        public static let composerSide: CGFloat = 10
-        /// Added to the agent's 16/21 prose so it reads 16/24 (Calm `.prose`).
-        public static let proseLineSpacing: CGFloat = 3
+        public static let composerSide: CGFloat = 12
     }
 
-    // MARK: type (SF Pro; SF Mono for code). Text styles, so Dynamic Type scales them.
-    // Calm: weights 400, 500 and 600 only; tabular figures (`.monospacedDigit()`) for counts and times.
+    // MARK: type (SF Pro Rounded; SF Mono for code). Text styles, so Dynamic Type scales them.
+    // Titles are heavy, rows semibold; tabular figures (`.monospacedDigit()`) for counts and times.
 
     public enum Typeface {
+        private static func rounded(_ style: Font.TextStyle) -> Font { .system(style, design: .rounded) }
+
         /// 11 pt: dense meta, a count badge.
-        public static let xs = Font.caption2
+        public static let xs = rounded(.caption2)
         /// 12/16 caption: meta, pills, badges.
-        public static let sm = Font.caption
+        public static let sm = rounded(.caption)
         /// 13/18 footnote: secondary lines, section labels.
-        public static let base = Font.footnote
+        public static let base = rounded(.footnote)
         /// 15/20: row titles (at 500), small buttons.
-        public static let md = Font.subheadline
-        /// 15/20 body: the body of the app.
-        public static let body = Font.subheadline
+        public static let md = rounded(.subheadline)
+        /// 17/22 body: the body of the app.
+        public static let body = rounded(.body)
         /// 16/21 callout: a large button's label, the agent's prose.
-        public static let callout = Font.callout
+        public static let callout = rounded(.callout)
         /// 17/22 semibold headline: a card's or a sheet's title.
-        public static let title = Font.headline
+        public static let title = rounded(.headline).weight(.bold)
         /// 20/25 semibold title-3: an approval's verb phrase.
-        public static let title3 = Font.title3.weight(.semibold)
+        public static let title3 = rounded(.title3).weight(.heavy)
         /// 22/28 semibold title-2: a screen's heading (pairing, empty states).
-        public static let display = Font.title2.weight(.semibold)
+        public static let display = rounded(.title2).weight(.heavy)
         /// 34/40 semibold large title (with `Tracking.largeTitle`).
-        public static let largeTitle = Font.largeTitle.weight(.semibold)
-        /// Code, commands, paths.
-        public static let mono = Font.system(.footnote, design: .monospaced)
-        public static let monoSmall = Font.system(.caption, design: .monospaced)
+        public static let largeTitle = rounded(.largeTitle).weight(.heavy)
+        /// 28 pt: a full screen's one question.
+        public static let start = rounded(.title).weight(.heavy)
         /// The pairing comparison code.
         public static let code = Font.system(.largeTitle, design: .monospaced).weight(.semibold)
         /// 10 pt semibold: the tab bar's count badge. Fixed, as the bar's icons.
-        public static let tabBadge = Font.system(size: 10, weight: .semibold)
+        public static let tabBadge = Font.system(size: 11, weight: .heavy, design: .rounded)
         /// 16/500: a chat row's title, a mode option (Calm v2 `.crow-1 .t`).
-        public static let rowTitle = Font.callout.weight(.medium)
+        public static let rowTitle = rounded(.body).weight(.semibold)
     }
 
     /// Letter spacing in points (em × size, Calm §5).
     public enum Tracking {
         /// −0.022 em at 34 pt.
-        public static let largeTitle: CGFloat = -0.75
+        public static let largeTitle: CGFloat = 0
         /// −0.014 em at 20 pt.
-        public static let title3: CGFloat = -0.28
+        public static let title3: CGFloat = 0
         /// −0.016 em at 22 pt (an empty state's title).
-        public static let display: CGFloat = -0.35
+        public static let display: CGFloat = 0
     }
 
     // MARK: motion (`--motion-*`), zero under Reduce Motion
@@ -344,19 +323,14 @@ public enum Theme {
         public static let riseDelay: Double = 0.06
         public static let riseSteps = 5
         public static let riseOffset: CGFloat = 8
-        /// The horizon's start delay.
-        public static let fillDelay: Double = 0.3
         /// Live state: the needs-you dot's ring (2 s) and a running dot's breath (1.4 s).
         public static let ring: Double = 2.0
-        public static let breathe: Double = 1.4
+        /// The working pinwheel's half turn.
+        public static let pinwheel: Double = 2.4
         /// The count badge's pop when its count changes: 0.4 s, from 0.4× over 1.08× to 1×.
         public static let pop: Double = 0.4
         public static let popFrom: CGFloat = 0.4
         public static let popOver: CGFloat = 1.08
-        /// The empty states' small loops: the lifted card floats, the z's rise, the caret blinks.
-        public static let float: Double = 3.2
-        public static let drift: Double = 2.4
-        public static let blink: Double = 1.0
 
         /// The one ease: `cubic-bezier(.2, .8, .2, 1)`.
         public static func ease(_ duration: Double = base) -> Animation {

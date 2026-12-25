@@ -17,6 +17,9 @@ public enum RpcTag {
     public static let respondToApproval = "RespondToApproval"
     public static let interruptTurn = "InterruptTurn"
     public static let stopSubagent = "StopSubagent"
+    public static let stopBackgroundJob = "StopBackgroundJob"
+    public static let setThreadAgent = "SetThreadAgent"
+    public static let editMessage = "EditMessage"
     public static let grantMedia = "GrantMedia"
     public static let watchBoard = "WatchBoard"
     /// iPhone M4: this phone's APNs registration (`{ token, env }`) and switches.
@@ -28,6 +31,12 @@ public enum RpcTag {
     public static let watchSettings = "WatchSettings"
     /// A thread's mode (`{ threadId, mode }`), from its next tool decision.
     public static let setPermissionMode = "SetPermissionMode"
+    public static let setThreadPinned = "SetThreadPinned"
+    public static let setThreadArchived = "SetThreadArchived"
+    public static let setThreadTriage = "SetThreadTriage"
+    public static let setThreadEffort = "SetThreadEffort"
+    public static let renameThread = "RenameThread"
+    public static let undoTurn = "UndoTurn"
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
@@ -91,7 +100,7 @@ public enum ContractCheck: Equatable, Sendable {
 
 // MARK: workspace
 
-public struct Project: Codable, Equatable, Sendable, Identifiable {
+public struct Project: Codable, Hashable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let path: String?
@@ -149,6 +158,38 @@ public struct SubagentRun: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Something of a thread's that goes on without it (`BackgroundJob`): a command, a subagent, a board job.
+public struct BackgroundJob: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let command: String
+    public let title: String?
+    public let note: String?
+    public let startedAt: String
+    public let state: String
+
+    public var isRunning: Bool { state == "running" }
+    /// What it is, in the agent's words, else the command.
+    public var name: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? command }
+}
+
+/// The owner's mark on a thread: `done` or `later` (until a time, or until something changes in it).
+public struct ThreadTriage: Codable, Equatable, Sendable {
+    public let state: String
+    public let at: String
+    public let until: String?
+
+    public init(state: String, at: String, until: String? = nil) {
+        self.state = state
+        self.at = at
+        self.until = until
+    }
+}
+
+public struct ThreadWorktree: Codable, Equatable, Sendable {
+    public let branch: String
+}
+
 public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let projectId: String
@@ -174,9 +215,17 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let queuePaused: String?
     /// The running turn's subagents (empty when none).
     public let subagents: [SubagentRun]
+    /// Its background jobs still running, oldest first.
+    public let backgroundJobs: [BackgroundJob]
+    /// Its last turn failed.
+    public let lastTurnErrored: Bool
+    /// The owner's Done or Later mark (read it with `mark(at:)`: it lapses).
+    public let triage: ThreadTriage?
+    /// Its own worktree; nil when it works in the project's folder.
+    public let worktree: ThreadWorktree?
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
+        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents, backgroundJobs, lastTurnErrored, triage, worktree
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,9 +249,17 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         queue = (try? c.decodeIfPresent(LossyArray<QueuedMessage>.self, forKey: .queue))?.elements ?? []
         queuePaused = try? c.decodeIfPresent(String.self, forKey: .queuePaused)
         subagents = (try? c.decodeIfPresent(LossyArray<SubagentRun>.self, forKey: .subagents))?.elements ?? []
+        backgroundJobs = (try? c.decodeIfPresent(LossyArray<BackgroundJob>.self, forKey: .backgroundJobs))?.elements ?? []
+        lastTurnErrored = (try? c.decodeIfPresent(Bool.self, forKey: .lastTurnErrored)) ?? false
+        triage = try? c.decodeIfPresent(ThreadTriage.self, forKey: .triage)
+        worktree = try? c.decodeIfPresent(ThreadWorktree.self, forKey: .worktree)
     }
 
-    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = []) {
+    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = [], parentThreadId: String? = nil, lastTurnErrored: Bool = false, triage: ThreadTriage? = nil) {
+        self.lastTurnErrored = lastTurnErrored
+        self.triage = triage
+        worktree = nil
+        backgroundJobs = []
         self.queue = queue
         self.queuePaused = queuePaused
         self.subagents = subagents
@@ -218,7 +275,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         lastSeq = nil
         self.pinnedAt = pinnedAt
-        parentThreadId = nil
+        self.parentThreadId = parentThreadId
         self.hidden = hidden
         card = nil
     }
@@ -365,7 +422,31 @@ public enum EventBody: Equatable, Sendable {
     case suggestion(text: String)
     /// The owner edited an earlier message: the turns from that one on were taken back.
     case turnsRewound(fromTurnId: String)
+    /// The files the turn changed, just before it ended.
+    case turnChanges(TurnChanges)
+    /// They were put back.
+    case turnUndone
     case unknown(String)
+}
+
+/// The files that differ between a turn's start and its end. `undo`: the Mac can put them back.
+public struct TurnChanges: Codable, Equatable, Sendable {
+    public struct File: Codable, Equatable, Sendable, Identifiable {
+        public let path: String
+        /// `added`, `modified` or `deleted`.
+        public let status: String
+        /// Lines; nil for a file that is not text.
+        public let additions: Int?
+        public let deletions: Int?
+        public var id: String { path }
+    }
+
+    public let files: [File]
+    /// Files past the ones listed.
+    public let more: Int?
+    public let undo: Bool
+
+    public var count: Int { files.count + (more ?? 0) }
 }
 
 public struct ThreadEvent: Decodable, Equatable, Sendable {
@@ -376,11 +457,11 @@ public struct ThreadEvent: Decodable, Equatable, Sendable {
     public let actor: Actor?
     public let body: EventBody
 
-    public init(threadId: String = "t", seq: Int, turnId: String, actor: Actor? = nil, body: EventBody) {
+    public init(threadId: String = "t", seq: Int, turnId: String, at: String? = nil, actor: Actor? = nil, body: EventBody) {
         self.threadId = threadId
         self.seq = seq
         self.turnId = turnId
-        at = nil
+        self.at = at
         self.actor = actor
         self.body = body
     }
@@ -464,6 +545,10 @@ extension EventBody {
         case "turns-rewound":
             guard let from = s("fromTurnId") else { break }
             return .turnsRewound(fromTurnId: from)
+        case "turn-changes":
+            guard let changes = try? b.decode(TurnChanges.self) else { break }
+            return .turnChanges(changes)
+        case "turn-undone": return .turnUndone
         case "turn-failed": return .turnFailed(message: s("message") ?? "", reason: s("reason"), accountId: s("accountId"))
         case "turn-interrupted": return .turnInterrupted(reason: s("reason") ?? "user")
         case "notice":

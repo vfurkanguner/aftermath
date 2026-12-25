@@ -26,7 +26,7 @@ public actor ThreadCache {
     }
 
     /// Bumped when `ThreadView` changes shape; `build` covers events a newer app reads.
-    static let format = 1
+    static let format = 2
 
     struct Envelope<T: Codable>: Codable {
         let key: String
@@ -58,8 +58,11 @@ public actor ThreadCache {
 
     // MARK: reading
 
-    public func workspace(host: String) -> Workspace? {
-        read(Workspace.self, at: workspaceFile(host), key: "workspace")?.value
+    public func workspace(host: String) -> Workspace? { savedWorkspace(host: host)?.workspace }
+
+    /// The thread list, and when the Mac sent it.
+    public func savedWorkspace(host: String) -> (workspace: Workspace, savedAt: Date)? {
+        read(Workspace.self, at: workspaceFile(host), key: "workspace").map { ($0.value, $0.savedAt) }
     }
 
     public func thread(_ id: String, host: String) -> SavedThread? {

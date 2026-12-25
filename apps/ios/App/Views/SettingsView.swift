@@ -2,35 +2,59 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// Settings (spec §7.3): the account, each host with its status, "Unpair this iPhone" and its
-/// notification switches, and the app's version, as inset groups. Calm v2 (`iOS-Settings.png`): a
-/// tab under its large title, no footers under groups, no contract rows, the version alone in About.
+/// Settings (spec §7.3): the account, each Mac with "Unpair", its notification switches, the text
+/// size, the version, and Sign out last.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(MessageSizeSetting.stopKey) private var stop = MessageText.standard
+    @AppStorage(MessageSizeSetting.matchKey) private var match: Bool?
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var sizing = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 ScreenHeader("Settings")
-                VStack(alignment: .leading, spacing: Theme.Layout.sectionGap) {
-                    AccountSettingsSection()
-                    if model.hosts.isEmpty {
-                        EmptyState(icon: .computer, title: "No Mac is paired with this iPhone.")
-                    }
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    AccountCard()
+                    ForEach(model.hosts) { host in HostRowCard(host: host) }
                     ForEach(model.hosts) { host in
-                        HostSettingsSection(host: host)
+                        if host.state != .unpaired, host.updateNeeded == nil {
+                            HostNotificationsSection(host: host, named: model.hosts.count > 1)
+                                .padding(.top, Theme.Space.s4)
+                        }
                     }
-                    SettingsGroup("About") {
-                        ValueRow(title: "Version", value: AppModel.appVersion)
-                            .accessibilityIdentifier("settings-app-version")
+                    RowGroup {
+                        Button { sizing = true } label: {
+                            SettingsRow(icon: .textSize, title: "Text size") {
+                                HStack(spacing: Theme.Space.s2) {
+                                    Text(MessageSizeSetting.matches(match, type) ? "iPhone" : MessageText.name(stop))
+                                        .font(Theme.Typeface.body)
+                                        .foregroundStyle(Theme.textTertiary)
+                                    Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings-text-size")
+                        RowDivider()
+                        SettingsRow(icon: .phone, title: "Version") {
+                            Text(AppModel.appVersion).font(Theme.Typeface.body).monospacedDigit().foregroundStyle(Theme.textTertiary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("settings-app-version")
                     }
+                    .padding(.top, Theme.Space.s4)
+                    SignOutRow()
                 }
                 .padding(.horizontal, Theme.Layout.screenEdge)
-                .padding(.bottom, Theme.Space.s4)
+                .padding(.vertical, Theme.Space.s1)
             }
+            .scrollIndicators(.hidden)
             .themedScreen()
             .navigationTitle("Settings")
             .tabRoot()
+            .sheet(isPresented: $sizing) { TextSizeSheet() }
         }
     }
 }
@@ -51,7 +75,6 @@ struct SettingsGroup<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             SectionHeader(title)
-                .padding(.leading, Theme.Space.s4)
             RowGroup { content }
             if let problem {
                 Text(problem)
@@ -63,9 +86,8 @@ struct SettingsGroup<Content: View>: View {
     }
 }
 
-/// A Settings action row (Calm inset grouped list, `iOS-Settings.html`): its icon on a 38 pt tile,
-/// the title, then a trailing view (a chevron, a spinner). A destructive row (Sign out, Unpair) is
-/// all in the danger colour, its tile's glyph too.
+/// A Settings row: its icon, the title, then a trailing view (a value, a spinner). A destructive one
+/// (Sign out) is all in the danger colour.
 struct SettingsRow<Trailing: View>: View {
     let icon: IconName
     let title: String
@@ -81,54 +103,17 @@ struct SettingsRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s3) {
-            RowTile(icon: icon, tone: tone)
+            Icon(icon).foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textSecondary)
             Text(title)
-                .font(Theme.Typeface.callout)
+                .font(Theme.Typeface.body.weight(.semibold))
                 .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
-        .padding(.horizontal, SettingsMetrics.horizontalPadding)
-        .padding(.vertical, SettingsMetrics.verticalPadding)
-        .frame(minHeight: Theme.Layout.rowMin)
+        .padding(.horizontal, Theme.Layout.rowHorizontal)
+        .padding(.vertical, Theme.Space.s2)
+        .frame(minHeight: Theme.Size.row)
         .contentShape(Rectangle())
-    }
-}
-
-/// The numbers of a Settings row (Calm v2 roomy pass).
-enum SettingsMetrics {
-    /// 18 pt in from the group's sides.
-    static let horizontalPadding: CGFloat = Theme.Layout.rowHorizontal
-    /// 12 pt above and below the 38 pt tile; the row itself is at least 64 pt
-    /// (`Theme.Layout.rowMin`), more with Dynamic Type.
-    static let verticalPadding: CGFloat = Theme.Space.s3
-    /// Where the rule between two tiled rows starts: past the tile, at their titles.
-    static let dividerInset: CGFloat = horizontalPadding + Theme.Size.tile + Theme.Space.s3
-}
-
-/// The rule between two tiled rows, inset to their titles.
-struct TiledRowDivider: View {
-    var body: some View {
-        Hairline().padding(.leading, SettingsMetrics.dividerInset)
-    }
-}
-
-/// A label and its value on one row (one VoiceOver element).
-struct ValueRow: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
-            Text(title).foregroundStyle(Theme.text)
-            Spacer(minLength: Theme.Space.s2)
-            Text(value).foregroundStyle(Theme.textMuted).multilineTextAlignment(.trailing)
-        }
-        .font(Theme.Typeface.callout)
-        .padding(.horizontal, SettingsMetrics.horizontalPadding)
-        .padding(.vertical, Theme.Layout.rowVertical)
-        .frame(minHeight: Theme.Layout.rowMin)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -141,48 +126,72 @@ struct NoteRow: View {
             .font(Theme.Typeface.md)
             .foregroundStyle(Theme.textMuted)
             .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-            .padding(.horizontal, SettingsMetrics.horizontalPadding)
+            .padding(.horizontal, Theme.Layout.rowHorizontal)
             .padding(.vertical, Theme.Space.s3)
     }
 }
 
-/// The Aftermath account (spec 2026-12-11): who is signed in and Sign out (revoked at the Worker),
-/// or Sign in. Absent when this build has no auth Worker.
-struct AccountSettingsSection: View {
+/// The Aftermath account (spec 2026-12-11): who is signed in, or Sign in. Absent when this build has
+/// no auth Worker.
+private struct AccountCard: View {
     @Environment(AppModel.self) private var model
-    @State private var confirming = false
     @State private var signingIn = false
-    @State private var working = false
 
     var body: some View {
         let account = model.account
         if account.available {
-            SettingsGroup("Account") {
+            RowGroup {
                 if account.signedIn {
-                    ValueRow(title: "Signed in as", value: account.email ?? "Your account")
-                        .accessibilityIdentifier("settings-account-email")
-                    RowDivider()
-                    Button(role: .destructive) {
-                        confirming = true
-                    } label: {
-                        SettingsRow(icon: .signOut, title: "Sign out", tone: .danger) {
-                            if working { Spinner(tone: .danger) }
+                    HStack(spacing: Theme.Space.s4) {
+                        Text((account.email ?? "A").prefix(1).uppercased())
+                            .font(Theme.Typeface.title3)
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: Theme.Size.avatar, height: Theme.Size.avatar)
+                            .background(Circle().fill(Theme.avatar))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                            Text(account.email ?? "Your account").font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text)
+                            Text("Signed in").font(Theme.Typeface.md).foregroundStyle(Theme.textTertiary)
                         }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(working)
-                    .accessibilityIdentifier("settings-sign-out")
+                    .padding(Theme.Space.s4)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("settings-account-email")
                 } else {
-                    Button {
-                        signingIn = true
-                    } label: {
+                    Button { signingIn = true } label: {
                         SettingsRow(icon: .account, title: "Sign in") {
-                            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
                         }
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-sign-in")
                 }
+            }
+            .sheet(isPresented: $signingIn) { OnboardingView(start: .signIn) }
+        }
+    }
+}
+
+/// Sign out, revoked at the Worker.
+private struct SignOutRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirming = false
+    @State private var working = false
+
+    var body: some View {
+        let account = model.account
+        if account.available, account.signedIn {
+            RowGroup {
+                Button(role: .destructive) { confirming = true } label: {
+                    SettingsRow(icon: .signOut, title: "Sign out", tone: .danger) {
+                        if working { Spinner() }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(working)
+                .accessibilityIdentifier("settings-sign-out")
             }
             .confirmationDialog("Sign out of your Aftermath account?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) {
@@ -193,16 +202,14 @@ struct AccountSettingsSection: View {
                     }
                 }
             } message: {
-                Text("This iPhone stops listing your account's Macs. The Macs already on it stay; remove one with Unpair.")
-            }
-            .sheet(isPresented: $signingIn) {
-                OnboardingView(start: .signIn)
+                Text("The Macs on this iPhone stay paired.")
             }
         }
     }
 }
 
-struct HostSettingsSection: View {
+/// A paired Mac: how it is reached, and Unpair (or Remove, when the Mac ended the pairing).
+private struct HostRowCard: View {
     @Environment(AppModel.self) private var model
     let host: HostModel
     @State private var confirming = false
@@ -210,40 +217,37 @@ struct HostSettingsSection: View {
     @State private var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s6) {
+        VStack(alignment: .leading, spacing: Theme.Space.s3) {
             if let check = host.updateNeeded {
                 UpdateBanner(hostName: host.name, check: check, contract: host.contract)
             }
-            SettingsGroup(host.name) {
-                ValueRow(title: "Status", value: host.stateText)
-                RowDivider()
-                if host.state == .unpaired {
-                    Button(role: .destructive) { model.forget(host) } label: {
-                        SettingsRow(icon: .delete, title: "Remove from this iPhone", tone: .danger)
+            RowGroup {
+                HStack(spacing: Theme.Space.s3) {
+                    Icon(.computer).foregroundStyle(Theme.textSecondary)
+                    VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                        Text(host.name).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text).lineLimit(2)
+                        Text(host.routeLine).font(Theme.Typeface.md).foregroundStyle(Theme.textTertiary).lineLimit(2)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-forget-\(host.id)")
-                } else {
-                    Button(role: .destructive) {
-                        confirming = true
-                    } label: {
-                        SettingsRow(icon: .unpair, title: "Unpair this iPhone", tone: .danger) {
-                            if working { Spinner(tone: .danger) }
-                        }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    if working {
+                        Spinner()
+                    } else if host.state == .unpaired {
+                        SecondaryButton("Remove", size: .small) { model.forget(host) }
+                            .accessibilityLabel("Remove \(host.name) from this iPhone")
+                            .accessibilityIdentifier("settings-forget-\(host.id)")
+                    } else {
+                        SecondaryButton("Unpair", size: .small) { confirming = true }
+                            .accessibilityLabel("Unpair \(host.name)")
+                            .accessibilityIdentifier("settings-unpair-\(host.id)")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(working)
-                    .accessibilityIdentifier("settings-unpair-\(host.id)")
                 }
-            }
-            if host.state != .unpaired && host.updateNeeded == nil {
-                HostNotificationsSection(host: host)
+                .padding(.horizontal, Theme.Layout.rowHorizontal)
+                .padding(.vertical, Theme.Space.s3)
             }
         }
-        .confirmationDialog("Unpair this iPhone from \(host.name)?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { unpair() }
-        } message: {
-            Text("\(host.name) stops accepting this iPhone. To use it again, pair it again with the code on the Mac.")
+        .sheet(isPresented: $confirming) {
+            UnpairSheet(name: host.name) { unpair() }
         }
         .alert("Couldn't reach \(host.name)", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("Forget it here", role: .destructive) { model.forget(host) }
@@ -266,24 +270,74 @@ struct HostSettingsSection: View {
     }
 }
 
-/// A host's "Notifications" group (spec §6.5, §7.3): Approvals / Turns / Cards, read with
+/// "Unpair Studio?": which Mac, what it takes to come back, and the two ways out.
+private struct UnpairSheet: View {
+    let name: String
+    let unpair: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        FittedSheet {
+            VStack(spacing: Theme.Space.s3) {
+                MacTile(kind: MacKind(name: name), fill: Theme.state(.working), side: Theme.Size.startMark)
+                    .padding(.bottom, Theme.Space.s3)
+                Text("Unpair \(name)?")
+                    .font(Theme.Typeface.display)
+                    .foregroundStyle(Theme.text)
+                    .accessibilityAddTraits(.isHeader)
+                Text("You'll need the code on the Mac to pair again")
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.textSecondary)
+                VStack(spacing: Theme.Size.stepActionGap) {
+                    PrimaryButton("Unpair", destructive: true, fullWidth: true) {
+                        dismiss()
+                        unpair()
+                    }
+                    .accessibilityIdentifier("unpair-confirm")
+                    SecondaryButton("Cancel", fullWidth: true) { dismiss() }
+                }
+                .padding(.top, Theme.Space.s4)
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Theme.Layout.screenEdge)
+            .padding(.top, Theme.Space.s10)
+            .padding(.bottom, Theme.Space.s4)
+        }
+    }
+}
+
+extension HostModel {
+    /// How this iPhone reaches it, else what is wrong.
+    var routeLine: String {
+        guard case let .connected(route) = state else { return stateText.replacingOccurrences(of: "…", with: "") }
+        switch RouteKind(route: route) {
+        case .lan: return "On the same network"
+        default: return "Over \(RouteKind(route: route).label)"
+        }
+    }
+}
+
+/// A host's "Notifications" group (spec §6.5, §7.3): Needs you / Finished threads / Cards, read with
 /// `GetPushPrefs` and saved with `SetPushPrefs` as each switch flips. A host without an APNs key
 /// says so instead; a phone that refuses notifications says so with a link to iOS Settings.
 struct HostNotificationsSection: View {
     let host: HostModel
+    /// With several Macs each group names its own.
+    let named: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        SettingsGroup("Notifications", problem: host.pushError) {
+        SettingsGroup(named ? "Notifications from \(host.name)" : "Notifications", problem: host.pushError) {
             switch host.push {
             case .loading:
                 HStack {
-                    NoteRow(text: "Loading…")
+                    NoteRow(text: "Loading")
                     Spinner().padding(.trailing, Theme.Space.s4)
                 }
             case .noKey:
-                NoteRow(text: "Notifications need an APNs key on \(host.name).")
+                NoteRow(text: "\(host.name) can't send notifications: it has no APNs key.")
                     .accessibilityIdentifier("settings-push-nokey-\(host.id)")
             case let .failed(why):
                 NoteRow(text: why)
@@ -301,17 +355,16 @@ struct HostNotificationsSection: View {
                         .frame(minHeight: Theme.Size.touch)
                         .accessibilityIdentifier("settings-push-open-ios-\(host.id)")
                     }
-                    .padding(.horizontal, SettingsMetrics.horizontalPadding)
+                    .padding(.horizontal, Theme.Layout.rowHorizontal)
                     .padding(.top, Theme.Space.s3)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settings-push-denied-\(host.id)")
-                    // Inset like the rules between the tiled rows below, so the group's rules line up.
-                    TiledRowDivider()
+                    RowDivider()
                 }
-                toggle("Approvals", icon: .ask, \.approvals, prefs, id: "approvals")
-                TiledRowDivider()
-                toggle("Turns", icon: .chat, \.turns, prefs, id: "turns")
-                TiledRowDivider()
+                toggle("Needs you", icon: .ask, \.approvals, prefs, id: "approvals")
+                RowDivider()
+                toggle("Finished threads", icon: .thread, \.turns, prefs, id: "turns")
+                RowDivider()
                 toggle("Cards", icon: .card, \.cards, prefs, id: "cards")
             }
         }
@@ -334,15 +387,15 @@ struct HostNotificationsSection: View {
             }
         )) {
             HStack(spacing: Theme.Space.s3) {
-                RowTile(icon: icon)
-                Text(title).font(Theme.Typeface.callout).foregroundStyle(Theme.text)
+                Icon(icon).foregroundStyle(Theme.textSecondary)
+                Text(title).font(Theme.Typeface.body.weight(.semibold)).foregroundStyle(Theme.text)
             }
         }
         .accessibilityLabel(title)
         .accessibilityIdentifier("settings-push-\(id)-\(host.id)")
-        .padding(.horizontal, SettingsMetrics.horizontalPadding)
-        .padding(.vertical, SettingsMetrics.verticalPadding)
-        .frame(minHeight: Theme.Layout.rowMin)
+        .padding(.horizontal, Theme.Layout.rowHorizontal)
+        .padding(.vertical, Theme.Space.s2)
+        .frame(minHeight: Theme.Size.row)
     }
 }
 

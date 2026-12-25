@@ -34,6 +34,8 @@ final class IconTests: XCTestCase {
         XCTAssertGreaterThan(desktop.count, 100, "read the desktop's GLYPHS")
         var shared = 0
         for name in IconName.allCases {
+            // The phone's own drawings, from its canvas.
+            if name == .auto || name == .filter { continue }
             guard let glyph = desktop[name.rawValue] else { continue }
             shared += 1
             XCTAssertEqual(name.glyph.rawValue, kebab(glyph), "\(name) draws \(glyph) on the desktop")

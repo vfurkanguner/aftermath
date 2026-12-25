@@ -482,6 +482,8 @@ public actor HostConnection {
                     }
                 }
             }
+            // Cancelled: the stream may end before it says so.
+            if let held { await held.0.close() }
             throw CancellationError()
         } onCancel: {
             feed.yield(.cancelled)

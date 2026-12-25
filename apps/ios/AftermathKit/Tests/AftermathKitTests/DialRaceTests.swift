@@ -95,6 +95,18 @@ final class DialRaceTests: XCTestCase {
         await conn.stop()
     }
 
+    func testACancelledDialClosesTheRelayItHeld() async throws {
+        let h = host([RelayRoute.route])
+        h.silent = [lan]
+        let conn = connection(h, [lan])
+        let dial = Task { try await conn.race([lan], relay: RelayRoute.route, oneByOne: false) }
+        try await eventually("the relay answered") { !h.sockets.isEmpty }
+        try await Task.sleep(for: .milliseconds(150))
+        dial.cancel()
+        _ = try? await dial.value
+        try await eventually("closed") { h.sockets.allSatisfy(\.socket.closed) }
+    }
+
     func testStopEndsADialInProgress() async throws {
         let h = host([lan])
         h.silent = [lan]

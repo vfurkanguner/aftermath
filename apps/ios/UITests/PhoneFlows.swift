@@ -196,8 +196,10 @@ final class PhoneFlows: XCTestCase {
         let input = element("new-chat-input")
         XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the new-chat sheet opens")
         XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the Mac's options are read")
-        let files = element("new-chat-files")
-        XCTAssertTrue(files.exists, "Attach files sits next to the photo picker")
+        element("composer-attach").tap()
+        // A system menu keeps its items' words, not their identifiers.
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: uiWait), "the attach menu offers files")
         files.tap()
         // Chips are named by the draft attachment's id (two picked README.md stay apart): found by label.
         let chip = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'new-chat-file-' AND label CONTAINS %@", name)).firstMatch
@@ -278,9 +280,11 @@ final class PhoneFlows: XCTestCase {
     func testSnapshots() async throws {
         let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
         let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
+        // Forced by the Debug-only argument: the simulator's own switch was seen not to reach the app.
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
             app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
             app.launch()
             XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             // Past the splash (≤ 1.2 s) and its cross-fade.
@@ -341,7 +345,7 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac row says Connected")
             try await shot("hosts-\(name)")
         }
-        XCUIDevice.shared.appearance = .light
+        app.launchArguments = base
         try await rig.say("done")
     }
 
@@ -388,7 +392,7 @@ final class PhoneFlows: XCTestCase {
             let unpair = element("settings-unpair-\(hostId)")
             XCTAssertTrue(unpair.waitForExistence(timeout: uiWait), "Settings offers Unpair")
             unpair.tap()
-            let asks = text(containing: "Unpair this iPhone from")
+            let asks = element("unpair-confirm")
             XCTAssertTrue(asks.waitForExistence(timeout: uiWait), "Unpair asks first")
             try await Task.sleep(for: .seconds(1))
             try await shot("unpair-\(scheme)")
@@ -436,15 +440,17 @@ final class PhoneFlows: XCTestCase {
         let tool = try Rig.env("AFTERMATH_E2E_TOOL_THREAD_ID")
         let question = try Rig.env("AFTERMATH_E2E_QUESTION_THREAD_ID")
         let plan = try Rig.env("AFTERMATH_E2E_PLAN_THREAD_ID")
-        let screens = [(tool, "approval", "approval-approve"), (question, "question", "question-send"), (plan, "plan", "plan-approve-auto")]
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
+        let screens = [(tool, "approval", "approval-approve"), (question, "question", "question-next"), (plan, "plan", "plan-approve-auto")]
+        // Forced by the Debug-only argument: the simulator's own switch was seen not to reach the app.
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
             app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
             app.launch()
             XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             try await Task.sleep(for: .seconds(2))
-            // Calm redesign 3: the Chats list with rows waiting on the phone, each with its warning
-            // dot ("Waiting for approval"), shot beside iOS-Chats.png.
+            // Calm redesign 3: the Chats list with rows waiting on the phone, each marked
+            // "Needs you", shot beside iOS-Chats.png.
             for threadId in [tool, question, plan] {
                 XCTAssertTrue(waitingMark(on: element("thread-\(threadId)")), "thread \(threadId)'s row shows it waits for approval")
             }
@@ -457,7 +463,7 @@ final class PhoneFlows: XCTestCase {
                 goBack()
             }
         }
-        XCUIDevice.shared.appearance = .light
+        app.launchArguments = base
 
         try openThread(tool)
         let deny = element("approval-deny")
@@ -467,10 +473,14 @@ final class PhoneFlows: XCTestCase {
         goBack()
 
         try openThread(question)
-        let send = element("question-send")
-        XCTAssertTrue(send.waitForExistence(timeout: uiWait), "the question offers Send")
-        XCTAssertFalse(send.isEnabled, "Send waits for an answer to every question")
+        let next = element("question-next")
+        XCTAssertTrue(next.waitForExistence(timeout: uiWait), "the first of two questions offers Next")
+        XCTAssertFalse(next.isEnabled, "Next waits for an answer")
         element("question-0-Nearest lane").tap()
+        next.tap()
+        let send = element("question-send")
+        XCTAssertTrue(send.waitForExistence(timeout: uiWait), "the last question offers Send")
+        XCTAssertFalse(send.isEnabled, "Send waits for an answer")
         element("question-1-lane-drag e2e").tap()
         element("question-1-Board unit tests").tap()
         XCTAssertTrue(send.isEnabled, "every question answered: Send is on")
@@ -528,9 +538,11 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(element("queue-send-now").waitForExistence(timeout: turnWait), "a stopped turn pauses the queue: Send now")
         try await rig.say("paused")
 
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
+        // Forced by the Debug-only argument: the simulator's own switch was seen not to reach the app.
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
             app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
             app.launch()
             XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             try await Task.sleep(for: .seconds(2))
@@ -545,7 +557,7 @@ final class PhoneFlows: XCTestCase {
             try await shot("queue-\(name)")
             goBack()
         }
-        XCUIDevice.shared.appearance = .light
+        app.launchArguments = base
 
         try openThread(threadId)
         let remove = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue-remove-")).firstMatch
@@ -559,7 +571,6 @@ final class PhoneFlows: XCTestCase {
     /// dark; a tap fills the input and sends nothing; a keystroke hides it; Settings › Chat's
     /// "Suggest next message" turned off on the Mac hides it.
     func testSuggestionChip() async throws {
-        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
         let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
         let suggestion = try Rig.env("AFTERMATH_E2E_SUGGESTION")
         let chip = element("composer-suggestion")
@@ -570,7 +581,7 @@ final class PhoneFlows: XCTestCase {
             app.terminate()
             app.launchArguments = base + ["-AftermathTestAppearance", name]
             app.launch()
-            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            XCTAssertTrue(element("thread-\(threadId)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             try await Task.sleep(for: .seconds(2))
             try openThread(threadId)
             XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the finished turn's suggestion shows over the input")
@@ -582,7 +593,7 @@ final class PhoneFlows: XCTestCase {
         app.terminate()
         app.launchArguments = base
         app.launch()
-        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        XCTAssertTrue(element("thread-\(threadId)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
 
         try openThread(threadId)
         let input = element("composer-input")
@@ -617,8 +628,8 @@ final class PhoneFlows: XCTestCase {
         guard row.waitForExistence(timeout: uiWait) else { return false }
         let deadline = Date().addingTimeInterval(uiWait)
         while Date() < deadline {
-            if row.label.contains("Waiting for approval") { return true }
-            if row.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Waiting for approval")).firstMatch.exists { return true }
+            if row.label.contains("Needs you") { return true }
+            if row.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Needs you")).firstMatch.exists { return true }
             Thread.sleep(forTimeInterval: 0.5)
         }
         return false
@@ -644,7 +655,7 @@ final class PhoneFlows: XCTestCase {
     }
 
     private func goBack() {
-        let back = app.navigationBars.buttons.firstMatch
+        let back = element("thread-back")
         if back.waitForExistence(timeout: uiWait) { back.tap() }
     }
 
@@ -690,12 +701,7 @@ final class PhoneFlows: XCTestCase {
         return XCTWaiter().wait(for: [match], timeout: uiWait) == .completed
     }
 
-    /// Calm v2: the tabs are the system tab bar's buttons (icons only, named by their label), so the
-    /// old tab identifiers resolve to those buttons.
-    private static let tabLabels = ["tab-chats": "Chats", "board-button": "Board", "hosts-button": "Macs", "settings-button": "Settings"]
-
     private func element(_ id: String) -> XCUIElement {
-        if let label = Self.tabLabels[id] { return app.tabBars.buttons[label].firstMatch }
         return app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 

@@ -46,6 +46,7 @@ struct AftermathApp: App {
                 if new == .background { model.saveThreads() }
                 // Back on the screen: a socket iOS ended is replaced at once (spec §7.2).
                 if new == .active, old != .active {
+                    DraftStore.sweep()
                     model.checkConnections()
                     model.syncAccountMacsIfNeeded()
                     model.refreshPushRegistrationIfNeeded()
@@ -61,37 +62,48 @@ struct AftermathApp: App {
     }
 }
 
-/// Calm redesign 2: four tabs (Chats, Board, Macs, Settings) under a floating tab bar. Chats and
+/// Calm redesign 2: four tabs (Threads, Board, Macs, Settings) under a floating tab bar. Threads and
 /// Board show the chosen Mac; with no Mac yet the app opens on Macs. A pushed thread hides the bar.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-
-    init() { NativeTabIcon.styleBadges() }
 
     var body: some View {
         @Bindable var model = model
         Group {
             if let failure = model.keyFailure {
                 NavigationStack {
-                    EmptyState(icon: .lock, title: "Can't make this iPhone's key", message: failure)
+                    EmptyState(.icon(.lock), title: "Can't make this iPhone's key", message: failure)
+                        .frame(maxHeight: .infinity)
                         .themedScreen()
                 }
             } else {
-                // Calm v2: the system tab bar (Liquid Glass on iOS 26), icons only. The native bar
-                // keeps content clear of itself, so no extra clearance is added.
-                TabView(selection: $model.tab) {
-                    ForEach(tabItems) { item in
-                        tabRoot(item.tab)
-                            .environment(\.tabBarClearance, 0)
-                            .tabItem {
-                                NativeTabIcon(name: item.icon, selected: model.tab == item.tab)
-                                    .accessibilityLabel(item.title)
+                // The system's bar is hidden; ours floats over the content, which fades out behind it.
+                GeometryReader { geo in
+                    let safe = geo.safeAreaInsets.bottom
+                    // Without a home indicator the bar sits closer to the edge.
+                    let under = safe > 0 ? Theme.Size.tabBarBottomInset : Theme.Space.s3
+                    TabView(selection: $model.tab) {
+                        ForEach(tabItems) { item in
+                            tabRoot(item.tab)
+                                .environment(\.tabBarClearance, Theme.Size.tabBar + under - safe + Theme.Space.s3)
+                                .toolbar(.hidden, for: .tabBar)
+                                .tag(item.tab)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        ZStack(alignment: .bottom) {
+                            if !model.tabBarHidden {
+                                TabBarFade()
+                                FloatingTabBar(items: tabItems, selection: $model.tab)
+                                    .padding(.horizontal, Theme.Size.tabBarSideInset)
+                                    .padding(.bottom, under)
                             }
-                            .badge(item.badge)
-                            .tag(item.tab)
+                        }
+                        .offset(y: safe)
+                        .themeAnimation(value: model.tabBarHidden)
                     }
                 }
-                .tint(Theme.text)
+                .ignoresSafeArea(.keyboard)
             }
         }
         // While the setup shows, it presents the QR pairing itself (over its own cover).
@@ -116,7 +128,7 @@ struct RootView: View {
         }
     }
 
-    /// Each tab's root in its own navigation stack; a pushed screen hides the system bar itself.
+    /// Each tab's root in its own navigation stack; a pushed screen hides the bar.
     @ViewBuilder private func tabRoot(_ tab: AppTab) -> some View {
         switch tab {
         case .chats: NavigationStack { ChatsTab() }
@@ -130,7 +142,7 @@ struct RootView: View {
         let waiting = model.waitingCount
         // The identifiers the UI tests already tapped: the Board button, the Macs button, the gear.
         return [
-            TabBarItem(tab: .chats, title: "Chats", icon: .chat, badge: waiting, badgeLabel: "\(waiting) \(waiting == 1 ? "needs" : "need") you", identifier: "tab-chats"),
+            TabBarItem(tab: .chats, title: "Threads", icon: .thread, badge: waiting, badgeLabel: "\(waiting) \(waiting == 1 ? "needs" : "need") you", identifier: "tab-chats"),
             TabBarItem(tab: .board, title: "Board", icon: .board, identifier: "board-button"),
             TabBarItem(tab: .macs, title: "Macs", icon: .computer, identifier: "hosts-button"),
             TabBarItem(tab: .settings, title: "Settings", icon: .settings, identifier: "settings-button"),

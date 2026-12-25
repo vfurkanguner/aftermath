@@ -15,10 +15,10 @@ struct TabBarItem<Tab: Hashable>: Identifiable {
     var id: String { identifier }
 }
 
-/// The Calm v2 floating tab bar: an icon-only glass capsule (`calmGlass`), 58 pt tall, inset 40 pt
-/// from the sides and 28 pt from the bottom edge. Items are centred 30 pt icons with no visible
-/// label (each keeps its accessibility label and identifier); the selected one sits on a 50 pt
-/// capsule tile with a lit top edge. Chats carries a small text-primary count badge. Like the
+/// The floating tab bar: an icon-only grey capsule, 64 pt tall, inset 28 pt from the sides and 26 pt
+/// from the bottom edge. Items are centred icons with no visible label (each keeps its accessibility
+/// label and identifier); the selected one is filled, on a lighter capsule. Threads carries a small
+/// blue count. Like the
 /// system tab bar its icons keep their size at every Dynamic Type size; a long press shows the
 /// large content viewer with the tab's name.
 struct FloatingTabBar<Tab: Hashable>: View {
@@ -36,7 +36,7 @@ struct FloatingTabBar<Tab: Hashable>: View {
         }
         .padding(Theme.Size.tabBarPadding)
         .frame(height: Theme.Size.tabBar)
-        .calmGlass(in: Capsule())
+        .floatingSurface(in: Capsule())
         .accessibilityElement(children: .contain)
     }
 }
@@ -49,7 +49,7 @@ private struct TabBarButton<Tab: Hashable>: View {
     var body: some View {
         Button(action: action) {
             // Fixed sizes, as the system tab bar's (the large content viewer carries Dynamic Type).
-            Icon(item.icon, size: .tab, weight: .regular)
+            Icon(item.icon, size: .tab, weight: selected ? .fill : .regular)
                 .dynamicTypeSize(.large)
                 .frame(width: IconSize.tab.rawValue, height: IconSize.tab.rawValue)
                 .overlay(alignment: .topLeading) {
@@ -60,13 +60,11 @@ private struct TabBarButton<Tab: Hashable>: View {
                             .offset(x: IconSize.tab.rawValue / 2 + Theme.Space.s2, y: -Theme.Space.s1)
                     }
                 }
-                .foregroundStyle(selected ? Theme.text : Theme.iconMuted)
+                .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.Size.tabBarItem)
                 .background {
-                    if selected {
-                        Color.clear.calmSelectedTile(in: Capsule())
-                    }
+                    if selected { Capsule().fill(Theme.active) }
                 }
                 .contentShape(Capsule())
         }
@@ -88,8 +86,7 @@ struct TabBarFade: View {
         LinearGradient(
             stops: [
                 .init(color: Theme.bg.opacity(0), location: 0),
-                .init(color: Theme.Chrome.fade, location: 0.45),
-                .init(color: Theme.bg, location: 1),
+                .init(color: Theme.bg, location: 0.78),
             ],
             startPoint: .top, endPoint: .bottom
         )
@@ -126,46 +123,4 @@ extension EnvironmentValues {
 extension View {
     /// A tab's root screen: its content stays clear of the floating tab bar.
     func clearsTabBar() -> some View { modifier(TabBarClearance()) }
-}
-
-/// Calm v2: a Phosphor icon drawn for the system tab bar. `tabItem` takes a plain image, so the
-/// glyph is rendered once to a template image at the tab-icon size (filled when selected), and the
-/// system bar tints it (`Theme.text` when selected, its own muted grey otherwise).
-struct NativeTabIcon: View {
-    let name: IconName
-    let selected: Bool
-
-    var body: some View {
-        Image(uiImage: Self.render(name, selected: selected))
-    }
-
-    @MainActor private static var cache: [String: UIImage] = [:]
-
-    @MainActor static func render(_ name: IconName, selected: Bool) -> UIImage {
-        let key = "\(name)-\(selected)"
-        if let hit = cache[key] { return hit }
-        let side = Theme.Size.nativeTabIcon
-        let renderer = ImageRenderer(content: name.glyph.weight(selected ? .fill : .regular)
-            .renderingMode(.template)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(width: side, height: side)
-            .foregroundStyle(Color.black))
-        renderer.scale = UIScreen.main.scale
-        let image = (renderer.uiImage ?? UIImage()).withRenderingMode(.alwaysTemplate)
-        cache[key] = image
-        return image
-    }
-
-    /// The count badge follows the design: text-primary fill with dark text, not the system red.
-    @MainActor static func styleBadges() {
-        let appearance = UITabBarAppearance()
-        appearance.configureWithDefaultBackground()
-        for item in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
-            item.normal.badgeBackgroundColor = UIColor(Theme.text)
-            item.normal.badgeTextAttributes = [.foregroundColor: UIColor(Theme.bg)]
-        }
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
-    }
 }

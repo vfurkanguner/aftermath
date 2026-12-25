@@ -2,18 +2,14 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// What the composer's chip and the Mode sheet show for a thread, read only from what the host
-/// reports: the agent (`Thread.agent`, its label from `GetNewChatOptions`), the model's label, and
-/// the mode (`Thread.permissionMode`).
-///
-/// Only the mode can change here (`SetPermissionMode`). AFT-642: the effort shows read-only after
-/// the model (the host's `SetThreadEffort` exists; picking it on the phone is a follow-up).
+/// What the composer shows for a thread, read only from what the host reports: the agent, the
+/// model's label, its effort, and the mode.
 struct ThreadAgent: Equatable {
     let name: String
     let model: String?
     /// AFT-642: the effort's label (the thread's, else its model's default); nil when the model takes none.
     let effort: String?
-    /// nil: a host that doesn't send the thread's mode (the chip shows the model only, no sheet).
+    /// nil: a host that doesn't send the thread's mode.
     let mode: ChatMode?
     /// The modes this phone may pick: all for the host's owner; Ask only for a paired account that
     /// isn't (the host refuses it any mode that skips asking: `OwnerOnlySetting`).
@@ -24,11 +20,14 @@ struct ThreadAgent: Equatable {
         name = agent?.label ?? AgentName.from(model: summary?.model)
         let id = summary?.model
         let option = id.flatMap { m in agent?.models.first { $0.id == m } ?? options?.agents.lazy.flatMap(\.models).first { $0.id == m } }
-        model = id.map { m in option?.label ?? m }
+        model = id.map { m in option?.label ?? (m == "default" ? "Default" : m) }
         effort = Self.effortShown(option: option, chosen: summary?.effort).map(Self.effortLabel)
         self.mode = mode
         offered = owner ? Self.modes : [.ask]
     }
+
+    /// "Claude" for "Claude Code": what a message is addressed to.
+    var shortName: String { name.split(separator: " ").first.map(String.init) ?? name }
 
     /// The effort a thread shows: its own when its model takes it, else the model's default; none
     /// when the model lists no efforts.
@@ -50,149 +49,255 @@ struct ThreadAgent: Equatable {
     /// The sheet's list: what may be picked, and the current mode.
     var listed: [ChatMode] { Self.modes.filter { offered.contains($0) || $0 == mode } }
 
-    /// Whether the chip opens the sheet: a mode is known and another one may be picked.
+    /// Whether another mode may be picked.
     var canChange: Bool { mode != nil && offered.contains { $0 != mode } }
 }
 
-/// The composer's one chip (Calm 4b): the mode's icon and name, the model muted, a chevron that
-/// opens the Mode sheet. Without a mode it is the model alone and opens nothing.
-struct ModeChip: View {
-    let agent: ThreadAgent
-    let open: () -> Void
-
-    var body: some View {
-        if agent.canChange {
-            Button(action: open) { label }
-                .buttonStyle(.plain)
-                .accessibilityLabel(accessibilityText)
-                .accessibilityHint("Changes the mode")
-                .accessibilityIdentifier("composer-mode")
-        } else if agent.mode != nil || agent.model != nil {
-            label
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilityText)
-                .accessibilityIdentifier("composer-mode")
+extension ChatMode {
+    /// When it asks, in three words.
+    var asks: String {
+        switch self {
+        case .ask: return "Before every change"
+        case .auto: return "Only for risky steps"
+        case .plan: return "Shows a plan first"
         }
     }
 
-    private var label: some View {
-        HStack(spacing: Theme.Space.s1_5) {
-            if let mode = agent.mode {
-                Icon(mode.icon, size: .sm).foregroundStyle(Theme.text)
-                Text(mode.label).foregroundStyle(Theme.text)
-                if agent.model != nil {
-                    Text("·").foregroundStyle(Theme.textTertiary)
-                }
-            }
-            if let model = agent.model {
-                Text(model).foregroundStyle(Theme.textSecondary).truncationMode(.tail)
-            }
-            if agent.model != nil, let effort = agent.effort {
-                Text("·").foregroundStyle(Theme.textTertiary)
-                Text(effort).foregroundStyle(Theme.textSecondary).accessibilityIdentifier("composer-effort")
-            }
-            if agent.canChange {
-                Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textTertiary)
-            }
+    var icon: IconName {
+        switch self {
+        case .auto: return .auto
+        case .ask: return .ask
+        case .plan: return .plan
         }
-        .font(Theme.Typeface.md.weight(.medium))
-        .lineLimit(1)
-        .padding(.horizontal, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.action)
-        .background(Capsule().fill(Theme.hover))
-        .frame(minHeight: Theme.Size.touch)
-        .contentShape(Rectangle())
-    }
-
-    private var accessibilityText: String {
-        [agent.mode.map { "\($0.label) mode" }, agent.model, agent.effort.map { "effort \($0)" }].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
-/// The Mode sheet (Calm 4b, `iOS-Mode.png`): Cancel / Mode / Done, the thread's agent ("This
-/// chat"), then the Mode list. Done sets the mode; it takes effect on the next tool decision.
+/// "When should Claude ask?": a tap picks, and it holds from the next step on.
 struct ModeSheet: View {
-    let agent: ThreadAgent
-    let done: (ChatMode) -> Void
-    @State private var picked: ChatMode
+    let agent: String
+    let modes: [ChatMode]
+    let current: ChatMode?
+    let pick: (ChatMode) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(agent: ThreadAgent, done: @escaping (ChatMode) -> Void) {
+    init(agent: ThreadAgent, pick: @escaping (ChatMode) -> Void) {
+        self.init(agent: agent.shortName, modes: agent.listed, current: agent.mode, pick: pick)
+    }
+
+    init(agent: String, modes: [ChatMode], current: ChatMode?, pick: @escaping (ChatMode) -> Void) {
         self.agent = agent
-        self.done = done
-        _picked = State(initialValue: agent.mode ?? .ask)
+        self.modes = modes
+        self.current = current
+        self.pick = pick
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Layout.sectionGap) {
-                header
-                HStack(spacing: Theme.Space.s4) {
-                    RowTile(icon: .agent)
-                    VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                        Text(agent.name).font(Theme.Typeface.title).foregroundStyle(Theme.text)
-                        Text("This chat").font(Theme.Typeface.base).foregroundStyle(Theme.textSecondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(Theme.Layout.cardPadding)
-                .raisedSurface(in: CardShape())
-                .accessibilityElement(children: .combine)
-
-                VStack(alignment: .leading, spacing: Theme.Space.s3) {
-                    SectionHeader("Mode")
-                    VStack(spacing: 0) {
-                        ForEach(Array(agent.listed.enumerated()), id: \.element) { i, mode in
-                            if i > 0 { RowDivider() }
-                            modeRow(mode)
+        FittedSheet {
+            SheetHeader("When should \(agent) ask?", identifier: "mode-cancel") { dismiss() }
+            RowGroup(fill: Theme.hover) {
+                ForEach(Array(modes.enumerated()), id: \.element) { i, mode in
+                    if i > 0 { RowDivider() }
+                    Button {
+                        pick(mode)
+                        dismiss()
+                    } label: {
+                        ListRow(icon: mode.icon, title: mode.label, meta: mode.asks) {
+                            if mode == current { Icon(.check).foregroundStyle(Theme.text) }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
-                    .raisedSurface(in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(mode == current ? .isSelected : [])
+                    .accessibilityIdentifier("mode-\(mode.rawValue)")
                 }
             }
             .padding(.horizontal, Theme.Layout.screenEdge)
-            .padding(.top, Theme.Space.s4)
-            .padding(.bottom, Theme.Space.s8)
+            .padding(.vertical, Theme.Space.s3)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Theme.elevated)
         .accessibilityIdentifier("mode-sheet")
     }
+}
 
-    private var header: some View {
-        ZStack {
-            Text("Mode").font(Theme.Typeface.title).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
-            HStack {
-                SecondaryButton("Cancel") { dismiss() }
-                    .accessibilityIdentifier("mode-cancel")
-                Spacer()
-                PrimaryButton("Done") {
-                    done(picked)
-                    dismiss()
+/// A sheet as tall as what is in it, scrolling when the screen is shorter.
+struct FittedSheet<Content: View, Footer: View>: View {
+    @ViewBuilder let content: Content
+    /// Stays in view under what scrolls.
+    @ViewBuilder let footer: Footer
+    @State private var height: CGFloat = Theme.Size.scanner
+    @State private var footerHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) { content }
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.onAppear { height = geo.size.height }.onChange(of: geo.size.height) { _, h in height = h }
+                    }
                 }
-                .accessibilityIdentifier("mode-done")
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            footer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+        }
+        .appSheet([.height(height + footerHeight)])
+    }
+}
+
+extension FittedSheet where Footer == EmptyView {
+    init(@ViewBuilder content: () -> Content) { self.init(content: content, footer: { EmptyView() }) }
+}
+
+/// The model sheet: the agents as chips, the picked one's models, and how hard it thinks. A change
+/// is taken with its button; closing the sheet leaves things as they were.
+struct ModelSheet: View {
+    struct Change: Equatable {
+        var agent: String
+        var model: String
+        /// nil: the model's own.
+        var effort: String?
+        /// Only where it can be picked (a new thread): an account holds for the thread's life.
+        var accountId: String?
+    }
+
+    let options: NewChatOptions?
+    /// A new thread also picks its account; a card takes no effort.
+    var accounts = false
+    var efforts = true
+    let done: (Change) -> Void
+    /// A thread already on another agent hands over a summary when it moves; a new one just starts.
+    @State private var picked: Change
+    private let start: Change
+    @Environment(\.dismiss) private var dismiss
+
+    init(options: NewChatOptions?, agent: String?, model: String?, effort: String?, accountId: String? = nil, accounts: Bool = false, efforts: Bool = true, done: @escaping (Change) -> Void) {
+        self.options = options
+        self.accounts = accounts
+        self.efforts = efforts
+        self.done = done
+        let first = Change(agent: agent ?? options?.agents.first?.id ?? "claude", model: model ?? "default", effort: effort, accountId: accountId)
+        start = first
+        _picked = State(initialValue: first)
+    }
+
+    private var models: [ModelOption] { options?.agent(picked.agent)?.models ?? [] }
+    private var option: ModelOption? { models.first { $0.id == picked.model } }
+
+    var body: some View {
+        FittedSheet {
+            SheetHeader("Model", identifier: "model-close") { dismiss() }
+            if let options, options.agents.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Theme.Space.s2) {
+                        ForEach(options.agents) { a in agentChip(a) }
+                    }
+                    .padding(.horizontal, Theme.Layout.screenEdge)
+                }
+                .padding(.vertical, Theme.Space.s2)
             }
+            RowGroup(fill: Theme.hover) {
+                ForEach(Array(models.enumerated()), id: \.element.id) { i, m in
+                    if i > 0 { RowDivider() }
+                    Button {
+                        picked.model = m.id
+                        if let e = picked.effort, m.efforts?.contains(e) != true { picked.effort = nil }
+                    } label: {
+                        ListRow(title: m.label, titleLines: 1) {
+                            if m.id == picked.model { Icon(.check).foregroundStyle(Theme.text) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(m.id == picked.model ? .isSelected : [])
+                    .accessibilityIdentifier("model-\(m.id)")
+                }
+            }
+            .padding(.horizontal, Theme.Layout.screenEdge)
+            .padding(.vertical, Theme.Space.s2)
+            if efforts, let levels = option?.efforts, levels.count > 1 { effort(levels) }
+            if accounts { accountList }
+        } footer: {
+            VStack(spacing: 0) {
+                if picked != start {
+                    PrimaryButton(picked.agent == start.agent ? "Done" : "Use \(options?.agent(picked.agent)?.label ?? "this agent")", fullWidth: true) {
+                        done(picked)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("model-done")
+                    .padding(.horizontal, Theme.Layout.screenEdge)
+                    .padding(.vertical, Theme.Space.s3)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .background(Theme.elevated)
+        }
+        .accessibilityIdentifier("model-sheet")
+    }
+
+    /// The agent's accounts, when there is one to pick or one to sign in.
+    @ViewBuilder private var accountList: some View {
+        let all = options?.accounts(of: picked.agent) ?? []
+        if all.count > 1 || all.contains(where: \.needsLogin) {
+            let chosen = options?.account(for: ChatChoice(agent: picked.agent, model: picked.model, accountId: picked.accountId))?.id
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                SectionHeader("Account")
+                RowGroup(fill: Theme.hover) {
+                    ForEach(Array(all.enumerated()), id: \.element.id) { i, a in
+                        if i > 0 { RowDivider() }
+                        Button { picked.accountId = a.id } label: {
+                            ListRow(title: a.label, meta: a.needsLogin ? "Needs sign-in on the Mac" : nil, titleLines: 1) {
+                                if a.id == chosen { Icon(.check).foregroundStyle(Theme.text) }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(a.id == chosen ? .isSelected : [])
+                        .accessibilityIdentifier("account-\(a.id)")
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.Layout.screenEdge)
+            .padding(.vertical, Theme.Space.s3)
         }
     }
 
-    private func modeRow(_ mode: ChatMode) -> some View {
-        let on = mode == picked
-        return Button { picked = mode } label: {
-            HStack(spacing: Theme.Space.s4) {
-                Icon(mode.icon, weight: on ? .fill : .regular).foregroundStyle(on ? Theme.text : Theme.textSecondary)
-                Text(mode.label).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text)
-                Spacer(minLength: 0)
+    private func agentChip(_ a: AgentOption) -> some View {
+        let on = a.id == picked.agent
+        return Button {
+            guard !on else { return }
+            picked = a.id == start.agent ? start : Change(agent: a.id, model: a.models.first?.id ?? "default", effort: nil)
+        } label: {
+            HStack(spacing: Theme.Space.s2) {
+                AgentLogo(agent: a.id)
+                Text(a.label)
             }
-            .padding(.horizontal, Theme.Layout.rowHorizontal)
-            .frame(maxWidth: .infinity, minHeight: Theme.Layout.rowMin, alignment: .leading)
-            .background(on ? Theme.hover : Color.clear)
-            .contentShape(Rectangle())
+            .font(Theme.Typeface.callout.weight(.semibold))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.s4)
+            .frame(minHeight: Theme.Size.touch)
+            .background(Capsule().fill(on ? Theme.active : Theme.hover))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityIdentifier("mode-\(mode.rawValue)")
+        .accessibilityIdentifier("agent-\(a.id)")
+    }
+
+    private func effort(_ efforts: [String]) -> some View {
+        let chosen = picked.effort ?? option?.defaultEffort ?? efforts[0]
+        let at = efforts.firstIndex(of: chosen) ?? 0
+        return VStack(alignment: .leading, spacing: Theme.Space.s3) {
+            SectionHeader("Effort") {
+                Text(ThreadAgent.effortLabel(chosen)).font(Theme.Typeface.callout.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+            }
+            StopSlider(value: Binding(get: { at }, set: { picked.effort = efforts[$0] }), count: efforts.count, label: "Effort", spoken: ThreadAgent.effortLabel(chosen))
+                .accessibilityIdentifier("effort-slider")
+            HStack {
+                Text(ThreadAgent.effortLabel(efforts[0]))
+                Spacer()
+                Text(ThreadAgent.effortLabel(efforts[efforts.count - 1]))
+            }
+            .font(Theme.Typeface.base)
+            .foregroundStyle(Theme.textTertiary)
+            .padding(.horizontal, Theme.Space.s1)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Theme.Layout.screenEdge)
+        .padding(.vertical, Theme.Space.s4)
     }
 }

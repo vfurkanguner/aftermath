@@ -109,6 +109,30 @@ enum DraftStore {
         defaults.removeObject(forKey: key)
     }
 
+    /// The Mac was unpaired: its drafts go, with their files.
+    static func clear(_ hostId: String) {
+        clearChat(hostId)
+        let cards = NewCardDraft.legacyStoreKey(hostId: hostId)
+        for key in defaults.dictionaryRepresentation().keys where key == cards || key.hasPrefix(cards + ".") { defaults.removeObject(forKey: key) }
+        defaults.removeObject(forKey: NewCardDraft.seedStoreKey(hostId: hostId))
+    }
+
+    private static var swept = false
+
+    /// Once, when the app first shows: files no draft names (a thread's, when the app was ended with
+    /// them picked) go. Not at launch: a launch behind the lock screen may not read the drafts yet.
+    static func sweep() {
+        guard !swept else { return }
+        swept = true
+        flushPending()
+        let drafts = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("draft.") }.values
+            .compactMap { ($0 as? Data).map { String(decoding: $0, as: UTF8.self) } }
+        for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let id = (file as NSString).deletingPathExtension
+            if !drafts.contains(where: { $0.contains(id) }) { removeFile(file) }
+        }
+    }
+
     // MARK: photos
 
     static var folder: URL {

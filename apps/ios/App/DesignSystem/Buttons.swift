@@ -19,8 +19,7 @@ struct ButtonLabel: View {
     }
 }
 
-/// A pill button's size (Calm §10): `large` 50 pt (16/500, a screen's main action, full width),
-/// `small` 36 pt (15/500, inline). Heights are minimums, so Dynamic Type grows them instead of
+/// A pill button's size: `large` 54 pt (a screen's main action, full width), `small` 42 pt (inline). Heights are minimums, so Dynamic Type grows them instead of
 /// clipping; a small pill still takes a 44 pt touch.
 enum ButtonSize {
     case large, small
@@ -29,7 +28,7 @@ enum ButtonSize {
     static func `default`(fullWidth: Bool) -> ButtonSize { fullWidth ? .large : .small }
 
     var height: CGFloat { self == .large ? Theme.Size.buttonLarge : Theme.Size.buttonSmall }
-    var font: Font { (self == .large ? Theme.Typeface.callout : Theme.Typeface.md).weight(.medium) }
+    var font: Font { (self == .large ? Theme.Typeface.body : Theme.Typeface.callout).weight(.bold) }
     var padding: CGFloat { self == .large ? Theme.Space.s5 : Theme.Space.s4 }
 }
 
@@ -47,11 +46,12 @@ private struct PillFrame: ViewModifier {
     }
 }
 
-/// The one thing to do (Calm v2 primary): the inverse pill with a slight metal sheen (white →
-/// #DCDCDC on dark, `SheenFill`) and `onTint` text; or the danger solid for a destructive one.
+/// The one thing to do: Apple blue, and the only thing on a screen that is. `neutral` is the white
+/// pill, for the actions that open something rather than decide ("Open", "Continue with Apple").
 /// Disabled: the `hover` fill with the disabled label.
 struct PrimaryButtonStyle: ButtonStyle {
     var destructive = false
+    var neutral = false
     var fullWidth = false
     var size: ButtonSize?
     @Environment(\.isEnabled) private var isEnabled
@@ -59,21 +59,23 @@ struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .modifier(PillFrame(size: size ?? .default(fullWidth: fullWidth), fullWidth: fullWidth))
-            .foregroundStyle(isEnabled ? Theme.onTint : Theme.textDisabled)
-            .background { fill(pressed: configuration.isPressed) }
+            .foregroundStyle(ink)
+            .background(Capsule().fill(fill(pressed: configuration.isPressed)))
             .frame(minHeight: Theme.Size.touch)
             .contentShape(Rectangle())
             .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
     }
 
-    @ViewBuilder private func fill(pressed: Bool) -> some View {
-        if !isEnabled {
-            Capsule().fill(Theme.hover)
-        } else if destructive {
-            Capsule().fill(Theme.dangerFill).brightness(pressed ? Theme.pressedBrightness : 0)
-        } else {
-            SheenFill(shape: Capsule(), pressed: pressed)
-        }
+    private var ink: Color {
+        if !isEnabled { return Theme.textDisabled }
+        return destructive || neutral ? Theme.onTint : Theme.onAction
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if !isEnabled { return Theme.hover }
+        if destructive { return Theme.dangerFill }
+        if neutral { return pressed ? Theme.tintPressed : Theme.tint }
+        return pressed ? Theme.actionPressed : Theme.action
     }
 }
 
@@ -129,6 +131,7 @@ struct TextButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == PrimaryButtonStyle {
     static var primary: PrimaryButtonStyle { PrimaryButtonStyle() }
+    static var neutral: PrimaryButtonStyle { PrimaryButtonStyle(neutral: true) }
     static var primaryDestructive: PrimaryButtonStyle { PrimaryButtonStyle(destructive: true) }
 }
 
@@ -247,23 +250,7 @@ struct IconButton: View {
     }
 }
 
-/// A toolbar item's label: the words for VoiceOver and menus, the icon on the bar.
-struct ToolbarLabel: View {
-    let title: String
-    let icon: IconName
-
-    init(_ title: String, icon: IconName) {
-        self.title = title
-        self.icon = icon
-    }
-
-    var body: some View {
-        Label { Text(title) } icon: { Icon(icon, size: .lg) }
-    }
-}
-
-/// A round composer action (Calm composer): Send and Queue are the inverse circle; Stop is the danger
-/// glyph on the `hover` circle; disabled is `hover` with the muted glyph; a spinner while busy.
+/// A round composer action: Send, Queue and Stop are the white circle; disabled is `hover` with the muted glyph; a spinner while busy.
 struct RoundAction: View {
     let icon: IconName
     let label: String
@@ -294,12 +281,56 @@ struct RoundAction: View {
     }
 
     private var fill: Color {
-        if !isEnabled || destructive { return Theme.hover }
-        return Theme.tint
+        isEnabled ? Theme.tint : Theme.hover
     }
 
     private var glyph: Color {
-        if !isEnabled { return Theme.iconMuted }
-        return destructive ? Theme.status(.danger).fg : Theme.onTint
+        isEnabled ? Theme.onTint : Theme.iconMuted
+    }
+}
+
+/// A round button on a header (back, more, filter): the icon on the lighter grey circle, or on white
+/// for the one that makes something new (`filled`) or is switched on.
+struct CircleButton: View {
+    let icon: IconName
+    let label: String
+    var filled = false
+    var side: CGFloat = Theme.Size.touch
+    let action: () -> Void
+
+    init(_ icon: IconName, label: String, filled: Bool = false, side: CGFloat = Theme.Size.touch, action: @escaping () -> Void) {
+        self.icon = icon
+        self.label = label
+        self.filled = filled
+        self.side = side
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { CircleLabel(icon, filled: filled, side: side) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+    }
+}
+
+/// `CircleButton`'s look, for a menu's label.
+struct CircleLabel: View {
+    let icon: IconName
+    var filled = false
+    var side: CGFloat = Theme.Size.touch
+
+    init(_ icon: IconName, filled: Bool = false, side: CGFloat = Theme.Size.touch) {
+        self.icon = icon
+        self.filled = filled
+        self.side = side
+    }
+
+    var body: some View {
+        Icon(icon)
+            .foregroundStyle(filled ? Theme.onTint : Theme.text)
+            .frame(width: side, height: side)
+            .background(Circle().fill(filled ? Theme.tint : Theme.hover))
+            .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
+            .contentShape(Rectangle())
     }
 }

@@ -2,25 +2,27 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// The Macs tab (Calm v2, `iOS-Macs`): "Macs" with the "Add" pill, one raised row per Mac (a
-/// tap shows its chats), then the account's Macs that are not on this iPhone yet. With no Mac, the
-/// empty state pairs one.
+/// The Macs tab: the chosen Mac as one big blue card, the others as two-column tiles, then the
+/// account's Macs that are not on this iPhone yet. With no Mac, the empty state pairs one.
 struct HostsView: View {
     @Environment(AppModel.self) private var model
     @State private var signingIn = false
+
+    private static let columns = [GridItem(.flexible(), spacing: Theme.Space.s3, alignment: .top), GridItem(.flexible(), alignment: .top)]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ScreenHeader("Macs") {
-                    HeaderPill("Add", icon: .add) { model.addMac() }
+                    CircleButton(.add, label: "Add a Mac", filled: true, side: Theme.Size.chip) { model.addMac() }
                         .accessibilityIdentifier("add-mac")
                 }
                 list
-                    .padding(.horizontal, Theme.Space.s4)
-                    .padding(.bottom, Theme.Space.s4)
+                    .padding(.horizontal, Theme.Layout.screenEdge)
+                    .padding(.vertical, Theme.Space.s1)
             }
         }
+        .scrollIndicators(.hidden)
         // Spec 2026-12-11: pull-to-refresh reloads the account's Macs (and redials).
         .refreshable { await model.refresh() }
         .sheet(isPresented: $signingIn) { OnboardingView(start: .signIn) }
@@ -31,143 +33,155 @@ struct HostsView: View {
     private var offersSignIn: Bool { model.account.available && !model.account.signedIn }
 
     @ViewBuilder private var list: some View {
-        VStack(alignment: .leading, spacing: Theme.Layout.cardGap) {
+        VStack(alignment: .leading, spacing: Theme.Space.s5) {
             if model.hosts.isEmpty {
-                EmptyState(.macs, title: "No Macs yet") {
+                EmptyState(.mac(.display, asleep: false), title: "No Macs yet") {
                     EmptyStateActions(
                         primary: "Pair a Mac", primaryIdentifier: "hosts-pair-mac", onPrimary: { model.addMac() },
                         link: offersSignIn ? "Sign in to find your Macs" : nil, linkIdentifier: "hosts-sign-in", onLink: { signingIn = true }
                     )
                 }
+                .padding(.top, Theme.Space.s12)
             } else {
-                ForEach(Array(model.hosts.enumerated()), id: \.element.id) { i, host in
-                    Button {
-                        model.choose(hostId: host.id)
-                    } label: {
-                        HostCard(host: host)
+                let main = model.chosenHost ?? model.hosts[0]
+                open(main) { MainMacCard(host: main) }
+                let others = model.hosts.filter { $0.id != main.id }
+                if !others.isEmpty {
+                    LazyVGrid(columns: Self.columns, spacing: Theme.Space.s5) {
+                        ForEach(others) { host in open(host) { MacGridTile(host: host) } }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!host.canOpen)
-                    .accessibilityIdentifier("host-\(host.id)")
-                    .riseIn(i + 1)
                 }
                 if offersSignIn {
                     Button("Sign in to find your Macs") { signingIn = true }
-                        .buttonStyle(TextButtonStyle())
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, Theme.Space.s2)
+                        .buttonStyle(GhostButtonStyle(fullWidth: true))
                         .accessibilityIdentifier("hosts-sign-in")
                 }
             }
             AccountMacsSection()
         }
     }
-}
 
-/// A Mac (Calm v2 `.mrow`): one raised row with the laptop, its name 17/600 and how many chats run
-/// there, its state at the right ("Connected" with a green dot, "Offline" with a hollow one), and a
-/// chevron when there is something to open. No descriptions, no route chips.
-struct HostCard: View {
-    let host: HostModel
-
-    var body: some View {
-        MacRow(name: host.name, extra: extra) {
-            HostStateLabel(host: host)
-        } chevron: {
-            host.canOpen
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var extra: String? {
-        let running = host.runningCount
-        return host.isConnected && running > 0 ? "\(running) running" : nil
+    private func open<L: View>(_ host: HostModel, @ViewBuilder label: () -> L) -> some View {
+        Button { model.choose(hostId: host.id) } label: { label().accessibilityElement(children: .combine) }
+            .buttonStyle(.plain)
+            .disabled(!host.canOpen)
+            .accessibilityIdentifier("host-\(host.id)")
     }
 }
 
-/// A Mac's state in a word, with its dot.
-struct HostStateLabel: View {
+/// The chosen Mac: its shape, its name and what runs there, on blue; grey while it is away.
+private struct MainMacCard: View {
     let host: HostModel
 
-    private enum Dot { case solid(Color), hollow }
-
-    private var look: (text: String, dot: Dot, muted: Bool) {
-        switch host.state {
-        case .connected: return ("Connected", .solid(Theme.status(.success).fg), false)
-        case .connecting: return ("Connecting", .solid(Theme.textTertiary), false)
-        case .unreachable, .stopped: return ("Offline", .hollow, true)
-        case .updateNeeded: return ("Update needed", .solid(Theme.status(.danger).fg), false)
-        case .unpaired: return ("Not paired", .hollow, true)
-        }
-    }
-
     var body: some View {
-        let look = look
-        HStack(spacing: Theme.Space.s1_5) {
-            switch look.dot {
-            case let .solid(color):
-                Circle().fill(color).frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
-            case .hollow:
-                Circle().strokeBorder(Theme.textMuted, lineWidth: Theme.hairline).frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            MacShape(kind: MacKind(name: host.name))
+                .fill(Theme.ink)
+                .frame(width: Theme.Size.macTile, height: Theme.Size.macTile)
+                .frame(maxWidth: .infinity)
+            HStack(alignment: .bottom, spacing: Theme.Space.s3) {
+                VStack(alignment: .leading, spacing: Theme.Space.s1) {
+                    Text(host.name)
+                        .font(Theme.Typeface.start)
+                        .lineLimit(2)
+                    HStack(spacing: Theme.Space.s2) {
+                        if host.isConnected, host.runningCount > 0 {
+                            StateShape(.working, size: Theme.Size.pillShape, color: Theme.ink)
+                        }
+                        Text(host.macLine)
+                            .font(Theme.Typeface.md.weight(.semibold))
+                            .accessibilityIdentifier("host-state")
+                    }
+                }
+                Spacer(minLength: 0)
+                if host.canOpen {
+                    Text("Open")
+                        .font(Theme.Typeface.md.weight(.bold))
+                        .foregroundStyle(Theme.onTint)
+                        .padding(.horizontal, Theme.Space.s4)
+                        .frame(minHeight: Theme.Size.chip)
+                        .background(Capsule().fill(Theme.tint))
+                }
             }
-            Text(look.text)
+        }
+        .foregroundStyle(Theme.ink)
+        .padding(Theme.Space.s5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(host.reach == .ready ? Theme.state(.working) : Theme.iconMuted, in: CardShape())
+        .contentShape(CardShape())
+    }
+}
+
+/// Another Mac: its shape on lilac (grey while away), the name and the state under it.
+private struct MacGridTile: View {
+    let host: HostModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s1) {
+            MacShape(kind: MacKind(name: host.name))
+                .fill(Theme.ink)
+                .frame(width: Theme.Size.macRow, height: Theme.Size.macRow)
+                .frame(maxWidth: .infinity, minHeight: Theme.Size.macTile)
+                .background(host.isConnected ? Theme.avatar : Theme.active, in: CardShape())
+                .padding(.bottom, Theme.Space.s2)
+            Text(host.name).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text).lineLimit(1)
+            Text(host.macLine)
+                .font(Theme.Typeface.md)
+                .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
                 .accessibilityIdentifier("host-state")
         }
-        .font(Theme.Typeface.md)
-        .foregroundStyle(look.muted ? Theme.textMuted : Theme.textSecondary)
+        .contentShape(Rectangle())
     }
 }
 
-/// The Macs tab's row: laptop, name (and an optional line under it), a trailing state, a chevron.
-/// At accessibility sizes the state goes under the name, so neither clips.
+/// A Mac's row: its shape on a tile, the name with a line under it, and what to do with it.
 struct MacRow<Trailing: View>: View {
     let name: String
-    var extra: String?
+    let line: String
+    let fill: Color
     let trailing: Trailing
-    let chevron: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(name: String, extra: String? = nil, @ViewBuilder trailing: () -> Trailing, chevron: () -> Bool) {
+    init(name: String, line: String, fill: Color, @ViewBuilder trailing: () -> Trailing) {
         self.name = name
-        self.extra = extra
+        self.line = line
+        self.fill = fill
         self.trailing = trailing()
-        self.chevron = chevron()
     }
 
     var body: some View {
-        HStack(spacing: Theme.Space.s3 + Theme.Space.s0_5) {
-            Icon(.computer, size: .lg)
-                .foregroundStyle(Theme.textSecondary)
+        HStack(spacing: Theme.Space.s4) {
+            MacTile(kind: MacKind(name: name), fill: fill, side: Theme.Size.macRow)
             VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                Text(name)
-                    .font(Theme.Typeface.title)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                if let extra {
-                    Text(extra)
-                        .font(Theme.Typeface.base)
-                        .foregroundStyle(Theme.textMuted)
-                        .monospacedDigit()
-                }
-                if typeSize.isAccessibilitySize { trailing }
+                Text(name).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text).lineLimit(2)
+                Text(line).font(Theme.Typeface.md).foregroundStyle(Theme.textTertiary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !typeSize.isAccessibilitySize { trailing.fixedSize() }
-            if chevron {
-                Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
-            }
+            trailing
         }
-        .padding(.horizontal, Theme.Layout.rowHorizontal)
-        .padding(.vertical, Theme.Space.s3)
-        .frame(maxWidth: .infinity, minHeight: Theme.Layout.rowMin, alignment: .leading)
-        .raisedSurface(in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+        .contentShape(Rectangle())
+    }
+}
+
+/// A button's look inside a row that is itself the button.
+struct RowAction: View {
+    let title: String
+    var main = false
+
+    var body: some View {
+        Text(title)
+            .font(Theme.Typeface.md.weight(.bold))
+            .foregroundStyle(main ? Theme.onAction : Theme.text)
+            .lineLimit(1)
+            .padding(.horizontal, Theme.Space.s4)
+            .frame(minHeight: Theme.Size.chip)
+            .background(Capsule().fill(main ? Theme.action : Theme.hover))
+            .fixedSize()
     }
 }
 
 /// The signed-in account's Macs that are not on this iPhone yet, each one tap from connecting
-/// (spec 2026-12-11), under "Not paired". A Mac that does not answer asks "Is Tailscale on, on both devices?".
+/// (spec 2026-12-11). A Mac that does not answer asks "Is Tailscale on, on both devices?".
 struct AccountMacsSection: View {
     @Environment(AppModel.self) private var model
     @State private var problem: Problem?
@@ -183,24 +197,15 @@ struct AccountMacsSection: View {
         let account = model.account
         let fresh = account.entries(paired: model.hosts.map(\.paired)).filter { $0.status == .new }
         if account.signedIn, !fresh.isEmpty || isFailed {
-            VStack(alignment: .leading, spacing: Theme.Layout.cardGap) {
-                SectionHeader("Not paired")
-                    .padding(.horizontal, Theme.Space.s3)
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                SectionHeader("On your account")
                 if case let .failed(why) = account.macsState {
                     InlineNotice(text: why)
                 }
                 ForEach(fresh) { entry in
                     Button { connect(entry.mac) } label: {
-                        MacRow(name: entry.mac.name) {
-                            if account.connecting == entry.id {
-                                Spinner(tone: .running)
-                            } else {
-                                Text("Pair")
-                                    .font(Theme.Typeface.md)
-                                    .foregroundStyle(Theme.link)
-                            }
-                        } chevron: {
-                            true
+                        MacRow(name: entry.mac.name, line: "Not paired", fill: Theme.on) {
+                            if account.connecting == entry.id { Spinner() } else { RowAction(title: "Pair") }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityHint("Connects this iPhone with your account")
@@ -210,7 +215,7 @@ struct AccountMacsSection: View {
                     .accessibilityIdentifier("directory-mac-\(entry.id)")
                 }
             }
-            .padding(.top, Theme.Layout.sectionGap - Theme.Layout.cardGap)
+            .padding(.top, Theme.Space.s2)
             .alert(item: $problem) { p in
                 Alert(
                     title: Text(p.title),
@@ -233,7 +238,7 @@ struct AccountMacsSection: View {
             case .connected:
                 break
             case .noAnswer:
-                problem = Problem(title: "Is Tailscale on, on both devices?", message: "\(mac.name) didn't answer. Away from its network, this iPhone reaches it over Tailscale: open Tailscale on this iPhone and on the Mac, then try again.", mac: mac)
+                problem = Problem(title: "Is Tailscale on, on both devices?", message: "\(mac.name) didn't answer. Open Tailscale on this iPhone and on the Mac, then try again.", mac: mac)
             case .refused:
                 problem = Problem(title: "\(mac.name) said no", message: refusedWords(mac.name), mac: mac)
             case let .failed(why):
@@ -252,24 +257,16 @@ extension HostModel {
         }
     }
 
-    var stateTone: StatusTone {
+    /// Its state in a word or two, or how many threads work there.
+    var macLine: String {
         switch state {
-        case .connected: return .success
-        case .connecting: return .running
-        case .updateNeeded, .unpaired: return .danger
-        case .unreachable: return .warning
-        case .stopped: return .neutral
-        }
-    }
-
-    var stateIcon: IconName {
-        switch state {
-        case .connected: return .success
-        case .connecting: return .running
-        case .updateNeeded: return .update
-        case .unpaired: return .unpair
-        case .unreachable: return .warning
-        case .stopped: return .stop
+        case .connected:
+            if runningCount == 0 { return "Connected" }
+            return runningCount == 1 ? "1 thread working" : "\(runningCount) threads working"
+        case .connecting: return "Connecting"
+        case .unreachable, .stopped: return "Offline"
+        case .updateNeeded: return "Update needed"
+        case .unpaired: return "Not paired"
         }
     }
 }
