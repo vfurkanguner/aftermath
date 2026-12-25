@@ -1,6 +1,8 @@
 import {
   type Artifact,
   ARTIFACT_ENTRY,
+  DESIGN_CANVAS_FILE,
+  DESIGN_SIZE,
   ARTIFACT_NOTE_MAX,
   ARTIFACT_TITLE_MAX,
   artifactChangedMarker,
@@ -13,7 +15,8 @@ import {
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { TurnCaller } from "../chat/chat-service.js";
-import type { ArtifactsShape } from "./service.js";
+import type { DesignChange } from "./design.js";
+import type { ArtifactsShape, DesignChanged } from "./service.js";
 
 /*
  * The agents' artifact tools (`aftermath-artifacts`), the same for every agent: each adapter already
@@ -24,6 +27,7 @@ import type { ArtifactsShape } from "./service.js";
 
 export interface ArtifactToolsTurn {
   readonly threadId: string;
+  readonly turnId: string;
   readonly projectId: string;
   readonly caller: TurnCaller;
   readonly cardTurn: boolean;
@@ -41,6 +45,11 @@ const refused = (text: string): TurnToolResult => ({ text, isError: true });
 export const ARTIFACT_TOOL_COPY = {
   published: (a: Artifact) =>
     `${artifactMarker({ id: a.id, version: a.version })} Published "${a.title}", version ${a.version}. The owner sees it in the side panel. For a change, publish again with artifact "${a.id}".`,
+  /** The version's marker once per turn (it opens the panel and draws the card); after it, only that the design changed. */
+  drawn: ({ artifact: a, opened, screens }: DesignChanged, done: string) => {
+    const left = screens.filter((s) => !s.drawn).map((s) => s.name);
+    return `${opened ? artifactMarker({ id: a.id, version: a.version }) : artifactChangedMarker(a.id)} ${done} Design "${a.title}" (id ${a.id}), version ${a.version}, ${screens.length} screens.${left.length === 0 ? "" : ` Not drawn yet: ${left.join(", ")}.`}`;
+  },
   renamed: (a: Artifact) => `${artifactChangedMarker(a.id)} Renamed to "${a.title}".`,
   deleted: (a: Artifact) => `${artifactChangedMarker(a.id)} Deleted "${a.title}" and all its versions.`,
   none: "This project has no artifacts yet.",
@@ -62,11 +71,64 @@ const wholeOf = (input: Readonly<Record<string, unknown>>, key: string, min: num
   return Number.isInteger(n) && n >= min ? n : undefined;
 };
 
+/** A text argument exactly as given (its spaces count). */
+const rawOf = (input: Readonly<Record<string, unknown>>, key: string): string => {
+  const v = input[key];
+  return typeof v === "string" ? v : "";
+};
+/** Names given one per line, or as a list (some agents send one, or its JSON). */
+const namesOf = (v: unknown): string[] => {
+  const strings = (list: ReadonlyArray<unknown>): string[] => list.filter((n) => typeof n === "string");
+  if (Array.isArray(v)) return strings(v);
+  if (typeof v !== "string") return [];
+  if (v.trim().startsWith("[")) {
+    try {
+      const list: unknown = JSON.parse(v);
+      if (Array.isArray(list)) return strings(list);
+    } catch {
+      // Not JSON: names, as they stand.
+    }
+  }
+  return v.split("\n");
+};
+/** The number arguments given; one that is not a whole number is passed on as NaN, which a size refuses. */
+const numbersOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, number>> => {
+  const out: Partial<Record<K, number>> = {};
+  for (const key of keys) {
+    const v = input[key];
+    if (v === undefined || v === null || v === "") continue;
+    out[key] = wholeOf(input, key, -100_000) ?? Number.NaN;
+  }
+  return out;
+};
+const NOTE_PARAM = { name: "note", description: `What this turn changes, in a few words (at most ${ARTIFACT_NOTE_MAX} characters). The first change of a turn names the version.`, required: false } as const;
+
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : ARTIFACT_TOOL_COPY.failed));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "list" | "read" | "rename" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => ({
-  name: ARTIFACTS_SERVER_NAME,
-  tools: withSideRevealParam(ARTIFACTS_SERVER_NAME, [
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+  /** One change to a design (`id` undefined: the one it starts). */
+  const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
+    const title = textOf(input, "title");
+    const note = textOf(input, "note");
+    if (id === undefined && change.do !== "plan") return Effect.succeed(refused(ARTIFACT_TOOL_COPY.notFound));
+    return artifacts
+      .design({
+        threadId: turn.threadId,
+        turnId: turn.turnId,
+        projectId: turn.projectId,
+        ...(id === undefined ? {} : { artifactId: id.trim() }),
+        ...(title === undefined ? {} : { title }),
+        ...(note === undefined ? {} : { note }),
+        change,
+      })
+      .pipe(
+        Effect.map((r) => ok(ARTIFACT_TOOL_COPY.drawn(r, done))),
+        Effect.catch((e) => Effect.succeed(refused(e.message))),
+      );
+  };
+  return {
+    name: ARTIFACTS_SERVER_NAME,
+    tools: withSideRevealParam(ARTIFACTS_SERVER_NAME, [
     {
       name: "artifact_publish",
       description:
@@ -119,18 +181,19 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
       description: "Read a text file of an artifact, whichever agent made it. Read it before you change it: publishing replaces every file of the last version.",
       params: [
         { name: "artifact", description: "The artifact's id.", required: true },
-        { name: "file", description: `The file to read (default ${ARTIFACT_ENTRY}).`, required: false },
+        { name: "file", description: `The file to read (default ${ARTIFACT_ENTRY}; for a design ${DESIGN_CANVAS_FILE}, which lists its screens: each is in <screen id>.html).`, required: false },
         { name: "version", description: "The version to read (default the newest).", required: false },
         { name: "offset", description: "The character to start from, to read on in a long file (default 0).", required: false },
       ],
       call: (input) => {
-        const file = textOf(input, "file")?.trim() ?? ARTIFACT_ENTRY;
+        const asked = textOf(input, "file")?.trim();
         const offset = wholeOf(input, "offset", 0) ?? 0;
         const given = input["version"];
         const version = wholeOf(input, "version", 1);
         if (version === undefined && given !== undefined && given !== "") return Effect.succeed(refused(ARTIFACT_TOOL_COPY.notFound));
-        return artifacts.read(turn.projectId, textOf(input, "artifact")?.trim() ?? "", version, file).pipe(
+        return artifacts.read(turn.projectId, textOf(input, "artifact")?.trim() ?? "", version, asked).pipe(
           Effect.map((r) => {
+            const file = r.file;
             if (r.bytes === null) return refused(ARTIFACT_TOOL_COPY.noFile(file, r.files));
             if (!TEXT_FILE.test(file)) return refused(ARTIFACT_TOOL_COPY.notText(file));
             const text = Buffer.from(r.bytes).toString("utf8");
@@ -187,8 +250,81 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
           Effect.catch(failure),
         ),
     },
-  ]),
-});
+    {
+      name: "design_create",
+      description:
+        "Start a design: a canvas of screens the owner sees in Aftermath's side panel and can comment on. Use it whenever the owner asks for a design, a mockup or a flow. Name every screen you will draw first, then draw each with design_screen. Do not write the design into the project.",
+      params: [
+        { name: "title", description: `The design's name, at most ${ARTIFACT_TITLE_MAX} characters.`, required: true },
+        { name: "screens", description: "The screens' names, one per line, in the order of the flow.", required: true },
+        { name: "width", description: `Every screen's width in CSS pixels (default ${DESIGN_SIZE.width}, a phone; a desktop screen is about 1280).`, required: false },
+        { name: "height", description: `Every screen's height in CSS pixels (default ${DESIGN_SIZE.height}).`, required: false },
+      ],
+      call: (input) => draw(undefined, input, { do: "plan", names: namesOf(input["screens"]), ...numbersOf(input, ["width", "height"]) }, "Started."),
+    },
+    {
+      name: "design_screen",
+      description:
+        "Draw one screen of a design, or draw it again: html is the whole screen, as one self-contained HTML document at the screen's size, with inline CSS and no network (no CDN, web font or remote image). A new name adds a screen. Without html it renames, resizes or moves a screen. The changes of one turn are one version.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "screen", description: "The screen's name or id.", required: true },
+        { name: "html", description: "The whole screen, as one HTML document.", required: false },
+        { name: "name", description: "A new name for the screen.", required: false },
+        { name: "width", description: "Its width in CSS pixels.", required: false },
+        { name: "height", description: "Its height in CSS pixels.", required: false },
+        { name: "x", description: "Its left edge on the canvas (default beside the last screen).", required: false },
+        { name: "y", description: "Its top edge on the canvas.", required: false },
+        NOTE_PARAM,
+      ],
+      call: (input) => {
+        const html = textOf(input, "html");
+        const name = textOf(input, "name");
+        return draw(
+          textOf(input, "design"),
+          input,
+          {
+            do: "screen",
+            screen: textOf(input, "screen") ?? "",
+            ...(html === undefined ? {} : { html }),
+            ...(name === undefined ? {} : { name }),
+            ...numbersOf(input, ["width", "height", "x", "y"]),
+          },
+          html === undefined ? "Changed the screen." : "Drawn.",
+        );
+      },
+    },
+    {
+      name: "design_edit",
+      description: "Change part of a drawn screen: old_text, exactly as it stands in the screen's HTML and there once, becomes new_text. Read the screen with artifact_read first.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "screen", description: "The screen's name or id.", required: true },
+        { name: "old_text", description: "The text to replace.", required: true },
+        { name: "new_text", description: "What takes its place; empty removes it.", required: true },
+        NOTE_PARAM,
+      ],
+      call: (input) =>
+        draw(
+          textOf(input, "design"),
+          input,
+          { do: "edit", screen: textOf(input, "screen") ?? "", oldText: rawOf(input, "old_text"), newText: rawOf(input, "new_text") },
+          "Changed the screen.",
+        ),
+    },
+    {
+      name: "design_remove_screen",
+      description: "Take a screen off a design. The versions before this one keep it.",
+      params: [
+        { name: "design", description: "The design's id.", required: true },
+        { name: "screen", description: "The screen's name or id.", required: true },
+        NOTE_PARAM,
+      ],
+      call: (input) => draw(textOf(input, "design"), input, { do: "remove", screen: textOf(input, "screen") ?? "" }, "Removed the screen."),
+    },
+    ]),
+  };
+};
 
 export const artifactToolsProvider =
   (artifacts: ArtifactsShape) =>

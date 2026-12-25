@@ -6,5 +6,6 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape) =>
   ArtifactRpcs.toLayer({
     ListArtifacts: ({ projectId }) => artifacts.list(projectId),
     GetArtifact: ({ id }) => artifacts.get(id),
+    GetDesign: ({ id, version }) => artifacts.screens(id, version),
     GrantArtifact: ({ id, version }) => artifacts.grant(id, version),
   });

@@ -3,6 +3,7 @@ import {
   AGENT_BUILTINS,
   buildCatalog,
   fillInOf,
+  promptFillInOf,
   commandQuery,
   completeCommand,
   type ComposerCommand,
@@ -114,4 +115,12 @@ describe("the composer's text", () => {
     expect(parseCommand("not /a command")).toBeNull();
     expect(parseCommand("/")).toBeNull();
   });
+});
+
+it("/design is a prompt of Aftermath's for an agent without its own", () => {
+  expect(promptFillInOf("/design Checkout in\nthree steps", [])).toContain("Checkout in\nthree steps");
+  expect(promptFillInOf("/design", [])).toContain("Ask them");
+  expect(promptFillInOf("/design x", [cmd("design", "skill")])).toBeNull();
+  expect(promptFillInOf("/loop 5m x", [])).toBeNull();
+  expect(promptFillInOf("a /design", [])).toBeNull();
 });

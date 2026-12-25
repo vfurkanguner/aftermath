@@ -58,6 +58,9 @@ import {
   type McpStatusSignal,
   AGENT_BUILTINS,
   buildCatalog,
+  ARTIFACTS_SERVER_NAME,
+  PROMPT_FILL_INS,
+  promptFillInOf,
   type CommandsSignal,
   type ComposerCommand,
   type RateLimitSignal,
@@ -1966,10 +1969,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
             // AFT-603: the cut-jobs note rides on the input, never in the prompt (`turnPromptAndInput`).
+            // `/design` where the agent has no such command: it gets Aftermath's prompt for it, the chat
+            // keeps what was typed. Only on a turn that has the design tools.
+            const filledIn =
+              input.text.trimStart().startsWith("/") && ownMcpServers.includes(ARTIFACTS_SERVER_NAME)
+                ? promptFillInOf(input.text, yield* agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own), Effect.orElseSucceed(() => [])))
+                : null;
             const prepared = yield* turnPromptAndInput({
               turn: { threadId, turnId, projectId: thread.projectId },
               unprompted: turn.unprompted,
-              input,
+              input: filledIn === null ? input : { ...input, text: filledIn },
               providers: turnPromptProviders,
               // AFT-602: card notices that came while this chat was busy ride with the jobs note, told once.
               jobs: { turnNote: (id) => Effect.map(jobs.turnNote(id), (note) => joinNotes(note, creatorNotices.takeNote(id))) },
@@ -3477,7 +3486,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       composerCommands: (threadId) =>
         agentCommandsOf(threadId).pipe(
-          Effect.map(({ own }) => buildCatalog(own, commandsRegistry.terminalOnly(threadId), fillIns.runnable())),
+          Effect.map(({ own }) => buildCatalog(own, commandsRegistry.terminalOnly(threadId), [...fillIns.runnable(), ...Object.keys(PROMPT_FILL_INS)])),
         ),
       registerFillIn: (name, run) => fillIns.register(name, run),
       creatorNotice,

@@ -119,3 +119,6 @@ export const useArtifactsVersion = (): number => useSyncExternalStore(subscribe,
 
 /** An artifact's title as held now, or null. */
 export const artifactTitle = (id: string): string | null => details.get(id)?.detail?.artifact.title ?? null;
+
+/** The artifact is a design, as held now. */
+export const isDesignArtifact = (id: string): boolean => details.get(id)?.detail?.artifact.kind === "design";

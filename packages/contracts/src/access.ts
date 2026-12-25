@@ -527,6 +527,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListArtifacts: OWNER_REMOTE,
   GetArtifact: OWNER_REMOTE,
   GrantArtifact: HOST_ONLY,
+  GetDesign: HOST_ONLY,
   // device panel (Task 12): a session belongs to the chat that opened it, and so to its project
   ListDevices: filtered("devices"),
   OpenDevice: project("chat-key"),

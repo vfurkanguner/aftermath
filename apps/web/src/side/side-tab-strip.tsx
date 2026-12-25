@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { artifactTitle, useArtifactsVersion } from "@/data/artifacts";
+import { artifactTitle, isDesignArtifact, useArtifactsVersion } from "@/data/artifacts";
 import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./browser/browser-store";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
@@ -36,7 +36,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
   const { tabs, activeId } = useSideTabs(chatKey);
   // A browser tab shows its page's title and icon: re-render as they change.
   useBrowserStatesVersion();
-  // An Artifacts tab shows its artifact's title.
+  // An Artifacts tab shows its artifact's title, and a design's icon.
   useArtifactsVersion();
   const titleOf = (tab: SideTab): string => {
     if (tab.kind === "browser") return browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind));
@@ -79,7 +79,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
           >
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
-              const glyph = kindOf(tab.kind)?.icon;
+              const glyph = tab.artifactId !== undefined && isDesignArtifact(tab.artifactId) ? "design" : kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);

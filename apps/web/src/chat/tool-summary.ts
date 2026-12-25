@@ -28,6 +28,8 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_rename`]: ["Rename an artifact", "Renamed an artifact"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`]: ["Restore an artifact's version", "Restored an artifact's version"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_delete`]: ["Delete an artifact", "Deleted an artifact"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_edit`]: ["Change a screen", "Changed a screen"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
   [`mcp__${NOTES_SERVER_NAME}__note_list`]: ["List notes", "Listed notes"],
   [`mcp__${NOTES_SERVER_NAME}__note_read`]: ["Read a note", "Read a note"],
   [`mcp__${NOTES_SERVER_NAME}__note_create`]: ["Write a note", "Wrote a note"],
@@ -64,6 +66,8 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "a design"}`;
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];
   const verbs = VERBS[name];

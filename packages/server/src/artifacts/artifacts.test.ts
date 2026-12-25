@@ -10,6 +10,7 @@ import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
+import { DESIGN_COPY } from "./design.js";
 import { artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
 import { ARTIFACT_COPY, ARTIFACTS_DIR, type ArtifactsShape, makeArtifacts } from "./service.js";
 import { SOURCE_COPY } from "./source.js";
@@ -33,7 +34,7 @@ interface Env {
   readonly sql: SqlClient.SqlClient;
   readonly granted: { projectId: string; dir: string; entry: string }[];
   /** Calls a tool as an owner chat's turn would. */
-  readonly tool: (name: string, input: Record<string, unknown>, projectId?: string) => Effect.Effect<{ text: string; isError: boolean }>;
+  readonly tool: (name: string, input: Record<string, unknown>, projectId?: string, turnId?: string) => Effect.Effect<{ text: string; isError: boolean }>;
 }
 
 const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> =>
@@ -48,8 +49,8 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
         sql,
         renders: { grantArtifact: (p, dir, entry) => (granted.push({ projectId: p, dir, entry }), "/frame/x/index.html") },
       });
-      const tool: Env["tool"] = (name, input, p = projectId) => {
-        const turn: ArtifactToolsTurn = { threadId: "t1", projectId: p, caller: "local", cardTurn: false };
+      const tool: Env["tool"] = (name, input, p = projectId, turnId = "turn-1") => {
+        const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
         return artifactToolsProvider(artifacts)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
       return yield* body({ artifacts, projectId, sql, granted, tool });
@@ -231,7 +232,7 @@ test("owner chats get the tools, with every agent; a card's turn and a remote no
   run(({ artifacts, tool, sql, projectId }) =>
     Effect.gen(function* () {
       const provider = artifactToolsProvider(artifacts);
-      const turn: ArtifactToolsTurn = { threadId: "t1", projectId, caller: "local", cardTurn: false };
+      const turn: ArtifactToolsTurn = { threadId: "t1", turnId: "turn-1", projectId, caller: "local", cardTurn: false };
       expect(provider(turn).map((s) => s.name)).toEqual(["aftermath-artifacts"]);
       expect(provider({ ...turn, cardTurn: true })).toEqual([]);
       expect(provider({ ...turn, caller: "remote-non-owner" })).toEqual([]);
@@ -268,5 +269,70 @@ test("rename, restore and delete: a restored version is a new one; a deleted art
       expect((yield* tool("artifact_delete", { artifact: id })).isError).toBe(false);
       expect(yield* artifacts.list(projectId)).toEqual([]);
       expect(existsSync(at(id))).toBe(false);
+    }),
+  ));
+
+test("a design is drawn screen by screen; one turn's changes are one version, the next turn's the next", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const made = yield* tool("design_create", { title: "Checkout", screens: "Cart\n\n Payment \nDone" });
+      const { id, version } = artifactOfToolResult(made.text)!;
+      expect(version).toBe(1);
+      expect(made.text).toContain("Not drawn yet: Cart, Payment, Done.");
+      expect((yield* artifacts.screens(id, 1)).map((s) => [s.id, s.x, s.y, s.width, s.height, s.rev, s.url])).toEqual([
+        ["cart", 0, 0, 390, 844, null, null],
+        ["payment", 470, 0, 390, 844, null, null],
+        ["done", 940, 0, 390, 844, null, null],
+      ]);
+
+      const drawn = yield* tool("design_screen", { design: id, screen: "cart", html: "<h1>Your cart</h1>" });
+      expect(drawn.isError).toBe(false);
+      expect(artifactOfToolResult(drawn.text), "the turn's version is already on show").toBeNull();
+      expect(drawn.text).toContain(`[artifact-changed:${id}]`);
+      expect(yield* artifacts.get(id)).toMatchObject({ artifact: { kind: "design", version: 1 }, screens: { total: 3, drawn: 1 } });
+      expect((yield* artifacts.screens(id, 1))[0]!.url).toBe("/frame/x/cart.html");
+
+      const edit = { design: id, screen: "Cart", old_text: "Your cart", new_text: "Cart" };
+      const next = yield* tool("design_edit", { ...edit, note: "Shorter title" }, undefined, "turn-2");
+      expect(artifactOfToolResult(next.text)).toEqual({ id, version: 2 });
+      yield* tool("design_remove_screen", { design: id, screen: "done" }, undefined, "turn-2");
+      const detail = yield* artifacts.get(id);
+      expect(detail.versions.map((v) => [v.version, v.note])).toEqual([[2, "Shorter title"], [1, ""]]);
+      expect(detail.screens).toEqual({ total: 2, drawn: 1 });
+      expect([1, 2].map((v) => readFileSync(at(id, `v${v}`, "cart.html"), "utf8"))).toEqual(["<h1>Your cart</h1>", "<h1>Cart</h1>"]);
+      expect((yield* artifacts.screens(id, 1)).map((s) => s.name)).toEqual(["Cart", "Payment", "Done"]);
+
+      // Brought back, it is a version of its own: the same turn's next change does not draw into it.
+      yield* tool("artifact_restore", { artifact: id, version: 1 }, undefined, "turn-2");
+      expect(artifactOfToolResult((yield* tool("design_screen", { design: id, screen: "Help", html: "x" }, undefined, "turn-2")).text)?.version).toBe(4);
+      expect((yield* artifacts.screens(id, 4)).at(-1)).toMatchObject({ id: "help", x: 1410 });
+      expect((yield* tool("artifact_read", { artifact: id })).text).toContain('"name": "Payment"');
+    }),
+  ));
+
+test("a design refuses what it cannot draw, and nothing changes", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "a", screens: '["Çay & kahve","Çay kahve","../x"]' })).text)!;
+      expect((yield* artifacts.screens(id, 1)).map((s) => s.id)).toEqual(["cay-kahve", "cay-kahve-2", "x"]);
+      yield* tool("design_screen", { design: id, screen: "x", html: "<p>a</p><p>a</p>" });
+      const before = (yield* artifacts.get(id)).artifact;
+      const page = artifactOfToolResult((yield* tool("artifact_publish", { title: "p", html: "x" })).text)!.id;
+      const refusals: [string, Record<string, unknown>, string][] = [
+        ["design_edit", { screen: "x", old_text: "<p>a</p>", new_text: "b" }, DESIGN_COPY.manyMatches(2)],
+        ["design_edit", { screen: "x", old_text: "zzz", new_text: "b" }, DESIGN_COPY.noMatch],
+        ["design_edit", { screen: "cay-kahve", old_text: "a", new_text: "b" }, DESIGN_COPY.notDrawn("Çay & kahve")],
+        ["design_screen", { screen: "x", width: "9000" }, DESIGN_COPY.size],
+        ["design_screen", { screen: "x", x: "left" }, DESIGN_COPY.place],
+        ["design_screen", { design: page, screen: "x", html: "x" }, ARTIFACT_COPY.notDesign],
+        ["design_screen", { design: "nope", screen: "x", html: "x" }, ARTIFACT_COPY.notFound],
+        ["artifact_publish", { artifact: id, html: "x" }, ARTIFACT_COPY.isDesign],
+        ["design_create", { title: "b", screens: " " }, DESIGN_COPY.noScreens],
+      ];
+      for (const [name, input, message] of refusals) expect(yield* tool(name, { design: id, ...input }), name).toEqual({ text: message, isError: true });
+      expect((yield* tool("design_remove_screen", { design: id, screen: "nope" })).isError).toBe(true);
+      expect((yield* artifacts.get(id)).artifact).toEqual(before);
+      expect(yield* Effect.flip(artifacts.grant(id, 1))).toMatchObject({ reason: "not-found" });
+      expect(yield* Effect.flip(artifacts.screens(page, 1))).toMatchObject({ reason: "not-found" });
     }),
   ));

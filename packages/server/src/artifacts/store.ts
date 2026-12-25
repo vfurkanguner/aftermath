@@ -77,6 +77,13 @@ export const publish = (artifact: Artifact, note: string) =>
     );
   });
 
+/** A design's newest version was drawn on: only the time moves. */
+export const touch = (id: string, updatedMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE artifacts SET updated_at = ${updatedMs} WHERE id = ${id}`;
+  });
+
 export const setTitle = (id: string, title: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

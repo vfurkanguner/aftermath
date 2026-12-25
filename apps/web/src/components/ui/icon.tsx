@@ -305,6 +305,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   preview: EyeIcon,
   // What an agent made to look at (the Artifacts tab, the chat's artifact card).
   artifact: BrowsersIcon,
+  // A design: an artifact that is a canvas of screens.
+  design: PaletteIcon,
   bookmark: BookmarkSimpleIcon,
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,

@@ -5,12 +5,12 @@ import { HtmlRenderGrant } from "./browser.js";
 
 /*
  * Artifacts: what an agent makes for the owner to look at, kept in Aftermath's data folder (never in
- * the repo), one numbered version per publish. A `page` is one HTML page with its own files. Any
- * agent makes them, through the in-process tool server `aftermath-artifacts`. They are shown in the
+ * the repo), one numbered version per publish. A `page` is one HTML page with its own files; a
+ * `design` is a canvas of screens, one HTML file each. Any agent makes them, through the in-process tool server `aftermath-artifacts`. They are shown in the
  * side panel, in a frame that reaches no network. Browser-safe: Schema and RPC definitions only.
  */
 
-export const ARTIFACT_KINDS = ["page"] as const;
+export const ARTIFACT_KINDS = ["page", "design"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 /** Longest title and version note, in characters (the server trims and cuts a longer one). */
@@ -21,6 +21,30 @@ export const ARTIFACT_MAX_FILES = 200;
 export const ARTIFACT_MAX_BYTES = 32 * 1024 * 1024;
 /** The page a version opens on. */
 export const ARTIFACT_ENTRY = "index.html";
+
+/** A design's screens, their places and sizes, beside its `<screen id>.html` files. */
+export const DESIGN_CANVAS_FILE = "canvas.json";
+export const DESIGN_MAX_SCREENS = 40;
+export const DESIGN_NAME_MAX = 60;
+/** A screen's size in CSS pixels: a phone's unless the agent says otherwise. */
+export const DESIGN_SIZE = { min: 100, max: 4000, width: 390, height: 844 } as const;
+
+export const DesignScreen = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  /** Its place on the canvas and its size, in CSS pixels. */
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number,
+  height: Schema.Number,
+  /** Names what is drawn (the same drawing, the same text); null until it is drawn. */
+  rev: Schema.NullOr(Schema.String),
+});
+export type DesignScreen = typeof DesignScreen.Type;
+
+/** A screen and its page's URL, for a sandboxed frame that reaches no network; null until it is drawn. */
+export const GrantedScreen = Schema.Struct({ ...DesignScreen.fields, url: Schema.NullOr(Schema.String) });
+export type GrantedScreen = typeof GrantedScreen.Type;
 
 export const Artifact = Schema.Struct({
   id: Schema.String,
@@ -51,6 +75,8 @@ export const ArtifactDetail = Schema.Struct({
   artifact: Artifact,
   /** Newest first. */
   versions: Schema.Array(ArtifactVersion),
+  /** A design's newest version: how many screens it has, and how many are drawn. */
+  screens: Schema.optionalKey(Schema.Struct({ total: Schema.Number, drawn: Schema.Number })),
 });
 export type ArtifactDetail = typeof ArtifactDetail.Type;
 
@@ -80,15 +106,28 @@ export const ArtifactRpcs = RpcGroup.make(
     success: HtmlRenderGrant,
     error: ArtifactFailed,
   }),
+  /** One version of a design: its screens, each with a capability for its page. */
+  Rpc.make("GetDesign", {
+    payload: { id: Schema.String, version: Schema.Number },
+    success: Schema.Array(GrantedScreen),
+    error: ArtifactFailed,
+  }),
 );
 
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "design_create", "design_screen", "design_edit", "design_remove_screen"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;
+
+/** The tools whose result may name a version they made (a design's: the first of a turn's changes to it). */
+export const ARTIFACT_MAKING_TOOLS: ReadonlyArray<string> = [
+  ARTIFACT_PUBLISH_TOOL,
+  ARTIFACT_RESTORE_TOOL,
+  ...["design_create", "design_screen", "design_edit", "design_remove_screen"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
+];
 
 export interface ArtifactRef {
   readonly id: string;
@@ -109,7 +148,7 @@ export const artifactOfToolResult = (text: string): ArtifactRef | null => {
  * that names another tool never counts, whatever its text says.
  */
 export const artifactOfToolCall = (name: string, output: string | null, isError: boolean): ArtifactRef | null =>
-  output === null || isError || (name !== ARTIFACT_PUBLISH_TOOL && name !== ARTIFACT_RESTORE_TOOL && name.startsWith("mcp__")) ? null : artifactOfToolResult(unwrapped(output));
+  output === null || isError || (!ARTIFACT_MAKING_TOOLS.includes(name) && name.startsWith("mcp__")) ? null : artifactOfToolResult(unwrapped(output));
 
 /** A result an agent passes on as its MCP JSON (`{"content":[{"type":"text","text":…}]}`), as its text. */
 const unwrapped = (output: string): string => {

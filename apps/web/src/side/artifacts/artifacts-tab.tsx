@@ -21,11 +21,12 @@ import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
 import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
+import { DesignCanvas, useCanvas, useDesign, ZoomControls } from "./design-canvas";
 
 /*
  * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
  * artifact: its page in a sandboxed frame that reaches no network, any version of it, Reload and
- * Open in browser. The newest version follows each publish; a version picked by hand stays.
+ * Open in browser; a design is its canvas instead (`design-canvas.tsx`). The newest version follows each publish; a version picked by hand stays.
  */
 
 const GONE = "This artifact is no longer available.";
@@ -70,7 +71,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
         className="h-full"
         icon="artifact"
         title="No artifacts yet"
-        description="Ask any agent for a page, a report or a prototype. It opens here."
+        description="Ask any agent for a page or a report, or type /design for screens on a canvas. It opens here."
       />
     );
   }
@@ -78,7 +79,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
     <ul data-testid="artifacts-list" aria-label="Artifacts" className="flex h-full flex-col gap-0.5 overflow-y-auto p-2">
       {list.map((a: Artifact) => (
         <li key={a.id} data-testid="artifact-row" data-artifact-id={a.id} className="flex">
-          <ListItem asChild icon={<Icon name="artifact" />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
+          <ListItem asChild icon={<Icon name={a.kind === "design" ? "design" : "artifact"} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
             <button type="button" onClick={() => onOpen(a.id)} />
           </ListItem>
         </li>
@@ -129,10 +130,13 @@ function ArtifactView({
   const [attempt, setAttempt] = useState(0);
   const [frame, setFrame] = useState<Frame | null>(null);
   const renders = canRender();
+  const isDesign = detail?.artifact.kind === "design";
+  const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
+  const canvas = useCanvas(design.screens);
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
   useEffect(() => {
-    if (!renders || version === undefined || wanted === null) return;
+    if (!renders || detail === null || isDesign || version === undefined || wanted === null) return;
     let stale = false;
     void call((c) => c.GrantArtifact({ id, version })).then((r) => {
       if (!stale) setFrame({ key: wanted, src: r.ok ? frameSrc(r.value.url) : null });
@@ -140,14 +144,18 @@ function ArtifactView({
     return () => {
       stale = true;
     };
-  }, [renders, id, version, wanted]);
+  }, [renders, detail === null, isDesign, id, version, wanted]);
 
   const src = frame !== null && frame.key === wanted ? frame.src : undefined;
   let body: ReactNode;
   if (gone) body = <EmptyState className="flex-1" icon="artifact" title={GONE} />;
   else if (detail === null) body = load === "failed" ? <Retry text={FAILED} onRetry={() => void loadArtifact(id)} /> : <Loading />;
   else if (!renders) body = <EmptyState className="flex-1" icon="artifact" title="Open this on the Mac that runs Aftermath" description="Artifacts show only in that Mac's own window for now." />;
-  else if (src === undefined) body = <Loading />;
+  else if (isDesign) {
+    if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
+    else if (design.screens === null) body = <Loading />;
+    else body = <DesignCanvas artifact={detail.artifact} newest={picked === undefined || picked === newest} screens={design.screens} canvas={canvas} />;
+  } else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {
     body = (
@@ -168,6 +176,7 @@ function ArtifactView({
               {detail.artifact.title}
             </span>
             <ToolbarGroup align="end">
+              {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
               <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
               {renders ? <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} /> : null}
               {typeof src === "string" && bridge() !== undefined ? (
