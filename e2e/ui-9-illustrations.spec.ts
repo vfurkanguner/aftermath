@@ -90,7 +90,9 @@ test("ui-9-board-empty", async () => {
   const backlog = column(page, "backlog");
   const empty = backlog.getByTestId("board-empty");
   await expect(empty).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(empty.locator('svg[data-slot="illustration"]'), "emptyBoard", [160, 120]);
+  // The drawing's 48 px tile with the board's icon.
+  await expect(empty.locator('[data-slot="empty-tile"]')).toHaveCSS("width", "48px");
+  await expect(empty.locator('[data-slot="empty-tile"] [data-icon="board"]')).toBeVisible();
   await expect(empty).toContainText("No cards yet");
   // Only Backlog: every other column keeps its quiet text.
   await expect(page.getByTestId("board-empty")).toHaveCount(1);

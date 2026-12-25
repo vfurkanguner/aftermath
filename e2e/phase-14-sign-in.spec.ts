@@ -459,7 +459,7 @@ const readySignIn = async (inst: Instance): Promise<Locator> => {
   await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
   await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
-  await expectSignedOutEmptyState(section);
+  await expectSignedOutRow(section);
   return section;
 };
 
@@ -467,13 +467,10 @@ const readySignIn = async (inst: Instance): Promise<Locator> => {
  * UI 13: signed out with nothing under way, the section is an empty state with the UI 8 sign-in
  * drawing, holding the account line and the Sign in button.
  */
-const expectSignedOutEmptyState = async (section: Locator): Promise<Locator> => {
-  const empty = section.locator('[data-slot="empty-state"]');
-  await expect(empty).toBeVisible({ timeout: UI_MS });
-  await expect(empty.locator('[data-slot="illustration"][data-illustration="signIn"]')).toBeVisible();
-  await expect(empty.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
-  await expect(empty.getByTestId("sign-in-aftermath")).toBeVisible();
-  return empty;
+const expectSignedOutRow = async (section: Locator): Promise<Locator> => {
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toBeVisible();
+  return section;
 };
 
 /** Clicks `Sign in` (the Aftermath account), checks the pending copy and returns the captured begin URL. */
@@ -702,9 +699,9 @@ test("signin-abandoned", async () => {
   await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: SHORT_ATTEMPT_TTL_MS + UI_MS });
   const expiredAfterMs = Date.now() - pendingSince;
   await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
-  // UI 13: the failure reads inside the signed-out empty state, beside the Sign in that retries it.
-  const empty = await expectSignedOutEmptyState(section);
-  await expect(empty.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH);
+  // UI 13: the failure reads in the signed-out row, beside the Sign in that retries it.
+  const row = await expectSignedOutRow(section);
+  await expect(row.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH);
   await screenshot(a.page, t, "expired");
   // The ceremony finishes at the issuer after the attempt died: it binds nothing.
   issuer!.setNextLogin("owner");
