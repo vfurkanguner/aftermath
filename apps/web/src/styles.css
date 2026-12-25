@@ -452,7 +452,8 @@
   --secondary-foreground: var(--accent-foreground);
   --muted: var(--surface);
   --muted-foreground: var(--text-muted);
-  --destructive: var(--danger);
+  /* A destructive button as drawn: softer than the theme's danger. */
+  --destructive: #e0625e;
   --input: var(--border);
   --ring: var(--tint);
   --radius: 0.625rem;
@@ -567,6 +568,7 @@
   --shell-content-shadow: 0 12px 32px rgb(0 0 0 / 0.1);
   --tint: #007aff;
   --danger: #c4000f;
+  --destructive: var(--danger);
   --danger-text: var(--danger);
   --ok: #1a6e2f;
   --warn: #9c4500;
