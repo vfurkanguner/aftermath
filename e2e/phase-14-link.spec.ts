@@ -655,6 +655,8 @@ test("link-owner-does-everything", async () => {
   const r = await rig();
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // The scripted agent only says it edited: a real change in A's tree brings the Changes button.
+  writeFileSync(join(r.a.repo, "changed-by-the-turn.txt"), "one line\n");
 
   // Chat with an approval, in alpha: the scripted reply streams into B's window.
   await newChatIn(remote, r.alpha.id);
