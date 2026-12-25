@@ -131,6 +131,7 @@ import {
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { loginPathReady } from "../login-path.js";
+import { boardAgentSandbox } from "../sandbox/board-agent-sandbox.js";
 import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
 import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeConfig } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
@@ -998,9 +999,18 @@ export interface ChatServiceShape {
     readonly hidden?: boolean | undefined;
     /**
      * A chat the owner opened (a worktree chat): it starts with Settings › Sandbox's choice, as
-     * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
+     * `createThread`'s do. Default false: sandboxed, unless it is a `boardAgent`.
      */
     readonly ownerChat?: boolean | undefined;
+    /**
+     * A thread the board starts (a card's, a review's, a goal's planning): it starts with
+     * Settings › Sandbox's choice for them (`agentThreadSandbox`), but sandboxed whatever that
+     * says when its agent needs it (`unwatchedNeedsSandbox`), when its work came from a remote
+     * non-owner (`nonOwner`), or when a thread it comes from (`from`: the card's own, the one
+     * that made the card) is sandboxed or gone. So a sandboxed agent cannot make a card to get
+     * out of its sandbox.
+     */
+    readonly boardAgent?: { readonly from: ReadonlyArray<string | null>; readonly nonOwner: boolean } | undefined;
     /** A chat of the board (a card's, a review's): everyone on the project reads it. Default: unshared. */
     readonly shared?: boolean | undefined;
     readonly startedBy?: string | undefined;
@@ -2775,20 +2785,39 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
       });
 
-    // A chat the owner opens starts with Settings › Sandbox's choice; card and review chats keep
-    // the insert's "on": they run unattended.
+    // A chat the owner opens starts with Settings › Sandbox's choice; the board's threads with
+    // `boardAgentSandbox`'s; any other keeps the insert's "on".
     const ownerChatSandbox = (): SandboxMode => newChatSandbox(settings.get().sandbox);
     const createThread: ChatServiceShape["createThread"] = (p) =>
       Effect.flatMap(validTitle(p.title), (title) => insertThread(p, title, ownerChatSandbox()));
 
     /** A card title is already 1..TITLE_MAX; this only guards the cap and an empty title. */
     const CARD_THREAD_FALLBACK_TITLE = "Card";
+    const boardAgentStart = (agent: AgentId, by: { readonly from: ReadonlyArray<string | null>; readonly nonOwner: boolean }) =>
+      Effect.gen(function* () {
+        const from: Array<SandboxMode | undefined> = [];
+        for (const id of by.from) {
+          if (id !== null) from.push(Option.getOrUndefined(yield* Threads.get(id).pipe(withDb))?.sandbox);
+        }
+        const s = settings.get();
+        return boardAgentSandbox({
+          prefs: s.sandbox,
+          newChatsLocked: s.policy?.locked.includes("sandbox.newChats") === true,
+          needsSandbox: registry.get(agent).unwatchedNeedsSandbox === true,
+          nonOwner: by.nonOwner,
+          from,
+        });
+      });
     const createThreadInternal: ChatServiceShape["createThreadInternal"] = (p) =>
-      insertThread(
-        p,
-        p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE,
-        p.ownerChat === true ? ownerChatSandbox() : undefined,
-      );
+      Effect.gen(function* () {
+        const sandbox =
+          p.ownerChat === true
+            ? ownerChatSandbox()
+            : p.boardAgent === undefined
+              ? undefined
+              : yield* boardAgentStart(p.agent, p.boardAgent);
+        return yield* insertThread(p, p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE, sandbox);
+      });
 
     const IMPORTED_FALLBACK_TITLE = "Terminal session";
     const importThread: ChatServiceShape["importThread"] = (p) =>

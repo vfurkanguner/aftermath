@@ -27,10 +27,10 @@ const CANNOT_READ_REVIEW = `${CANNOT_READ_BASE}; the board's state is not availa
  * ERR_PNPM_ENOENT), and `board_install_dependencies` installs instead.
  */
 const DEPENDENCIES =
-  "The worktree's node_modules mirrors the project checkout's, so `pnpm add` and `pnpm install` fail here: to add or change a dependency, edit the package.json and call board_install_dependencies (it installs in this worktree outside the sandbox and updates pnpm-lock.yaml).";
+  "The worktree's node_modules mirrors the project checkout's, so never run `pnpm add` or `pnpm install` here (sandboxed they fail; unsandboxed they would change the project checkout): to add or change a dependency, edit the package.json and call board_install_dependencies (it installs in this worktree outside the sandbox and updates pnpm-lock.yaml).";
 
 /** The implement run's paragraph: `board_run_e2e` runs what cannot run here. */
-export const IMPLEMENT_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}. Use board_run_e2e to run the e2e tests and checks your change affects outside the sandbox (the simulator build and swift test for apps/ios changes included). ${DEPENDENCIES} ${CANNOT_READ_IMPLEMENT}`;
+export const IMPLEMENT_SANDBOX_LIMITS = `If this thread is sandboxed, these limits are by design, not problems to report: ${CANNOT_RUN}. Use board_run_e2e to run the e2e tests and checks your change affects outside the sandbox (the simulator build and swift test for apps/ios changes included). ${DEPENDENCIES} ${CANNOT_READ_IMPLEMENT}`;
 
 /** The review run's paragraph: it has no `board_run_e2e`; the Test stage runs those after review. */
-export const REVIEW_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}; the Test stage runs those after the review, so judge that part from the code. ${CANNOT_READ_REVIEW}`;
+export const REVIEW_SANDBOX_LIMITS = `If this thread is sandboxed, these limits are by design, not problems to report: ${CANNOT_RUN}; the Test stage runs those after the review, so judge that part from the code. ${CANNOT_READ_REVIEW}`;

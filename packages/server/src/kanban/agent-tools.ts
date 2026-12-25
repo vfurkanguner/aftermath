@@ -924,8 +924,9 @@ export const agentToolsLayer = Layer.effectDiscard(
             column: runsOn ? STAGING_COLUMN : column,
             title,
             description: stringArg(input, "body") ?? "",
-            // The caller's own agent, model, account and mode. Not its sandbox: the new card's
-            // thread gets the default (on), so a child never runs less confined than allowed.
+            // The caller's own agent, model, account and mode. Not its sandbox: a
+            // sandboxed thread's card starts sandboxed (`boardAgent`), so a child never runs less
+            // confined than the thread that made it.
             // Round 4 (R3-2): a remote non-owner's turn makes it asking, whatever the thread's mode.
             agent: caller.thread.agent,
             model: caller.thread.model,

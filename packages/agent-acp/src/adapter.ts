@@ -589,6 +589,7 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       return info();
     },
     accountRecipe: spec.accountRecipe,
+    ...(spec.ownRulesBypassGate === true ? { unwatchedNeedsSandbox: true } : {}),
     startTurn: (ctx) =>
       Stream.fromAsyncIterable(runTurn(ctx), (error) =>
         error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }),

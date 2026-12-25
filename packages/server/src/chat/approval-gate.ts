@@ -477,7 +477,9 @@ export const isOutsideCwd = (
 /**
  * Auto-mode approvals, rule 3 on an owner's turn: the ask a path calls for, or undefined to go on
  * to the mode rules. Reads go through in Auto; a sandboxed Bash in Auto too (its sandbox limits
- * what it writes); anything else with a path is classified (`classifyTarget`).
+ * what it writes); anything else with a path is classified (`classifyTarget`). An unattended
+ * turn's (`cardTurn`) unsandboxed Bash in Auto asks only for a guarded path or Claude config: the owner let it write
+ * outside its folder, and nobody is there to answer.
  */
 const ownerPathAsk = (d: DecideInput): Decision | undefined => {
   const auto = d.mode === "auto";
@@ -504,6 +506,10 @@ const ownerPathAsk = (d: DecideInput): Decision | undefined => {
       return { kind: "ask", reason: "outside-cwd", path, allowAlways: false };
     case "project":
     case "outside":
+      // Claude config anywhere (`~/.claude`) still asks: its hooks and servers run on later turns.
+      if (auto && d.cardTurn === true && d.toolName === "Bash" && !path.split(sep).some((s) => GUARDED_NAMES.has(s.toLowerCase()))) {
+        return undefined;
+      }
       return { kind: "ask", reason: "outside-cwd", path, allowAlways: "folder" };
     case "writable":
       return auto ? undefined : { kind: "ask", reason: "outside-cwd", path, allowAlways: "folder" };

@@ -31,7 +31,7 @@ import { boardSnapshot, card, cardDetail, column, makeBoardRepo, rpcCard, rpcMov
 import { addProject } from "./helpers/project";
 import { DROP_CLOSE_CODE, installSocketHook } from "./helpers/phase11";
 import { rawRpc } from "./helpers/observe";
-import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { createThread, echoedOptions, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
   disposeP13,
   e2eLaunchEnv,
@@ -657,6 +657,51 @@ test("agent-fan-out-undo", async () => {
     foldedIntoMore: 0,
     undone: 5,
   });
+});
+
+test("board-threads-start-unsandboxed", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // The shipped default, not the specs' "on" (`launch.ts`).
+  const e = await setupP13(tr, launchEnv({ AFTERMATH_TEST_NEW_CHAT_SANDBOX: "" }));
+  await setWindowSize(e, WINDOW_WIDE);
+  const sandboxOf = (threadId: string) => readDb<{ sandbox: string }>(e, "SELECT sandbox FROM threads WHERE id = ?", threadId)[0]?.sandbox;
+  const childOf = (threadId: string) =>
+    readDb<{ threadId: string | null }>(
+      e,
+      "SELECT thread_id AS threadId FROM cards WHERE created_by_thread_id = ? AND title = 'child in progress'",
+      threadId,
+    )[0]?.threadId ?? null;
+  const childSandbox = async (maker: string) => {
+    await expect.poll(() => childOf(maker), { timeout: TURN_MS, ...POLL }).not.toBeNull();
+    return sandboxOf(childOf(maker)!);
+  };
+
+  // The owner's card, and the card its agent makes.
+  const parent = await rpcCard(e.page, e.projectId, "agent-create parent");
+  await rpcMove(e.page, parent.id, "in_progress", 0);
+  const parentThread = await threadOf(e, parent.id);
+  expect(sandboxOf(parentThread)).toBe("off");
+  await lastTurnEnded(e, parentThread);
+  expect(await childSandbox(parentThread)).toBe("off");
+
+  // A sandboxed chat cannot make a card to get out of its sandbox.
+  const chat = await createThread(e.page, e.projectId, "sandboxed maker");
+  expect((await rawRpc(e.page, "SetThreadSandbox", { threadId: chat.id, sandbox: "on" })).ok).toBe(true);
+  await waitTurnEnd(e.dataDir, chat.id, await sendRpc(e.page, chat.id, "agent-create now"));
+  expect(await childSandbox(chat.id)).toBe("on");
+
+  // Settings › Sandbox turns it on for the next ones.
+  const settings = await openSettings(e.page, "sandbox");
+  const toggle = settings.getByTestId("sandbox-agent-threads");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await screenshot(e.page, "board-threads-start-unsandboxed", "setting-off");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(settings.getByTestId("sandbox-new-chats")).toHaveAttribute("aria-checked", "false");
+  const later = await rpcCard(e.page, e.projectId, "echo later");
+  await rpcMove(e.page, later.id, "in_progress", 0);
+  expect(sandboxOf(await threadOf(e, later.id))).toBe("on");
+  evidence("board-threads-start-unsandboxed", { card: "off", itsChild: "off", sandboxedChatsChild: "on", afterSetting: "on" });
 });
 
 test("agent-test-move-no-ask", async () => {

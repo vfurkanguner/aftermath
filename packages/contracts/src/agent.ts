@@ -462,6 +462,11 @@ export interface AgentAdapter {
   readonly startTurn: (ctx: TurnContext) => Stream.Stream<AgentEvent, AgentError>;
   /** Stops the running turn of `threadId`, if any; the stream then ends promptly. */
   readonly interrupt: (threadId: string) => Effect.Effect<void>;
+  /**
+   * True for an agent that runs a turn no owner watches only sandboxed (its own rules come before
+   * the approval gate): the threads the board starts for it always begin sandboxed.
+   */
+  readonly unwatchedNeedsSandbox?: boolean;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
   /**
