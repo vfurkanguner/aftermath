@@ -884,6 +884,12 @@ export interface ChatServiceShape {
    * then the fill-ins a runner is registered for that the agent has no command of that name for.
    */
   readonly composerCommands: (threadId: string) => Effect.Effect<ReadonlyArray<ComposerCommand>, NotFound>;
+  /** The same for a chat not started yet (`ListDraftCommands`); `projectId` null: a project-free one. */
+  readonly draftCommands: (p: {
+    readonly projectId: string | null;
+    readonly agent: AgentId;
+    readonly accountId?: string | undefined;
+  }) => Effect.Effect<ReadonlyArray<ComposerCommand>, NotFound>;
   /**
    * AFT-587: who runs a fill-in (`FILL_IN_COMMANDS`; AFT-586 registers `/loop`). Once registered
    * it is offered to agents without a command of that name, and a message that is that command is
@@ -1064,6 +1070,20 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
     // AFT-587: fill-in runners by command name (`registerFillIn`).
     const fillIns = makeFillIns();
+    /** What `agent` would load in `cwd` on the account. */
+    const commandsOnDisk = (agent: AgentId, cwd: string, accountId: string) =>
+      Effect.gen(function* () {
+        const account = yield* accounts.contextFor(accountId).pipe(Effect.option);
+        // Each account has its own CLAUDE_CONFIG_DIR or CODEX_HOME; null is the owner's.
+        const configDir = Option.isSome(account) ? account.value.configDir : null;
+        return yield* Effect.promise(() =>
+          diskCommands({ agent, cwd, claudeDir: configDir ?? join(homedir(), ".claude"), codexHome: configDir, home: homedir() }),
+        );
+      });
+    const withBuiltins = (agent: AgentId, own: ReadonlyArray<ComposerCommand>): ReadonlyArray<ComposerCommand> => [
+      ...(AGENT_BUILTINS[agent] ?? []).filter((b) => !own.some((c) => c.name === b.name)),
+      ...own,
+    ];
     /**
      * The thread's agent and its own commands: as its session announced them, else what its
      * workdir (a card's worktree, or the project root) and its account's folder hold. The agent's
@@ -1077,24 +1097,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         let own = commandsRegistry.get(threadId);
         if (own === null) {
           const workdir = yield* workdirFor(thread.value.projectId, threadId).pipe(withDb, Effect.option);
-          const account = yield* accounts.contextFor(thread.value.accountId).pipe(Effect.option);
-          const configDir = Option.isSome(account) ? account.value.configDir : null;
-          own = Option.isNone(workdir)
-            ? []
-            : yield* Effect.promise(() =>
-                diskCommands({
-                  agent,
-                  cwd: workdir.value.path,
-                  // Each account has its own CLAUDE_CONFIG_DIR or CODEX_HOME; null is the owner's.
-                  claudeDir: configDir ?? join(homedir(), ".claude"),
-                  codexHome: configDir,
-                  home: homedir(),
-                }),
-              );
+          own = Option.isNone(workdir) ? [] : yield* commandsOnDisk(agent, workdir.value.path, thread.value.accountId);
         }
-        const builtins = (AGENT_BUILTINS[agent] ?? []).filter((b) => !own.some((c) => c.name === b.name));
-        return { agent, own: [...builtins, ...own] };
+        return { agent, own: withBuiltins(agent, own) };
       });
+    const catalogOf = (own: ReadonlyArray<ComposerCommand>, terminalOnly: ReadonlyArray<string>) =>
+      buildCatalog(own, terminalOnly, [...fillIns.runnable(), ...Object.keys(PROMPT_FILL_INS)]);
 
     // AFT-571: background jobs (shells, subagents, board jobs) per thread, and the cut ones told.
     let jobCutNotice: (threadId: string, text: string) => Effect.Effect<void> = () => Effect.void;
@@ -3492,8 +3500,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       composerCommands: (threadId) =>
         agentCommandsOf(threadId).pipe(
-          Effect.map(({ own }) => buildCatalog(own, commandsRegistry.terminalOnly(threadId), [...fillIns.runnable(), ...Object.keys(PROMPT_FILL_INS)])),
+          Effect.map(({ own }) => catalogOf(own, commandsRegistry.terminalOnly(threadId))),
         ),
+      draftCommands: ({ projectId, agent, accountId }) =>
+        Effect.gen(function* () {
+          const cwd = projectId === null ? generalDir() : (yield* workdirFor(projectId).pipe(withDb)).path;
+          const account = accountId ?? (yield* accounts.defaultFor(agent)).id;
+          return catalogOf(withBuiltins(agent, yield* commandsOnDisk(agent, cwd, account)), []);
+        }),
       registerFillIn: (name, run) => fillIns.register(name, run),
       creatorNotice,
       postNotice: jobChatLine,

@@ -54,16 +54,19 @@ public enum ComposerCommands {
     }
 
     /// Ranks `commands` for `query` as the desktop does (`filterCommands`): a name starting with it,
-    /// then a plugin's part after the colon, then a name containing it, then the description.
+    /// then a plugin's part after the colon, then a name containing it, then the description. "/skills" also lists
+    /// every skill, a plugin's included, last.
     public static func filter(_ commands: [ComposerCommand], query: String) -> [ComposerCommand] {
         let q = query.lowercased()
         if q.isEmpty { return commands }
+        let allSkills = q == "skill" || q == "skills"
         func rank(_ c: ComposerCommand) -> Int? {
             let name = c.name.lowercased()
             if name.hasPrefix(q) { return 0 }
             if name.contains(":\(q)") { return 1 }
             if name.contains(q) { return 2 }
             if c.description.lowercased().contains(q) { return 3 }
+            if allSkills && c.source == "skill" { return 4 }
             return nil
         }
         return commands.enumerated()

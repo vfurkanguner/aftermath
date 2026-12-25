@@ -345,6 +345,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListSkills: HOST_ONLY,
   // AFT-587: a chat's "/" menu (the iPhone composer reads it too).
   ListComposerCommands: project("thread"),
+  ListDraftCommands: project("project"),
   SetSkillEnabled: HOST_ONLY,
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,
