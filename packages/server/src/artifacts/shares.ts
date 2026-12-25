@@ -39,7 +39,8 @@ const bodyOf = (pack: Effect.Success<ReturnType<ArtifactsShape["pack"]>>): Uint8
   Buffer.concat([
     Buffer.from(
       `${JSON.stringify({
-        kind: pack.artifact.kind,
+        // The server knows two: a design's screens, and one page.
+        kind: pack.artifact.kind === "design" ? "design" : "page",
         title: pack.artifact.title,
         files: pack.files.map((f) => ({ path: f.path, size: f.bytes.byteLength })),
         ...(pack.artifact.kind === "design" ? { screens: pack.screens } : {}),

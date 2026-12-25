@@ -11,7 +11,6 @@ import {
   ARTIFACTS_SERVER_NAME,
   targetText,
   SHARE_FAILURE_COPY,
-  type TurnToolResult,
   type TurnToolServer,
   withSideRevealParam,
 } from "@aftermath/contracts";
@@ -21,6 +20,8 @@ import type { DesignCommentsShape } from "./comments.js";
 import type { DesignChange } from "./design.js";
 import type { ArtifactsShape, DesignChanged } from "./service.js";
 import type { ArtifactSharesShape } from "./shares.js";
+import { decimalsOf, flagOf, namesOf, NOTE_PARAM, numbersOf, ok, rawOf, refused, textOf, textsOf, wholeOf } from "./tool-input.js";
+import { whiteboardTools } from "./whiteboard-tools.js";
 
 /*
  * The agents' artifact tools (`aftermath-artifacts`), the same for every agent: each adapter already
@@ -46,9 +47,6 @@ const CARD_TOOLS: ReadonlyArray<string> = ["artifact_read"];
 export const READ_MAX_CHARS = 100_000;
 const TEXT_FILE = /\.(html?|css|m?js|json|svg|txt|md|csv|xml|map)$/i;
 
-const ok = (text: string): TurnToolResult => ({ text, isError: false });
-const refused = (text: string): TurnToolResult => ({ text, isError: true });
-
 export const ARTIFACT_TOOL_COPY = {
   published: (a: Artifact) =>
     `${artifactMarker({ id: a.id, version: a.version })} Published "${a.title}", version ${a.version}. The owner sees it in the side panel. For a change, publish again with artifact "${a.id}".`,
@@ -71,77 +69,10 @@ export const ARTIFACT_TOOL_COPY = {
   notText: (file: string) => `${file} is not a text file.`,
 } as const;
 
-/** A string argument that says something; blank is as absent. */
-const textOf = (input: Readonly<Record<string, unknown>>, key: string): string | undefined => {
-  const v = input[key];
-  return typeof v === "string" && v.trim() !== "" ? v : undefined;
-};
-/** A whole number of at least `min`, given as a number or its text. */
-const wholeOf = (input: Readonly<Record<string, unknown>>, key: string, min: number): number | undefined => {
-  const v = input[key];
-  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : Number.NaN;
-  return Number.isInteger(n) && n >= min ? n : undefined;
-};
-
-/** A text argument exactly as given (its spaces count). */
-const rawOf = (input: Readonly<Record<string, unknown>>, key: string): string => {
-  const v = input[key];
-  return typeof v === "string" ? v : "";
-};
-/** Names given one per line, or as a list (some agents send one, or its JSON). */
-const namesOf = (v: unknown): string[] => {
-  const strings = (list: ReadonlyArray<unknown>): string[] => list.filter((n) => typeof n === "string");
-  if (Array.isArray(v)) return strings(v);
-  if (typeof v !== "string") return [];
-  if (v.trim().startsWith("[")) {
-    try {
-      const list: unknown = JSON.parse(v);
-      if (Array.isArray(list)) return strings(list);
-    } catch {
-      // Not JSON: names, as they stand.
-    }
-  }
-  return v.split("\n");
-};
-/** A yes or no, as a boolean or its text; undefined when it is neither. */
-const flagOf = (input: Readonly<Record<string, unknown>>, key: string): boolean | undefined => {
-  const v = input[key];
-  return v === true || v === "true" ? true : v === false || v === "false" ? false : undefined;
-};
-/** The text arguments given, by name. */
-const textsOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, string>> => {
-  const out: Partial<Record<K, string>> = {};
-  for (const key of keys) {
-    const v = input[key];
-    const text = typeof v === "number" || typeof v === "boolean" ? String(v) : textOf(input, key);
-    if (text !== undefined) out[key] = text;
-  }
-  return out;
-};
-/** Decimal numbers given; one that is not a number is passed on as NaN. */
-const decimalsOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, number>> => {
-  const out: Partial<Record<K, number>> = {};
-  for (const key of keys) {
-    const v = input[key];
-    if (v !== undefined && v !== null && v !== "") out[key] = Number(v);
-  }
-  return out;
-};
-/** The number arguments given; one that is not a whole number is passed on as NaN, which a size refuses. */
-const numbersOf = <K extends string>(input: Readonly<Record<string, unknown>>, keys: ReadonlyArray<K>): Partial<Record<K, number>> => {
-  const out: Partial<Record<K, number>> = {};
-  for (const key of keys) {
-    const v = input[key];
-    if (v === undefined || v === null || v === "") continue;
-    out[key] = wholeOf(input, key, -100_000) ?? Number.NaN;
-  }
-  return out;
-};
-const NOTE_PARAM = { name: "note", description: `What this turn changes, in a few words (at most ${ARTIFACT_NOTE_MAX} characters). The first change of a turn names the version.`, required: false } as const;
 
 const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : (SHARE_FAILURE_COPY[e.reason] ?? ARTIFACT_TOOL_COPY.failed)));
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "design" | "doc" | "docText" | "list" | "read" | "rename">, comments: Pick<DesignCommentsShape, "list" | "reply" | "resolve" | "agentOf">, shares: Pick<ArtifactSharesShape, "share" | "unshare" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => {
   /** One change to a design (`id` undefined: the one it starts). */
   const draw = (id: string | undefined, input: Readonly<Record<string, unknown>>, change: DesignChange, done: string) => {
     const title = textOf(input, "title");
@@ -489,6 +420,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
           return ok(ARTIFACT_TOOL_COPY.commented(id, comment.number));
         }).pipe(Effect.catch(failure)),
     },
+    ...whiteboardTools(artifacts, turn),
     ]),
   };
 };

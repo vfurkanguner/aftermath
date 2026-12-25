@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "whiteboard_put",
+      "input": {
+        "whiteboard": "{{promptLast}}",
+        "items": "[{\"id\":\"cart\",\"color\":\"blue\"},{\"type\":\"note\",\"text\":\"Ask Ada about refunds\"}]"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Coloured the cart and left a note."
+    }
+  ]
+}

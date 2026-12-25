@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "whiteboard_create",
+      "input": {
+        "title": "Checkout flow",
+        "diagram": "Cart -> Payment: pays\nPayment -> Paid? {diamond, yellow}\nPaid? -> Done: yes\nPaid? -> Payment: no\nDone {ellipse, green}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The checkout flow is on the whiteboard."
+    }
+  ]
+}

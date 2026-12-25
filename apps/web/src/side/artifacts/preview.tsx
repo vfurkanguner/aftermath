@@ -1,5 +1,6 @@
 import { type Artifact, type DesignTweak, type GrantedDesign, type GrantedScreen, pageOf, pagesOf } from "@aftermath/contracts";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { kindIcon } from "@/artifacts/gallery-view";
 import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
@@ -100,7 +101,7 @@ export function ArtifactPreview({ artifact }: { artifact: Artifact }) {
         </div>
       ) : (
         <div className="flex size-full items-center justify-center text-text-muted">
-          <Icon name={kind === "design" ? "design" : "artifact"} size="lg" />
+          <Icon name={kindIcon(kind)} size="lg" />
         </div>
       )}
     </div>

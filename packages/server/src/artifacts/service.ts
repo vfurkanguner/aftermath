@@ -9,14 +9,17 @@ import {
   ARTIFACT_NOTE_MAX,
   ARTIFACT_TITLE_MAX,
   type ArtifactDetail,
+  type ArtifactKind,
   ArtifactFailed,
   DESIGN_CANVAS_FILE,
   type DesignEdit,
   type DesignTweak,
+  EditRefused,
   type GrantedDesign,
   type GrantedScreen,
   tweaksTail,
   type HtmlRenderGrant,
+  WHITEBOARD_FILE,
 } from "@aftermath/contracts";
 import { Cause, Clock, Effect, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
@@ -49,8 +52,8 @@ const OWNER_NOTE = "Your changes";
 export const ARTIFACT_COPY = {
   noVersion: "There is no such version of this artifact.",
   oneSource: "Pass either path or html, not both and not neither.",
-  isDesign: "That artifact is a design: change it with design_screen, design_edit or design_remove_screen.",
-  notDesign: "That artifact is a page, not a design: change it with artifact_publish.",
+  notPage: (kind: string) => `That artifact is a ${kind}: change it with the ${kind}_ tools.`,
+  otherKind: (is: string, wanted: string) => `That artifact is a ${is}, not a ${wanted}.`,
   notFound: "There is no artifact with that id in this project. artifact_list lists them.",
   noTitle: "title is required for a new artifact.",
   failed: "Aftermath could not store the artifact. Nothing was published.",
@@ -96,6 +99,25 @@ export interface DesignChanged {
   readonly broken: ReadonlyArray<string>;
 }
 
+/** Artifacts that are one document, changed by edits: its file, beside the page a share shows. */
+export const DOC_FILES = { whiteboard: WHITEBOARD_FILE } as const;
+export type DocKind = keyof typeof DOC_FILES;
+/** The file that says what an artifact holds. */
+const fileOf = (kind: ArtifactKind): string => (kind === "page" ? ARTIFACT_ENTRY : kind === "design" ? DESIGN_CANVAS_FILE : DOC_FILES[kind]);
+/** Makes the next document of the last one's text (empty for a new one), or throws an `EditRefused`. */
+export type DocChange = (text: string, title: string) => { readonly text: string; readonly page: string };
+export interface DocInput {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly projectId: string;
+  readonly kind: DocKind;
+  /** Absent: a new one, which needs a title. */
+  readonly artifactId?: string;
+  readonly title?: string;
+  readonly note?: string;
+  readonly apply: DocChange;
+}
+
 export interface ArtifactFiles {
   readonly artifact: Artifact;
   readonly version: number;
@@ -122,6 +144,12 @@ export interface ArtifactsShape {
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;
   /** The owner's own changes to a design. */
   readonly editDesign: (id: string, edits: ReadonlyArray<DesignEdit>) => Effect.Effect<Artifact, ArtifactFailed>;
+  /** An agent's change to a whiteboard, or a new one. */
+  readonly doc: (input: DocInput) => Effect.Effect<{ readonly artifact: Artifact; readonly opened: boolean }, PublishRefused>;
+  /** The owner's own. */
+  readonly editDoc: (id: string, kind: DocKind, apply: DocChange) => Effect.Effect<Artifact, ArtifactFailed>;
+  /** One version of it, as its file has it. */
+  readonly docText: (id: string, kind: DocKind, version?: number, projectId?: string) => Effect.Effect<{ readonly artifact: Artifact; readonly version: number; readonly text: string }, ArtifactFailed>;
   /** One version of a design, each drawn screen with its frame URL. */
   readonly canvas: (id: string, version: number) => Effect.Effect<GrantedDesign, ArtifactFailed>;
   /** The newest version whole, to share: its files, and a design's drawn screens with the file of each. */
@@ -141,6 +169,7 @@ export interface ArtifactsShape {
 /** One line, trimmed, at most `max` characters. */
 const oneLine = (text: string, max: number): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, max).join("");
 
+const ownerFailure = (e: PublishRefused): ArtifactFailed => new ArtifactFailed({ reason: e.message === ARTIFACT_COPY.failed ? "storage" : e.message === ARTIFACT_COPY.notFound ? "not-found" : "refused" });
 const log = (what: string) => Effect.sync(() => console.error(`[server] artifacts: ${what}`));
 const fail = (reason: "db" | "not-found" | "storage") => Effect.fail(new ArtifactFailed({ reason }));
 
@@ -259,7 +288,7 @@ export const makeArtifacts = (opts: {
         return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
       }
       if (input.fromVersion === undefined && Option.isSome(previous) && previous.value.kind !== "page") {
-        return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.isDesign));
+        return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notPage(previous.value.kind)));
       }
       const title = oneLine(input.title ?? "", ARTIFACT_TITLE_MAX);
       if (Option.isNone(previous) && title === "") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noTitle));
@@ -301,7 +330,7 @@ export const makeArtifacts = (opts: {
       const byPath = new Map(old.map((f) => [f.path, f.bytes] as const));
       const writes = yield* Effect.try({
         try: () => apply((path) => Buffer.from(byPath.get(path) ?? []).toString("utf8")),
-        catch: (error) => new PublishRefused(error instanceof DesignRefused ? error.message : ARTIFACT_COPY.failed),
+        catch: (error) => new PublishRefused(error instanceof DesignRefused || error instanceof EditRefused ? error.message : ARTIFACT_COPY.failed),
       });
       for (const [path, text] of writes) {
         if (text === null) byPath.delete(path);
@@ -353,7 +382,7 @@ export const makeArtifacts = (opts: {
       if (Option.isNone(thread)) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.failed));
       const previous = input.artifactId === undefined ? undefined : Option.getOrUndefined(yield* store.get(input.artifactId));
       if (input.artifactId !== undefined && previous?.projectId !== input.projectId) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
-      if (previous !== undefined && previous.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notDesign));
+      if (previous !== undefined && previous.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.otherKind(previous.kind, "design")));
       const title = oneLine(input.title ?? "", ARTIFACT_TITLE_MAX);
       if (previous === undefined && title === "") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noTitle));
       let state = { screens: [] as DesignChanged["screens"], broken: [] as string[], tweaks: [] as DesignChanged["tweaks"] };
@@ -375,7 +404,35 @@ export const makeArtifacts = (opts: {
       if (previous?.kind !== "design") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
       if (edits.length === 0) return previous;
       return (yield* revise({ previous }, "owner", OWNER_NOTE, edits.some((e) => e.do === "remove" || e.do === "remove-page"), designWrites(edits, () => undefined))).artifact;
-    }).pipe(publishes, Effect.mapError((e) => new ArtifactFailed({ reason: e.message === ARTIFACT_COPY.failed ? "storage" : e.message === ARTIFACT_COPY.notFound ? "not-found" : "refused" })));
+    }).pipe(publishes, Effect.mapError(ownerFailure));
+
+  const docWrites = (kind: DocKind, title: string, apply: DocChange) => (text: (path: string) => string) => {
+    const next = apply(text(DOC_FILES[kind]), title);
+    return [[ARTIFACT_ENTRY, next.page], [DOC_FILES[kind], next.text]] as const;
+  };
+  const doc: ArtifactsShape["doc"] = (input) =>
+    Effect.gen(function* () {
+      const thread = yield* Threads.get(input.threadId);
+      if (Option.isNone(thread)) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.failed));
+      const previous = input.artifactId === undefined ? undefined : Option.getOrUndefined(yield* store.get(input.artifactId));
+      if (input.artifactId !== undefined && previous?.projectId !== input.projectId) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
+      if (previous !== undefined && previous.kind !== input.kind) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.otherKind(previous.kind, input.kind)));
+      const title = previous?.title ?? oneLine(input.title ?? "", ARTIFACT_TITLE_MAX);
+      if (title === "") return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.noTitle));
+      return yield* revise(
+        previous === undefined ? { fresh: { kind: input.kind, title, projectId: input.projectId, threadId: input.threadId } } : { previous },
+        { turnId: input.turnId, agent: thread.value.agent },
+        input.note,
+        false,
+        docWrites(input.kind, title, input.apply),
+      );
+    }).pipe(publishes);
+  const editDoc: ArtifactsShape["editDoc"] = (id, kind, apply) =>
+    Effect.gen(function* () {
+      const previous = Option.getOrUndefined(yield* store.get(id));
+      if (previous?.kind !== kind) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.notFound));
+      return (yield* revise({ previous }, "owner", OWNER_NOTE, false, docWrites(kind, previous.title, apply))).artifact;
+    }).pipe(publishes, Effect.mapError(ownerFailure));
 
   const get: ArtifactsShape["get"] = (id) =>
     Effect.gen(function* () {
@@ -404,7 +461,7 @@ export const makeArtifacts = (opts: {
       return yield* Effect.tryPromise({
         try: async (): Promise<ArtifactFiles> => {
           const files = await filesIn(found.dir);
-          const file = asked ?? (found.artifact.kind === "design" ? DESIGN_CANVAS_FILE : ARTIFACT_ENTRY);
+          const file = asked ?? fileOf(found.artifact.kind);
           // Only a listed file is read, so `file` can never leave the version's folder.
           const bytes = files.includes(file) ? await readFile(join(found.dir, file)) : null;
           return { artifact: found.artifact, version: found.version, files, file, bytes };
@@ -413,10 +470,18 @@ export const makeArtifacts = (opts: {
       });
     });
 
+  const docText: ArtifactsShape["docText"] = (id, kind, version, projectId) =>
+    Effect.gen(function* () {
+      const found = yield* versionOf(id, version);
+      if (found.artifact.kind !== kind || (projectId !== undefined && found.artifact.projectId !== projectId)) return yield* fail("not-found");
+      const text = yield* Effect.tryPromise({ try: () => readFile(join(found.dir, DOC_FILES[kind]), "utf8"), catch: () => new ArtifactFailed({ reason: "storage" }) });
+      return { artifact: found.artifact, version: found.version, text };
+    });
+
   const grant: ArtifactsShape["grant"] = (id, version) =>
     Effect.gen(function* () {
       const found = yield* versionOf(id, version);
-      if (found.artifact.kind !== "page") return yield* fail("not-found");
+      if (found.artifact.kind === "design") return yield* fail("not-found");
       const dir = yield* Effect.tryPromise({ try: () => realpath(found.dir), catch: () => new ArtifactFailed({ reason: "storage" }) });
       return { url: opts.renders.grantArtifact(found.artifact.projectId, dir, ARTIFACT_ENTRY) };
     });
@@ -442,6 +507,8 @@ export const makeArtifacts = (opts: {
         try: async (): Promise<ArtifactPack> => {
           const all = await filesOf(dir);
           if (artifact.kind === "page") return { artifact, files: all, screens: [] };
+          // A link shows the page made of it, not the file it is kept in.
+          if (artifact.kind !== "design") return { artifact, files: all.filter((f) => f.path === ARTIFACT_ENTRY), screens: [] };
           const design = await canvasIn(dir);
           const drawn = shareLayout(design);
           const tail = Buffer.from(tweaksTail(design.tweaks), "utf8");
@@ -503,5 +570,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, editDesign, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
+  return { publish, design, editDesign, doc, editDoc, docText, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
 };

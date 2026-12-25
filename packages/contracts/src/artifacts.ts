@@ -3,16 +3,18 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId } from "./domain.js";
 import { HtmlRenderGrant } from "./browser.js";
 import { DESIGN_EDITS_MAX, DesignEdit, DesignPage, DesignScreen, DesignTweak } from "./design-model.js";
+import { Whiteboard, WHITEBOARD_EDITS_MAX, WhiteboardEdit } from "./whiteboard.js";
 import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js";
 
 /*
  * Artifacts: what an agent makes for the owner to look at, kept in Aftermath's data folder (never in
  * the repo), one numbered version per publish. A `page` is one HTML page with its own files; a
- * `design` is a canvas of screens, one HTML file each. Any agent makes them, through the in-process tool server `aftermath-artifacts`. They are shown in the
- * side panel, in a frame that reaches no network. Browser-safe: Schema and RPC definitions only.
+ * `design` is a canvas of screens, one HTML file each; a `whiteboard` is notes, shapes and lines. Any
+ * agent makes them, through the in-process tool server `aftermath-artifacts`. They are shown in the
+ * side panel; what is a page of its own, in a frame that reaches no network. Browser-safe: Schema and RPC definitions only.
  */
 
-export const ARTIFACT_KINDS = ["page", "design"] as const;
+export const ARTIFACT_KINDS = ["page", "design", "whiteboard"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 /** Longest title and version note, in characters (the server trims and cuts a longer one). */
@@ -140,6 +142,14 @@ export const ArtifactRpcs = RpcGroup.make(
     success: Artifact,
     error: ArtifactFailed,
   }),
+  /** One version of a whiteboard. */
+  Rpc.make("GetWhiteboard", { payload: { id: Schema.String, version: Schema.Number }, success: Whiteboard, error: ArtifactFailed }),
+  /** The owner's own changes, as `EditDesign`'s. */
+  Rpc.make("EditWhiteboard", {
+    payload: { id: Schema.String, edits: Schema.Array(WhiteboardEdit).check(Schema.isMaxLength(WHITEBOARD_EDITS_MAX)) },
+    success: Artifact,
+    error: ArtifactFailed,
+  }),
   /** Publishes an earlier version again, as the newest. */
   Rpc.make("RestoreArtifact", { payload: { id: Schema.String, version: Schema.Number }, success: Artifact, error: ArtifactFailed }),
   /** Shares the newest version by link, or puts it behind the link there is. */
@@ -170,7 +180,7 @@ export const ArtifactRpcs = RpcGroup.make(
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_comments", "design_comment_update"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete", "artifact_share", "artifact_unshare", "design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "design_comments", "design_comment_update", "whiteboard_create", "whiteboard_read", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
 /** Publishes an old version again, as the newest. */
 export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;
@@ -179,7 +189,7 @@ export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_re
 export const ARTIFACT_MAKING_TOOLS: ReadonlyArray<string> = [
   ARTIFACT_PUBLISH_TOOL,
   ARTIFACT_RESTORE_TOOL,
-  ...["design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
+  ...["design_create", "design_screen", "design_edit", "design_remove_screen", "design_page", "design_tweak", "whiteboard_create", "whiteboard_put", "whiteboard_diagram", "whiteboard_remove", "whiteboard_order"].map((tool) => `mcp__${ARTIFACTS_SERVER_NAME}__${tool}`),
 ];
 
 export interface ArtifactRef {

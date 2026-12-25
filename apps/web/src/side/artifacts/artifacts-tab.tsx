@@ -1,5 +1,6 @@
 import type { Artifact, ArtifactVersion } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
+import { kindIcon } from "@/artifacts/gallery-view";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -29,6 +30,7 @@ import { ShareButton } from "./share-button";
 import { CommentsPanel } from "./design-notes";
 import { useDesign } from "./design-edits";
 import { DesignView } from "./design-view";
+import { WhiteboardView } from "./whiteboard-view";
 
 /*
  * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
@@ -78,7 +80,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
         className="h-full"
         icon="artifact"
         title="No artifacts yet"
-        description="Ask any agent for a page or a report, or type /design for screens on a canvas. It opens here."
+        description="Ask any agent for a page or a report, type /design for screens on a canvas, or /whiteboard for a board to draw on together. It opens here."
       />
     );
   }
@@ -86,7 +88,7 @@ function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: 
     <ul data-testid="artifacts-list" aria-label="Artifacts" className="flex h-full flex-col gap-0.5 overflow-y-auto p-2">
       {list.map((a: Artifact) => (
         <li key={a.id} data-testid="artifact-row" data-artifact-id={a.id} className="flex">
-          <ListItem asChild icon={<Icon name={a.kind === "design" ? "design" : "artifact"} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
+          <ListItem asChild icon={<Icon name={kindIcon(a.kind)} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
             <button type="button" onClick={() => onOpen(a.id)} />
           </ListItem>
         </li>
@@ -139,6 +141,8 @@ function ArtifactView({
   const renders = canRender();
   const isDesign = detail?.artifact.kind === "design";
   const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
+  /** Shown as what it is, not as the page a link shows. */
+  const isDoc = detail?.artifact.kind === "whiteboard";
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && renders ? id : undefined);
   const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
@@ -157,7 +161,7 @@ function ArtifactView({
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
   useEffect(() => {
-    if (!renders || detail === null || isDesign || version === undefined || wanted === null) return;
+    if (!renders || detail === null || isDesign || isDoc || version === undefined || wanted === null) return;
     let stale = false;
     void call((c) => c.GrantArtifact({ id, version })).then((r) => {
       if (!stale) setFrame({ key: wanted, src: r.ok ? frameSrc(r.value.url) : null });
@@ -165,7 +169,7 @@ function ArtifactView({
     return () => {
       stale = true;
     };
-  }, [renders, detail === null, isDesign, id, version, wanted]);
+  }, [renders, detail === null, isDesign, isDoc, id, version, wanted]);
 
   const src = frame !== null && frame.key === wanted ? frame.src : undefined;
   let body: ReactNode;
@@ -176,7 +180,8 @@ function ArtifactView({
     if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
     else if (design.design === null) body = <Loading />;
     else body = <DesignView artifact={detail.artifact} design={design.design} edits={design} old={old} notes={notes} onVersion={(v) => onPick(v === newest ? undefined : v)} />;
-  } else if (src === undefined) body = <Loading />;
+  } else if (isDoc && version !== undefined) body = <WhiteboardView key={version === newest ? "newest" : version} artifact={detail.artifact} version={version} old={old} attempt={attempt} />;
+  else if (src === undefined) body = <Loading />;
   else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
   else {
     body = (

@@ -1,5 +1,6 @@
+import { kindIcon } from "@/artifacts/gallery-view";
 import { cn } from "@/lib/utils";
-import { artifactTitle, isDesignArtifact, useArtifactsVersion } from "@/data/artifacts";
+import { artifactTitle, artifactKindOf, useArtifactsVersion } from "@/data/artifacts";
 import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./browser/browser-store";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
@@ -79,7 +80,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
           >
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
-              const glyph = tab.artifactId !== undefined && isDesignArtifact(tab.artifactId) ? "design" : kindOf(tab.kind)?.icon;
+              const glyph = tab.artifactId !== undefined ? kindIcon(artifactKindOf(tab.artifactId)) : kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);

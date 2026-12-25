@@ -28,6 +28,8 @@ export * from "./board-sharing.js";
 export * from "./notes.js";
 export * from "./artifacts.js";
 export * from "./design-model.js";
+export * from "./doc-edit.js";
+export * from "./whiteboard.js";
 export * from "./design-notes.js";
 export * from "./panel-tools.js";
 export * from "./guest.js";

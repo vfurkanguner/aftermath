@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioG
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { openKeyboardShortcuts } from "@/shell/keyboard-shortcuts-open";
+import { TOOL_BAR, ToolButton, ToolDivider } from "./canvas-tools";
 import { actualSize, type Box } from "./canvas-view";
 import { type DesignMode, DesignCanvas, NameBox, useCanvas, useDesignTools } from "./design-canvas";
 import type { DesignEdits } from "./design-edits";
@@ -32,22 +33,7 @@ const keyOf = (action: DesignAction): string => {
   return (k.shown ?? [k.keys[0].toUpperCase()]).join("");
 };
 
-function Tool({ action, label, icon, on, testId, onClick }: { action: DesignAction; label: string; icon: IconName; on?: boolean; testId: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      {...(on === undefined ? {} : { "aria-pressed": on, "data-state": on ? "on" : "off" })}
-      title={`${label} (${keyOf(action)})`}
-      data-testid={testId}
-      onClick={onClick}
-      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring data-[state=on]:bg-surface-2 data-[state=on]:text-text"
-    >
-      <Icon name={icon} />
-    </button>
-  );
-}
-const Divider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />;
+const Tool = ({ action, ...rest }: { action: DesignAction; label: string; icon: IconName; on?: boolean; testId: string; onClick: () => void }) => <ToolButton hint={keyOf(action)} {...rest} />;
 
 /** The values as the owner drags them, over the stored ones. */
 const useLiveTweaks = (design: GrantedDesign, edits: DesignEdits) => {
@@ -315,7 +301,7 @@ export function DesignView({
     </div>
   );
   const bar = (
-    <div role="toolbar" aria-label="Canvas tools" className="absolute inset-x-0 bottom-3 mx-auto flex w-fit max-w-full items-center gap-0.5 rounded-xl border border-menu-border bg-menu-bg p-1 shadow-menu">
+    <div role="toolbar" aria-label="Canvas tools" className={TOOL_BAR}>
       {old ? null : (
         <>
           <span className="hidden @md/design:contents">
@@ -323,12 +309,12 @@ export function DesignView({
           </span>
           <Tool action="select" label="Select" icon="select" on={tools.mode === "select"} testId="design-mode-select" onClick={() => mode("select")} />
           <Tool action="comment" label="Comment" icon="chatCircle" on={tools.mode === "comment"} testId="design-mode-comment" onClick={() => mode("comment")} />
-          <Divider />
+          <ToolDivider />
         </>
       )}
       <Tool action="layers" label="Layers" icon="layers" on={layers} testId="design-layers-toggle" onClick={() => run("layers")} />
       <Tool action="tweaks" label="Tweaks" icon="tweaks" on={tweaking} testId="design-tweaks-toggle" onClick={() => run("tweaks")} />
-      <Divider />
+      <ToolDivider />
       <span className="hidden @md/design:contents">
         <Tool action="zoom-out" label="Zoom out" icon="minus" testId="design-zoom-out" onClick={() => canvas.zoom(-1)} />
       </span>
@@ -338,7 +324,7 @@ export function DesignView({
       <span className="hidden @md/design:contents">
         <Tool action="zoom-in" label="Zoom in" icon="add" testId="design-zoom-in" onClick={() => canvas.zoom(1)} />
       </span>
-      <Divider />
+      <ToolDivider />
       <Button type="button" variant="ghost" size="sm" data-testid="design-play-open" disabled={flow.length === 0} title={`Play (${keyOf("play")})`} onClick={() => play()} className="h-8 gap-1.5 rounded-lg px-2.5">
         <Icon name="play" />
         Play

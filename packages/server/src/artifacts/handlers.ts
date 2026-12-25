@@ -1,5 +1,6 @@
-import { ArtifactRpcs } from "@aftermath/contracts";
+import { ArtifactFailed, ArtifactRpcs, parseWhiteboard } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { whiteboardChange } from "./whiteboard-tools.js";
 import type { DesignCommentsShape } from "./comments.js";
 import type { ArtifactsShape } from "./service.js";
 import type { ArtifactSharesShape } from "./shares.js";
@@ -18,6 +19,9 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: Desig
     UnshareArtifact: ({ id }) => shares.unshare(id).pipe(Effect.asVoid),
     GetDesign: ({ id, version }) => artifacts.canvas(id, version),
     EditDesign: ({ id, edits }) => artifacts.editDesign(id, edits),
+    GetWhiteboard: ({ id, version }) =>
+      artifacts.docText(id, "whiteboard", version).pipe(Effect.flatMap((d) => Effect.try({ try: () => parseWhiteboard(d.text), catch: () => new ArtifactFailed({ reason: "storage" }) }))),
+    EditWhiteboard: ({ id, edits }) => artifacts.editDoc(id, "whiteboard", whiteboardChange(() => edits)),
     RestoreArtifact: ({ id, version }) => artifacts.restore(id, version),
     WatchDesignComments: ({ id }) => comments.watch(id),
     SetDesignFollower: ({ id, follower }) => comments.setFollower(id, follower),

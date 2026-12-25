@@ -34,6 +34,11 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_remove_screen`]: ["Remove a screen", "Removed a screen"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_page`]: ["Change the pages", "Changed the pages"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_tweak`]: ["Set a tweak", "Set a tweak"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_read`]: ["Read a whiteboard", "Read a whiteboard"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_put`]: ["Draw on a whiteboard", "Drew on a whiteboard"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_diagram`]: ["Draw a diagram", "Drew a diagram"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_remove`]: ["Remove items", "Removed items"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_order`]: ["Reorder items", "Reordered items"],
   [`mcp__${NOTES_SERVER_NAME}__note_list`]: ["List notes", "Listed notes"],
   [`mcp__${NOTES_SERVER_NAME}__note_read`]: ["Read a note", "Read a note"],
   [`mcp__${NOTES_SERVER_NAME}__note_create`]: ["Write a note", "Wrote a note"],
@@ -70,7 +75,7 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "a design"}`;
+  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];

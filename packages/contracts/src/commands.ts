@@ -76,6 +76,12 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
     argumentHint: "<what to design>",
     source: "fill-in",
   },
+  {
+    name: "whiteboard",
+    description: "Draw a flow, a plan or notes on a whiteboard",
+    argumentHint: "<what to draw>",
+    source: "fill-in",
+  },
 ];
 
 /**
@@ -83,6 +89,11 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
  * agent gets this in its place. They need no runner.
  */
 export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>> = {
+  whiteboard: (args) =>
+    [
+      args === "" ? "The owner wants a whiteboard and has not said of what. Start an empty one with whiteboard_create, titled Whiteboard, and say in one line that they can draw on it or tell you what to put there." : `The owner asks for a whiteboard:\n\n${args}`,
+      "Draw it in Aftermath's side panel with the whiteboard_ tools (aftermath-artifacts). For a flow or an architecture give a diagram, which lays itself out; for ideas, notes in columns under a text each. Use few words on each item and colour only to say something. Read the board with whiteboard_read before you change it: the owner draws on it too. Do not change the project's files. End with a line on what you drew.",
+    ].join("\n\n"),
   design: (args) =>
     [
       args === "" ? "The owner wants a design and has not said of what. Ask them in one short question, and draw nothing yet." : `The owner asks for a design:\n\n${args}`,

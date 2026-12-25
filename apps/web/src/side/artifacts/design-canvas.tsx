@@ -35,8 +35,8 @@ export interface CanvasControls {
   readonly change: (next: (view: CanvasView) => CanvasView) => void;
 }
 
-/** The view of a design's canvas. It follows what is drawn (fitted) until the owner moves or zooms it. */
-export const useCanvas = (screens: readonly GrantedScreen[] | null, page: string): CanvasControls => {
+/** The view of a canvas of boxes. It follows what is drawn (fitted) until the owner moves or zooms it. */
+export const useCanvas = (screens: readonly Box[] | null, page: string): CanvasControls => {
   const [size, setSize] = useState<Size | null>(null);
   // Each page keeps where the owner left it.
   const [views, setViews] = useState<Readonly<Record<string, CanvasView | null>>>({});

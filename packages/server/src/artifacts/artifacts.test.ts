@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, ThreadBusy } from "@aftermath/contracts";
+import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, parseWhiteboard, ThreadBusy } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import { whiteboardChange } from "./whiteboard-tools.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
@@ -347,9 +348,9 @@ test("a design refuses what it cannot draw, and nothing changes", () =>
         ["design_edit", { screen: "cay-kahve", old_text: "a", new_text: "b" }, DESIGN_COPY.notDrawn("Çay & kahve")],
         ["design_screen", { screen: "x", width: "9000" }, DESIGN_COPY.size],
         ["design_screen", { screen: "x", x: "left" }, DESIGN_COPY.place],
-        ["design_screen", { design: page, screen: "x", html: "x" }, ARTIFACT_COPY.notDesign],
+        ["design_screen", { design: page, screen: "x", html: "x" }, ARTIFACT_COPY.otherKind("page", "design")],
         ["design_screen", { design: "nope", screen: "x", html: "x" }, ARTIFACT_COPY.notFound],
-        ["artifact_publish", { artifact: id, html: "x" }, ARTIFACT_COPY.isDesign],
+        ["artifact_publish", { artifact: id, html: "x" }, ARTIFACT_COPY.notPage("design")],
         ["design_create", { title: "b", screens: " " }, DESIGN_COPY.noScreens],
       ];
       for (const [name, input, message] of refusals) expect(yield* tool(name, { design: id, ...input }), name).toEqual({ text: message, isError: true });
@@ -405,6 +406,48 @@ test("pages, tweaks and links: agents declare them, the owner sets them, and eac
       const left = yield* artifacts.canvas(id, 5);
       expect([left.pages.length, left.screens.map((s) => s.id)]).toEqual([1, ["wide-cart"]]);
       expect(existsSync(at(id, "v5", "cart.html"))).toBe(false);
+    }),
+  ));
+
+test("a whiteboard: drawn from text, changed item by item, by the owner too, and shared as a page", () =>
+  run(({ artifacts, tool }) =>
+    Effect.gen(function* () {
+      const made = yield* tool("whiteboard_create", { title: "Checkout flow", diagram: "Cart -> Payment: pays\nPayment -> Done {ellipse, green}" });
+      const { id, version } = artifactOfToolResult(made.text)!;
+      expect([version, made.isError]).toEqual([1, false]);
+      const read = yield* tool("whiteboard_read", { whiteboard: id });
+      expect(read.text).toContain('arrow: arrow "pays" from cart to payment');
+      expect(read.text).toMatch(/done: ellipse "Done" at \d+,\d+, 160x100, green/);
+
+      // The same turn goes on in version 1; what is left out stays; a new item finds its own place.
+      expect((yield* tool("whiteboard_put", { whiteboard: id, items: '[{"id":"cart","color":"blue"},{"type":"note","text":"Ask Ada"}]' })).text).toContain("[artifact-changed:");
+      const board = parseWhiteboard((yield* artifacts.docText(id, "whiteboard")).text);
+      expect(board.items.find((i) => i.id === "cart")).toMatchObject({ text: "Cart", color: "blue", type: "box" });
+      expect(board.items.find((i) => i.id === "note")!.y).toBeGreaterThan(100);
+
+      // The owner's change is a version of its own, and the turn goes on in it.
+      yield* artifacts.editDoc(id, "whiteboard", whiteboardChange(() => [{ do: "remove", ids: ["payment"] }]));
+      yield* tool("whiteboard_order", { whiteboard: id, ids: "note", to: "back" });
+      expect((yield* artifacts.get(id)).versions.map((v) => [v.version, v.note])).toEqual([[2, "Your changes"], [1, ""]]);
+      expect(parseWhiteboard((yield* artifacts.docText(id, "whiteboard")).text).items[0]!.id).toBe("note");
+      expect(parseWhiteboard((yield* artifacts.docText(id, "whiteboard", 1)).text).items.some((i) => i.id === "payment")).toBe(true);
+
+      const pack = yield* artifacts.pack(id);
+      expect(pack.files.map((f) => f.path)).toEqual(["index.html"]);
+      expect(Buffer.from(pack.files[0]!.bytes).toString()).toContain("Ask Ada");
+
+      for (const [name, input, says] of [
+        ["whiteboard_put", { items: "note" }, "JSON list"],
+        ["whiteboard_put", { items: [{ type: "blob" }] }, "is not a type"],
+        ["whiteboard_put", { items: [{ type: "arrow", from: "nobody" }] }, 'no item "nobody"'],
+        ["whiteboard_remove", { ids: "nobody" }, "Not on the board"],
+        ["design_screen", { design: id, screen: "a", html: "x" }, "is a whiteboard, not a design"],
+      ] as const) {
+        const r = yield* tool(name, { whiteboard: id, ...input });
+        expect([r.isError, r.text.includes(says)], `${name}: ${r.text}`).toEqual([true, true]);
+      }
+      expect((yield* tool("whiteboard_put", { whiteboard: id, items: "[{}]" }, "other-project")).isError).toBe(true);
+      expect((yield* artifacts.get(id)).artifact.version).toBe(2);
     }),
   ));
 
