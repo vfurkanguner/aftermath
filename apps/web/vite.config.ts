@@ -77,7 +77,7 @@ const launchScreen = (): Plugin => ({
 });
 
 /** Only the icon weights each glyph actually draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
-const phosphorWeights = (): Plugin => ({
+export const phosphorWeights = (): Plugin => ({
   name: "aftermath-phosphor-weights",
   apply: "build",
   transform(code, id) {
