@@ -346,6 +346,7 @@ export const MACHINES_COPY = {
   connecting: "Connecting…",
   diagnose: "Check the connection",
   forget: "Forget",
+  remove: "Remove",
   /** AFT-627: probes what the machine can run again. */
   refreshCapabilities: "Check what it can run",
   refreshed: "Checked what {name} can run.",
@@ -368,6 +369,14 @@ export const MACHINES_COPY = {
       refused: "It wasn't created: {message}",
       provider: "It wasn't created: {message}",
     },
+  },
+  removeDialog: {
+    title: "Remove {name}?",
+    body: "It leaves this list and your account's other devices. Its files and threads stay on it. If Aftermath is still signed in to your account there, it adds itself back.",
+    action: "Remove {name}",
+    busy: "Removing…",
+    done: "{name} is removed.",
+    failed: "{name} could not be removed. Check your internet connection and try again.",
   },
   forgetDialog: {
     title: "Forget {name}?",
@@ -462,6 +471,12 @@ export const MachineRpcs = RpcGroup.make(
   Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
   Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
+  /**
+   * Takes another Mac or an own server off this Mac's list: its row in the account's directory goes
+   * (so it leaves the account's other devices too) and this Mac forgets it. Nothing on that machine
+   * changes; while Aftermath runs there signed in to the account it lists itself again.
+   */
+  Rpc.make("RemoveMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
   /** Cloud 3: this account's cloud usage this month and its spend limits; null when not available. */
   Rpc.make("GetCloudUsage", { payload: {}, success: Schema.NullOr(CloudUsage), error: DbError }),
   /** Cloud 3: sets (or, with null, removes) one of this account's spend limits. */

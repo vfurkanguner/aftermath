@@ -133,7 +133,7 @@ import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { machineMemoryBytes, machineTestRunsDefault, startMachineSampler } from "./kanban/machine-load.js";
 import { transientMergeWait } from "./kanban/merge-queue.js";
-import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
+import { TestReportCaps, testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { relocateLegacyWorktrees } from "./kanban/relocate-worktrees.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
@@ -1224,6 +1224,11 @@ export const startServer = (
       self: Effect.sync(() => ({ hostId: moveMe.hostId, name: moveMe.name })),
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
+      // As `ForgetHost`: the live link, the pairing, and the copies of its reports.
+      forget: (hostId) =>
+        Context.get(links, LinkManager)
+          .forget(hostId)
+          .pipe(Effect.andThen(Context.get(pairingClient, PairingClient).forget(hostId)), Effect.andThen(Effect.sync(() => Context.get(kanban, TestReportCaps).dropHostCopies(hostId)))),
       auth: Context.get(auth, AuthService),
       cloud: {
         gate: cloudGate,

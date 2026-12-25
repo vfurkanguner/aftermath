@@ -127,7 +127,7 @@ export interface AccountClient {
   readonly accessToken: () => Promise<string | undefined>;
   /** Writes this Mac's row; false when it was not written (no token, refused, unreachable). */
   readonly putMac: (row: MacRow) => Promise<boolean>;
-  /** Deletes this Mac's row (best effort). */
+  /** Deletes one of the account's own rows; true when it is gone (it may not have been there). */
   readonly deleteMac: (hostId: string) => Promise<boolean>;
   /**
    * Cloud 2: a host admission token (`/host-token`) for `hostId` and `nonce` (the SHA-256 of this

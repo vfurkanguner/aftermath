@@ -67,7 +67,8 @@ const setup = async () => {
     self: Effect.succeed({ hostId: null, name: "Studio" }),
     workspace: () => Stream.empty,
     localNetwork: Stream.empty,
-    auth: { machineHostToken: () => Effect.succeed("an-account-token"), directoryMachines: Effect.succeed([entry]) },
+    forget: () => Effect.void,
+    auth: { machineHostToken: () => Effect.succeed("an-account-token"), directoryMachines: Effect.succeed([entry]), removeDirectoryMachine: () => Effect.succeed(undefined) },
     cloud: {
       gate,
       wake: () =>
@@ -178,7 +179,8 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
       self: Effect.succeed({ hostId: null, name: "Studio" }),
       workspace: () => Stream.empty,
       localNetwork: Stream.empty,
-      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      forget: () => Effect.void,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]), removeDirectoryMachine: () => Effect.succeed(undefined) },
       cloud: {
         gate,
         wake: () => Effect.succeed(undefined),
@@ -244,7 +246,8 @@ describe("Cloud 3: usage and limits through the Mac", () => {
       self: Effect.succeed({ hostId: null, name: "Studio" }),
       workspace: () => Stream.empty,
       localNetwork: Stream.empty,
-      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      forget: () => Effect.void,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]), removeDirectoryMachine: () => Effect.succeed(undefined) },
       cloud: {
         gate: makeCloudGate({ read: async () => [] }),
         wake: () => Effect.succeed(undefined),

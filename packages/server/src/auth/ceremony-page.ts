@@ -8,8 +8,8 @@
 export const PAGE_COPY = {
   signedIn: "You're signed in to Aftermath",
   signedInNote: "You can close this tab and go back to Aftermath.",
-  refused: "This Mac belongs to another account",
-  refusedNote: "Only the account that first signed in on this Mac can sign in here.",
+  refused: "This Mac can't use that account yet",
+  refusedNote: "Sign out in Aftermath's Settings first. If this Mac signs in with a passkey, use it, then connect your account there.",
   didntFinish: "This sign-in didn't finish",
   didntFinishNote: "Close this tab and start again from Aftermath's Settings.",
   unavailable: "This sign-in method isn't available yet",

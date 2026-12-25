@@ -7,10 +7,10 @@ import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { cloudFailureText } from "./machine-words";
 
-/** Forget a machine (it keeps everything) or remove a cloud host (nothing is kept). */
+/** Forget a machine or remove it from the account (it keeps everything), or remove a cloud host (nothing is kept). */
 export interface LeavingMachine {
   readonly machine: Machine;
-  readonly how: "forget" | "remove-cloud";
+  readonly how: "forget" | "remove" | "remove-cloud";
 }
 
 /** Asked before a machine goes: what stays, what is lost, and why it failed if it did. */
@@ -20,16 +20,21 @@ export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: Lea
   useEffect(() => setError(null), [leaving]);
   const name = leaving?.machine.name ?? "";
   const cloud = leaving?.how === "remove-cloud";
-  const copy = cloud ? MACHINES_COPY.removeCloudDialog : MACHINES_COPY.forgetDialog;
+  const copy = cloud ? MACHINES_COPY.removeCloudDialog : leaving?.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog;
   const named = (text: string) => text.replaceAll("{name}", name);
   const go = () => {
     if (leaving === null) return;
     const { id } = leaving.machine;
     setBusy(true);
     setError(null);
-    void (cloud ? call((c) => c.RemoveCloudHost({ machineId: id })) : call((c) => c.ForgetHost({ hostId: id }))).then((r) => {
+    const work = {
+      forget: () => call((c) => c.ForgetHost({ hostId: id })),
+      remove: () => call((c) => c.RemoveMachine({ machineId: id })),
+      "remove-cloud": () => call((c) => c.RemoveCloudHost({ machineId: id })),
+    }[leaving.how];
+    void work().then((r) => {
       setBusy(false);
-      if (!r.ok) return setError(cloud ? cloudFailureText(r.error, "remove") : named(MACHINES_COPY.forgetDialog.failed));
+      if (!r.ok) return setError(cloud ? cloudFailureText(r.error, "remove") : named((leaving.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog).failed));
       pushNoticeToast(named(copy.done), "done");
       onClose();
     });

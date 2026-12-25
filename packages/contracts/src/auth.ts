@@ -99,8 +99,8 @@ export type AuthState = typeof AuthState.Type;
 
 /**
  * The renderer's view of the newest attempt: `pending` while the browser ceremony may still finish;
- * `expired` (the TTL passed: "Sign-in didn't finish") and `refused` (an account that is not this
- * Mac's owner) until the next `AuthStart`; `idle` otherwise (none, cancelled, or finished).
+ * `expired` (the TTL passed: "Sign-in didn't finish") and `refused` (another account
+ * while one is signed in) until the next `AuthStart`; `idle` otherwise (none, cancelled, or finished).
  */
 export const AUTH_ATTEMPT_STATUSES = ["idle", "pending", "expired", "refused"] as const;
 export const AuthAttemptState = Schema.Struct({ status: Schema.Literals(AUTH_ATTEMPT_STATUSES) });

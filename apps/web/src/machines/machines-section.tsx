@@ -132,6 +132,7 @@ export function MachinesSection() {
                   pair: () => setAdding({ initial: "mac" }),
                   refresh: () => run(m, call((c) => c.RefreshMachineCapabilities({ machineId: m.id })), MACHINES_COPY.refreshed.replace("{name}", m.name)),
                   forget: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "forget" }) : setRemovingSsh(sshAliases[m.id]!)),
+                  remove: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "remove" }) : setRemovingSsh(sshAliases[m.id]!)),
                   removeCloud: () => setLeaving({ machine: m, how: "remove-cloud" }),
                   signIn: (agent) => setSigningIn({ hostId: m.id, machine: m.name, agent }),
                 }}
