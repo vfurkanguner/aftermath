@@ -7,8 +7,11 @@ describe("renderer payloads", () => {
       id: "abc-1",
       locale: "tr-TR",
       words: ["Aftermath"],
+      engine: "apple",
     });
-    expect(parseStart({ id: "abc" })).toEqual({ id: "abc", locale: "", words: [] });
+    expect(parseStart({ id: "abc" })).toEqual({ id: "abc", locale: "", words: [], engine: "apple" });
+    expect(parseStart({ id: "abc", engine: "whisper" })?.engine).toBe("whisper");
+    expect(parseStart({ id: "abc", engine: "/tmp/model" })?.engine).toBe("apple");
     expect(parseStart({ id: "a b" })).toBeNull();
     expect(parseStart({ id: "abc", locale: "../../etc" })).toBeNull();
     expect(parseStart({ id: "abc", words: "Aftermath" })).toBeNull();
@@ -69,7 +72,8 @@ describe("helper lines", () => {
 
 describe("command lines", () => {
   test("one JSON object per line; audio as base64", () => {
-    expect(startLine({ id: "s1", locale: "", words: ["a"] })).toBe('{"type":"start","id":"s1","locale":"","words":["a"]}\n');
+    expect(startLine({ id: "s1", locale: "", words: ["a"], engine: "apple" })).toBe('{"type":"start","id":"s1","locale":"","words":["a"]}\n');
+    expect(JSON.parse(startLine({ id: "s1", locale: "tr", words: [], engine: "whisper" }, "/m"))).toMatchObject({ whisper: "/m" });
     const pcm = new Uint8Array([1, 0, 255, 127]);
     expect(JSON.parse(audioLine("s1", pcm))).toEqual({ type: "audio", id: "s1", pcm: Buffer.from(pcm).toString("base64") });
     // A view into a bigger buffer sends only its own bytes.

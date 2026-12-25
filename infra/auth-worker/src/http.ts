@@ -32,9 +32,9 @@ export const redirect = (location: string, status = 303, cookies: string[] = [])
 export const escapeHtml = (text: string): string =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-/** One page in Aftermath's look (`brand.ts`); see `PageParts` for which parts are escaped there. */
-export const page = (status: number, parts: PageParts, cookies: string[] = []): Response => {
-  const h = headers({ "content-type": "text/html; charset=utf-8", "content-security-policy": PAGE_CSP });
+/** One page in Aftermath's look (`brand.ts`); see `PageParts` for which parts are escaped there. `formTo`: one more origin its form may end at. */
+export const page = (status: number, parts: PageParts, cookies: string[] = [], formTo = ""): Response => {
+  const h = headers({ "content-type": "text/html; charset=utf-8", "content-security-policy": formTo === "" ? PAGE_CSP : PAGE_CSP.replace("form-action 'self'", `form-action 'self' ${formTo}`) });
   for (const cookie of cookies) h.append("set-cookie", cookie);
   return new Response(pageHtml(parts), { status, headers: h });
 };

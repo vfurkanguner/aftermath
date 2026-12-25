@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { artifactTitle, isDesignArtifact, useArtifactsVersion } from "@/data/artifacts";
 import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./browser/browser-store";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
@@ -26,17 +27,21 @@ const KEY_TARGET: Record<string, (i: number, n: number) => number> = {
 const CLOSE_KEYS = new Set(["Delete", "Backspace"]);
 const CLOSE_KEY_SHORTCUT = "Delete";
 
-/** A page's or a thread's title is cut in the strip. */
-const isCut = (tab: SideTab): boolean => tab.kind === "browser" || tab.kind === "thread";
+/** A page's, a thread's or an artifact's title is cut in the strip. */
+const isCut = (tab: SideTab): boolean => tab.kind === "browser" || tab.kind === "thread" || tab.artifactId !== undefined;
 /** The most such a title takes. */
-const BROWSER_TITLE_CLASS = "max-w-36 truncate";
+const LONG_TITLE_CLASS = "max-w-36 truncate";
 
 export function SideTabStrip({ chatKey }: { chatKey: string }) {
   const { tabs, activeId } = useSideTabs(chatKey);
   // A browser tab shows its page's title and icon: re-render as they change.
   useBrowserStatesVersion();
-  const titleOf = (tab: SideTab): string =>
-    tab.kind === "browser" ? browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind)) : (tab.title ?? tabTitle(tab.kind));
+  // An Artifacts tab shows its artifact's title, and a design's icon.
+  useArtifactsVersion();
+  const titleOf = (tab: SideTab): string => {
+    if (tab.kind === "browser") return browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind));
+    return (tab.artifactId === undefined ? null : artifactTitle(tab.artifactId)) ?? tab.title ?? tabTitle(tab.kind);
+  };
   const close = (tabId: string): void => {
     closeTab(chatKey, tabId);
     // The closed tab took its focused control with it: keep the keyboard in the column.
@@ -74,7 +79,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
           >
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
-              const glyph = kindOf(tab.kind)?.icon;
+              const glyph = tab.artifactId !== undefined && isDesignArtifact(tab.artifactId) ? "design" : kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);
@@ -103,7 +108,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   ) : glyph === undefined ? null : (
                     <Icon name={glyph} size="sm" aria-hidden />
                   )}
-                  <span data-testid="side-tab-title" title={isCut(tab) ? title : undefined} className={isCut(tab) ? BROWSER_TITLE_CLASS : undefined}>
+                  <span data-testid="side-tab-title" title={isCut(tab) ? title : undefined} className={isCut(tab) ? LONG_TITLE_CLASS : undefined}>
                     {title}
                   </span>
                   {Badge === undefined ? null : <Badge chatKey={chatKey} />}

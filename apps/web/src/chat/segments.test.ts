@@ -46,3 +46,10 @@ test("a question's call is not a step beside its card; without a card it stays",
   expect(names(segmentParts([text("t"), ask, card]))).toEqual(["t", "approval"]);
   expect(names(segmentParts([text("t"), ask]))).toEqual(["t", "q"]);
 });
+
+test("a published artifact keeps its card on show, once, by its newest call", () => {
+  const publish = (id: string, artifact: string, version: number) => tool(id, "artifact_publish", { output: `[artifact:${artifact}@${version}]\nPublished.` });
+  const s = splitTurn(segmentParts([publish("p1", "art-1", 1), publish("p2", "art-2", 1), publish("p3", "art-1", 2), text("done")]));
+  expect(s.artifacts.map((p) => p.toolCallId).sort()).toEqual(["p2", "p3"]);
+  expect(names(s.work)).toEqual(["p1", "p2", "p3"]);
+});

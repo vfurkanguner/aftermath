@@ -54,6 +54,8 @@ export const ACCOUNT_HOST_TOKEN_PATH = "/host-token";
 export const ACCOUNT_RELAY_TICKET_PATH = "/relay/ticket";
 /** Push through the Worker (AFT-552): a signed-in Mac sends one APNs request; the Worker signs it. */
 export const ACCOUNT_PUSH_SEND_PATH = "/push/send";
+/** Artifacts shared by link. */
+export const ACCOUNT_SHARES_PATH = "/shares";
 /** Cloud 3: the account's cloud hosts and their lifecycle (`GET`), and `/<id>/wake` (`POST`). */
 export const ACCOUNT_CLOUD_HOSTS_PATH = "/cloud/hosts";
 /** Cloud 3: usage (`GET`) and spend limits (`PUT`). */
@@ -99,8 +101,8 @@ export type AuthState = typeof AuthState.Type;
 
 /**
  * The renderer's view of the newest attempt: `pending` while the browser ceremony may still finish;
- * `expired` (the TTL passed: "Sign-in didn't finish") and `refused` (an account that is not this
- * Mac's owner) until the next `AuthStart`; `idle` otherwise (none, cancelled, or finished).
+ * `expired` (the TTL passed: "Sign-in didn't finish") and `refused` (another account
+ * while one is signed in) until the next `AuthStart`; `idle` otherwise (none, cancelled, or finished).
  */
 export const AUTH_ATTEMPT_STATUSES = ["idle", "pending", "expired", "refused"] as const;
 export const AuthAttemptState = Schema.Struct({ status: Schema.Literals(AUTH_ATTEMPT_STATUSES) });

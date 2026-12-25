@@ -1,14 +1,16 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { appendFile } from "node:fs/promises";
 import { app, type BrowserWindow } from "electron";
-import { SPEECH_OUT_SPEAK_CHANNEL, SPEECH_OUT_STOP_CHANNEL, type SpeechOutResult } from "./ipc.js";
-import { parseSpeak } from "./speech-out-wire.js";
+import { speechHelperBinary } from "./dictation.js";
+import { SPEECH_OUT_SPEAK_CHANNEL, SPEECH_OUT_STOP_CHANNEL, SPEECH_OUT_VOICES_CHANNEL, type SpeechOutResult } from "./ipc.js";
+import { parseSpeak, parseVoices, type SpeakRequest, type SpeechVoice } from "./speech-out-wire.js";
 import { e2eHidden, isAppPage } from "./window.js";
 
 /*
- * Voice mode (UI v3 P8d): the agent's reply read aloud with macOS's own speech, `/usr/bin/say`
- * (the system voice and rate the owner set in System Settings › Accessibility › Spoken Content).
- * One utterance per window at a time; a new one stops the last. The text goes to `say` on its
+ * Voice mode (UI v3 P8d): the agent's reply read aloud with macOS's own speech, on this Mac. The
+ * device helper's `--speak` reads it in a voice of the reply's language (the owner's own where it
+ * speaks it); a build without the helper falls back to `/usr/bin/say` and the system's voice.
+ * One utterance per window at a time; a new one stops the last. The text goes to either on its
  * stdin, never on its command line (no length limit, nothing read as an option, nothing in `ps`).
  * Nothing is logged or kept.
  */
@@ -34,8 +36,26 @@ interface Utterance {
   readonly stop: () => void;
 }
 
+/** The command that reads its stdin aloud. */
+const speakCommand = (voice: string): { command: string; args: string[] } => {
+  const helper = speechHelperBinary();
+  if (helper === null) return { command: SAY, args: ["-f", "-"] };
+  return { command: helper, args: voice === "" ? ["--speak"] : ["--speak", "--voice", voice] };
+};
+
+/** The voices on this Mac; none without the helper or in a hidden E2E app. */
+const listVoices = (): Promise<SpeechVoice[]> => {
+  const helper = e2eHidden() || standInLog() !== undefined || process.platform !== "darwin" ? null : speechHelperBinary();
+  if (helper === null) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile(helper, ["--voices"], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      resolve(error === null ? parseVoices(stdout) : []);
+    });
+  });
+};
+
 /** Speaks `text`, resolving when it ends; `onStart` gets its stopper. */
-const speakText = (text: string, onStart: (stop: () => void) => void): Promise<SpeechOutResult> => {
+const speakText = ({ text, voice }: SpeakRequest, onStart: (stop: () => void) => void): Promise<SpeechOutResult> => {
   const log = standInLog();
   if (log !== undefined || e2eHidden()) {
     return new Promise((resolve) => {
@@ -56,7 +76,8 @@ const speakText = (text: string, onStart: (stop: () => void) => void): Promise<S
     let child: ChildProcess;
     let stopped = false;
     try {
-      child = spawn(SAY, ["-f", "-"], { stdio: ["pipe", "ignore", "ignore"] });
+      const { command, args } = speakCommand(voice);
+      child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"] });
     } catch {
       resolve({ ok: false, reason: "failed" });
       return;
@@ -92,12 +113,13 @@ export const installSpeechOutIpc = (win: BrowserWindow): void => {
     const request = parseSpeak(payload);
     if (request === null) return { ok: false, reason: "invalid" };
     stopCurrent();
-    const result = await speakText(request.text, (stop) => {
+    const result = await speakText(request, (stop) => {
       current = { id: request.id, stop };
     });
     if (current?.id === request.id) current = null;
     return result;
   });
+  contents.ipc.handle(SPEECH_OUT_VOICES_CHANNEL, async (event): Promise<SpeechVoice[]> => (ownPage(event.senderFrame) ? listVoices() : []));
   contents.ipc.on(SPEECH_OUT_STOP_CHANNEL, (event) => {
     if (ownPage(event.senderFrame)) stopCurrent();
   });

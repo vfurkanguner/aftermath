@@ -9,6 +9,7 @@ import {
   ACCOUNT_HOST_TOKEN_PATH,
   ACCOUNT_RELAY_TICKET_PATH,
   ACCOUNT_PUSH_SEND_PATH,
+  ACCOUNT_SHARES_PATH,
   CLOUD_HOST_STATES,
   type CloudHostState,
   type CloudLimitReached,
@@ -127,7 +128,7 @@ export interface AccountClient {
   readonly accessToken: () => Promise<string | undefined>;
   /** Writes this Mac's row; false when it was not written (no token, refused, unreachable). */
   readonly putMac: (row: MacRow) => Promise<boolean>;
-  /** Deletes this Mac's row (best effort). */
+  /** Deletes one of the account's own rows; true when it is gone (it may not have been there). */
   readonly deleteMac: (hostId: string) => Promise<boolean>;
   /**
    * Cloud 2: a host admission token (`/host-token`) for `hostId` and `nonce` (the SHA-256 of this
@@ -178,6 +179,15 @@ export interface AccountClient {
    * undefined when not signed in or the Worker did not answer. Never logs the token or payload.
    */
   readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined; readonly relayRefused?: boolean | undefined } | undefined>;
+  /**
+   * Artifacts shared by link: makes a share (`POST`, no id), replaces its files, or ends it. The
+   * Worker's status (0: no answer; 401: not signed in), and the share after one is stored.
+   */
+  readonly shareRequest: (
+    method: "POST" | "PUT" | "DELETE",
+    id: string | null,
+    body?: Uint8Array,
+  ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string } }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -185,6 +195,8 @@ export interface AccountClient {
 }
 
 const FETCH_TIMEOUT_MS = 10_000;
+/** A share carries up to 32 MB. */
+const UPLOAD_TIMEOUT_MS = 3 * 60_000;
 
 /** An access token is renewed this long before it ends. */
 const ACCESS_MARGIN_MS = 60_000;
@@ -295,6 +307,22 @@ export const makeAccountClient = (opts: {
   };
 
   return {
+    shareRequest: async (method, id, body) => {
+      const url = `${opts.authUrl}${ACCOUNT_SHARES_PATH}${id === null ? "" : `/${encodeURIComponent(id)}`}`;
+      const response = await withAccess((token) =>
+        doFetch(url, {
+          method,
+          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/octet-stream" }) },
+          ...(body === undefined ? {} : { body: body as RequestInit["body"] }),
+          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        }).catch(() => undefined),
+      );
+      // The refresh token was refused meanwhile: no longer signed in. Else the Worker did not answer.
+      if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0 };
+      const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
+      const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
+      return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };
+    },
     authUrl: opts.authUrl,
     discoveryUrl,
     accessToken,

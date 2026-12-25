@@ -62,6 +62,9 @@ export const editorStatus = (files: number): ToolStatus =>
 export const changesStatus = (totals: { readonly files: number } | null): ToolStatus =>
   totals === null || totals.files === 0 ? QUIET : still(plural(totals.files, "file", "files"));
 
+/** Artifacts: how many the project holds. */
+export const artifactsStatus = (count: number): ToolStatus => still(count === 0 ? "No artifacts yet" : plural(count, "artifact", "artifacts"));
+
 /** Metrics: what the thread has cost so far (its tokens while the price is not known). */
 export const metricsStatus = (usage: { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd: number | null; readonly partial: boolean } | null): ToolStatus => {
   const tokens = usage === null ? 0 : usage.inputTokens + usage.outputTokens;

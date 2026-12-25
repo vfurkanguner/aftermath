@@ -1,6 +1,7 @@
+import { ArtifactCard } from "./artifact-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -234,8 +235,13 @@ const Part = memo(function Part({
       return (
         <>
           <ToolRow part={part} turnOpen={turnOpen} />
-          {/* A page the agent wrote: behind the fold only its row stays, the Render moves beside the answer. */}
-          {turnOpen || part.parent !== undefined ? <HtmlFileRender threadId={threadId} part={part} /> : null}
+          {/* A page the agent wrote or published: behind the fold only its row stays, the Render or card moves beside the answer. */}
+          {turnOpen || part.parent !== undefined ? (
+            <>
+              <HtmlFileRender threadId={threadId} part={part} />
+              <ArtifactCard threadId={threadId} part={part} />
+            </>
+          ) : null}
           {/* MCP Apps: the call's view, as soon as the tool runs. */}
           {part.app !== undefined ? <McpAppView threadId={threadId} part={part} turnState={turnState} /> : null}
         </>
@@ -514,7 +520,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    */
   const renderBody = (): ReactNode[] => {
     if (!running) {
-      const { work, threads, shown, answered, pages } = splitTurn(segments);
+      const { work, threads, shown, answered, pages, artifacts } = splitTurn(segments);
       // A turn that stopped early, or said nothing, opens on what it did, unless its card (a
       // restart, a limit, an account) already says why and what is kept.
       const explained = marker !== null && marker.kind !== "stopped" && marker.kind !== "no-reply" && !(marker.kind === "failed" && turn.failureReason === null);
@@ -528,6 +534,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ),
         <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
         ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
+        ...artifacts.map((p) => <ArtifactCard key={`artifact:${p.toolCallId}`} threadId={threadId} part={p} />),
         ...(renderSegments(shown) as ReactNode[]),
         // Threads of their own work on after the turn: they follow what it said about them.
         <SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />,
@@ -597,7 +604,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
   // AFT-587 / AFT-620: a message that is a known command shows it as a chip, its arguments after it.
   // Plain text like `/tmp is full` is not in the thread's catalog and stays plain text.
-  const { quote, text: userText } = useMemo(() => splitQuote(turn.userText), [turn.userText]);
+  // Said on a design's canvas: where, over the owner's own words.
+  const note = useMemo(() => designNoteOf(turn.userText), [turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(note?.text ?? turn.userText), [note, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -612,6 +621,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {edit === null ? null : <MessageEditor threadId={threadId} edit={edit} attachments={turn.userAttachments.length} />}
+      {note === null || edit !== null ? null : (
+        <span data-testid="message-design-note" className="flex max-w-[72%] items-center gap-1.5 text-ui-sm text-text-muted">
+          <Icon name={note.commentId === undefined ? "select" : "chatCircle"} size="sm" aria-hidden />
+          <span className="truncate">{note.label}</span>
+        </span>
+      )}
       {/* A soft fill, 14 px round, at most 72 % of the column. */}
       <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">

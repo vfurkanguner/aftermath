@@ -62,7 +62,8 @@ const start = async () => {
     self: Effect.succeed({ hostId: null, name: "Studio" }),
     workspace: () => Stream.empty,
     localNetwork: Stream.empty,
-    auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+    forget: () => Effect.void,
+    auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]), removeDirectoryMachine: () => Effect.succeed(undefined) },
     cloud: undefined,
     capabilities,
   });

@@ -79,11 +79,13 @@ export interface MessageRow {
 
 /**
  * The chat as a guest sees it: the people's messages and the agent's main text, nothing else (no
- * tool calls or results, reasoning, approvals, attachments, subagents' text, usage or notices).
+ * tool calls or results, reasoning, approvals, attachments, subagents' text, usage or notices). What the
+ * agent said before and after a step are parts of one line, a paragraph apart.
  */
 export const guestLines = (rows: ReadonlyArray<MessageRow>): ReadonlyArray<GuestChatLine> => {
   const lines: GuestChatLine[] = [];
   let lastTurn: string | null = null;
+  let lastPart: unknown;
   for (const row of rows) {
     let body: Record<string, unknown>;
     try {
@@ -98,11 +100,12 @@ export const guestLines = (rows: ReadonlyArray<MessageRow>): ReadonlyArray<Guest
     } else if (row.type === "text-delta" && body.parentToolCallId === undefined && text !== "") {
       const last = lines[lines.length - 1];
       if (last !== undefined && last.role === "assistant" && lastTurn === row.turn_id) {
-        lines[lines.length - 1] = { role: "assistant", text: last.text + text };
+        lines[lines.length - 1] = { role: "assistant", text: last.text + (body.partId === lastPart ? "" : "\n\n") + text };
       } else {
         lines.push({ role: "assistant", text });
       }
       lastTurn = row.turn_id;
+      lastPart = body.partId;
     }
   }
   return lines;

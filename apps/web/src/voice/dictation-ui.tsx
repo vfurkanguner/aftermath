@@ -34,6 +34,7 @@ import {
   useDictation,
 } from "./dictation";
 import { languageName, languageNames, useEngineLocales } from "./dictation-locales";
+import { useWhisperActive } from "./whisper";
 import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
 import { microphoneName } from "./microphone-name";
@@ -53,6 +54,9 @@ let englishNames: Intl.DisplayNames | null = null;
 /** The language a dictation starts in, by name ("Turkish"): the chosen one, else the system's. */
 const useLanguageLabel = (): string => {
   const { locale } = useDictationPrefs();
+  const whisper = useWhisperActive();
+  // Whisper tells the language from the speech.
+  if (whisper && locale === "") return "any language you speak";
   const tag = locale === "" ? navigator.language : locale;
   try {
     englishNames ??= new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" });
@@ -71,6 +75,7 @@ const MAIN_LANGUAGES = 4;
 function DictationMenu({ disabled }: { disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const { locale, microphone, autoSendMs } = useDictationPrefs();
+  const whisper = useWhisperActive();
   // Asked only while the menu is open.
   const engine = useEngineLocales(open);
   const [mics, setMics] = useState<readonly string[]>([]);
@@ -107,7 +112,7 @@ function DictationMenu({ disabled }: { disabled: boolean }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="w-70" data-testid="dictation-menu">
         <DropdownMenuLabel>Language</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={current ?? ""} onValueChange={pickLanguage}>
+        <DropdownMenuRadioGroup value={(whisper ? locale : current) ?? ""} onValueChange={pickLanguage}>
           {main.map((tag) => (
             <DropdownMenuRadioItem key={tag} value={tag} data-testid={`dictation-language-${tag}`}>
               <span className="truncate" lang={tag}>
@@ -121,7 +126,7 @@ function DictationMenu({ disabled }: { disabled: boolean }) {
           <DropdownMenuSubContent className="max-h-80 w-60 overflow-y-auto">
             <DropdownMenuRadioGroup value={locale === "" ? SYSTEM : locale} onValueChange={pickLanguage}>
               <DropdownMenuRadioItem value={SYSTEM} data-testid="dictation-language-system">
-                <span className="truncate">Same as your Mac · {languageName(navigator.language)}</span>
+                <span className="truncate">{whisper ? "Automatic, from what you say" : `Same as your Mac · ${languageName(navigator.language)}`}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuSeparator />
               {more.map((tag) => (

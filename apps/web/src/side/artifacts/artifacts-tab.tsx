@@ -1,0 +1,274 @@
+import type { Artifact, ArtifactVersion } from "@aftermath/contracts";
+import { type ReactNode, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { ListItem } from "@/components/ui/list-item";
+import { Spinner } from "@/components/ui/spinner";
+import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { pushNoticeToast } from "@/board/toast-store";
+import { artifactPublished, loadArtifact, loadArtifacts, useArtifact, useArtifacts } from "@/data/artifacts";
+import { call } from "@/data/connection";
+import { useDesignComments } from "@/data/design-comments";
+import type { ActiveChat } from "@/dock/dock-store";
+import { canRender, frameSrc, SandboxedFrame } from "@/frames/sandboxed-frame";
+import { cn } from "@/lib/utils";
+import { agoText } from "@/scm/scm-view";
+import { bridge, openInBrowser } from "../browser/browser-store";
+import { setTabArtifact, type SideTab } from "../side-tabs-store";
+import { BuildDialog } from "./build-dialog";
+import { ShareButton } from "./share-button";
+import { CommentsPanel } from "./design-notes";
+import { DesignCanvas, ModeButtons, useCanvas, useDesign, useDesignTools, ZoomControls } from "./design-canvas";
+
+/*
+ * The side panel's Artifacts tab: what the project's agents made to look at. A list, or one
+ * artifact: its page in a sandboxed frame that reaches no network, any version of it, Reload and
+ * Open in browser; a design is its canvas instead (`design-canvas.tsx`). The newest version follows each publish; a version picked by hand stays.
+ */
+
+const GONE = "This artifact is no longer available.";
+const FAILED = "Couldn't load this artifact.";
+
+export function ArtifactsTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
+  const show = (id: string | null, version?: number): void => setTabArtifact(chat.key, tab.id, id, version);
+  return tab.artifactId === undefined ? (
+    <ArtifactsList projectId={chat.projectId} onOpen={(id) => show(id)} />
+  ) : (
+    <ArtifactView
+      key={tab.artifactId}
+      chat={chat}
+      id={tab.artifactId}
+      picked={tab.artifactVersion}
+      onBack={() => show(null)}
+      onPick={(version) => show(tab.artifactId ?? null, version)}
+    />
+  );
+}
+
+function Retry({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-col items-center gap-3 p-8 text-center text-ui-sm text-text-muted">
+      {text}
+      <Button type="button" variant="outline" size="xs" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+function ArtifactsList({ projectId, onOpen }: { projectId: string; onOpen: (id: string) => void }) {
+  const { list, load } = useArtifacts(projectId);
+  const now = Date.now();
+  if (list.length === 0) {
+    if (load === "failed") return <Retry text="Couldn't load the artifacts." onRetry={() => void loadArtifacts(projectId)} />;
+    if (load !== "done") return <Loading />;
+    return (
+      <EmptyState
+        data-testid="artifacts-empty"
+        className="h-full"
+        icon="artifact"
+        title="No artifacts yet"
+        description="Ask any agent for a page or a report, or type /design for screens on a canvas. It opens here."
+      />
+    );
+  }
+  return (
+    <ul data-testid="artifacts-list" aria-label="Artifacts" className="flex h-full flex-col gap-0.5 overflow-y-auto p-2">
+      {list.map((a: Artifact) => (
+        <li key={a.id} data-testid="artifact-row" data-artifact-id={a.id} className="flex">
+          <ListItem asChild icon={<Icon name={a.kind === "design" ? "design" : "artifact"} />} title={a.title} meta={`Version ${a.version} · ${agoText(a.updatedMs, now)}`}>
+            <button type="button" onClick={() => onOpen(a.id)} />
+          </ListItem>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Loading() {
+  return (
+    <div role="status" aria-label="Loading" className="flex justify-center p-8 text-text-muted">
+      <Spinner />
+    </div>
+  );
+}
+
+function Action({ label, icon, testId, onClick }: { label: string; icon: IconName; testId: string; onClick: () => void }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <ToolbarButton aria-label={label} data-testid={testId} onClick={onClick}>
+          <Icon name={icon} />
+        </ToolbarButton>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+type Frame = { readonly key: string; readonly src: string | null };
+
+function ArtifactView({
+  chat,
+  id,
+  picked,
+  onBack,
+  onPick,
+}: {
+  chat: ActiveChat;
+  id: string;
+  picked: number | undefined;
+  onBack: () => void;
+  onPick: (version: number | undefined) => void;
+}) {
+  const { detail, load, gone } = useArtifact(id);
+  const newest = detail?.artifact.version;
+  const version = picked ?? newest;
+  const [attempt, setAttempt] = useState(0);
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const renders = canRender();
+  const isDesign = detail?.artifact.kind === "design";
+  const design = useDesign(renders ? detail?.artifact : undefined, version, attempt);
+  const canvas = useCanvas(design.screens);
+  const tools = useDesignTools();
+  const old = newest !== undefined && version !== newest;
+  const notes = useDesignComments(isDesign && renders ? id : undefined);
+  const [building, setBuilding] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const restore = async (): Promise<void> => {
+    if (version === undefined) return;
+    setRestoring(true);
+    const r = await call((c) => c.RestoreArtifact({ id, version }));
+    if (r.ok) {
+      await artifactPublished(id);
+      onPick(undefined);
+    } else pushNoticeToast("Couldn't restore this version.");
+    setRestoring(false);
+  };
+  // A frame is shown only for the version and attempt it was granted for.
+  const wanted = version === undefined ? null : `${version}#${attempt}`;
+  useEffect(() => {
+    if (!renders || detail === null || isDesign || version === undefined || wanted === null) return;
+    let stale = false;
+    void call((c) => c.GrantArtifact({ id, version })).then((r) => {
+      if (!stale) setFrame({ key: wanted, src: r.ok ? frameSrc(r.value.url) : null });
+    });
+    return () => {
+      stale = true;
+    };
+  }, [renders, detail === null, isDesign, id, version, wanted]);
+
+  const src = frame !== null && frame.key === wanted ? frame.src : undefined;
+  let body: ReactNode;
+  if (gone) body = <EmptyState className="flex-1" icon="artifact" title={GONE} />;
+  else if (detail === null) body = load === "failed" ? <Retry text={FAILED} onRetry={() => void loadArtifact(id)} /> : <Loading />;
+  else if (!renders) body = <EmptyState className="flex-1" icon="artifact" title="Open this on the Mac that runs Aftermath" description="Artifacts show only in that Mac's own window for now." />;
+  else if (isDesign) {
+    if (design.failed) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
+    else if (design.screens === null) body = <Loading />;
+    else {
+      body = (
+        <div className="flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
+          <DesignCanvas artifact={detail.artifact} newest={!old} screens={design.screens} canvas={canvas} tools={old ? null : tools} notes={notes} />
+          {tools.mode === "comment" && !old && notes !== null ? (
+            <CommentsPanel artifact={detail.artifact} notes={notes} selected={tools.comment} onSelect={tools.openComment} onVersion={(v) => onPick(v === newest ? undefined : v)} />
+          ) : null}
+        </div>
+      );
+    }
+  } else if (src === undefined) body = <Loading />;
+  else if (src === null) body = <Retry text={FAILED} onRetry={() => setAttempt((n) => n + 1)} />;
+  else {
+    body = (
+      <div className="min-h-0 flex-1">
+        <SandboxedFrame key={`${frame?.key}`} testId="artifact-frame" src={src} title={detail.artifact.title} height="100%" eager />
+      </div>
+    );
+  }
+  return (
+    <div data-testid="artifact-view" data-artifact-id={id} data-version={version} className="@container/design flex h-full min-h-0 flex-col">
+      <Toolbar aria-label="Artifact" className="border-b border-border">
+        <ToolbarGroup>
+          <Action label="All artifacts" icon="arrowLeft" testId="artifact-back" onClick={onBack} />
+        </ToolbarGroup>
+        {detail === null || version === undefined ? null : (
+          <>
+            <span className={cn("min-w-0 truncate text-ui-base text-text", isDesign && "hidden @xl/design:inline")} title={detail.artifact.title}>
+              {detail.artifact.title}
+            </span>
+            <ToolbarGroup align="end">
+              {isDesign && renders && !old ? <ModeButtons tools={tools} /> : null}
+              {isDesign && renders ? <ZoomControls canvas={canvas} /> : null}
+              <VersionMenu versions={detail.versions} version={version} newest={detail.artifact.version} onPick={onPick} />
+              {renders ? (
+                // A narrow design panel has room for one of Reload and Build; a design refreshes itself.
+                <span className={isDesign ? "hidden @md/design:contents" : "contents"}>
+                  <Action label="Reload" icon="reload" testId="artifact-reload" onClick={() => setAttempt((n) => n + 1)} />
+                </span>
+              ) : null}
+              {typeof src === "string" && bridge() !== undefined ? (
+                <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
+              ) : null}
+              <ShareButton detail={detail} />
+              {isDesign && renders && !old && design.screens?.some((s) => s.rev !== null) === true ? (
+                <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
+                  Build
+                </Button>
+              ) : null}
+              {old ? (
+                <ToolbarButton data-testid="artifact-restore" disabled={restoring} title="Make this the newest version" onClick={() => void restore()}>
+                  Restore
+                </ToolbarButton>
+              ) : null}
+            </ToolbarGroup>
+          </>
+        )}
+      </Toolbar>
+      {body}
+      {building && detail !== null && design.screens !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={design.screens} onClose={() => setBuilding(false)} /> : null}
+    </div>
+  );
+}
+
+function VersionMenu({
+  versions,
+  version,
+  newest,
+  onPick,
+}: {
+  versions: readonly ArtifactVersion[];
+  version: number;
+  newest: number;
+  onPick: (version: number | undefined) => void;
+}) {
+  const now = Date.now();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <ToolbarButton data-testid="artifact-version">
+          Version {version}
+          <Icon name="chevronDown" size="sm" aria-hidden />
+        </ToolbarButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-h-80 w-64">
+        {/* The newest is followed, not pinned: the next publish shows by itself. */}
+        <DropdownMenuRadioGroup value={String(version)} onValueChange={(v) => onPick(Number(v) === newest ? undefined : Number(v))}>
+          {versions.map((v) => (
+            <DropdownMenuRadioItem key={v.version} value={String(v.version)} data-testid="artifact-version-item" description={v.note === "" ? undefined : v.note} meta={agoText(v.createdMs, now)}>
+              Version {v.version}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

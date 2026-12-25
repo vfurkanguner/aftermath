@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { agentName } from "@/shell/sidebar-details";
 import { useDictation } from "./dictation";
 import { spokenLine } from "./spoken-lines";
-import { endVoiceMode, interruptVoice, observeVoiceThread, releaseVoicePanel, toggleVoiceMute, useVoiceMode, type VoicePhase } from "./voice-mode";
+import { endVoiceMode, holdVoicePanel, interruptVoice, observeVoiceThread, toggleVoiceMute, useVoiceMode, type VoicePhase } from "./voice-mode";
 import { VoiceSphere } from "./voice-sphere";
 
 /*
@@ -44,7 +44,7 @@ export function VoiceOverlay({ panelId, threadId }: { panelId: string; threadId:
     observeVoiceThread(threadId, view.turns, status);
   }, [threadId, view.turns, status]);
   // The panel or its chat going away ends voice mode with it.
-  useEffect(() => () => releaseVoicePanel(panelId), [panelId]);
+  useEffect(() => holdVoicePanel(panelId), [panelId]);
   // Space interrupts a reply; Esc ends it (while listening, dictation's own Esc handler cancels first, which ends it too).
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

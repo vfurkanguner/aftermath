@@ -66,8 +66,11 @@ import {
  * map and the two answers the rest of the server reads: who the owner is, and whether this Mac is
  * signed in. Local use never depends on it (owner): only remote access asks `signedIn`.
  *
- * The owner rule: the first account that signs in on this Mac is its owner; once it exists no
- * other account is made or signed in (`validateUserInfo` refuses any Worker `sub` but the owner's).
+ * The owner rule (owner request 2026-12-25; until then the first account owned the Mac for good):
+ * the Mac belongs to the account that signed in on it last. While one is signed in no other can
+ * sign in; after a sign-out any account can, and the Mac is then its own. Nothing of the account
+ * before reaches it any more: its sign-out ended every pairing, deleted its directory row and
+ * revoked its token, and phones are admitted for the signed-in account only.
  *
  * The Aftermath account (spec 2026-12-11): sign-in goes through the auth Worker (`AFTERMATH_AUTH_URL`;
  * none: no account sign-in at all). The Worker refresh token the code exchange returns is kept only
@@ -135,7 +138,7 @@ const SECRET_KEY = "secret";
  * statements, `transaction: false`, and `inSavepoint` is synchronous).
  */
 const BUSY_TIMEOUT_MS = 0;
-/** `validateUserInfo` refusals; `/auth/done?error=` carries them. */
+/** `validateUserInfo` refusals (another account while one is signed in, a link for someone else); `/auth/done?error=` carries them. */
 const NOT_OWNER = "not_owner";
 /** The callback ended anywhere but `/auth/done` (Better Auth's error page, a 5xx, an exception). */
 const CALLBACK_FAILED = "callback_failed";
@@ -144,12 +147,14 @@ const ATTEMPT_DEAD = "attempt_not_live";
 const ACCESS_DENIED = "access_denied";
 /**
  * Better Auth's answer when a Worker account meets a local account it may not link to by itself
- * (implicit linking is off): for this Mac that is another account, refused like `not_owner`.
+ * (implicit linking is off), as a passkey owner's own address: refused like `not_owner`.
  */
 const ACCOUNT_NOT_LINKED = "account_not_linked";
 const REFUSED_CODES: ReadonlySet<string> = new Set([NOT_OWNER, ACCOUNT_NOT_LINKED]);
 /** `auth_meta`: the host id of the directory row this Mac last wrote (deleted at sign-out even with remote access off). */
 const DIRECTORY_HOST_KEY = "directory_host_id";
+/** `auth_meta`: the account (`auth_user` id) that signed in on this Mac last: its owner. Absent: the first account made. */
+const OWNER_KEY = "owner_user_id";
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
 export interface Owner {
@@ -218,6 +223,8 @@ export interface AuthServiceShape {
   /** AFT-546: whether this Mac holds a Worker token now (the relay is tried only then). */
   readonly accountConnected?: () => boolean;
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
+  /** Deletes a machine's row from the account's directory; false: it could not be; undefined: no account here. */
+  readonly removeDirectoryMachine: (hostId: string) => Effect.Effect<boolean | undefined>;
   /** Cloud 3: the control plane's view of the account's cloud hosts (never dials one). */
   readonly cloudHosts: Effect.Effect<readonly CloudHostRow[] | undefined>;
   /** Shared boards: the account's organizations' boards for a `remoteKey` (undefined: not signed in or unread). */
@@ -237,6 +244,8 @@ export interface AuthServiceShape {
   readonly pushRelayReady: Effect.Effect<boolean>;
   /** One push through the Worker; undefined when not signed in or the Worker did not answer. */
   readonly pushSend: (push: PushSend) => Effect.Effect<Awaited<ReturnType<AccountClient["pushSend"]>>>;
+  /** `AccountClient.shareRequest`; undefined when no account is signed in on this Mac. */
+  readonly shareRequest: (...args: Parameters<AccountClient["shareRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["shareRequest"]>> | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
   /** `hint`: account sign-in's way in (and an email link's address), from the app's sign-in screens. */
@@ -405,7 +414,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return fresh;
       })();
 
-      /** The owner: the first account with a way to sign in (a passkey or a provider account), and its Worker account. */
+      /** The owner: the account that signed in here last (before any did: the first with a way to sign in), and its Worker account. */
       const readOwner = (): Owner | undefined => {
         const row = db
           .prepare(
@@ -415,9 +424,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
              WHERE EXISTS (SELECT 1 FROM ${AUTH_TABLES.passkey} p WHERE p.userId = u.id)
                 OR EXISTS (SELECT 1 FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id)
                 OR EXISTS (SELECT 1 FROM auth_meta m WHERE m.key = 'magic_owner' AND m.value = u.id)
-             ORDER BY u.rowid LIMIT 1`,
+             ORDER BY u.id = (SELECT m.value FROM auth_meta m WHERE m.key = ?) DESC, u.rowid LIMIT 1`,
           )
-          .get(ACCOUNT_PROVIDER_ID) as { userId: string; name: string; email: string; accountSub: string | null } | undefined;
+          .get(ACCOUNT_PROVIDER_ID, OWNER_KEY) as { userId: string; name: string; email: string; accountSub: string | null } | undefined;
         return row === undefined ? undefined : { ...row };
       };
 
@@ -639,9 +648,10 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           if (attempt.purpose !== "sign-in") return NOT_OWNER;
           const owner = readOwner();
           if (owner === undefined) return undefined;
-          if (providerId === ACCOUNT_PROVIDER_ID && owner.accountSub !== null) return sub === owner.accountSub ? undefined : NOT_OWNER;
-          // A Worker account not connected to the owner is connected from Settings, never here (not by email either).
-          return NOT_OWNER;
+          if (providerId !== ACCOUNT_PROVIDER_ID || sub === undefined) return NOT_OWNER;
+          // Any account signs in once nobody is signed in: a sign-out ended all the last one had here.
+          const me = readSignedInUser();
+          return me === undefined || accountSubOf(me.userId) === sub ? undefined : NOT_OWNER;
         },
         accountLinked: (account, proof) => {
           const attempt = liveFor(proof);
@@ -653,10 +663,10 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         mayCreateSession: (proof) => liveFor(proof)?.purpose === "sign-in",
         sessionCreated: (session, proof) => {
           const attempt = liveFor(proof);
-          const owner = readOwner();
-          // The owner rule, once more: a session for any other account never binds.
-          const ownerOk = owner === undefined || owner.userId === session.userId;
-          if (attempt === undefined || attempt.purpose !== "sign-in" || !ownerOk) {
+          // The owner rule, once more: while one account is signed in, no other's session binds.
+          const me = readSignedInUser();
+          const mayBind = me === undefined || me.userId === session.userId;
+          if (attempt === undefined || attempt.purpose !== "sign-in" || !mayBind) {
             db.prepare(`DELETE FROM ${AUTH_TABLES.session} WHERE id = ?`).run(session.id);
             return;
           }
@@ -668,6 +678,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
               attempt.method,
               new Date().toISOString(),
             );
+            // The Mac is this account's from now on.
+            db.prepare(`INSERT INTO auth_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(OWNER_KEY, session.userId);
           });
           attempts.bind(attempt.id);
           keepToken(attempt);
@@ -1086,6 +1098,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         relayTicket: (hostId, role) => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.relayTicket(hostId, role)),
         accountConnected: () => worker !== undefined && tokens?.get() != null,
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
+        removeDirectoryMachine: (hostId) =>
+          Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.deleteMac(hostId))),
         cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
         sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),
         wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
@@ -1098,6 +1112,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         pushRelayReady: Effect.sync(() => worker !== undefined && tokens?.get() != null),
+        shareRequest: (...args) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.shareRequest(...args))),
         pushSend: (push) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.pushSend(push))),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose, hint = {}) =>

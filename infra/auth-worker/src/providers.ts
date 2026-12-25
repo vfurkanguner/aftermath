@@ -91,7 +91,7 @@ const readFlow = async (ctx: Ctx, provider: WebProvider, state: string | null): 
   if (cookie === undefined || cookie === "" || state === null) return null;
   const payload = await verifyJwt(ctx.keys, cookie, TYP.state, ctx.nowS);
   if (payload === null || payload.iss !== ctx.issuer || payload.provider !== provider || typeof payload.secret !== "string") return null;
-  const request = parseRequestJson(JSON.stringify(payload.req));
+  const request = parseRequestJson(ctx, JSON.stringify(payload.req));
   if (request === null || !sameString(state, await derived(payload.secret, "state"))) return null;
   return { request, secret: payload.secret };
 };

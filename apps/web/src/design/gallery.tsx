@@ -111,6 +111,7 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
             </CardHeader>
             <CardBody>
               <Progress aria-label="Review progress" value={60} />
+              <Progress aria-label="Preparing" value={null} />
               <Field label="Branch name" hint="Letters, digits and dashes.">
                 <Input data-testid="ds-field-input" defaultValue="fix/login-redirect" />
               </Field>

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-notes", "tool": "note_create", "input": { "title": "Release plan", "body": "Ship on Friday." } },
+    { "type": "text", "text": "Done." }
+  ]
+}

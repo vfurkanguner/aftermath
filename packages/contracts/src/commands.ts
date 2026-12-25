@@ -60,7 +60,8 @@ export interface CommandsSignal {
  * Code's name, syntax and behaviour. Offered only when the chat's agent has no command of that
  * name; where it has one, its own runs. Aftermath runs a fill-in itself (never an agent turn):
  * the server's runner for it (`ChatService.registerFillIn`; AFT-586 registers `/loop`) takes the
- * message instead of the agent. A fill-in with no runner is never offered.
+ * message instead of the agent. A fill-in with no runner is never offered, but for those in
+ * `PROMPT_FILL_INS`.
  */
 export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
   {
@@ -69,7 +70,40 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
     argumentHint: "[interval] <prompt>",
     source: "fill-in",
   },
+  {
+    name: "design",
+    description: "Draw screens on a canvas, then build them",
+    argumentHint: "<what to design>",
+    source: "fill-in",
+  },
 ];
+
+/**
+ * Fill-ins that are a turn of the agent's own: the message stays as typed in the chat, and the
+ * agent gets this in its place. They need no runner.
+ */
+export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>> = {
+  design: (args) =>
+    [
+      args === "" ? "The owner wants a design and has not said of what. Ask them in one short question, and draw nothing yet." : `The owner asks for a design:\n\n${args}`,
+      "Design it on a canvas in Aftermath's side panel, with the design_ tools (aftermath-artifacts):",
+      [
+        "- First look at what the project already has: its colours, type, spacing, components and wording. Use them; do not invent a brand.",
+        "- Then call design_create with a title and the name of every screen, so the owner sees what is coming. Draw them one by one with design_screen.",
+        "- Each screen is one whole, self-contained HTML document at the screen's size, with inline CSS and no network: no CDN, web font or remote image.",
+        "- Use real copy and believable data, and draw the states that matter (empty, error, done), not only the happy one.",
+        "- For a small change to a drawn screen use design_edit. Change only what was asked.",
+        "- This is a design, not the implementation: do not change the project's files until the owner asks you to build it.",
+        "- End with a line or two on what you drew and what you need decided.",
+      ].join("\n"),
+    ].join("\n\n"),
+};
+
+/** What the agent gets for a sent message: a prompt fill-in's text, when the agent has no command of that name; else null. */
+export const promptFillInOf = (text: string, agentCommands: ReadonlyArray<ComposerCommand>): string | null => {
+  const command = fillInOf(text, agentCommands, Object.keys(PROMPT_FILL_INS));
+  return command === null ? null : (PROMPT_FILL_INS[command.name]?.(command.args) ?? null);
+};
 
 /**
  * Agent built-ins whose UI is the CLI's own terminal: never offered (each agent announces some

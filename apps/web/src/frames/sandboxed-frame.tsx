@@ -42,15 +42,16 @@ export const frameSrc = (grantUrl: string): string | null => {
 
 export const SandboxedFrame = forwardRef<
   HTMLIFrameElement,
-  { src: string; title: string; height: number | string; testId?: string; /** Load at once (an MCP App view). */ eager?: boolean }
+  { src: string; title: string; height: number | string; testId?: string; /** Load at once (an MCP App view). */ eager?: boolean; /** No tab stop: what holds it has the keyboard. */ inert?: boolean }
 >(
-  function SandboxedFrame({ src, title, height, testId, eager }, ref) {
+  function SandboxedFrame({ src, title, height, testId, eager, inert }, ref) {
     return (
       <iframe
         ref={ref}
         data-testid={testId}
         src={src}
         title={title}
+        {...(inert === true ? { tabIndex: -1 } : {})}
         sandbox={FRAME_SANDBOX}
         allow=""
         referrerPolicy="no-referrer"

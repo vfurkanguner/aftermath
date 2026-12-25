@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "vp build",
+    "build": "vp build && vp build --config vite.guest.config.ts",
+    "build:guest": "vp build --config vite.guest.config.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
