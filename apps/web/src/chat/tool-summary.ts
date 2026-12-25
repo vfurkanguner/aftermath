@@ -1,4 +1,4 @@
-import { ARTIFACT_PUBLISH_TOOL, ARTIFACTS_SERVER_NAME } from "@aftermath/contracts";
+import { ARTIFACT_PUBLISH_TOOL, ARTIFACTS_SERVER_NAME, NOTES_SERVER_NAME, PANEL_SERVER_NAME } from "@aftermath/contracts";
 import { doneCount, parseTodos, TASK_UPDATE_TOOL, TODO_WRITE_TOOL } from "@/data/task-list";
 
 const field = (input: unknown, key: string): string | null => {
@@ -19,6 +19,25 @@ const VERBS: Record<string, { pending: string; done: string; key: string }> = {
   WebFetch: { pending: "Fetch", done: "Fetched", key: "url" },
   Agent: { pending: "Start agent", done: "Ran agent", key: "description" },
   TaskCreate: { pending: "Add task", done: "Added task", key: "subject" },
+};
+
+/** The side panel's own tools: what the row says while the call runs, and once it is done. */
+const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_list`]: ["List artifacts", "Listed artifacts"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_read`]: ["Read an artifact", "Read an artifact"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_rename`]: ["Rename an artifact", "Renamed an artifact"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`]: ["Restore an artifact's version", "Restored an artifact's version"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__artifact_delete`]: ["Delete an artifact", "Deleted an artifact"],
+  [`mcp__${NOTES_SERVER_NAME}__note_list`]: ["List notes", "Listed notes"],
+  [`mcp__${NOTES_SERVER_NAME}__note_read`]: ["Read a note", "Read a note"],
+  [`mcp__${NOTES_SERVER_NAME}__note_create`]: ["Write a note", "Wrote a note"],
+  [`mcp__${NOTES_SERVER_NAME}__note_update`]: ["Edit a note", "Edited a note"],
+  [`mcp__${NOTES_SERVER_NAME}__note_pin`]: ["Pin or unpin a note", "Pinned or unpinned a note"],
+  [`mcp__${NOTES_SERVER_NAME}__note_archive`]: ["Archive or restore a note", "Archived or restored a note"],
+  [`mcp__${PANEL_SERVER_NAME}__panel_open`]: ["Open the side panel", "Opened the side panel"],
+  [`mcp__${PANEL_SERVER_NAME}__panel_close`]: ["Close the side panel", "Closed the side panel"],
+  [`mcp__${PANEL_SERVER_NAME}__panel_close_tab`]: ["Close a side panel tab", "Closed a side panel tab"],
+  [`mcp__${PANEL_SERVER_NAME}__panel_editor`]: ["Save or close a file in the Editor", "Saved or closed a file in the Editor"],
 };
 
 /**
@@ -45,8 +64,8 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     if (title !== null) return `${completed ? "Published" : "Publish"} ${title}`;
     return completed ? "Published a new version" : "Publish a new version";
   }
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__artifact_list`) return completed ? "Listed artifacts" : "List artifacts";
-  if (name === `mcp__${ARTIFACTS_SERVER_NAME}__artifact_read`) return "Read an artifact";
+  const own = OWN_TOOL_TEXT[name];
+  if (own !== undefined) return own[completed ? 1 : 0];
   const verbs = VERBS[name];
   if (verbs === undefined) return name;
   const value = field(input, verbs.key);

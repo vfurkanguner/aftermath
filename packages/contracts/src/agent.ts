@@ -45,6 +45,14 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
   // AFT-651: the chat's own history, read-only.
   `mcp__${THREAD_TOOLS_SERVER}__${THREAD_READ_TOOL}`,
+  // The side panel: opening, closing and reading what it shows changes nothing of the owner's.
+  "mcp__aftermath-panel__panel_open",
+  "mcp__aftermath-panel__panel_close",
+  "mcp__aftermath-panel__panel_close_tab",
+  "mcp__aftermath-notes__note_list",
+  "mcp__aftermath-notes__note_read",
+  "mcp__aftermath-artifacts__artifact_list",
+  "mcp__aftermath-artifacts__artifact_read",
 ];
 
 /**

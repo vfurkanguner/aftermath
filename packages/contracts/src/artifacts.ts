@@ -85,8 +85,10 @@ export const ArtifactRpcs = RpcGroup.make(
 // ------------------------------------------------------------ the agents' tools
 
 export const ARTIFACTS_SERVER_NAME = "aftermath-artifacts";
-export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read"] as const;
+export const ARTIFACT_TOOL_NAMES = ["artifact_publish", "artifact_list", "artifact_read", "artifact_rename", "artifact_restore", "artifact_delete"] as const;
 export const ARTIFACT_PUBLISH_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_publish`;
+/** Publishes an old version again, as the newest. */
+export const ARTIFACT_RESTORE_TOOL = `mcp__${ARTIFACTS_SERVER_NAME}__artifact_restore`;
 
 export interface ArtifactRef {
   readonly id: string;
@@ -107,7 +109,7 @@ export const artifactOfToolResult = (text: string): ArtifactRef | null => {
  * that names another tool never counts, whatever its text says.
  */
 export const artifactOfToolCall = (name: string, output: string | null, isError: boolean): ArtifactRef | null =>
-  output === null || isError || (name !== ARTIFACT_PUBLISH_TOOL && name.startsWith("mcp__")) ? null : artifactOfToolResult(unwrapped(output));
+  output === null || isError || (name !== ARTIFACT_PUBLISH_TOOL && name !== ARTIFACT_RESTORE_TOOL && name.startsWith("mcp__")) ? null : artifactOfToolResult(unwrapped(output));
 
 /** A result an agent passes on as its MCP JSON (`{"content":[{"type":"text","text":…}]}`), as its text. */
 const unwrapped = (output: string): string => {

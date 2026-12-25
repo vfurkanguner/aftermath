@@ -81,11 +81,12 @@ export const loadArtifact = (id: string): Promise<void> =>
     emit();
   });
 
-/** An agent published `id`: whatever shows it, or its project's list, reads it again. */
+/** An agent published, renamed or deleted `id`: whatever shows it, or its project's list, reads it again. */
 export const artifactPublished = async (id: string): Promise<void> => {
   await loadArtifact(id);
   const projectId = details.get(id)?.detail?.artifact.projectId;
-  if (projectId !== undefined && lists.has(projectId)) await loadArtifacts(projectId);
+  // One deleted before its details were read is still in the list that holds it.
+  await Promise.all([...lists].filter(([key, l]) => key === projectId || l.list.some((a) => a.id === id)).map(([key]) => loadArtifacts(key)));
 };
 
 /** A project's artifacts, the newest first; read again by each view that starts showing them. */

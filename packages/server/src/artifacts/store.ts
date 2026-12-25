@@ -76,3 +76,16 @@ export const publish = (artifact: Artifact, note: string) =>
       }),
     );
   });
+
+export const setTitle = (id: string, title: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE artifacts SET title = ${title} WHERE id = ${id}`;
+  });
+
+/** Its versions' rows go with it (the foreign key cascades). */
+export const remove = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM artifacts WHERE id = ${id}`;
+  });

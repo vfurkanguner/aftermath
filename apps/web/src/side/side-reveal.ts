@@ -99,6 +99,20 @@ export const useRevealHintElsewhere = (activeKey: string | null | undefined): El
 
 // ------------------------------------------------------------ the reveal
 
+/** Brings a chat's tab to the front: the column opens on it, or only a hint shows when the owner is in another chat. */
+export const showTab = (chatKey: string, tabId: string, kind: SideRevealKind): SideRevealDecision => {
+  if (!sideTabsOf(chatKey).some((t) => t.id === tabId)) return "none";
+  const decision = sideRevealDecision({ show: true, chatKey, activeChatKey: getActiveChat()?.key ?? null });
+  activateTab(chatKey, tabId);
+  if (decision === "reveal") {
+    clearRevealHint(chatKey);
+    if (!getSideLayout().rightOpen) toggleRight();
+  } else {
+    setRevealHint(chatKey, kind);
+  }
+  return decision;
+};
+
 /**
  * Follows one side-panel tool call's result in `chatKey`: its item goes in the chat's tab, which
  * is revealed or hinted (see the header). Null for a tool that is not a side-panel one.
@@ -115,16 +129,7 @@ export const revealSideTool = async (
   const show = sideRevealShow(tool, input);
   const target = targets.get(tool.kind) ?? defaultTarget(tool.kind);
   const tabId = await target(chatKey, { name, input, show, output });
-  if (!show || tabId === null || !sideTabsOf(chatKey).some((t) => t.id === tabId)) return "none";
-  const decision = sideRevealDecision({ show, chatKey, activeChatKey: getActiveChat()?.key ?? null });
-  activateTab(chatKey, tabId);
-  if (decision === "reveal") {
-    clearRevealHint(chatKey);
-    if (!getSideLayout().rightOpen) toggleRight();
-  } else {
-    setRevealHint(chatKey, tool.kind);
-  }
-  return decision;
+  return show && tabId !== null ? showTab(chatKey, tabId, tool.kind) : "none";
 };
 
 // ------------------------------------------------------------ following results
@@ -156,28 +161,39 @@ const liveResult = (threadId: string, e: ThreadEvent, view: ThreadView, heldSinc
   return running && (getThreadMeta(threadId)?.status ?? "idle") !== "idle";
 };
 
+/** The tool call a result answers. */
+const partOf = (view: ThreadView, e: ThreadEvent) => {
+  if (e.body.type !== "tool-result") return undefined;
+  const id = e.body.toolCallId;
+  const part = view.turns.findLast((t) => t.turnId === e.turnId)?.parts.find((p) => p.kind === "tool" && p.toolCallId === id);
+  return part?.kind === "tool" ? part : undefined;
+};
+const nameOf = (view: ThreadView, e: ThreadEvent): string => partOf(view, e)?.name ?? "";
+
 /** The side-panel tool call a result answers: its name and input. */
 const callOf = (view: ThreadView, e: ThreadEvent): { name: string; input: unknown } | null => {
   if (e.body.type !== "tool-result") return null;
-  const id = e.body.toolCallId;
-  const turn = view.turns.findLast((t) => t.turnId === e.turnId);
-  const part = turn?.parts.find((p) => p.kind === "tool" && p.toolCallId === id);
-  if (part === undefined || part.kind !== "tool") return null;
+  const part = partOf(view, e);
+  if (part === undefined) return null;
   // An agent that does not name its tools (Muse) still says what it published in the result.
   const name = artifactOfToolCall(part.name, e.body.output, e.body.isError) === null ? part.name : ARTIFACT_PUBLISH_TOOL;
   return sideRevealToolOf(name) === null ? null : { name, input: part.input };
 };
 
+/** What a result asks of the panel itself (`panel-effects.ts`); true when it was one. */
+export type EffectFollower = (threadId: string, name: string, output: string) => boolean;
+
 /** Starts following the side-panel tools' results; returns the stop. */
-export const installSideReveal = (targets: ReadonlyMap<SideRevealKind, RevealTarget>): (() => void) =>
+export const installSideReveal = (targets: ReadonlyMap<SideRevealKind, RevealTarget>, follow: EffectFollower = () => false): (() => void) =>
   onThreadFold((threadId, events, view, heldSince) => {
     for (const e of events) {
       if (e.body.type !== "tool-result" || e.body.isError || e.body.parentToolCallId !== undefined) continue;
       const key = `${threadId}:${e.body.toolCallId}`;
       if (followed.has(key) || !liveResult(threadId, e, view, heldSince)) continue;
       const c = callOf(view, e);
-      if (c === null) continue;
+      const acted = follow(threadId, nameOf(view, e), e.body.output);
+      if (c === null && !acted) continue;
       rememberOnce(followed, key);
-      void revealSideTool(threadId, c.name, c.input, targets, e.body.output);
+      if (c !== null) void revealSideTool(threadId, c.name, c.input, targets, e.body.output);
     }
   });

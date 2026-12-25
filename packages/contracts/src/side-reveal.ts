@@ -1,5 +1,5 @@
 import type { TurnToolParam } from "./agent.js";
-import { ARTIFACT_PUBLISH_TOOL } from "./artifacts.js";
+import { ARTIFACT_PUBLISH_TOOL, ARTIFACT_RESTORE_TOOL } from "./artifacts.js";
 import { BROWSER_SERVER_NAME } from "./browser.js";
 import { DEVICE_SERVER_NAME } from "./device.js";
 import { TERMINAL_SERVER_NAME } from "./terminal.js";
@@ -54,6 +54,7 @@ export const SIDE_REVEAL_TOOLS: Readonly<Record<string, SideRevealTool>> = {
   [device("device_ui_tree")]: { kind: "device", defaultShow: false },
   [terminal("terminal_open")]: { kind: "terminal", defaultShow: true },
   [ARTIFACT_PUBLISH_TOOL]: { kind: "artifacts", defaultShow: true },
+  [ARTIFACT_RESTORE_TOOL]: { kind: "artifacts", defaultShow: true },
 };
 
 /** The side-panel tool a full tool name is, or null. */

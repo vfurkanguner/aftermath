@@ -3,6 +3,8 @@ import {
   ARTIFACT_ENTRY,
   ARTIFACT_NOTE_MAX,
   ARTIFACT_TITLE_MAX,
+  artifactChangedMarker,
+  type ArtifactFailed,
   artifactMarker,
   ARTIFACTS_SERVER_NAME,
   type TurnToolResult,
@@ -39,9 +41,11 @@ const refused = (text: string): TurnToolResult => ({ text, isError: true });
 export const ARTIFACT_TOOL_COPY = {
   published: (a: Artifact) =>
     `${artifactMarker({ id: a.id, version: a.version })} Published "${a.title}", version ${a.version}. The owner sees it in the side panel. For a change, publish again with artifact "${a.id}".`,
+  renamed: (a: Artifact) => `${artifactChangedMarker(a.id)} Renamed to "${a.title}".`,
+  deleted: (a: Artifact) => `${artifactChangedMarker(a.id)} Deleted "${a.title}" and all its versions.`,
   none: "This project has no artifacts yet.",
   notFound: "There is no such artifact or version in this project. artifact_list lists them.",
-  failed: "Aftermath could not read its artifacts.",
+  failed: "Aftermath could not reach its artifacts; try again.",
   noFile: (file: string, files: ReadonlyArray<string>) => `No file ${file} in this version. Its files: ${files.join(", ")}`,
   notText: (file: string) => `${file} is not a text file.`,
 } as const;
@@ -58,7 +62,9 @@ const wholeOf = (input: Readonly<Record<string, unknown>>, key: string, min: num
   return Number.isInteger(n) && n >= min ? n : undefined;
 };
 
-export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "list" | "read">, turn: ArtifactToolsTurn): TurnToolServer => ({
+const failure = (e: ArtifactFailed) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : ARTIFACT_TOOL_COPY.failed));
+
+export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "list" | "read" | "rename" | "remove">, turn: ArtifactToolsTurn): TurnToolServer => ({
   name: ARTIFACTS_SERVER_NAME,
   tools: withSideRevealParam(ARTIFACTS_SERVER_NAME, [
     {
@@ -132,9 +138,54 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
             const more = end < text.length ? ` Read on with offset ${end} (of ${text.length}).` : "";
             return ok(`"${r.artifact.title}", version ${r.version}. Files: ${r.files.join(", ")}.${more}\n\n${text.slice(offset, end)}`);
           }),
-          Effect.catch((e) => Effect.succeed(refused(e.reason === "not-found" ? ARTIFACT_TOOL_COPY.notFound : ARTIFACT_TOOL_COPY.failed))),
+          Effect.catch(failure),
         );
       },
+    },
+    {
+      name: "artifact_rename",
+      description: "Give an artifact another title. Its page and versions stay as they are.",
+      params: [
+        { name: "artifact", description: "The artifact's id.", required: true },
+        { name: "title", description: `The new title, at most ${ARTIFACT_TITLE_MAX} characters.`, required: true },
+      ],
+      call: (input) => {
+        const title = textOf(input, "title");
+        if (title === undefined) return Effect.succeed(refused("title is required."));
+        return artifacts.rename(turn.projectId, textOf(input, "artifact")?.trim() ?? "", title).pipe(
+          Effect.map((a) => ok(ARTIFACT_TOOL_COPY.renamed(a))),
+          Effect.catch(failure),
+        );
+      },
+    },
+    {
+      name: "artifact_restore",
+      description: "Bring back an earlier version of an artifact: its files are published again as the newest version. Nothing is lost.",
+      params: [
+        { name: "artifact", description: "The artifact's id.", required: true },
+        { name: "version", description: "The version to bring back.", required: true },
+      ],
+      call: (input) => {
+        const version = wholeOf(input, "version", 1);
+        const artifactId = textOf(input, "artifact")?.trim();
+        if (version === undefined || artifactId === undefined) return Effect.succeed(refused(ARTIFACT_TOOL_COPY.notFound));
+        return artifacts
+          .publish({ threadId: turn.threadId, projectId: turn.projectId, artifactId, fromVersion: version, note: `Restored version ${version}` })
+          .pipe(
+            Effect.map((a) => ok(ARTIFACT_TOOL_COPY.published(a))),
+            Effect.catch((e) => Effect.succeed(refused(e.message))),
+          );
+      },
+    },
+    {
+      name: "artifact_delete",
+      description: "Delete an artifact with every version of it. This cannot be undone: only when the owner asked for it, or for one you published by mistake in this chat.",
+      params: [{ name: "artifact", description: "The artifact's id.", required: true }],
+      call: (input) =>
+        artifacts.remove(turn.projectId, textOf(input, "artifact")?.trim() ?? "").pipe(
+          Effect.map((a) => ok(ARTIFACT_TOOL_COPY.deleted(a))),
+          Effect.catch(failure),
+        ),
     },
   ]),
 });

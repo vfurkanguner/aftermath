@@ -28,6 +28,7 @@ import { installTasksAutoOpen } from "@/side/tasks/tasks-auto-open";
 import { installBrowserEvents } from "@/side/browser/browser-store";
 import { installSideReveal } from "@/side/side-reveal";
 import { SIDE_REVEAL_TARGETS } from "@/side/side-reveal-targets";
+import { followPanelEffect } from "@/side/panel-effects";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
 import { DesignGalleryHost } from "@/design/gallery-host";
 import { dismissLaunchScreen } from "@/launch/launch-screen";
@@ -77,7 +78,7 @@ export function App() {
   useEffect(installBrowserEvents, []);
   // An agent's side-panel tool (browser_open, device_open, ...): its tab shows what it opened, and
   // the column opens on it unless the call says show: false (card AFT-548).
-  useEffect(() => installSideReveal(SIDE_REVEAL_TARGETS), []);
+  useEffect(() => installSideReveal(SIDE_REVEAL_TARGETS, followPanelEffect), []);
   // A stray file drop anywhere must never navigate the window to the file.
   useEffect(() => {
     const stop = (e: Event) => e.preventDefault();

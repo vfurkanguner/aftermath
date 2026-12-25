@@ -186,6 +186,8 @@ import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { artifactHandlersLayer } from "./artifacts/handlers.js";
 import { artifactToolsProvider } from "./artifacts/mcp-tools.js";
 import { makeArtifacts } from "./artifacts/service.js";
+import { notesToolsProvider } from "./notes/mcp-tools.js";
+import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { generalDirFor, setGeneralDir } from "./general-dir.js";
@@ -850,6 +852,10 @@ export const startServer = (
     const artifacts = makeArtifacts({ dataDir: opts.dataDir, sql: Context.get(db, SqlClient.SqlClient), renders: Context.get(renders, HtmlRenders) });
     yield* artifacts.sweep;
     chatService.addTurnTools(artifactToolsProvider(artifacts));
+    // The side panel itself (open, close, what a tab shows) and its notes, for any agent.
+    const sqlClient = Context.get(db, SqlClient.SqlClient);
+    chatService.addTurnTools(notesToolsProvider(sqlClient));
+    chatService.addTurnTools(panelToolsProvider({ sql: sqlClient, artifacts }));
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),

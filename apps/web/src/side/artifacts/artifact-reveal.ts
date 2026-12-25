@@ -1,21 +1,19 @@
 import { artifactOfToolResult } from "@aftermath/contracts";
-import { artifactPublished } from "@/data/artifacts";
 import { getSideLayout, toggleRight } from "../side-layout-store";
 import type { RevealTarget } from "../side-reveal";
 import { activateTab, appendBackgroundTab, setTabArtifact, sideTabsOf } from "../side-tabs-store";
 
 /** The chat's tab of artifact `id`: the one it has, else a new one in the background. One per artifact. */
-const tabOfArtifact = (chatKey: string, id: string): string =>
+export const tabOfArtifact = (chatKey: string, id: string): string =>
   sideTabsOf(chatKey).find((t) => t.kind === "artifacts" && t.artifactId === id)?.id ?? appendBackgroundTab(chatKey, "artifacts");
 
 /**
- * The Artifacts tab for what an `artifact_publish` made. Published quietly (`show: false`), the
- * views that show the artifact already still get the new version, and no tab is made.
+ * The Artifacts tab for what an `artifact_publish` made; none when it was published quietly
+ * (`show: false`). `panel-effects.ts` refreshes what shows the artifact either way.
  */
 export const artifactRevealTarget: RevealTarget = (chatKey, c) => {
   const ref = artifactOfToolResult(c.output);
   if (ref === null) return null;
-  void artifactPublished(ref.id);
   if (!c.show) return null;
   const tabId = tabOfArtifact(chatKey, ref.id);
   setTabArtifact(chatKey, tabId, ref.id);

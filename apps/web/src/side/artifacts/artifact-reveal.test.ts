@@ -14,8 +14,6 @@ vi.mock("@/data/store", () => ({ getThreadMeta: () => undefined }));
 type Fold = (threadId: string, events: ThreadEvent[], view: unknown, heldSince: number) => void;
 let fold: Fold = () => undefined;
 vi.mock("@/data/use-thread", () => ({ onThreadFold: (l: Fold) => ((fold = l), () => undefined) }));
-const artifactPublished = vi.fn(async () => undefined);
-vi.mock("@/data/artifacts", () => ({ artifactPublished }));
 
 const tabs = await import("../side-tabs-store");
 const { installSideReveal, revealSideTool } = await import("../side-reveal");
@@ -28,7 +26,6 @@ const publish = (chat: string, id: string, version: number, input: object = {}) 
 beforeEach(() => {
   rightOpen = false;
   toggleRight.mockClear();
-  artifactPublished.mockClear();
 });
 
 test("each artifact gets one tab: a new version goes to the tab it has, and that tab follows the newest", async () => {
@@ -44,15 +41,13 @@ test("each artifact gets one tab: a new version goes to the tab it has, and that
   expect(tabs.sideTabsOf("a1")).toHaveLength(2);
   expect(tabs.activeTabId("a1")).toBe(tabs.sideTabsOf("a1")[0]!.id);
   expect(tabs.sideTabsOf("a1")[0]!.artifactVersion).toBeUndefined();
-  expect(artifactPublished).toHaveBeenLastCalledWith("one");
 });
 
-test("show: false makes no tab, but what shows the artifact is read again", async () => {
+test("show: false makes no tab and leaves the column as it is", async () => {
   activeChat = "a2";
   expect(await publish("a2", "one", 1, { show: false })).toBe("none");
   expect(tabs.sideTabsOf("a2")).toEqual([]);
   expect(rightOpen).toBe(false);
-  expect(artifactPublished).toHaveBeenCalledWith("one");
 });
 
 test("the card opens the artifact's tab and the column; an open column stays open", () => {

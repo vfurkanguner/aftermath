@@ -35,6 +35,7 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNTITLED = "Untitled";
 
 export const ARTIFACT_COPY = {
+  noVersion: "There is no such version of this artifact.",
   oneSource: "Pass either path or html, not both and not neither.",
   notFound: "There is no artifact with that id in this project. artifact_list lists them.",
   noTitle: "title is required for a new artifact.",
@@ -50,6 +51,8 @@ export interface PublishInput {
   readonly note?: string;
   /** The artifact this is a new version of. */
   readonly artifactId?: string;
+  /** In place of `path` and `html`: the files of this earlier version of it. */
+  readonly fromVersion?: number;
 }
 
 /** What went wrong, for the agent: a refusal it can act on, or the fixed `failed` line. */
@@ -72,6 +75,10 @@ export interface ArtifactsShape {
   readonly get: (id: string) => Effect.Effect<ArtifactDetail, ArtifactFailed>;
   readonly read: (projectId: string, id: string, version: number | undefined, file: string) => Effect.Effect<ArtifactFiles, ArtifactFailed>;
   readonly grant: (id: string, version: number) => Effect.Effect<HtmlRenderGrant, ArtifactFailed>;
+  /** Sets the title. */
+  readonly rename: (projectId: string, id: string, title: string) => Effect.Effect<Artifact, ArtifactFailed>;
+  /** Deletes the artifact, every version of it and their files. */
+  readonly remove: (projectId: string, id: string) => Effect.Effect<Artifact, ArtifactFailed>;
   /** Boot: removes the folders of artifacts that are gone (their project was removed). */
   readonly sweep: Effect.Effect<void>;
 }
@@ -117,8 +124,21 @@ export const makeArtifacts = (opts: {
     }
   };
 
+  const filesIn = async (dir: string): Promise<string[]> =>
+    (await readdir(dir, { recursive: true, withFileTypes: true }))
+      .filter((e) => e.isFile())
+      .map((e) => join(e.parentPath, e.name).slice(dir.length + 1))
+      .sort();
+
   const sourceOf = (input: PublishInput) =>
     Effect.gen(function* () {
+      if (input.fromVersion !== undefined) {
+        const found = yield* versionOf(input.artifactId ?? "", input.fromVersion).pipe(Effect.mapError(() => new PublishRefused(ARTIFACT_COPY.noVersion)));
+        return yield* Effect.tryPromise({
+          try: async () => Promise.all((await filesIn(found.dir)).map(async (path): Promise<SourceFile> => ({ path, bytes: await readFile(join(found.dir, path)) }))),
+          catch: () => new PublishRefused(ARTIFACT_COPY.failed),
+        });
+      }
       if ((input.path === undefined) === (input.html === undefined)) return yield* Effect.fail(new PublishRefused(ARTIFACT_COPY.oneSource));
       if (input.html !== undefined) {
         const bytes = Buffer.from(input.html, "utf8");
@@ -199,11 +219,7 @@ export const makeArtifacts = (opts: {
       if (found.artifact.projectId !== projectId) return yield* fail("not-found");
       return yield* Effect.tryPromise({
         try: async (): Promise<ArtifactFiles> => {
-          const entries = await readdir(found.dir, { recursive: true, withFileTypes: true });
-          const files = entries
-            .filter((e) => e.isFile())
-            .map((e) => join(e.parentPath, e.name).slice(found.dir.length + 1))
-            .sort();
+          const files = await filesIn(found.dir);
           // Only a listed file is read, so `file` can never leave the version's folder.
           const bytes = files.includes(file) ? await readFile(join(found.dir, file)) : null;
           return { artifact: found.artifact, version: found.version, files, bytes };
@@ -219,6 +235,28 @@ export const makeArtifacts = (opts: {
       return { url: opts.renders.grantArtifact(found.artifact.projectId, dir, ARTIFACT_ENTRY) };
     });
 
+  /** The project's own artifact, or `not-found`. */
+  const owned = (projectId: string, id: string) =>
+    get(id).pipe(Effect.flatMap((d) => (d.artifact.projectId === projectId ? Effect.succeed(d.artifact) : fail("not-found"))));
+
+  const retitle: ArtifactsShape["rename"] = (projectId, id, title) =>
+    Effect.gen(function* () {
+      const artifact = yield* owned(projectId, id);
+      const clean = oneLine(title, ARTIFACT_TITLE_MAX);
+      if (clean === "") return artifact;
+      yield* db(store.setTitle(id, clean));
+      return { ...artifact, title: clean };
+    }).pipe(publishing.withPermits(1));
+
+  const remove: ArtifactsShape["remove"] = (projectId, id) =>
+    Effect.gen(function* () {
+      const artifact = yield* owned(projectId, id);
+      yield* db(store.remove(id));
+      // Files left by a failed removal have no row: the next boot's sweep takes them.
+      yield* Effect.promise(() => rm(join(root, artifact.id), { recursive: true, force: true }).catch(() => undefined));
+      return artifact;
+    }).pipe(Effect.uninterruptible, publishing.withPermits(1));
+
   const sweep = Effect.gen(function* () {
     // The folders first: one made after this read is not looked at.
     const names = yield* Effect.promise(() => readdir(root).then((n) => n, () => [] as string[]));
@@ -229,5 +267,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, list: (projectId) => db(store.list(projectId)), get, read, grant, sweep };
+  return { publish, list: (projectId) => db(store.list(projectId)), get, read, grant, rename: retitle, remove, sweep };
 };

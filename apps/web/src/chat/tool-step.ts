@@ -1,4 +1,4 @@
-import { ARTIFACTS_SERVER_NAME } from "@aftermath/contracts";
+import { ARTIFACTS_SERVER_NAME, NOTES_SERVER_NAME } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
 import type { StepTone } from "@/components/ui/step-mark";
 
@@ -40,6 +40,7 @@ export const toolIcon = (name: string): IconName => {
   if (known !== undefined) return known;
   if (/^mcp__aftermath[-_]board__/.test(name)) return "board";
   if (name.startsWith(`mcp__${ARTIFACTS_SERVER_NAME}__`)) return "artifact";
+  if (name.startsWith(`mcp__${NOTES_SERVER_NAME}__`)) return "note";
   if (name.startsWith("mcp__")) return "mcp";
   return "tool";
 };

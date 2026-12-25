@@ -244,3 +244,29 @@ test("owner chats get the tools, with every agent; a card's turn and a remote no
       expect((yield* artifacts.get(id)).versions.map((v) => v.agent)).toEqual(["codex", "claude"]);
     }),
   ));
+
+test("rename, restore and delete: a restored version is a new one; a deleted artifact leaves no row or file", () =>
+  run(({ artifacts, tool, projectId }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("artifact_publish", { title: "a", html: "one" })).text)!;
+      yield* tool("artifact_publish", { artifact: id, html: "two" });
+      expect((yield* tool("artifact_rename", { artifact: id, title: " New  name " })).isError).toBe(false);
+      const restored = yield* tool("artifact_restore", { artifact: id, version: "1" });
+      expect(artifactOfToolResult(restored.text)).toEqual({ id, version: 3 });
+      expect(readFileSync(at(id, "v3", "index.html"), "utf8")).toBe("one");
+      const detail = yield* artifacts.get(id);
+      expect(detail.artifact.title).toBe("New name");
+      expect(detail.versions.map((v) => v.note)).toEqual(["Restored version 1", "", ""]);
+      expect(yield* tool("artifact_restore", { artifact: id, version: 9 })).toEqual({ text: ARTIFACT_COPY.noVersion, isError: true });
+
+      const other = yield* Projects.insertOrGet({ name: "q", path: join(project, "q") });
+      for (const [name, input] of [["artifact_rename", { title: "x" }], ["artifact_restore", { version: 1 }], ["artifact_delete", {}]] as const) {
+        expect((yield* tool(name, { artifact: id, ...input }, other.id)).isError, name).toBe(true);
+      }
+      expect((yield* artifacts.get(id)).artifact).toMatchObject({ title: "New name", version: 3 });
+
+      expect((yield* tool("artifact_delete", { artifact: id })).isError).toBe(false);
+      expect(yield* artifacts.list(projectId)).toEqual([]);
+      expect(existsSync(at(id))).toBe(false);
+    }),
+  ));
