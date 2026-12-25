@@ -351,6 +351,8 @@ export const importBundle = (
                 model: cardEntry.model,
                 permissionMode: cardEntry.permissionMode,
                 accountId: account.id,
+                // 0101: whether it must stay sandboxed is not in the bundle; its thread's sandbox says it.
+                keepSandboxed: root.sandbox === "on",
               });
               yield* Cards.setThread(cardId, threadIds.get(root.id)!);
               if (manifest.git !== null) yield* Cards.setSlug(cardId, manifest.git.slug);

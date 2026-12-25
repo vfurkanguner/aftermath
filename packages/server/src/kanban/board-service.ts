@@ -263,6 +263,8 @@ export interface BoardServiceShape {
      * recorded under the same lock (`CardRow.nonOwnerAuthor`), so the dispatcher starts it as them.
      */
     readonly nonOwnerAuthor?: string | undefined;
+    /** 0101: the text comes from a sandboxed agent or card, so this card's runs stay sandboxed. */
+    readonly keepSandboxed?: boolean | undefined;
     /**
      * Goals: `goal` makes a goal, stored in Backlog whatever `column` says (its column is derived).
      * The caller has checked who may (`mayManageGoal`).
@@ -315,6 +317,8 @@ export interface BoardServiceShape {
      * recorded under the same lock (`CardRow.nonOwnerAuthor`), so the dispatcher starts it as them.
      */
     readonly nonOwnerAuthor?: string | undefined;
+    /** 0101: the text comes from a sandboxed agent or card, so this card's runs stay sandboxed. */
+    readonly keepSandboxed?: boolean | undefined;
   }) => Effect.Effect<
     CardDetail,
     CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid
@@ -1311,6 +1315,7 @@ export const boardServiceLayer = (
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
+                if (p.keepSandboxed === true) yield* Cards.keepSandboxed(inserted.id);
                 // Goals 4: the goal's follow-up child waits on its new card too (it runs last).
                 if (parentId !== null) yield* syncGoalFollowUp(p.projectId, parentId);
                 return inserted;
@@ -1389,6 +1394,7 @@ export const boardServiceLayer = (
                     if (p.nonOwnerAuthor !== undefined && (p.title !== undefined || p.description !== undefined)) {
                       yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor);
                     }
+                    if (p.keepSandboxed === true) yield* Cards.keepSandboxed(card.id);
                     yield* Cards.update(card.id, {
                       ...(title === undefined ? {} : { title }),
                       ...(description === undefined ? {} : { description }),

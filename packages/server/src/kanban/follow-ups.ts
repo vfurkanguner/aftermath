@@ -223,7 +223,9 @@ export const followUpsWrite = (
       const holder = open.find((c) => c.id === holderId);
       if (holder === undefined || (holder.column !== "backlog" && holder.column !== "todo")) continue;
       const description = `${holder.description}\n\n${seen.map((f) => alsoSeenLine(card, f)).join("\n")}`;
-      if (fits(description)) yield* Cards.update(holderId, { description });
+      if (!fits(description)) continue;
+      if (yield* Cards.anyConfined([card.id])) yield* Cards.keepSandboxed(holderId);
+      yield* Cards.update(holderId, { description });
     }
     if (fresh.length === 0) {
       yield* CardActivity.add(card.id, followUpsDedupedLine(findings.length));
@@ -251,7 +253,7 @@ export const followUpsWrite = (
     // Goals 4: a goal's card puts its findings on the goal's one follow-up child, never a loose card.
     const goal = openGoalOf(card, now);
     if (goal !== null) {
-      const id = yield* goalFollowUpAdd(goal, section, freshKeys, now, card);
+      const id = yield* goalFollowUpAdd(goal, section, freshKeys, now, card, card.id);
       if (id !== null) {
         yield* CardActivity.add(card.id, followUpsLine(fresh.length));
         yield* recordFindings(id);
@@ -268,6 +270,7 @@ export const followUpsWrite = (
     if (Option.isSome(existing) && (existing.value.column === "backlog" || existing.value.column === "todo")) {
       const description = `${existing.value.description}${SECTION_SEPARATOR}${section}`;
       if (fits(description)) {
+        if (yield* Cards.anyConfined([card.id])) yield* Cards.keepSandboxed(existing.value.id);
         yield* Cards.update(existing.value.id, { description });
         yield* Cards.setFollowUpKeys(existing.value.id, [...existing.value.followUpKeys, ...freshKeys]);
         id = existing.value.id;
@@ -290,6 +293,7 @@ export const followUpsWrite = (
         accountId: card.accountId,
         kind: "follow-up",
         followUpKeys: freshKeys,
+        keepSandboxed: yield* Cards.anyConfined([card.id]),
       }).pipe(Effect.option);
       if (Option.isSome(opened)) {
         id = opened.value.id;
@@ -388,13 +392,17 @@ const goalFollowUpAdd = (
   keys: ReadonlyArray<string>,
   cards: ReadonlyArray<CardRow>,
   from: Pick<CardRow, "agent" | "model" | "permissionMode" | "accountId">,
+  /** The card the section's text comes from: the child stays as confined as it (0101). */
+  sourceId: string,
 ) =>
   Effect.gen(function* () {
+    const keepSandboxed = yield* Cards.anyConfined([sourceId]);
     const existing = goalFollowUpOf(cards, goal.id);
     let id: string;
     if (existing !== undefined) {
       const description = `${existing.description}${SECTION_SEPARATOR}${section}`;
       if (!fits(description)) return null;
+      if (keepSandboxed) yield* Cards.keepSandboxed(existing.id);
       yield* Cards.update(existing.id, { description });
       yield* Cards.setFollowUpKeys(existing.id, [...new Set([...existing.followUpKeys, ...keys])]);
       id = existing.id;
@@ -415,6 +423,7 @@ const goalFollowUpAdd = (
         kind: "follow-up",
         followUpKeys: [...new Set(keys)],
         parentId: goal.id,
+        keepSandboxed,
       }).pipe(Effect.option);
       if (Option.isNone(opened)) return null;
       id = opened.value.id;
@@ -460,7 +469,7 @@ export const migrateGoalFollowUps = (projectId: string, busy: (cardId: string) =
       const id =
         held !== undefined && c.followUpKeys.length > 0 && c.followUpKeys.every((k) => held.followUpKeys.includes(k))
           ? held.id
-          : yield* goalFollowUpAdd(goal, batchSection(c), c.followUpKeys, cards, c);
+          : yield* goalFollowUpAdd(goal, batchSection(c), c.followUpKeys, cards, c, c.id);
       if (id === null) continue;
       const line = movedToGoalLine(followUpsTitle(goal.title));
       if (c.column !== "backlog") {
@@ -661,6 +670,7 @@ export const followUpsBatchWrite = (p: {
       createdByTask: p.createdByTask,
       kind: "follow-up-batch",
       followUpKeys: keys,
+      keepSandboxed: yield* Cards.anyConfined(taken.map((c) => c.id)),
     });
     yield* CardActivity.add(batch.id, followUpsBatchOpenedLine(taken.length));
     for (const c of taken) {
