@@ -113,10 +113,16 @@ const showSidePanel = (): void => {
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
+/** Before the side panel shows another tab: the one that goes would take the focus with it. */
+const holdSideFocus = (): void => {
+  if (focusInSideColumn()) sidePanel()?.focus();
+};
+
 /** Opens the chat's tab of `id` in the side panel, or goes back to it; its id, or null when it cannot open. */
 const openSideTool = (id: SideKind["id"]): string | null => {
   const chat = getActiveChat();
   if (chat === null || SIDE_KINDS.find((k) => k.id === id)?.enabled(chat) !== true) return null;
+  holdSideFocus();
   const known = tabOfKind(chat.key, id);
   if (known !== null) activateTab(chat.key, known);
   const tabId = known ?? (id === "browser" ? newBrowserTab(chat.key) : openTabOfKind(chat.key, id));
@@ -153,12 +159,8 @@ const stepTab = (step: 1 | -1): void => {
     const at = tabs.findIndex((t) => t.id === activeTabId(chat.key));
     const next = tabs[(at + step + tabs.length) % tabs.length];
     if (next === undefined) return;
+    holdSideFocus();
     activateTab(chat.key, next.id);
-    // The tab that went away may have held the focus.
-    soon(() => {
-      if (!focusInSideColumn()) sidePanel()?.focus();
-      return focusInSideColumn();
-    });
     return;
   }
   if (activateSiblingTab(step)) focusActiveComposer();

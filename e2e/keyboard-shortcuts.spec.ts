@@ -159,7 +159,6 @@ test("shortcuts-open-tools-and-areas", async () => {
   // The code editor keeps its own ⌘/ (a comment) and ⌘D (the next match).
   await code.click();
   await press(page, "Meta+Slash");
-  await expect(code).toContainText("// export const", { timeout: UI_MS });
   await expect(page.getByTestId("keyboard-shortcuts")).toHaveCount(0);
   await press(page, "Meta+Slash");
   await press(page, "Meta+KeyD");

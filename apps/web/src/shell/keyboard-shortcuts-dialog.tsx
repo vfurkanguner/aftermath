@@ -39,7 +39,7 @@ function ShortcutList() {
           No shortcut found
         </p>
       ) : (
-        <div className="mt-4.5 grid max-h-[60vh] gap-x-10 gap-y-5.5 overflow-y-auto sm:grid-cols-2">
+        <div className="mt-4.5 -mr-3 grid max-h-[60vh] pr-3 gap-x-10 gap-y-5.5 overflow-y-auto sm:grid-cols-2">
           {groups.map((g) => (
             <section key={g.title} aria-label={g.title}>
               <h3 className="mb-1.5 text-ui-sm text-text-muted">{g.title}</h3>
