@@ -139,4 +139,35 @@ final class TranscriptPerformanceTests: XCTestCase {
         let elapsed = CFAbsoluteTimeGetCurrent() - start
         XCTAssertLessThan(elapsed, 0.5, "200 streaming ticks over 101 turns should finish in <500ms, took \(elapsed)s")
     }
+
+    func testFastScrollChromeHidesOnFastDragOrFlickAndRestoresWhenScrollEnds() {
+        var chrome = FastScrollChromeState()
+        XCTAssertFalse(chrome.isHidden)
+
+        // Slow reading scroll (300 pt/s) never hides header/composer.
+        chrome.beganDragging()
+        chrome.didScroll(deltaY: 30, dtSeconds: 0.1, isDragging: true, isDecelerating: false, scrollableRange: 1200, suppressed: false)
+        XCTAssertFalse(chrome.isHidden)
+
+        // Fast drag (1200 pt/s over 60pt) hides chrome immediately.
+        chrome.didScroll(deltaY: 60, dtSeconds: 0.05, isDragging: true, isDecelerating: false, scrollableRange: 1200, suppressed: false)
+        XCTAssertTrue(chrome.isHidden)
+
+        // When deceleration finishes, chrome becomes visible again immediately.
+        chrome.didEndScrolling()
+        XCTAssertFalse(chrome.isHidden)
+
+        // Fast flick release (1400 pt/s) hides chrome while decelerating, then restores on stop.
+        chrome.beganDragging()
+        chrome.willEndDragging(velocityPtPerSec: 1400, willDecelerate: true, scrollableRange: 1200, suppressed: false)
+        XCTAssertTrue(chrome.isHidden)
+        chrome.didEndScrolling()
+        XCTAssertFalse(chrome.isHidden)
+
+        // Short threads (no meaningful overflow) or suppressed states (Find/Dictation) never hide chrome.
+        chrome.willEndDragging(velocityPtPerSec: 2000, willDecelerate: true, scrollableRange: 40, suppressed: false)
+        XCTAssertFalse(chrome.isHidden)
+        chrome.willEndDragging(velocityPtPerSec: 2000, willDecelerate: true, scrollableRange: 1200, suppressed: true)
+        XCTAssertFalse(chrome.isHidden)
+    }
 }

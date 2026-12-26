@@ -446,3 +446,89 @@ public struct ScrollAnchorState: Equatable, Sendable {
         return max(minOffsetY, currentOffsetY + heightDeltaAboveViewport)
     }
 }
+
+// MARK: - Fast-scroll chrome visibility state machine
+
+/// Pure state machine that hides thread chrome (header & composer) during fast scrolling/flicks
+/// and reveals it smoothly as soon as scrolling finishes.
+public struct FastScrollChromeState: Equatable, Sendable {
+    public private(set) var isHidden: Bool = false
+    private var fastTravelAccumulator: Double = 0
+
+    /// Minimum speed (pt/s) during an active drag to count toward hiding chrome.
+    public let dragHideSpeedPtPerSec: Double
+    /// Minimum continuous fast drag distance (pt) before hiding chrome.
+    public let dragHideDistancePt: Double
+    /// Minimum flick release velocity (pt/s) to hide chrome immediately on release.
+    public let flickHideSpeedPtPerSec: Double
+    /// Minimum scrollable overflow (pt) required before chrome hiding can activate.
+    public let minScrollableRangePt: Double
+
+    public init(
+        dragHideSpeedPtPerSec: Double = 650,
+        dragHideDistancePt: Double = 48,
+        flickHideSpeedPtPerSec: Double = 850,
+        minScrollableRangePt: Double = 120
+    ) {
+        self.dragHideSpeedPtPerSec = dragHideSpeedPtPerSec
+        self.dragHideDistancePt = dragHideDistancePt
+        self.flickHideSpeedPtPerSec = flickHideSpeedPtPerSec
+        self.minScrollableRangePt = minScrollableRangePt
+    }
+
+    public mutating func beganDragging() {
+        fastTravelAccumulator = 0
+    }
+
+    public mutating func didScroll(
+        deltaY: Double,
+        dtSeconds: Double,
+        isDragging: Bool,
+        isDecelerating: Bool,
+        scrollableRange: Double,
+        suppressed: Bool
+    ) {
+        if suppressed || scrollableRange < minScrollableRangePt {
+            isHidden = false
+            fastTravelAccumulator = 0
+            return
+        }
+        guard isDragging || isDecelerating else { return }
+        guard dtSeconds > 0.0005 else { return }
+        let speed = abs(deltaY) / dtSeconds
+        if speed >= dragHideSpeedPtPerSec {
+            fastTravelAccumulator += abs(deltaY)
+            if fastTravelAccumulator >= dragHideDistancePt {
+                isHidden = true
+            }
+        } else if isDragging {
+            fastTravelAccumulator = max(0, fastTravelAccumulator - abs(deltaY))
+        }
+    }
+
+    /// `velocityPtPerSec`: release speed from `scrollViewWillEndDragging` (`abs(velocity.y) * 1000`).
+    public mutating func willEndDragging(
+        velocityPtPerSec: Double,
+        willDecelerate: Bool,
+        scrollableRange: Double,
+        suppressed: Bool
+    ) {
+        if suppressed || scrollableRange < minScrollableRangePt {
+            isHidden = false
+            fastTravelAccumulator = 0
+            return
+        }
+        if willDecelerate, abs(velocityPtPerSec) >= flickHideSpeedPtPerSec {
+            isHidden = true
+        } else if !willDecelerate {
+            isHidden = false
+            fastTravelAccumulator = 0
+        }
+    }
+
+    public mutating func didEndScrolling() {
+        isHidden = false
+        fastTravelAccumulator = 0
+    }
+}
+

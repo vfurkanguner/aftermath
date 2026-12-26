@@ -18,6 +18,10 @@ struct ThreadScreen: View {
     /// The transcript is scrolled to (near) its end, so new events keep it there. Scrolled up to
     /// read, it stays put instead of being pulled back down on every streamed event.
     @State private var atBottom = true
+    /// Hides the header & composer during fast scrolling and reveals them when scrolling stops.
+    @State private var chromeHidden = false
+    @State private var headerHeight: CGFloat = Theme.Size.touch + Theme.Space.s3
+    @State private var composerHeight: CGFloat = Theme.Size.touch * 2 + Theme.Space.s8
     /// Imperative scroll request (jump-to-bottom button, send from this phone, or Find in thread).
     @State private var scrollCommand: TranscriptScrollCommand?
     @State private var scrollCommandSeq = 0
@@ -50,36 +54,60 @@ struct ThreadScreen: View {
     private var summary: ThreadSummary? { host.thread(threadId) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                header
-                if finding {
-                    FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
-                        go(step)
-                    } close: {
-                        finding = false
-                        query = ""
-                    }
-                }
-            }
-            .background(Theme.bg)
-
+        let hideChrome = chromeHidden && !finding && !model.dictating && !model.writingInCard
+        ZStack {
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Theme.Size.composerFade)
-                        .allowsHitTesting(false)
-                }
-                .overlay(alignment: .bottom) {
-                    if !atBottom, model.loaded {
-                        toBottom
-                            .padding(.bottom, Theme.Space.s2)
+
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    if finding {
+                        FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
+                            go(step)
+                        } close: {
+                            finding = false
+                            query = ""
+                        }
                     }
                 }
+                .background(Theme.bg.ignoresSafeArea(edges: .top))
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    if newHeight > 0, abs(newHeight - headerHeight) > 0.5 { headerHeight = newHeight }
+                }
+                .offset(y: hideChrome ? -(headerHeight + Theme.Space.s16) : 0)
+                .opacity(hideChrome ? 0 : 1)
+                .allowsHitTesting(!hideChrome)
+                .animation(Theme.Motion.animation(Theme.Motion.spring, reduceMotion: reduceMotion), value: hideChrome)
 
-            ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+
+                VStack(spacing: 0) {
+                    ZStack(alignment: .bottom) {
+                        LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Theme.Size.composerFade)
+                            .allowsHitTesting(false)
+                        if !atBottom, model.loaded {
+                            toBottom
+                                .padding(.bottom, Theme.Space.s2)
+                        }
+                    }
+                    ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { newHeight in
+                            if newHeight > 0, abs(newHeight - composerHeight) > 0.5 { composerHeight = newHeight }
+                        }
+                }
+                .offset(y: hideChrome ? (composerHeight + Theme.Space.s16) : 0)
+                .opacity(hideChrome ? 0 : 1)
+                .allowsHitTesting(!hideChrome)
+                .animation(Theme.Motion.animation(Theme.Motion.spring, reduceMotion: reduceMotion), value: hideChrome)
+            }
         }
         .onChange(of: query) {
             match = max(matches.count - 1, 0)
@@ -225,8 +253,12 @@ struct ThreadScreen: View {
             children: children,
             waiting: waiting,
             dictating: model.dictating,
+            topChromeInset: headerHeight,
+            bottomChromeInset: composerHeight,
+            suppressChromeHide: finding || model.dictating || model.writingInCard,
             scrollCommand: scrollCommand,
             atBottom: $atBottom,
+            chromeHidden: $chromeHidden,
             onOpenChild: { openedChild = OpenedThread(hostId: host.id, threadId: $0) },
             onEditWaiting: { message in
                 host.outbox.remove(message.id)

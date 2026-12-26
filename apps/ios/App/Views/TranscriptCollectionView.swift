@@ -27,8 +27,12 @@ struct TranscriptCollectionView: UIViewRepresentable {
     let children: [ThreadNode]
     let waiting: [WaitingMessage]
     let dictating: Bool
+    let topChromeInset: CGFloat
+    let bottomChromeInset: CGFloat
+    let suppressChromeHide: Bool
     let scrollCommand: TranscriptScrollCommand?
     @Binding var atBottom: Bool
+    @Binding var chromeHidden: Bool
     let onOpenChild: (String) -> Void
     let onEditWaiting: (WaitingMessage) -> Void
 
@@ -47,7 +51,7 @@ struct TranscriptCollectionView: UIViewRepresentable {
         layout.minimumLineSpacing = 0
         layout.minimumInteritemSpacing = 0
         layout.estimatedItemSize = .zero
-        layout.sectionInset = UIEdgeInsets(top: Theme.Space.s3, left: 0, bottom: Theme.Space.s3, right: 0)
+        layout.sectionInset = .zero
 
         let cv = TranscriptUICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = .clear
@@ -56,6 +60,7 @@ struct TranscriptCollectionView: UIViewRepresentable {
         cv.showsHorizontalScrollIndicator = false
         cv.keyboardDismissMode = .interactive
         cv.contentInsetAdjustmentBehavior = .never
+        cv.contentInset = UIEdgeInsets(top: topChromeInset + Theme.Space.s3, left: 0, bottom: bottomChromeInset + Theme.Space.s3, right: 0)
         cv.accessibilityIdentifier = "thread-screen"
         cv.delegate = context.coordinator
 
@@ -163,8 +168,11 @@ extension TranscriptCollectionView {
         private var expandedWorkFolds: Set<String> = []
 
         private var scrollState = ScrollAnchorState(bottomSnapTolerance: Theme.Space.s6)
+        private var chromeState = FastScrollChromeState()
         private var lastObservedOffsetY: CGFloat = 0
+        private var lastScrollTimestamp: CFTimeInterval = 0
         private var reportedAtBottom = true
+        private var reportedChromeHidden = false
         private var lastHandledCommandId: Int?
 
         private var currentMessageSize: CGFloat = MessageText.size(MessageText.standard)
@@ -244,6 +252,27 @@ extension TranscriptCollectionView {
             currentIsDark = isDark
             currentShowToast = showToast
             currentReduceMotion = reduceMotion
+
+            // Keep top/bottom chrome insets synchronized with measured header/composer heights
+            // (hiding chrome uses GPU transform/opacity only, so these stay constant during scroll).
+            let targetTopInset = parent.topChromeInset + Theme.Space.s3
+            let targetBottomInset = parent.bottomChromeInset + Theme.Space.s3
+            let insetsChanged = abs(collectionView.contentInset.top - targetTopInset) > 0.5
+                || abs(collectionView.contentInset.bottom - targetBottomInset) > 0.5
+            if insetsChanged {
+                collectionView.contentInset = UIEdgeInsets(top: targetTopInset, left: 0, bottom: targetBottomInset, right: 0)
+                if scrollState.shouldAutoFollow, collectionView.bounds.height > 0 {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    applyBottomOffset(in: collectionView)
+                    CATransaction.commit()
+                }
+            }
+
+            if parent.suppressChromeHide && chromeState.isHidden {
+                chromeState.didEndScrolling()
+                publishChromeHiddenIfChanged()
+            }
 
             let newEntries = buildEntries()
             let oldIds = entries.map(\.id)
@@ -680,12 +709,18 @@ extension TranscriptCollectionView {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             lastObservedOffsetY = scrollView.contentOffset.y
+            lastScrollTimestamp = CACurrentMediaTime()
             scrollState.userBeganDragging()
+            chromeState.beganDragging()
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            let now = CACurrentMediaTime()
             let currentY = scrollView.contentOffset.y
+            let deltaY = currentY - lastObservedOffsetY
+            let dt = lastScrollTimestamp > 0 ? (now - lastScrollTimestamp) : 0
             let distance = distanceFromBottom(of: scrollView)
+
             scrollState.didScroll(
                 offsetY: Double(currentY),
                 previousOffsetY: Double(lastObservedOffsetY),
@@ -693,19 +728,53 @@ extension TranscriptCollectionView {
                 isDragging: scrollView.isDragging,
                 isDecelerating: scrollView.isDecelerating
             )
+            chromeState.didScroll(
+                deltaY: Double(deltaY),
+                dtSeconds: dt,
+                isDragging: scrollView.isDragging,
+                isDecelerating: scrollView.isDecelerating,
+                scrollableRange: Double(scrollableRange(of: scrollView)),
+                suppressed: parent.suppressChromeHide
+            )
             lastObservedOffsetY = currentY
+            lastScrollTimestamp = now
             publishAtBottomIfChanged()
+            publishChromeHiddenIfChanged()
+        }
+
+        func scrollViewWillEndDragging(
+            _ scrollView: UIScrollView,
+            withVelocity velocity: CGPoint,
+            targetContentOffset: UnsafeMutablePointer<CGPoint>
+        ) {
+            let willDecelerate = abs(velocity.y) > 0.05
+            chromeState.willEndDragging(
+                velocityPtPerSec: Double(abs(velocity.y) * 1000.0),
+                willDecelerate: willDecelerate,
+                scrollableRange: Double(scrollableRange(of: scrollView)),
+                suppressed: parent.suppressChromeHide
+            )
+            publishChromeHiddenIfChanged()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             guard !decelerate else { return }
             scrollState.userEndedScrolling(distanceFromBottom: Double(distanceFromBottom(of: scrollView)))
+            chromeState.didEndScrolling()
             publishAtBottomIfChanged()
+            publishChromeHiddenIfChanged()
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             scrollState.userEndedScrolling(distanceFromBottom: Double(distanceFromBottom(of: scrollView)))
+            chromeState.didEndScrolling()
             publishAtBottomIfChanged()
+            publishChromeHiddenIfChanged()
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            chromeState.didEndScrolling()
+            publishChromeHiddenIfChanged()
         }
 
         private func execute(_ command: TranscriptScrollCommand, in collectionView: TranscriptUICollectionView) {
@@ -761,11 +830,24 @@ extension TranscriptCollectionView {
             max(0, maxOffsetY(of: scrollView) - scrollView.contentOffset.y)
         }
 
+        private func scrollableRange(of scrollView: UIScrollView) -> CGFloat {
+            let minOffsetY = -scrollView.adjustedContentInset.top
+            return max(0, maxOffsetY(of: scrollView) - minOffsetY)
+        }
+
         private func publishAtBottomIfChanged() {
             let next = scrollState.isPinnedToBottom
             guard next != reportedAtBottom else { return }
             reportedAtBottom = next
             let binding = parent.$atBottom
+            DispatchQueue.main.async { binding.wrappedValue = next }
+        }
+
+        private func publishChromeHiddenIfChanged() {
+            let next = chromeState.isHidden
+            guard next != reportedChromeHidden else { return }
+            reportedChromeHidden = next
+            let binding = parent.$chromeHidden
             DispatchQueue.main.async { binding.wrappedValue = next }
         }
 
