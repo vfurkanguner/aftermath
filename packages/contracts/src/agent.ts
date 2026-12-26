@@ -38,6 +38,9 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_metrics`,
   // Owner 2026-12-16 (AFT-524): the e2e test slots now, read-only.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_slots`,
+  // Board Workflow v2.1: per-step CI timing & local repro commands, read-only.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_ci_timing`,
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_repro_check`,
   // Goals 3: the planning run's plan is only recorded (a draft, or applied as the owner's setting
   // says); an unattended planning run never stops to ask.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_propose_plan`,

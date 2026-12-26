@@ -1856,6 +1856,38 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guardedHere("board_slots", () => Effect.succeed(ok(engine.slotState()))),
         },
         {
+          name: "board_ci_timing",
+          description:
+            "Per-step CI/check timing for a card (read-only; omit cardId for this turn's own card): compares each check step's wall-clock and CPU time against the median of the last 10 passing runs and diagnoses normal, code-regression, or host-throttled.",
+          params: [CARD_ID_PARAM],
+          call: guardedHere("board_ci_timing", (input) =>
+            Effect.gen(function* () {
+              const caller = yield* callerOf(turn.threadId);
+              if (caller === null) return refused(TOOL_FAILED);
+              const target = yield* targetOf(caller, input);
+              if (typeof target === "string") return refused(target);
+              const report = yield* engine.cardTimingReport(target.id);
+              return ok({ cardId: target.id, report });
+            }),
+          ),
+        },
+        {
+          name: "board_repro_check",
+          description:
+            "Exact local reproduction commands for a card's workflow checks (read-only; omit cardId for this turn's own card), runnable directly inside the card's worktree without round-tripping through the queue.",
+          params: [CARD_ID_PARAM],
+          call: guardedHere("board_repro_check", (input) =>
+            Effect.gen(function* () {
+              const caller = yield* callerOf(turn.threadId);
+              if (caller === null) return refused(TOOL_FAILED);
+              const target = yield* targetOf(caller, input);
+              if (typeof target === "string") return refused(target);
+              const commands = yield* engine.cardReproCommands(target.id);
+              return ok({ cardId: target.id, commands });
+            }),
+          ),
+        },
+        {
           name: "board_goal_status",
           description:
             "One goal's status (read-only): its column (derived from its cards: backlog while all are in backlog, in_progress once any is in todo…merge, done when all are done or archived), its progress (done/total), its cards per column, each card with its column and state, and the cards that need the owner (why, and the action that unblocks it).",

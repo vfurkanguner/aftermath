@@ -389,6 +389,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchBoard: project("project"),
   CreateCard: project("project"),
   GetCard: project("card"),
+  GetCardWorkflow: project("card"),
+  GetBoardWorkflow: project("project"),
   UpdateCard: project("card"),
   MoveCard: project("card"),
   UndoStart: project("card"),

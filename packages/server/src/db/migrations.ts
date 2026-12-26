@@ -18,6 +18,10 @@ import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { artifactsMigration } from "./artifacts-schema.js";
 import { artifactSharesMigration } from "./artifact-shares-schema.js";
+import { checkAttestationsMigration } from "./check-attestations.js";
+import { worktreeSlotsMigration } from "./worktree-slots.js";
+import { cardStacksMigration } from "./card-stacks.js";
+import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
@@ -1834,4 +1838,8 @@ export const migrations = {
   "0099_design_comments": designCommentsMigration,
   "0100_artifact_shares": artifactSharesMigration,
   "0101_card_keep_sandboxed": cardKeepSandboxedMigration,
+  "0102_check_attestations": checkAttestationsMigration,
+  "0103_worktree_slots": worktreeSlotsMigration,
+  "0104_card_stacks": cardStacksMigration,
+  "0105_ci_step_telemetry": ciStepTelemetryMigration,
 };

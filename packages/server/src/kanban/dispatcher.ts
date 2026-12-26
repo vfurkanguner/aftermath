@@ -121,6 +121,8 @@ export interface StartCheck {
   readonly wipFree?: boolean;
   /** `Reachability.satisfied`: the last refresh's answer. */
   readonly satisfied: (cardId: string, depId: string) => boolean;
+  /** Board Workflow v2.1: true when a single-parent Todo card may start stacked on its parent in Verify/Review. */
+  readonly canStack?: (cardId: string, depId: string) => boolean;
   /** AFT-606: an open card waits on this card (`waitedOnIds`): a loose follow-up is pulled. */
   readonly wanted?: boolean;
 }
@@ -139,7 +141,8 @@ export const startStillAllowed = (c: StartCheck): boolean => {
   if (card === null || card.projectId !== c.projectId || !autoPullable(card, c.wanted === true) || card.attention !== null) return false;
   if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull || c.wipFree === false) return false;
   if (!sameList(card.dependsOn, c.pickedDependsOn)) return false;
-  return card.dependsOn.every((dep) => c.satisfied(card.id, dep));
+  const singleDep = card.dependsOn.length === 1;
+  return card.dependsOn.every((dep) => c.satisfied(card.id, dep) || (singleDep && c.canStack?.(card.id, dep) === true));
 };
 
 /** Why a Todo card is not being started. Mirrors `BoardCard.todoWaiting` in contracts. */
@@ -226,6 +229,8 @@ export interface DispatchInput {
   readonly nowMs: number;
   readonly projects: ReadonlyArray<DispatchProject>;
   readonly satisfied: (cardId: string, depId: string) => boolean;
+  /** Board Workflow v2.1: true when a single-parent Todo card may start stacked on its parent in Verify/Review. */
+  readonly canStack?: (cardId: string, depId: string) => boolean;
   readonly titleOf: (cardId: string) => string;
   /** Whether the card is in Done (a dependency there is unmet only because its code is not found). */
   readonly isDone: (cardId: string) => boolean;
@@ -255,7 +260,10 @@ const accountWaiting = (block: AccountBlock | null, nowMs: number): TodoWaiting 
 const waitingFor = (todo: DispatchTodo, input: DispatchInput): TodoWaiting | null => {
   if (todo.attention !== null) return { kind: "attention" };
   if (todo.overDepth) return { kind: "depth" };
-  const unmet = todo.dependsOn.filter((dep) => !input.satisfied(todo.id, dep));
+  const singleDep = todo.dependsOn.length === 1;
+  const unmet = todo.dependsOn.filter(
+    (dep) => !input.satisfied(todo.id, dep) && !(singleDep && input.canStack?.(todo.id, dep) === true),
+  );
   if (unmet.length > 0) return { kind: "dependency", on: unmet.map((id) => ({ id, title: input.titleOf(id), done: input.isDone(id) })) };
   return accountWaiting(input.accountBlock(todo.accountId), input.nowMs);
 };

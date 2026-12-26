@@ -9,6 +9,7 @@ import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as StackDb from "../db/card-stacks.js";
 import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
@@ -23,6 +24,16 @@ import { projectProfileState } from "./project-profile-store.js";
 import * as ScheduledStore from "../scheduled/store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
+import {
+  computeEnvFingerprint,
+  computeInputsHash,
+  isGitWorktreeClean,
+  lookupReusablePass,
+  readGitTreeBlobs,
+  readGitTreeSha,
+  recordAndCompareStep,
+  saveCheckAttestation,
+} from "./workflow-v2.js";
 import {
   mainRedHoldLine,
   makeMergeQueue,
@@ -233,6 +244,12 @@ export const startMergeQueue = (
             // Harness 2026-12-15: a "Flaky: …" fix card's proof (its newest test run repeated its
             // test N times, every one passing first time) counts toward the release once merged.
             yield* flakyFixMergedWrite(cardId).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
+            // Board Workflow v2.1: release any stacked child links whose parent just landed on main.
+            yield* StackDb.removeStackEntry(cardId).pipe(withDb, orElse<void>(undefined));
+            const stackedChildren = yield* StackDb.listChildren(cardId).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string }>>([]));
+            for (const child of stackedChildren) {
+              yield* StackDb.removeStackEntry(child.cardId).pipe(withDb, orElse<void>(undefined));
+            }
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
           }
@@ -334,6 +351,61 @@ export const startMergeQueue = (
         }).pipe(orElse<string | null>(null)),
       paused: (projectId) =>
         Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
+      // Board Workflow v2.1: live Pass Reuse, Step/CPU Telemetry, Stack Ordering, and Wake Notices.
+      attestations: {
+        canReuse: ({ projectId, cardId, treePath, baseSha, check }) =>
+          Effect.gen(function* () {
+            const clean = yield* Effect.promise(() => isGitWorktreeClean(treePath));
+            if (!clean) return false;
+            const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
+            const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
+            const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
+            const envFingerprint = computeEnvFingerprint();
+            const reuse = yield* lookupReusablePass({
+              projectId,
+              cardId,
+              targetTreeSha: treeSha,
+              check: { id: check.label, inputs: undefined },
+              inputsHash,
+              envFingerprint,
+              worktreeClean: clean,
+              mainHeadSha: baseSha,
+            }).pipe(withDb);
+            return reuse.reuse;
+          }).pipe(orElse(false)),
+        record: ({ projectId, cardId, treePath, baseSha, check, passed, durationMs }) =>
+          Effect.gen(function* () {
+            const clean = yield* Effect.promise(() => isGitWorktreeClean(treePath));
+            if (!clean) return;
+            const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
+            const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
+            const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
+            const envFingerprint = computeEnvFingerprint();
+            yield* saveCheckAttestation({
+              projectId,
+              cardId,
+              treeSha,
+              baseSha,
+              checkId: check.label,
+              inputsHash,
+              envFingerprint,
+              status: passed ? "passed" : "failed",
+              durationMs,
+            }).pipe(withDb);
+          }).pipe(Effect.asVoid, orElse<void>(undefined)),
+      },
+      stepTelemetry: ({ projectId, cardId, stepName, wallMs, passed }) =>
+        recordAndCompareStep({
+          projectId,
+          cardId,
+          runKind: "merge",
+          stepName,
+          wallMs,
+          status: passed ? "passed" : "failed",
+        }).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
+      stacks: (projectId) =>
+        StackDb.listProjectStacks(projectId).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
+      onWakeNotice: (notice) => board.emitWakeNotice(notice).pipe(orElse<void>(undefined)),
     };
     const queue = makeMergeQueue(deps, scope);
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.

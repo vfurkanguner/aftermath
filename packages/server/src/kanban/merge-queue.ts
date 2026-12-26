@@ -72,6 +72,7 @@ import {
 import { profileChecks, shWord, unitTestCheck, unitTestPackage, VP_TYPECHECK, workspacePackages } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
+import { orderStacksBottomUp } from "./stack-sync.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
 
 /**
@@ -898,6 +899,43 @@ export interface MergeDeps {
    * Harness 2026-12-23: why main counts as unverified (no whole-suite result on it recently), or
    * null. Absent: never (the checks as configured).
    */
+  /** Board Workflow v2.1: content-addressed pass reuse & recording for merge checks (optional). */
+  readonly attestations?: {
+    readonly canReuse: (p: {
+      readonly projectId: string;
+      readonly cardId: string;
+      readonly treePath: string;
+      readonly baseSha: string;
+      readonly check: ResolvedCheck;
+    }) => Effect.Effect<boolean>;
+    readonly record: (p: {
+      readonly projectId: string;
+      readonly cardId: string;
+      readonly treePath: string;
+      readonly baseSha: string;
+      readonly check: ResolvedCheck;
+      readonly passed: boolean;
+      readonly durationMs: number;
+    }) => Effect.Effect<void>;
+  };
+  /** Board Workflow v2.1: per-step wall-clock telemetry recorder (optional). */
+  readonly stepTelemetry?: (p: {
+    readonly projectId: string;
+    readonly cardId: string;
+    readonly stepName: string;
+    readonly wallMs: number;
+    readonly passed: boolean;
+  }) => Effect.Effect<void>;
+  /** Board Workflow v2.1: active stacked parent links for bottom-up ordering & parent-before-child gating (optional). */
+  readonly stacks?: (projectId: string) => Effect.Effect<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>;
+  /** Board Workflow v2.1: live wake notice callback on merge hold or landing (optional). */
+  readonly onWakeNotice?: (p: {
+    readonly kind: "card-merged" | "card-merge-held";
+    readonly projectId: string;
+    readonly cardId: string;
+    readonly title: string;
+    readonly summary: string;
+  }) => Effect.Effect<void>;
   readonly mainUnverified?: (projectId: string) => Effect.Effect<string | null>;
   readonly mergedTestResults?: (
     projectId: string,
@@ -1761,8 +1799,18 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const placed = placements[index]!;
           if (!(yield* mark("merging", placed.kind === "machine" ? runnerCheckLabel(check.label, placed.name) : check.label)))
             return { kind: "skipped", reason: "left Merge" } as const;
+          // Board Workflow v2.1: sound pass reuse skips identical already-attested checks in 0ms.
+          if (
+            placed.kind === "this-mac" &&
+            deps.attestations !== undefined &&
+            (yield* deps.attestations.canReuse({ projectId, cardId, treePath: path, baseSha: targetSha, check }))
+          ) {
+            yield* log(`merge ${cardId}: reused attested pass for ${check.label}`);
+            continue;
+          }
           // AFT-610: the project's vars and secrets first, so the cache and the pin win.
           const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+          const checkStarted = Date.now();
           let ran: CheckOutcome;
           /** Whether the check ran sandboxed (a runner always sandboxes its checks). */
           let sandboxed = true;
@@ -1786,8 +1834,29 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             sandboxed = policy !== null;
             ran = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } });
           }
+          const checkDurationMs = Math.max(0, Date.now() - checkStarted);
           // Its output is masked of the secrets before it reaches the card's note or a fix agent.
           const outcome = maskSecretsDeep(ran, projectEnv.secretValues);
+          if (deps.stepTelemetry !== undefined) {
+            yield* deps.stepTelemetry({
+              projectId,
+              cardId,
+              stepName: `merge:${check.label}`,
+              wallMs: checkDurationMs,
+              passed: outcome.kind === "passed",
+            });
+          }
+          if (placed.kind === "this-mac" && deps.attestations !== undefined) {
+            yield* deps.attestations.record({
+              projectId,
+              cardId,
+              treePath: path,
+              baseSha: targetSha,
+              check,
+              passed: outcome.kind === "passed",
+              durationMs: checkDurationMs,
+            });
+          }
           if (outcome.kind === "failed") {
             // AFT-598: a Node far from the project's is named on the failing check.
             const hint = yield* Effect.promise(() => (deps.nodeHint ?? nodeHintFor)(path).catch(() => null));
@@ -2302,14 +2371,33 @@ export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): Merge
       if (yield* deps.paused(projectId)) return;
       const tried = new Set<string>();
       for (;;) {
-        const queue = queueOrder(yield* deps.cards(projectId));
-        const next = queue.find(
-          (c) => !tried.has(c.id) && (c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting")),
-        );
+        const allCards = yield* deps.cards(projectId);
+        const rawQueue = queueOrder(allCards);
+        const projectStacks = deps.stacks === undefined ? [] : yield* deps.stacks(projectId);
+        // Board Workflow v2.1 (B4): order stacks bottom-up and NEVER merge a stacked child while its parent has not landed.
+        const parentOf = new Map(projectStacks.map((s) => [s.cardId, s.parentCardId]));
+        const mergedIds = new Set(allCards.filter((c) => c.mergeState === "merged").map((c) => c.id));
+        const queue = projectStacks.length > 0 ? orderStacksBottomUp(rawQueue, projectStacks) : rawQueue;
+        const next = queue.find((c) => {
+          if (tried.has(c.id)) return false;
+          if (!(c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting"))) return false;
+          const parentId = parentOf.get(c.id);
+          if (parentId !== undefined && !mergedIds.has(parentId)) return false;
+          return true;
+        });
         if (next === undefined) return;
         tried.add(next.id);
         const result = yield* withWorktree(projectId, mergeOne(deps, next.id));
         yield* log(`merge queue: ${result.kind}`);
+        if (deps.onWakeNotice !== undefined && (result.kind === "merged" || result.kind === "waiting")) {
+          yield* deps.onWakeNotice({
+            kind: result.kind === "merged" ? "card-merged" : "card-merge-held",
+            projectId,
+            cardId: next.id,
+            title: next.title,
+            summary: result.kind === "merged" ? `Merged into main (${result.sha.slice(0, 9)})` : result.reason,
+          });
+        }
         if (yield* deps.paused(projectId)) return;
       }
     });

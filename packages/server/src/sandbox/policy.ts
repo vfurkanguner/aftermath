@@ -2,7 +2,14 @@ import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { insideWriteRoot, sandboxPathShapeIssue } from "@aftermath/agent-claude";
-import { MERGE_ENVIRONMENT_FILE, RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
+import {
+  MERGE_ENVIRONMENT_FILE,
+  RISK_POLICY_FILE,
+  WORKFLOW_CONFIG_FILE,
+  type SandboxPathIssue,
+  type SandboxPolicy,
+  type SandboxPrefs,
+} from "@aftermath/contracts";
 import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
@@ -93,6 +100,7 @@ const TOP_LEVEL_RULE_FILES = [
   ".github/workflows",
   RISK_POLICY_FILE,
   MERGE_ENVIRONMENT_FILE,
+  WORKFLOW_CONFIG_FILE,
 ] as const;
 
 /**
@@ -514,6 +522,7 @@ const RULE_FILE_NAMES: ReadonlySet<string> = new Set([
   "agents.md",
   fold(RISK_POLICY_FILE),
   fold(MERGE_ENVIRONMENT_FILE),
+  fold(WORKFLOW_CONFIG_FILE),
 ]);
 
 /**

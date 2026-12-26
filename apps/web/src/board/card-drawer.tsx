@@ -35,6 +35,7 @@ import { RiskRow } from "./card-drawer/risk-section";
 import { AcceptanceRow, BugTestRow, PriorityRow, TypeRow } from "./card-drawer/fields-section";
 import { DRAWER_COPY, useCardDrawer } from "./card-drawer/use-card-drawer";
 import { BranchValue, WorktreeSection } from "./card-drawer/worktree-section";
+import { WorkflowSection } from "./card-drawer/workflow-section";
 import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -325,6 +326,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                       </span>
                     </DetailRow>
                   ) : null}
+                  <WorkflowSection projectId={projectId} cardId={cardId} refreshKey={live?.updatedAt} />
                 </DetailList>
               </DrawerSection>
             ) : null}
