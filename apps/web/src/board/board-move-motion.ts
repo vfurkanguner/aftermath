@@ -14,7 +14,7 @@ const MAX_MOVING = 3;
 /** Measured longer ago than this (a window that was not painting): the places are stale. */
 const STALE_MS = 200;
 const CARD = '[data-testid="board-card"]';
-/** What stands in a column: its cards, and in Done the goals between them, which close the gap too. */
+/** What stands in a column: its cards, and the goals above or (in Done) between them, which close the gap too. */
 const ENTRY = `${CARD}, [data-testid="board-parent-card"]`;
 
 interface Place {
@@ -51,7 +51,7 @@ const pictureOf = (card: HTMLElement): HTMLElement => {
 /** Follows the moves on `root`'s board until the returned call. `still`: a drag is on, or just ended. */
 export const watchBoardMoves = (projectId: string, root: HTMLElement, still: () => boolean): (() => void) => {
   /** The trips under way, by card: a card moved again leaves the first one. */
-  const travellers = new Map<string, Animation>();
+  const travellers = new Map<string, { readonly trip: Animation; readonly picture: HTMLElement }>();
   /** The cards still closing or opening a gap. */
   const sliding = new Map<HTMLElement, Animation>();
   let frame = 0;
@@ -69,9 +69,19 @@ export const watchBoardMoves = (projectId: string, root: HTMLElement, still: () 
       if (body !== null) bodies.add(body);
     }
     // Measured with the last slide off: `before` had it on, so each card goes on from where it was.
-    for (const slide of sliding.values()) slide.cancel();
-    sliding.clear();
-    for (const id of moved) travellers.get(id)?.cancel();
+    // Other columns' slides go on: nothing here plays them again.
+    for (const [el, slide] of sliding) {
+      const body = bodyOf(el);
+      if (body !== null && !bodies.has(body)) continue;
+      slide.cancel();
+      sliding.delete(el);
+    }
+    for (const id of moved) {
+      const last = travellers.get(id);
+      // Its picture goes now: `oncancel` comes a frame later, with the picture at its journey's end.
+      last?.picture.remove();
+      last?.trip.cancel();
+    }
     for (const body of bodies) inView(body, after);
     const base = root.getBoundingClientRect();
     for (const [id, { el, rect }] of after) {
@@ -81,7 +91,8 @@ export const watchBoardMoves = (projectId: string, root: HTMLElement, still: () 
       const dy = old.rect.top - rect.top;
       const picture = pictures.get(id);
       if (picture === undefined) {
-        if (Math.abs(dy) < 0.5) continue;
+        // A goal that went to another column with its card is simply there.
+        if (Math.abs(dy) < 0.5 || Math.abs(dx) > 1) continue;
         const slide = el.animate([{ translate: `0 ${dy}px` }, { translate: "0 0" }], { duration: MOTION_SLOW_MS, easing: MOTION_EASING });
         sliding.set(el, slide);
         slide.onfinish = () => {
@@ -96,9 +107,9 @@ export const watchBoardMoves = (projectId: string, root: HTMLElement, still: () 
       root.append(picture);
       el.animate([{ opacity: 0 }, { opacity: 0 }], { duration: MOTION_TRAVEL_MS });
       const trip = picture.animate([{ translate: `${dx}px ${dy}px` }, { translate: "0 0" }], { duration: MOTION_TRAVEL_MS, easing: MOTION_EASING, fill: "both" });
-      travellers.set(id, trip);
+      travellers.set(id, { trip, picture });
       const arrived = (): void => {
-        if (travellers.get(id) === trip) travellers.delete(id);
+        if (travellers.get(id)?.trip === trip) travellers.delete(id);
         picture.remove();
       };
       trip.onfinish = arrived;
@@ -131,6 +142,10 @@ export const watchBoardMoves = (projectId: string, root: HTMLElement, still: () 
   return () => {
     off();
     cancelAnimationFrame(frame);
-    for (const trip of [...travellers.values(), ...sliding.values()]) trip.cancel();
+    for (const { trip, picture } of travellers.values()) {
+      picture.remove();
+      trip.cancel();
+    }
+    for (const slide of sliding.values()) slide.cancel();
   };
 };
