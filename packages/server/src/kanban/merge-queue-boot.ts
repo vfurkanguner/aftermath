@@ -34,6 +34,10 @@ import {
   recordAndCompareStep,
   saveCheckAttestation,
 } from "./workflow-v2.js";
+import { acquireMergeWarmSlot, mergeBatchSizeFor, runHiddenHoldoutChecks } from "./workflow-v2-runtime.js";
+import { harnessGit } from "../git/worktree.js";
+import { mergeTree } from "../git/merge.js";
+import { readHeads } from "../git/sync.js";
 import {
   mainRedHoldLine,
   makeMergeQueue,
@@ -406,6 +410,72 @@ export const startMergeQueue = (
       stacks: (projectId) =>
         StackDb.listProjectStacks(projectId).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
       onWakeNotice: (notice) => board.emitWakeNotice(notice).pipe(orElse<void>(undefined)),
+      // Board Workflow v2.1 (Phase 1): Fixed-Path Warm Worktree Slot Pool when enabled in aftermath.workflow.json.
+      worktreePool: {
+        acquire: ({ projectId, cardId, commitSha, mainRef }) =>
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+            if (project === null) return null;
+            const slot = yield* acquireMergeWarmSlot({
+              projectId,
+              repoRoot: project.path,
+              cardId,
+              commitSha,
+              mainRef,
+            }).pipe(withDb);
+            if (slot === null) return null;
+            return {
+              slotId: slot.slotId,
+              path: slot.path,
+              release: (poisoned: boolean) => slot.release(poisoned).pipe(withDb, orElse<void>(undefined)),
+            };
+          }).pipe(orElse<{ readonly slotId: string; readonly path: string; readonly release: (poisoned: boolean) => Effect.Effect<void> } | null>(null)),
+      },
+      // Board Workflow v2.1 (Phase 5): Repo-external Hidden Holdout Verification Checks when configured.
+      hiddenChecks: ({ projectId, treePath }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return { passed: true };
+          const policy = yield* chat.harnessSandbox(projectId, treePath);
+          if (policy === undefined) return { passed: true };
+          return yield* runHiddenHoldoutChecks({
+            repoRoot: project.path,
+            dataDir: process.env.AFTERMATH_DATA_DIR,
+            treePath,
+            sandbox: policy,
+          });
+        }).pipe(orElse<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }>({ passed: true })),
+      // Board Workflow v2.1 (Phase 4): Merge Train batching + binary-search bisect when batchSize > 1.
+      mergeTrain: {
+        batchSize: (projectId) =>
+          Projects.get(projectId).pipe(
+            withDb,
+            Effect.flatMap((p) => (Option.isSome(p) ? mergeBatchSizeFor(p.value.path) : Effect.succeed(1))),
+            orElse(1),
+          ),
+        verifyBatch: ({ projectId, cards }) =>
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+            if (project === null) return { passed: true };
+            const git = Option.getOrNull(yield* harnessGit(project.path).pipe(Effect.option));
+            if (git === null) return { passed: true };
+            const head = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+            if (head === null) return { passed: true };
+            // Verify every card in the batch merges cleanly against current HEAD without conflicts.
+            for (const c of cards) {
+              if (c.worktree === null) continue;
+              const cardHead = yield* git
+                .run(c.worktree.path, ["rev-parse", "HEAD"], { readOnly: true })
+                .pipe(Effect.map((s) => s.trim()), Effect.orElseSucceed(() => ""));
+              if (cardHead === "") continue;
+              const t = Option.getOrNull(yield* mergeTree(git, head.head, cardHead).pipe(Effect.option));
+              if (t !== null && (t.kind === "conflict" || t.kind === "error")) {
+                return { passed: false, reason: `Batch conflict on card ${c.id}` };
+              }
+            }
+            return { passed: true };
+          }).pipe(orElse<{ readonly passed: boolean; readonly reason?: string }>({ passed: true })),
+      },
     };
     const queue = makeMergeQueue(deps, scope);
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.

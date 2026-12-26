@@ -1,0 +1,462 @@
+import { execFile } from "node:child_process";
+import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { WORKFLOW_CONFIG_FILE, type SandboxPolicy } from "@aftermath/contracts";
+import { Effect, Scope } from "effect";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as AttestationDb from "../db/check-attestations.js";
+import * as Cards from "../db/cards.js";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import * as StackDb from "../db/card-stacks.js";
+import * as TelemetryDb from "../db/ci-step-telemetry.js";
+import type { RefMoveLog } from "../git/sync.js";
+import { changedFiles } from "../git/worktree.js";
+import { makeMergeQueue, mergeOne, type MergeCard, type MergeQueueDeps } from "./merge-queue.js";
+import {
+  acquireMergeWarmSlot,
+  adaptiveReviewSectionFor,
+  evaluateCardSteward,
+  formatStewardFixGuidance,
+  mergeBatchSizeFor,
+  runHiddenHoldoutChecks,
+  runParallelTier1Checks,
+  shouldSkipE2eViaTestingTrophy,
+  syncStackedChildrenForParent,
+  validateStewardFixOnWorktree,
+} from "./workflow-v2-runtime.js";
+
+const execFileAsync = promisify(execFile);
+const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
+
+const tempDirs: string[] = [];
+const freshDir = (prefix: string) => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  tempDirs.push(d);
+  return d;
+};
+
+afterEach(() => {
+  for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const initRepo = async (repo: string) => {
+  await mkdir(repo, { recursive: true });
+  await git(repo, "init", "-b", "main");
+  await git(repo, "config", "user.email", "test@example.com");
+  await git(repo, "config", "user.name", "Test");
+  appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
+  await writeFile(join(repo, "src.ts"), "export const v = 1;\n");
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-m", "init");
+  return (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+};
+
+const workflowJson = (overrides: Record<string, unknown> = {}) =>
+  JSON.stringify(
+    {
+      version: 1,
+      preserveOnReset: ["node_modules"],
+      checks: [
+        { id: "fast-unit", label: "Fast Unit", tier: "fast", scope: "repo", command: "echo ok", ecosystem: "generic" },
+        { id: "int-api", label: "API Integration", tier: "integration", scope: "repo", command: "echo int", ecosystem: "generic" },
+      ],
+      review: { adaptiveDepth: true, crossModel: true, stewardMaxLines: 40, microMutationAdvisory: true },
+      merge: { maxBatchSize: 3, optimisticPostMerge: true, autoRevertOnMainRed: false, allowStackedDeps: true, conflictFixerMaxLines: 60 },
+      maxWarmSlots: 2,
+      ...overrides,
+    },
+    null,
+    2,
+  );
+
+describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm, Steward, Pool, Train, Stack Sync, Holdout)", () => {
+  it("runs parallel Tier 1 verification with Pass Reuse + telemetry, Testing Trophy skip, Adaptive Review, and Steward validation", async () => {
+    const root = freshDir("wf-v2-rt-");
+    const dataDir = join(root, "data");
+    await mkdir(dataDir, { recursive: true });
+    const repo = join(root, "repo");
+    const wt = join(repo, ".aftermath", "worktrees", "c1");
+    await initRepo(repo);
+    await writeFile(join(repo, WORKFLOW_CONFIG_FILE), workflowJson());
+    await git(repo, "add", WORKFLOW_CONFIG_FILE);
+    await git(repo, "commit", "-m", "add workflow config");
+    const baseSha = (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+
+    await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
+    await git(repo, "worktree", "add", "-b", "aftermath/c1", wt, "main");
+    await writeFile(join(wt, "src.ts"), "export const v = 2;\n");
+    await git(wt, "add", ".");
+    await git(wt, "commit", "-m", "update v");
+    const beforeFixSha = (await git(wt, "rev-parse", "HEAD")).stdout.trim();
+
+    // 1. Adaptive Review Swarm section scales by risk/diff
+    const smallPlan = await Effect.runPromise(
+      adaptiveReviewSectionFor({ repoRoot: repo, risk: "light", unifiedDiff: "+export const v = 2;\n" }),
+    );
+    expect(smallPlan).toContain("fast-single");
+    const strictPlan = await Effect.runPromise(
+      adaptiveReviewSectionFor({ repoRoot: repo, risk: "strict", unifiedDiff: "+export const v = 2;\n" }),
+    );
+    expect(strictPlan).toContain("multi-lane");
+
+    // 2. Testing Trophy skips per-card E2E turn when aftermath.workflow.json covers Tier 0/1
+    const trophy = await Effect.runPromise(
+      shouldSkipE2eViaTestingTrophy({ repoRoot: repo, worktreePath: wt, changedFiles: ["src.ts"], risk: "normal" }),
+    );
+    expect(trophy.skip).toBe(true);
+
+    // 3. Steward eligibility + post-edit validation
+    const steward = await Effect.runPromise(
+      evaluateCardSteward({
+        repoRoot: repo,
+        risk: "normal",
+        findings: [{ severity: "blocker", text: "Fix typo", file: "src.ts", line: 1 }],
+      }),
+    );
+    expect(steward?.eligibility.eligible).toBe(true);
+    expect(formatStewardFixGuidance(steward!.eligibility, steward!.maxLines)).toContain("Bounded In-Place Steward");
+
+    await writeFile(join(wt, "src.ts"), "export const v = 3;\n");
+    const validFix = await validateStewardFixOnWorktree({
+      worktreePath: wt,
+      beforeSha: beforeFixSha,
+      allowedFiles: ["src.ts"],
+      maxLines: 40,
+    });
+    expect(validFix.accepted).toBe(true);
+
+    // Editing a file outside allowedFiles is rejected (B5)
+    await writeFile(join(wt, "other.ts"), "export const bad = true;\n");
+    await git(wt, "add", "other.ts");
+    const invalidFix = await validateStewardFixOnWorktree({
+      worktreePath: wt,
+      beforeSha: beforeFixSha,
+      allowedFiles: ["src.ts"],
+      maxLines: 40,
+    });
+    expect(invalidFix.accepted).toBe(false);
+    // Clean up worktree back to clean commit for parallel Tier 1 check
+    await git(wt, "reset", "--hard", beforeFixSha);
+    await git(wt, "clean", "-fd");
+
+    // 4. Parallel Tier 1 verification records attestations & telemetry, and reuses passes on 2nd run
+    let execCount = 0;
+    const fakeSandbox: SandboxPolicy = { allowWrite: [wt], denyWrite: [], allowRead: [wt], denyRead: [] };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const project = yield* Projects.insertOrGet({ name: "demo", path: repo });
+        yield* Cards.insert({
+          id: "c1",
+          projectId: project.id,
+          column: "review",
+          rank: "a0",
+          title: "Card 1",
+          description: "",
+          agent: "claude",
+          model: "sonnet",
+          permissionMode: "auto",
+          accountId: "a1",
+        });
+
+        const execCheck = () => {
+          execCount += 1;
+          return Effect.succeed({ kind: "passed" as const });
+        };
+
+        yield* runParallelTier1Checks({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          sandbox: fakeSandbox,
+          execCheck,
+        });
+        expect(execCount).toBe(2); // fast-unit + int-api ran once
+
+        // Running again on the same tree hits 0-exec Pass Reuse!
+        yield* runParallelTier1Checks({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          sandbox: fakeSandbox,
+          execCheck,
+        });
+        expect(execCount).toBe(2);
+
+        const atts = yield* AttestationDb.listForCard("c1");
+        expect(atts).toHaveLength(2);
+        const steps = yield* TelemetryDb.listCardStepTelemetry("c1");
+        expect(steps).toHaveLength(2);
+
+        // 5. Warm worktree slot acquisition + release
+        const slot = yield* acquireMergeWarmSlot({
+          projectId: project.id,
+          repoRoot: repo,
+          cardId: "c1",
+          commitSha: beforeFixSha,
+          mainRef: "refs/heads/main",
+        });
+        expect(slot).not.toBeNull();
+        expect(slot!.path).toContain("slot-1");
+        yield* slot!.release(false);
+      }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped),
+    );
+  });
+
+  it("syncs stacked children cleanly at turn boundaries and emits stack-conflict wake notices on conflict", async () => {
+    const root = freshDir("wf-v2-stack-");
+    const dataDir = join(root, "data");
+    await mkdir(dataDir, { recursive: true });
+    const repo = join(root, "repo");
+    const parentWt = join(repo, ".aftermath", "worktrees", "parent");
+    const childOkWt = join(repo, ".aftermath", "worktrees", "child-ok");
+    const childBadWt = join(repo, ".aftermath", "worktrees", "child-bad");
+    await initRepo(repo);
+
+    await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
+    await git(repo, "worktree", "add", "-b", "aftermath/parent", parentWt, "main");
+    await writeFile(join(parentWt, "parent.ts"), "export const p = 1;\n");
+    await git(parentWt, "add", ".");
+    await git(parentWt, "commit", "-m", "parent v1");
+    const parentV1 = (await git(parentWt, "rev-parse", "HEAD")).stdout.trim();
+
+    // Child 1 touches a disjoint file → clean merge at boundary
+    await git(repo, "worktree", "add", "-b", "aftermath/child-ok", childOkWt, parentV1);
+    await writeFile(join(childOkWt, "child.ts"), "export const c = 1;\n");
+    await git(childOkWt, "add", ".");
+    await git(childOkWt, "commit", "-m", "child ok");
+
+    // Child 2 modifies parent.ts → conflict when parent updates parent.ts
+    await git(repo, "worktree", "add", "-b", "aftermath/child-bad", childBadWt, parentV1);
+    await writeFile(join(childBadWt, "parent.ts"), "export const p = 999;\n");
+    await git(childBadWt, "add", ".");
+    await git(childBadWt, "commit", "-m", "child conflict");
+
+    // Parent advances with v2 on parent.ts
+    await writeFile(join(parentWt, "parent.ts"), "export const p = 2;\n");
+    await git(parentWt, "add", ".");
+    await git(parentWt, "commit", "-m", "parent v2");
+    const parentV2 = (await git(parentWt, "rev-parse", "HEAD")).stdout.trim();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const project = yield* Projects.insertOrGet({ name: "stack-demo", path: repo });
+        for (const id of ["parent", "child-ok", "child-bad"]) {
+          yield* Cards.insert({
+            id,
+            projectId: project.id,
+            column: "in_progress",
+            rank: id,
+            title: id,
+            description: "",
+            agent: "claude",
+            model: "sonnet",
+            permissionMode: "auto",
+            accountId: "a1",
+          });
+        }
+        yield* StackDb.upsertStackEntry({
+          cardId: "child-ok",
+          projectId: project.id,
+          parentCardId: "parent",
+          parentSyncedSha: parentV1,
+          stackRootId: "parent",
+          updatedAt: "2026-12-26T00:00:00.000Z",
+        });
+        yield* StackDb.upsertStackEntry({
+          cardId: "child-bad",
+          projectId: project.id,
+          parentCardId: "parent",
+          parentSyncedSha: parentV1,
+          stackRootId: "parent",
+          updatedAt: "2026-12-26T00:00:00.000Z",
+        });
+
+        const out = yield* syncStackedChildrenForParent({
+          projectId: project.id,
+          parentCardId: "parent",
+          parentWorktreePath: parentWt,
+          childWorktreeOf: (cid) => Effect.succeed(cid === "child-ok" ? childOkWt : childBadWt),
+          childHasLiveRun: () => false,
+          childTitleOf: (cid) => Effect.succeed(cid),
+        });
+        expect(out.synced).toEqual(["child-ok"]);
+        expect(out.conflicts).toHaveLength(1);
+        expect(out.conflicts[0]!.kind).toBe("stack-conflict");
+        expect(out.conflicts[0]!.cardId).toBe("child-bad");
+
+        const updatedOk = yield* StackDb.getStackEntry("child-ok");
+        expect(updatedOk?.parentSyncedSha).toBe(parentV2);
+      }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped),
+    );
+  });
+
+  it("wires Warm Pool, Hidden Holdout Checks, In-Queue Conflict Fixer, and Merge Train bisect into live mergeOne/makeMergeQueue", async () => {
+    const root = freshDir("wf-v2-mq-");
+    const repo = join(root, "repo");
+    const hiddenDir = join(root, "hidden-checks");
+    await mkdir(hiddenDir, { recursive: true });
+    await writeFile(
+      join(hiddenDir, "checks.json"),
+      JSON.stringify({ checks: [{ id: "secret-inv", label: "Secret Invariant", command: "false" }] }),
+    );
+    const baseSha = await initRepo(repo);
+    await writeFile(join(repo, WORKFLOW_CONFIG_FILE), workflowJson({ hiddenChecksDir: hiddenDir }));
+    await git(repo, "add", WORKFLOW_CONFIG_FILE);
+    await git(repo, "commit", "-m", "workflow with hidden checks");
+    const mainSha = (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+
+    expect(await Effect.runPromise(mergeBatchSizeFor(repo))).toBe(3);
+
+    // Verify runHiddenHoldoutChecks sanitizes hiddenDir from failure notes
+    const fakeSandbox: SandboxPolicy = { allowWrite: [], denyWrite: [], allowRead: [repo], denyRead: [] };
+    const hiddenRes = await Effect.runPromise(
+      runHiddenHoldoutChecks({
+        repoRoot: repo,
+        treePath: repo,
+        sandbox: fakeSandbox,
+        execCheck: () => Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: `Error in ${hiddenDir}/checks.json: failed`, timedOut: false }),
+      }),
+    );
+    expect(hiddenRes.passed).toBe(false);
+    expect(hiddenRes.sanitizedNote).not.toContain(hiddenDir);
+
+    // Prepare 3 cards for Merge Train bisect (c1 & c3 good, c2 bad in batch check)
+    await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
+    const makeCard = async (id: string, file: string, content: string): Promise<MergeCard & { readonly mergeQueuedAt: number | null }> => {
+      const wt = join(repo, ".aftermath", "worktrees", id);
+      await git(repo, "worktree", "add", "-b", `aftermath/${id}`, wt, mainSha);
+      await writeFile(join(wt, file), content);
+      await git(wt, "add", ".");
+      await git(wt, "commit", "-m", `edit ${id}`);
+      return {
+        id,
+        projectId: "p1",
+        title: `Card ${id}`,
+        column: "merge",
+        mergeState: "queued",
+        queuedBy: "owner",
+        mergeQueuedAt: Number(id.replace(/\D/g, "")) * 100,
+        hadWorktree: true,
+        worktree: { path: wt, branch: `aftermath/${id}`, baseSha: mainSha, baseRef: "refs/heads/main" },
+      };
+    };
+
+    const c1 = await makeCard("c1", "f1.ts", "export const a = 1;\n");
+    const c2 = await makeCard("c2", "f2.ts", "export const b = 2;\n");
+    const c3 = await makeCard("c3", "f3.ts", "export const c = 3;\n");
+    const allCards = [c1, c2, c3];
+    const mergedOrder: string[] = [];
+    let warmAcquired = 0;
+    let warmReleased = 0;
+
+    let moveId = 1;
+    const moves: RefMoveLog = {
+      record: () => Effect.sync(() => moveId++),
+      discard: () => Effect.void,
+      last: () => Effect.succeed(null),
+      lastOnRef: () => Effect.succeed(null),
+    };
+
+    const deps: MergeQueueDeps = {
+      projects: Effect.succeed(["p1"]),
+      cards: () => Effect.succeed(allCards),
+      card: (id) => Effect.succeed(allCards.find((c) => c.id === id) ?? null),
+      root: () => Effect.succeed(repo),
+      checks: () => Effect.succeed(["echo check"]),
+      approval: () => Effect.succeed(null),
+      changedFiles: (path, sha) => changedFiles(path, sha).pipe(Effect.orElseSucceed(() => null)),
+      withProject: (_pid, eff) => eff,
+      withGit: (_pid, eff) => eff,
+      setMerge: (id, patch) =>
+        Effect.sync(() => {
+          const card = allCards.find((c) => c.id === id);
+          if (card !== undefined) (card as { mergeState: typeof card.mergeState }).mergeState = patch.state;
+        }),
+      refuse: () => Effect.void,
+      sendBack: () => Effect.succeed(true),
+      sandbox: () => Effect.succeed(fakeSandbox),
+      pinnedCheckEnv: async () => ({ ok: true as const, env: {} }),
+      installDeps: () => Effect.succeed({ kind: "none" as const }),
+      runCheck: () => Effect.succeed({ kind: "passed" as const }),
+      moves,
+      refreshMain: () => Effect.succeed({ kind: "current" as const }),
+      merged: (id) =>
+        Effect.sync(() => {
+          mergedOrder.push(id);
+        }),
+      land: () => Effect.succeed(true),
+      changed: () => Effect.void,
+      lastMerge: () => Effect.succeed(null),
+      revertCard: () => Effect.succeed(null),
+      mergeRef: () => Effect.succeed(null),
+      openFixCard: () => Effect.succeed(null),
+      paused: () => Effect.succeed(false),
+      worktreePool: {
+        acquire: ({ cardId }) =>
+          Effect.sync(() => {
+            warmAcquired += 1;
+            return {
+              slotId: `slot-${cardId}`,
+              path: allCards.find((c) => c.id === cardId)!.worktree!.path,
+              release: () =>
+                Effect.sync(() => {
+                  warmReleased += 1;
+                }),
+            };
+          }),
+      },
+      hiddenChecks: () => Effect.succeed({ passed: true }),
+      mergeTrain: {
+        batchSize: () => Effect.succeed(3),
+        // Simulate c2 failing speculative batch check → binary-search bisect isolates c2, lands c1 & c3!
+        verifyBatch: ({ cards }) =>
+          Effect.succeed(cards.some((c) => c.id === "c2") ? { passed: false, reason: "c2 breaks batch" } : { passed: true }),
+      },
+    };
+
+    const scope = Effect.runSync(Scope.make());
+    const queue = makeMergeQueue(deps, scope);
+    await Effect.runPromise(queue.kick("p1", false));
+    // Wait for train pass to settle
+    for (let i = 0; i < 40 && mergedOrder.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));
+
+    expect(mergedOrder).toEqual(["c1", "c3"]);
+    expect(warmAcquired).toBe(2);
+    expect(warmReleased).toBe(2);
+    expect(baseSha.length).toBe(40);
+
+    // Also prove mergeOne rejects when hiddenChecks fails (sanitized note propagated!)
+    let sentBackNote = "";
+    const hiddenFail = await Effect.runPromise(
+      mergeOne(
+        {
+          ...deps,
+          hiddenChecks: () => Effect.succeed({ passed: false, label: "hidden:secret-inv", sanitizedNote: "Hidden invariant failed (sanitized)" }),
+          sendBack: (_id, why) =>
+            Effect.sync(() => {
+              sentBackNote = why.note;
+              return true;
+            }),
+        },
+        "c2",
+      ),
+    );
+    expect(hiddenFail.kind).toBe("check-failed");
+    expect(sentBackNote).toContain("Hidden invariant failed (sanitized)");
+  });
+});

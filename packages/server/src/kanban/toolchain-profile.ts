@@ -277,7 +277,29 @@ export const parseWorkflowConfig = (text: string): WorkflowConfig | WorkflowConf
   if (typeof crossModel === "string") return err(`review.${crossModel}`);
   const review: WorkflowReviewConfig = { adaptiveDepth, stewardMaxLines, microMutationAdvisory, crossModel };
 
-  return { version: 1, preserveOnReset, checks, merge, review };
+  let hiddenChecksDir: string | undefined;
+  if (raw.hiddenChecksDir !== undefined) {
+    if (typeof raw.hiddenChecksDir !== "string" || raw.hiddenChecksDir.trim() === "") {
+      return err("hiddenChecksDir must be a non-empty path string");
+    }
+    hiddenChecksDir = raw.hiddenChecksDir.trim();
+  }
+  let maxWarmSlots: number | undefined;
+  if (raw.maxWarmSlots !== undefined) {
+    const parsedSlots = parseIntField(raw, "maxWarmSlots", 4, 0, 16);
+    if (typeof parsedSlots === "string") return err(parsedSlots);
+    maxWarmSlots = parsedSlots;
+  }
+
+  return {
+    version: 1,
+    preserveOnReset,
+    checks,
+    merge,
+    review,
+    ...(hiddenChecksDir !== undefined ? { hiddenChecksDir } : {}),
+    ...(maxWarmSlots !== undefined ? { maxWarmSlots } : {}),
+  };
 };
 
 export const isWorkflowConfigError = (v: WorkflowConfig | WorkflowConfigError): v is WorkflowConfigError =>

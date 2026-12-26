@@ -125,6 +125,16 @@ import {
 } from "./workflow-v2.js";
 import { compareStepAgainstHistory } from "./ci-telemetry.js";
 import { generateDiffMutants } from "./micro-mutation.js";
+import { filterAndMergeFindings } from "./review-swarm.js";
+import {
+  adaptiveReviewSectionFor,
+  evaluateCardSteward,
+  formatStewardFixGuidance,
+  runParallelTier1Checks,
+  shouldSkipE2eViaTestingTrophy,
+  syncStackedChildrenForParent,
+  validateStewardFixOnWorktree,
+} from "./workflow-v2-runtime.js";
 import * as StackDb from "../db/card-stacks.js";
 import * as SlotDb from "../db/worktree-slots.js";
 import * as TelemetryDb from "../db/ci-step-telemetry.js";
@@ -2602,6 +2612,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mainSuites = new Map<string, MainSuiteHolder>();
     /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
     const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
+    /** Board Workflow v2.1: parallel Tier 1 verification fibers forked during Read-Only Review (M2). */
+    const parallelVerifyFibers = new Map<string, Fiber.Fiber<void>>();
+    const stopParallelVerify = (runId: string) =>
+      Effect.gen(function* () {
+        const fiber = parallelVerifyFibers.get(runId);
+        if (fiber === undefined) return;
+        parallelVerifyFibers.delete(runId);
+        yield* Fiber.interrupt(fiber).pipe(Effect.catchCause(() => Effect.void));
+      });
+    /** Board Workflow v2.1: tracks bounded In-Place Steward fix runs for C0 post-edit verification. */
+    const stewardRuns = new Map<
+      string,
+      { readonly worktreePath: string; readonly beforeSha: string; readonly allowedFiles: ReadonlyArray<string>; readonly maxLines: number }
+    >();
     /**
      * AFT-600: the cards whose `board_install_dependencies` install is running, by card: settles
      * when that install ends (not when its tool call does). One at a time per card, and a run's
@@ -3035,6 +3059,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-11: a pre-review e2e run its turn asked for ends with the run (its tree killed).
         const pre = prechecks.get(run.cardId);
         if (pre !== undefined && pre.runId === run.id && pre.fiber !== undefined) Effect.runFork(Fiber.interrupt(pre.fiber));
+        // Board Workflow v2.1 (M2): interrupt any parallel Tier 1 verification fiber bound to this review run.
+        const pv = parallelVerifyFibers.get(run.id);
+        if (pv !== undefined) {
+          parallelVerifyFibers.delete(run.id);
+          Effect.runFork(Fiber.interrupt(pv));
+        }
+        stewardRuns.delete(run.id);
         // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
         if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
@@ -3759,7 +3790,43 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     mutationAdvisory,
                     attestationSummary: passedSummaries,
                   });
-                  return formatPreReviewPacketPrompt(packet);
+                  const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+                  const adaptiveNote =
+                    project === null
+                      ? null
+                      : yield* adaptiveReviewSectionFor({
+                          repoRoot: project.path,
+                          risk: run.review!.risk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
+                          unifiedDiff: diffOut,
+                        });
+                  return [formatPreReviewPacketPrompt(packet), adaptiveNote].filter((s): s is string => s !== null && s !== "").join("\n\n");
+                }).pipe(Effect.catchCause(() => Effect.succeed(null)))
+              : null;
+
+          // Board Workflow v2.1: evaluate bounded In-Place Steward eligibility for `review` → `fix` runs.
+          const reviewFix = run.kind === "fix" && run.fix !== null && run.fix.cause === "review" ? run.fix : null;
+          const stewardSection =
+            reviewFix !== null
+              ? yield* Effect.gen(function* () {
+                  const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+                  const wt = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+                  if (project === null || wt === null || wt.state !== "active") return null;
+                  const evaluated = yield* evaluateCardSteward({
+                    repoRoot: project.path,
+                    risk: effectiveRisk(cardRiskOfRow(card.value)),
+                    findings: reviewFix.report.findings,
+                  });
+                  if (evaluated === null || !evaluated.eligibility.eligible) return null;
+                  const beforeSha = yield* Effect.promise(() =>
+                    readGitTreeSha(wt.path, "HEAD").catch(() => wt.baseSha),
+                  );
+                  stewardRuns.set(run.id, {
+                    worktreePath: wt.path,
+                    beforeSha: beforeSha === "" ? wt.baseSha : beforeSha,
+                    allowedFiles: evaluated.eligibility.allowedFiles,
+                    maxLines: evaluated.maxLines,
+                  });
+                  return formatStewardFixGuidance(evaluated.eligibility, evaluated.maxLines);
                 }).pipe(Effect.catchCause(() => Effect.succeed(null)))
               : null;
 
@@ -3794,7 +3861,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
-                ? reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate))
+                ? (() => {
+                    const baseFix = reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate));
+                    return stewardSection === null ? baseFix : `${stewardSection}\n\n${baseFix}`;
+                  })()
                 : run.fix.cause === "checks"
                   ? handInFixPrompt(run.fix.failures, run.fix.attempt, run.fix.max)
                   : testFailurePrompt(run.fix.report)
@@ -4096,7 +4166,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           requireE2e: presence?.requireE2e ?? false,
           unitTestsStandIn: presence?.unitTestsStandIn ?? false,
         });
-        if (skip === null) return;
+        // Board Workflow v2.1: when a project declares `aftermath.workflow.json`, Testing Trophy
+        // (`planVerification`) may skip the per-card LLM E2E turn once Tier 0/1 suffice.
+        let trophySkipLine: string | null = null;
+        if (skip === null) {
+          const project = Option.getOrNull(yield* Projects.get(row.projectId).pipe(withDb));
+          if (project !== null) {
+            const diffPaths = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
+              Effect.map((fs) => fs.map((f) => f.path)),
+              Effect.catch(() => Effect.succeed([] as string[])),
+            );
+            const trophy = yield* shouldSkipE2eViaTestingTrophy({
+              repoRoot: project.path,
+              worktreePath: review.worktreePath,
+              changedFiles: diffPaths,
+              risk: level,
+            });
+            if (trophy.skip) trophySkipLine = trophy.line;
+          }
+        }
+        if (skip === null && trophySkipLine === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
             Effect.map((a): A | null => a),
@@ -4128,7 +4217,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         review.noE2e =
           level === "light" || skip === "light"
             ? null
-            : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
+            : trophySkipLine !== null
+              ? { level, line: trophySkipLine }
+              : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -6064,6 +6155,32 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             ),
           );
           yield* recordGuard(run);
+          // Board Workflow v2.1 (Phase 2): launch Tier 0/1 verification in parallel with Read-Only
+          // Review (interrupted before any worktree mutation on review completion/cancel — M2).
+          const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+          const verifyPolicy = project === null ? undefined : yield* chat.harnessSandbox(card.value.projectId, worktree.path);
+          if (project !== null && verifyPolicy !== undefined) {
+            const verifyPaths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
+              Effect.map((fs) => fs.map((f) => f.path)),
+              Effect.catch(() => Effect.succeed([] as string[])),
+            );
+            const verifyFiber = yield* runParallelTier1Checks({
+              projectId: card.value.projectId,
+              cardId: card.value.id,
+              repoRoot: project.path,
+              worktreePath: worktree.path,
+              baseSha: worktree.baseSha,
+              changedFiles: verifyPaths,
+              risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
+              sandbox: verifyPolicy,
+            }).pipe(
+              withDb,
+              Effect.catchCause(() => Effect.void),
+              Effect.ensuring(Effect.sync(() => parallelVerifyFibers.delete(run.id))),
+              Effect.forkIn(scope),
+            );
+            parallelVerifyFibers.set(run.id, verifyFiber);
+          }
           const outcome = yield* send(run, thread.id);
           yield* changed(run.projectId);
           if (outcome === "requeue") yield* promote;
@@ -10142,6 +10259,50 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const { autoPipeline } = projectId === undefined ? globalBoard : cfg(projectId);
         // Spec decision 2: a review that finished its turn is checked against the worktree it
         // found. Git runs here, before the lock; a failed read counts as changed (fail closed).
+        // Board Workflow v2.1 (M2): stop any parallel Tier 1 verification fiber BEFORE reading
+        // `worktreeFingerprint` or running `lightCommit` so verification never races worktree edits.
+        if (tracked !== undefined) yield* stopParallelVerify(tracked.id);
+        // Board Workflow v2.1: deterministic C0 verification for bounded In-Place Steward fix runs.
+        if (tracked !== undefined && activity.outcome === "completed") {
+          const stewardMeta = stewardRuns.get(tracked.id);
+          if (stewardMeta !== undefined) {
+            stewardRuns.delete(tracked.id);
+            const checked = yield* Effect.promise(() => validateStewardFixOnWorktree(stewardMeta));
+            if (!checked.accepted) {
+              yield* CardActivity.add(
+                tracked.cardId,
+                `Steward boundary exceeded (${checked.reason ?? "policy"}): full re-review required`,
+              ).pipe(withDb, Effect.catchCause(() => Effect.void));
+            }
+          }
+        }
+        // Board Workflow v2.1 (Phase 4): turn-boundary stack sync for idle stacked child cards.
+        if (tracked !== undefined && activity.outcome === "completed" && tracked.kind !== "setup") {
+          const parentWt = Option.getOrNull(yield* Worktrees.byCard(tracked.cardId).pipe(withDb));
+          if (parentWt !== null && parentWt.state === "active") {
+            const syncOutcome = yield* syncStackedChildrenForParent({
+              projectId: tracked.projectId,
+              parentCardId: tracked.cardId,
+              parentWorktreePath: parentWt.path,
+              childWorktreeOf: (cid) =>
+                Worktrees.byCard(cid).pipe(
+                  withDb,
+                  Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                  Effect.catchCause(() => Effect.succeed(null)),
+                ),
+              childHasLiveRun: (cid) => [...runs.values()].some((r) => r.cardId === cid),
+              childTitleOf: (cid) =>
+                Cards.get(cid).pipe(
+                  withDb,
+                  Effect.map((c) => (Option.isSome(c) ? c.value.title : cid)),
+                  Effect.catchCause(() => Effect.succeed(cid)),
+                ),
+            }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: [], conflicts: [] })));
+            for (const notice of syncOutcome.conflicts) {
+              wakeBus.emit(notice);
+            }
+          }
+        }
         if (tracked?.kind === "review" && tracked.review !== null && activity.outcome === "completed") {
           const review = tracked.review;
           const before = review.guard;
@@ -10509,7 +10670,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return { text: bugRefusal, isError: true };
             }
           }
-          return yield* recordReview(run, turnId, report);
+          // Board Workflow v2.1: deduplicate & severity-order findings before persisting the review report.
+          const normalizedReport: ReviewReport =
+            report.findings.length > 1
+              ? {
+                  ...report,
+                  findings: filterAndMergeFindings(
+                    report.findings.map((f) => ({ ...f, lane: "review", category: "logic" as const, confidence: "high" as const })),
+                  ).kept.map(({ severity, text, origin, file, line }) => ({
+                    severity,
+                    text,
+                    ...(origin === undefined ? {} : { origin }),
+                    ...(file === undefined ? {} : { file }),
+                    ...(line === undefined ? {} : { line }),
+                  })),
+                }
+              : report;
+          return yield* recordReview(run, turnId, normalizedReport);
         });
     chat.addTurnTools(({ threadId, turnId }) => {
       const run = runs.get(reviewThreads.get(threadId) ?? "");
