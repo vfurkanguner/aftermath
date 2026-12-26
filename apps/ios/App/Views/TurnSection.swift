@@ -391,6 +391,11 @@ enum ToolWords {
         case "WebSearch": return says("Searching for", "Searched for", input["query"]?.stringValue ?? "the web")
         case "Task", "Agent": return input["description"]?.stringValue ?? "Subagent"
         case "TodoWrite": return says("Updating", "Updated", "the plan")
+        case "mcp__aftermath-consult__peer_list": return says("Checking", "Checked", "other threads")
+        case "mcp__aftermath-consult__peer_ask": return says("Asking", "Asked", "another thread")
+        case "mcp__aftermath-consult__agent_consult":
+            let who = input["agent"]?.stringValue.flatMap { $0 == "other" || $0.isEmpty ? nil : $0 } ?? "another agent"
+            return says("Consulting", "Consulted", who)
         default: return says("Using", "Used", ToolAsk.shortName(tool.name))
         }
     }

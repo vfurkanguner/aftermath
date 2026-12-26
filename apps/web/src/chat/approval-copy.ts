@@ -1,4 +1,4 @@
-import { approvalAccess } from "@aftermath/contracts";
+import { AGENT_CONSULT_TOOL, CONSULT_SERVER_NAME, PEER_ASK_TOOL, approvalAccess } from "@aftermath/contracts";
 import { baseName, isCheckCommand, mcpWords, pathsOf, stringField } from "./steps";
 
 /**
@@ -89,6 +89,16 @@ export const askWords = (part: { readonly toolName: string; readonly input: unkn
   if (part.toolName === "WebFetch" && url !== undefined) return { title: "Open this web page?", line: url, details: "details", open: false };
   const query = stringField(call, "query");
   if (part.toolName === "WebSearch" && query !== undefined) return { title: question(`Search the web for “${clip(query, 80)}”`), line: null, details: "details", open: false };
+  if (part.toolName === `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`) {
+    const target = stringField(call, "agent");
+    const who = target === undefined || target === "other" ? "another agent" : target;
+    const q = stringField(call, "question");
+    return { title: question(`Consult ${who} (read-only)`), line: q === undefined ? null : clip(q, 140), details: "details", open: false };
+  }
+  if (part.toolName === `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`) {
+    const q = stringField(call, "question");
+    return { title: question("Ask another thread (read-only)"), line: q === undefined ? null : clip(q, 140), details: "details", open: false };
+  }
   // A tool this app has no words for: its own name, and what it is given.
   return { title: question(`Use ${part.toolName.startsWith("mcp__") ? mcpWords(part.toolName) : part.toolName}`), line: null, details: "details", open: true };
 };

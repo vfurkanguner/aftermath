@@ -19,6 +19,12 @@ import type { UsageSnapshot } from "./usage-totals.js";
 export const THREAD_TOOLS_SERVER = "aftermath-thread";
 export const THREAD_READ_TOOL = "thread_read";
 
+/** Non-invasive cross-provider consultation and peer-thread knowledge queries (`aftermath-consult`). */
+export const CONSULT_SERVER_NAME = "aftermath-consult";
+export const PEER_LIST_TOOL = "peer_list";
+export const PEER_ASK_TOOL = "peer_ask";
+export const AGENT_CONSULT_TOOL = "agent_consult";
+
 export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "Read",
   "Grep",
@@ -48,6 +54,10 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
   // AFT-651: the chat's own history, read-only.
   `mcp__${THREAD_TOOLS_SERVER}__${THREAD_READ_TOOL}`,
+  // Cross-provider consultation discovery (pure read-only metadata, 0 LLM tokens).
+  // `peer_ask` and `agent_consult` intentionally stay outside READ_ONLY_TOOLS so they run
+  // automatically in auto mode and ask approval in ask mode.
+  `mcp__${CONSULT_SERVER_NAME}__${PEER_LIST_TOOL}`,
   // The side panel: opening, closing and reading what it shows changes nothing of the owner's.
   "mcp__aftermath-panel__panel_open",
   "mcp__aftermath-panel__panel_close",
