@@ -77,15 +77,18 @@ export function ProjectChip({
         aria-label={isNone ? "No project" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
         title={`${isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`} ${formatShortcut("choose-project")}`}
         aria-keyshortcuts={ariaShortcut("choose-project")}
-        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "max-w-60 min-w-0 shrink data-[state=open]:bg-s3-fill")}
+        // The row wraps by each control's own width, before any of them shrinks. So the chip asks for
+        // little (never more than its words) and grows into what the row has left.
+        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "max-w-fit min-w-0 shrink grow-[999] basis-32 data-[state=open]:bg-s3-fill")}
       >
         {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
-        <span className="min-w-0 truncate">{name}</span>
+        <span className="max-w-48 min-w-0 truncate">{name}</span>
         {branch === null ? null : (
           <span
             data-testid="composer-project-branch"
-            // A long name and branch: the branch gives way first.
-            className="min-w-0 shrink-[99] truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
+            // A long name and branch: the branch gives way first, and alone: half a pixel off the
+            // name would already cost it two letters.
+            className="max-w-40 min-w-0 shrink-[9999] truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
           >
             {branch}
           </span>

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test, expect } from "@playwright/test";
@@ -88,6 +89,38 @@ test("home-v2-composer-and-pick-up", async () => {
   await screenshot(page, "home-v2-composer-and-pick-up", "no-list");
   await page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
   await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
+});
+
+// The controls share one row: a long branch is cut short before the model drops to a second line
+// (owner's report 2026-12-27).
+test("home-v2-long-branch-keeps-one-row", async () => {
+  test.setTimeout(60_000);
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  const branch = "review/board-workflow-v2-and-a-longer-name";
+  execFileSync("git", ["checkout", "-qb", branch], { cwd: repo });
+  await addProject(launched, repo);
+  // Only E2E builds show this tag; without it the row has the room the owner's has.
+  await page.addStyleTag({ content: '[data-testid="agent-scripted-badge"] { display: none }' });
+  const controls = page.getByTestId("composer-controls").first();
+  const chip = controls.getByTestId("composer-project");
+  await expect(chip.getByTestId("composer-project-branch")).toHaveText(branch, { timeout: UI_MS });
+  await screenshot(page, "home-v2-long-branch-keeps-one-row", "one-row");
+  const middle = async (id: string): Promise<number> => {
+    const box = (await controls.getByTestId(id).boundingBox())!;
+    return box.y + box.height / 2;
+  };
+  const row = await middle("composer-project");
+  for (const id of ["composer-worktree-toggle", "permission-toggle", "agent-picker"]) {
+    expect(Math.abs((await middle(id)) - row), `${id} is on the project's row`).toBeLessThan(2);
+  }
+  // The branch gives way; the project's name stays whole.
+  const cut = (el: Element): boolean => el.scrollWidth > el.clientWidth;
+  expect(await chip.getByTestId("composer-project-branch").evaluate(cut), "the branch is cut").toBe(true);
+  expect(await chip.getByText(basename(repo), { exact: true }).evaluate(cut), "the name is whole").toBe(false);
 });
 
 test("new-chat-draft-is-home-v2", async () => {
