@@ -57,6 +57,7 @@ import {
 } from "./sidebar-tree";
 import { clockText, laterChoices, laterText, orderNodes, type SortBy } from "./sidebar-view";
 import { SubagentLines } from "./subagent-lines";
+import { ThreadPlaceIcon } from "./thread-place";
 
 /*
  * The sidebar's thread rows (Threads-by-project.dc.html): a thread and the threads under it as a
@@ -287,6 +288,7 @@ function RowMeta({ thread, marked, triage }: { thread: Thread; marked: boolean; 
         </span>
       )}
       {marked ? null : <RowTime text={later?.state === "later" ? laterText(later, now) : shortAgo(thread.updatedAt, now)} />}
+      <ThreadPlaceIcon thread={thread} />
     </span>
   );
 }

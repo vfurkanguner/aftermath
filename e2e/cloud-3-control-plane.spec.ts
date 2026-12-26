@@ -38,7 +38,7 @@ import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
 import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
-import { openSettings } from "./helpers/phase9";
+import { openSettings, rpcValue } from "./helpers/phase9";
 
 const ROOT = join(import.meta.dirname, "..");
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
@@ -423,6 +423,11 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   const a = await launchInstance("A", { env: accountEnv(issuer) });
   instances.push(a);
   await signInAccount({ issuer, browser }, a, "owner");
+  // This Mac is the only machine so far: a thread's row says nothing about where it runs.
+  const rowOf = (id: string) => a.page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`);
+  const thread = await rpcValue<{ id: string }>(a.page, "CreateThread", { agent: "claude", model: "default", permissionMode: "auto", title: "Runs here" });
+  await expect(rowOf(thread.id)).toBeVisible({ timeout: UI_MS });
+  await expect(rowOf(thread.id).getByTestId("thread-place")).toHaveCount(0);
   seedPairedCloudHost(a.dataDir, SLEEPER, "Team box", hostPort.port);
   issuer.setCloudHost("owner", {
     hostId: SLEEPER,
@@ -443,6 +448,8 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(row.getByTestId("machine-subtitle")).toHaveText("Cloud host · Asleep to save cost. Opening it wakes it (about a minute).");
   await expect(row.getByTestId("machine-wake")).toHaveText("Wake");
   await expect(row.getByTestId("machine-open")).toHaveCount(0);
+  // Two places now: the thread's row says it runs on this Mac.
+  await expect(rowOf(thread.id).getByTestId("thread-place")).toHaveAttribute("title", "This Mac");
   // The spend limit reached: a clear notice on the host.
   await expect(row.getByTestId("machine-limit")).toContainText("Spend limit reached (today: $10.50 of $10.00). New runs wait until");
   // This month's usage, with disk-only time while asleep.
