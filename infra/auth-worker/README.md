@@ -257,49 +257,60 @@ of an hour it already paid for (`server_started_at`, `CloudProvider.billedUnitS`
 costs the same, and whoever comes back meanwhile finds it awake. Putting it to sleep by hand is
 at once.
 
-Price (`src/cloud/hours.ts`, table `cloud_hours`): each started hour a host is up, at its size's price
-(`CLOUD_PRICES`), up to a cap per host and calendar month. It counts from the host's own first
-report, so a wake that finds no server costs nothing; asleep costs nothing; an image update goes on
-with the same hours. One row per hour keeps the price it was sold at. The disk and address cost
-`disk` cents per UTC day until the host is removed (`cloud_disk_days`).
+### Packages (Stripe)
 
-### Prepaid balance (Stripe)
+A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 150 hours the
+host may be up, whatever number of agents work in them. On when both `STRIPE_SECRET_KEY` and
+`CLOUD_PACKAGES` are set; otherwise hosts run free and nothing below applies. `src/cloud/packages.ts` (what
+a package gives and what is left), `src/cloud/payments.ts` (buying, charging, changing),
+`src/cloud/stripe.ts` (the webhook), `src/cloud/hours.ts` (counting), `migrations/0012_cloud_hours.sql`,
+`migrations/0013_cloud_packages.sql`.
 
-`src/cloud/balance.ts`, `src/cloud/stripe.ts`, tables of `migrations/0013_cloud_balance.sql`. On when
-both `STRIPE_SECRET_KEY` and a size's price are set; otherwise hosts run free and nothing below applies.
-
-- The balance is what was paid in minus the hours and disk days; it is computed, never stored.
-- A host is made or woken only when the balance covers its next hour (402 `balance_empty`). One that
-  is up sleeps near the end of the last hour the balance covers, whatever it is doing. The owner
-  (in a team: who holds `billing`) gets one email when under 5 hours are left and one when it sleeps.
-- A kept disk takes what is left and then nothing: no debt. 30 days after the balance is used up, a
-  sleeping host is **removed with its files and backups** (`src/cloud/unpaid.ts`,
-  `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without both sent, nothing
-  is deleted, so a deployment without email never deletes. Any money in the balance ends the count.
-- Only Stripe adds money: its signed webhook, or its answer to an automatic charge. A payment counts once; a refund or a dispute takes back
-  the share it is about, never more than the payment brought, a dispute until it is won. One that
-  comes before its payment is kept (`cloud_takebacks`) and counts once the payment is here.
-- **Automatic top-up** (`src/cloud/auto-topup.ts`, `migrations/0016_cloud_auto_topups.sql`), off until the
-  owner turns it on with a payment that saves the card (kept at Stripe, only its ids here). The cron
-  charges it $20 when under 5 hours of what runs, or $2, are left, up to the monthly limit the owner
-  chose. A declined card turns it off, with an email; it is not tried again. Turning it off, or losing
-  `billing` in the team, forgets the card. Not offered with `STRIPE_TAX`: such a charge would carry no tax.
-- Hours and disk days counted before Stripe is set up are never owed (`prepaid = 0`).
-- A schedule the balance does not cover is skipped, with one email until the next payment.
+- One package runs one host. It is a Stripe subscription; paying for it makes its host. Whatever event
+  comes, the subscription is read again at Stripe and stored (`syncPackage`); the cron does the same for
+  one whose month is over and whose event never came.
+- **Hours**: each started hour the host is up, from its own first report, so a wake that finds no server
+  uses none; asleep uses none; an image update goes on with the same hours. The month's own hours go
+  first and end with it, then the added ones, which stay until used. What is left is computed, never stored.
+- **Added hours** (50 for $5, large $10) are charged to the subscription's card: by hand, or by themselves
+  when an hour or less is left (on unless the owner turned it off). A month never costs more than its cap
+  ($55, large $105): from there on its hours are free.
+- A charge is stored before Stripe is asked and its id is the idempotency key, so a lost answer is asked
+  for again and never charged twice. A card that is refused is not tried again by itself; the owner gets
+  an email. One the bank wants confirmed is finished on a payment page.
+- Out of hours, a host sleeps near the end of its last one, whatever it is doing, and is not woken (402
+  `no_hours_left`); a schedule is skipped. One email each when under 5 hours are left, when it sleeps, and
+  for a skipped schedule.
+- **Larger**: the difference is charged now, hours stay, and the host gets its new server once nothing has
+  happened on it for 5 minutes. **Smaller** and **cancel** take effect when the month ends. Removing a host
+  cancels its package; the paid time can still run a new one.
+- A renewal the card refuses: 3 days of grace while Stripe tries again. A refund takes back its share of
+  added hours; a dispute takes them back, or holds the package back when it is about a month, until it is won.
+- 30 days after its package ended a sleeping host is **removed with its files and backups**
+  (`src/cloud/unpaid.ts`, `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without
+  both sent nothing is deleted, so a deployment without email never deletes. A new package ends the count.
+- With `STRIPE_TAX` a charge outside Stripe's page would carry no tax, so hours are not added by themselves
+  and those added by hand are paid on its page.
 
 | Path | Who | What |
 | --- | --- | --- |
-| `GET /cloud/billing?teamId=` | view | The balance, prices, top-up amounts, the latest entries and `canPay`. |
-| `POST /cloud/billing/checkout` | billing | `{ teamId?, cents, autoMonthCents? }` ($20 to $500): answers the `url` of a Stripe payment page. With `autoMonthCents` paying also turns automatic top-up on. |
-| `PUT /cloud/billing/auto` | billing | `{ teamId?, monthCents }`: another monthly limit; null turns automatic top-up off. |
+| `GET /cloud/billing?teamId=` | view | The packages sold and the owner's: hours left, renewal, card, a payment being made, `canPay`. |
+| `POST /cloud/billing/buy` | billing | `{ teamId?, size, autoAdd?, name?, hostId? }`: the `url` of a payment page and the `purchase` to find the package by. `hostId`: a host whose package ended. |
+| `POST /cloud/billing/hours` | billing | `{ packageId, hours }`, one of the package's `adds`: `outcome` is `paid`, `pending`, `action` (finish at `paying.url`) or `declined`. |
+| `POST /cloud/billing/change` | billing | `{ packageId, size }`: larger answers as `hours` does. |
+| `POST /cloud/billing/cancel` | billing | `{ packageId, cancel }`; false keeps it after all. |
+| `POST /cloud/billing/card` | billing | `{ packageId }`: the `url` of a page to give another card. |
+| `PUT /cloud/billing/auto` | billing | `{ packageId, on }`. |
 | `POST /stripe/webhook` | Stripe | Signed events only. |
 
 Set up: in Stripe, add a webhook endpoint `https://<auth host>/stripe/webhook` for
-`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `charge.refunded`,
-`charge.dispute.created` and `charge.dispute.closed`; then `npx wrangler secret put STRIPE_SECRET_KEY`
-and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe sells and handles tax, accept its terms and
-use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts it and the company files it),
-`CLOUD_WELCOME_CENTS` (given with an account's first payment). Not yet exercised against Stripe itself.
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.updated`,
+`customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `payment_intent.succeeded`,
+`charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`; then
+`npx wrangler secret put STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe
+sells and handles tax, accept its terms and use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts
+it and the company files it). Not yet exercised against Stripe itself: try a purchase, added hours, a
+change of package, a new card and a refused renewal with test keys before selling.
 
 In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
 at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
@@ -313,8 +324,9 @@ Agent credentials are the user's or team's own API key, stored sealed on their h
 is what that key spent, as the host reports it. Aftermath does not resell usage.
 
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
-`CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PRICES` (US cents an hour and the monthly cap
-per size, and a disk's day, `standard=20:7500,large=40:15000,disk=17`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
+`CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PACKAGES`
+(per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month
+costs, `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 

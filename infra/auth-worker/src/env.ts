@@ -104,9 +104,9 @@ export interface Env {
   CLOUD_IMAGE?: string;
   /** Minutes without activity before a new cloud host sleeps (default 30). */
   CLOUD_IDLE_MINUTES?: string;
-  /** What a started hour costs per size, and the cap per host and month, in US cents, and a disk's day: `standard=20:7500,large=40:15000,disk=17`. Unset: free. */
-  CLOUD_PRICES?: string;
-  /** Stripe's secret (or restricted) key (secret): set with `CLOUD_PRICES`, hosts need a prepaid balance. */
+  /** The packages sold, per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month costs: `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`. Unset: hosts are free. */
+  CLOUD_PACKAGES?: string;
+  /** Stripe's secret (or restricted) key (secret): set with `CLOUD_PACKAGES`, a host needs a package. */
   STRIPE_SECRET_KEY?: string;
   /** The signing secret of the webhook endpoint `/stripe/webhook` (secret). */
   STRIPE_WEBHOOK_SECRET?: string;
@@ -114,8 +114,6 @@ export interface Env {
   STRIPE_TAX?: string;
   /** The Stripe tax code of what is sold. */
   STRIPE_TAX_CODE?: string;
-  /** Balance given with an account's first payment, in US cents (unset: none). */
-  CLOUD_WELCOME_CENTS?: string;
   /** The R2 bucket of cloud hosts' daily backups (binding); backups are on once this and every `BACKUP_*` is set. */
   BACKUPS?: BackupBucket;
   /** That bucket's name. */

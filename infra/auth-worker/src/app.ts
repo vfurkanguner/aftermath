@@ -1,7 +1,7 @@
 import { backupDone, backupKeys, restoreFailed } from "./cloud/backups.js";
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
-import { setAuto } from "./cloud/auto-topup.js";
-import { billing, BILLING_DONE_PATH, billingDonePage, checkout, stripeWebhook } from "./cloud/stripe.js";
+import { addHours, billing, BILLING_DONE_PATH, buy, cancel, change, newCard, setAuto } from "./cloud/payments.js";
+import { billingDonePage, stripeWebhook } from "./cloud/stripe.js";
 import type { CloudProvider } from "./cloud/provider.js";
 import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
@@ -80,7 +80,11 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === BILLING_DONE_PATH && get) return billingDonePage(ctx);
     if (pathname === "/cloud/billing" && get) return billing(ctx);
     if (pathname === "/cloud/billing/auto" && method === "PUT") return setAuto(ctx);
-    if (pathname === "/cloud/billing/checkout" && method === "POST") return checkout(ctx);
+    if (pathname === "/cloud/billing/buy" && method === "POST") return buy(ctx);
+    if (pathname === "/cloud/billing/hours" && method === "POST") return addHours(ctx);
+    if (pathname === "/cloud/billing/change" && method === "POST") return change(ctx);
+    if (pathname === "/cloud/billing/cancel" && method === "POST") return cancel(ctx);
+    if (pathname === "/cloud/billing/card" && method === "POST") return newCard(ctx);
     if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
     if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
     if (pathname === "/cloud/host/backup" && method === "POST") return backupKeys(ctx);
