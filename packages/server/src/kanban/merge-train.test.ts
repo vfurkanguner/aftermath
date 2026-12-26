@@ -107,6 +107,9 @@ describe("stack-sync (Phase 4 — Force-Push-Free Stacked Worktrees)", () => {
     await writeFile(join(evilNested, "a.txt"), "hello\n");
     await git(evilNested, "add", ".");
     await git(evilNested, "commit", "-m", "init evil");
+    // Register gitlink in parent so git status/diff would recurse into it without --ignore-submodules=dirty!
+    await git(childWt, "add", "evil-sub");
+    await git(childWt, "commit", "-m", "add evil-sub gitlink");
     await git(evilNested, "config", "filter.evil.clean", `touch "${marker}"`);
     await writeFile(join(evilNested, "a.txt"), "modified\n");
     await syncParentIntoChildAtBoundary({ childWorktree: childWt, parentSha, childHasLiveRun: false });

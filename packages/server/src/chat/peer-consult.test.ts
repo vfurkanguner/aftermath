@@ -490,6 +490,9 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
     writeFileSync(join(evilNested, "a.txt"), "hello\n");
     await git(evilNested, "add", ".");
     await git(evilNested, "commit", "-m", "init evil");
+    // Register gitlink in parent so git diff/status would recurse into it without --ignore-submodules=dirty!
+    await git(repo, "add", "evil-sub");
+    await git(repo, "commit", "-m", "add evil-sub gitlink");
     await git(evilNested, "config", "filter.evil.clean", `touch "${marker}"`);
     writeFileSync(join(evilNested, "a.txt"), "modified\n");
 

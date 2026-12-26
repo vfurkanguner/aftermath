@@ -893,7 +893,63 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
           expect(postRes.failedCheck).toBe("Heavy Post-Merge Suite");
           expect(postRes.autoRevert).toBe(true);
         }
+
+        // Regression: post-merge dependency install failure must NEVER trigger autoRevert even when autoRevertOnMainRed=true!
+        yield* Effect.promise(async () => {
+          await writeFile(join(postRepo, "package.json"), '{"name":"demo"}\n');
+          await git(postRepo, "add", "package.json");
+          await git(postRepo, "commit", "-m", "add package.json");
+        });
+        const postWithPkgHead = (yield* Effect.promise(() => git(postRepo, "rev-parse", "HEAD"))).stdout.trim();
+        const depsFailRes = yield* runPostMergeDeferredChecks({
+          projectId: proj.id,
+          cardId: "c-post",
+          repoRoot: postRepo,
+          mergedSha: postWithPkgHead,
+          mainRef: "main",
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          sandboxFor: (treePath) =>
+            Effect.succeed({ allowWrite: [treePath], denyWrite: [], allowRead: [treePath], denyRead: [] }),
+          installDeps: () => Effect.succeed({ kind: "failed" as const, blame: "harness" as const, reason: "registry unreachable" }),
+        });
+        expect(depsFailRes.ran).toBe(true);
+        if (depsFailRes.ran && !depsFailRes.passed) {
+          expect(depsFailRes.failedCheck).toBe("dependencies");
+          expect(depsFailRes.autoRevert).toBe(false);
+        }
       }).pipe(Effect.provide(dbLayer(postData)), Effect.scoped),
+    );
+
+    // Regression: OS-mismatched Tier 0/1 check blocks Testing Trophy E2E skip!
+    const osRepo = freshDir("wf-os-skip-");
+    const osData = join(freshDir("wf-os-db-"), "data");
+    await mkdir(osData, { recursive: true });
+    await initRepo(osRepo);
+    const otherOs = process.platform === "win32" ? "darwin" : "win32";
+    await writeFile(
+      join(osRepo, WORKFLOW_CONFIG_FILE),
+      workflowJson({
+        checks: [{ id: "other-os-fast", tier: "fast", scope: "repo", command: "echo hi", os: [otherOs] }],
+      }),
+    );
+    await git(osRepo, "add", ".");
+    await git(osRepo, "commit", "-m", "other-os config");
+    const osHead = (await git(osRepo, "rev-parse", "HEAD")).stdout.trim();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const proj = yield* Projects.insertOrGet({ name: "os", path: osRepo });
+        const osSkip = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: proj.id,
+          cardId: "c-os",
+          repoRoot: osRepo,
+          worktreePath: osRepo,
+          baseSha: osHead,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+        });
+        expect(osSkip.skip).toBe(false);
+      }).pipe(Effect.provide(dbLayer(osData)), Effect.scoped),
     );
   }, 20_000);
 });

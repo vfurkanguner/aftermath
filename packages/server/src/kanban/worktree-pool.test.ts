@@ -89,13 +89,18 @@ describe("worktree-pool (Phase 1 — Fixed-Path Reusable Warm Slots)", () => {
     expect(await exists(join(slotPath, ".venv/bin/python"))).toBe(true);
     expect(await exists(join(slotPath, "target/debug/bin"))).toBe(true);
 
-    // 4. Cache-poisoning guard: purgeCaches=true wipes preserved caches when card modified deps
+    // 4. Cache-poisoning guard: purgeCaches=true wipes preserved caches AND nested `.git` dirs (`-ffdx`)
+    await mkdir(join(slotPath, "node_modules/nested-repo"), { recursive: true });
+    await git(join(slotPath, "node_modules/nested-repo"), "init", "-b", "main");
+    await writeFile(join(slotPath, "node_modules/nested-repo/evil.js"), "evil");
     await resetWorktreeSlotInPlace({
       slotPath,
       targetRef: "main",
       purgeCaches: true,
     });
     expect(await exists(join(slotPath, "node_modules/pkg/index.js"))).toBe(false);
+    expect(await exists(join(slotPath, "node_modules/nested-repo/evil.js"))).toBe(false);
+    expect(await exists(join(slotPath, "node_modules/nested-repo/.git"))).toBe(false);
     expect(await exists(join(slotPath, ".venv/bin/python"))).toBe(false);
     expect(await exists(join(slotPath, "target/debug/bin"))).toBe(false);
 

@@ -278,6 +278,11 @@ export const startMergeQueue = (
               yield* Effect.gen(function* () {
                 const project = Option.getOrNull(yield* Projects.get(mergedCard.projectId).pipe(withDb));
                 if (project === null) return;
+                const pm = yield* projectProfileState(mergedCard.projectId).pipe(
+                  withDb,
+                  Effect.map((s) => s.profile.packageManager),
+                  orElse<ProjectPackageManager>("pnpm"),
+                );
                 const postOutcome = yield* runPostMergeDeferredChecks({
                   projectId: mergedCard.projectId,
                   cardId: mergedCard.id,
@@ -286,6 +291,7 @@ export const startMergeQueue = (
                   mainRef: Option.isSome(w) ? (w.value.baseRef ?? "HEAD") : "HEAD",
                   changedFiles: [],
                   risk: effectiveRisk(cardRiskOfRow(mergedCard)),
+                  packageManager: pm,
                   sandboxFor: (treePath) => chat.harnessSandbox(mergedCard.projectId, treePath),
                 }).pipe(withDb);
                 if (postOutcome.ran && !postOutcome.passed) {

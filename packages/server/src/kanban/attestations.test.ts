@@ -201,11 +201,18 @@ describe("attestations (Phase 1 — Sound Proof-Carrying Pass Reuse)", () => {
     await git(repo, "add", ".");
     await git(repo, "commit", "-m", "init");
 
-    // Simulate an agent-planted nested git repo with a malicious core.fsmonitor script.
+    // Simulate an agent-planted nested git repo registered as a gitlink with a malicious core.fsmonitor script.
     const nested = join(repo, "evil-nested");
     const marker = join(repo, "pwned.txt");
     await mkdir(nested, { recursive: true });
     await git(nested, "init", "-b", "main");
+    await git(nested, "config", "user.email", "test@example.com");
+    await git(nested, "config", "user.name", "Test");
+    await writeFile(join(nested, "a.txt"), "hi\n");
+    await git(nested, "add", ".");
+    await git(nested, "commit", "-m", "init nested");
+    // Register gitlink in parent repo so git status would recurse into it without --ignore-submodules=dirty!
+    await git(repo, "add", "evil-nested");
     await git(nested, "config", "core.fsmonitor", `touch "${marker}"`);
 
     await isGitWorktreeClean(repo);

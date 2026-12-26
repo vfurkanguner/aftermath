@@ -7,14 +7,16 @@ import { promisify } from "node:util";
 import {
   WORKFLOW_CONFIG_FILE,
   stricterRisk,
+  type ProjectPackageManager,
   type ReviewFinding,
   type RiskLevel,
   type SandboxPolicy,
   type WorkflowWakeNotice,
 } from "@aftermath/contracts";
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as StackDb from "../db/card-stacks.js";
+import { harnessGit } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 import { computeEnvFingerprint, computeInputsHash, isGitWorktreeClean, readGitTreeBlobs, readGitTreeSha } from "./attestations.js";
 import {
@@ -25,7 +27,8 @@ import {
 } from "./conflict-fixer.js";
 import { findSecrets } from "./diff-gates.js";
 import { assertHiddenDirOutsideRepo, loadHiddenChecks, sanitizeHiddenCheckOutput } from "./holdout-tests.js";
-import { runCheck, type CheckOutcome } from "./merge-checks.js";
+import { checkCacheEnv, runCheck, type CheckOutcome } from "./merge-checks.js";
+import { prepareDependencies, type DepsOutcome, type DepsSpec } from "./merge-deps.js";
 import { planAdaptiveReview, type AdaptiveReviewPlan } from "./review-swarm.js";
 import { changeRiskFrom, isRiskPolicyFile, RISK_POLICY_MAX_BYTES } from "./risk-policy.js";
 import { syncParentIntoChildAtBoundary } from "./stack-sync.js";
@@ -470,11 +473,13 @@ export const shouldSkipE2eViaTestingTrophy = (p: {
     if (plan.needsTestWritingTurn || plan.tier2PreMerge.length > 0 || plan.tier2DeferredPostMerge.length > 0) {
       return { skip: false as const };
     }
-    // Never skip E2E when any applicable Tier 0/1 check could not run due to missing tool/env/service.
-    const envSkippedTier01 = plan.skipped.some(
-      (c) => (c.def.tier === "fast" || c.def.tier === "integration") && (c.skipReason?.startsWith("environment:") ?? false),
+    // Never skip E2E when any applicable Tier 0/1 check could not run due to missing tool/env/service OR OS mismatch.
+    const unrunnableTier01 = plan.skipped.some(
+      (c) =>
+        (c.def.tier === "fast" || c.def.tier === "integration") &&
+        ((c.skipReason?.startsWith("environment:") ?? false) || (c.skipReason?.startsWith("requires OS ") ?? false)),
     );
-    if (envSkippedTier01) return { skip: false as const };
+    if (unrunnableTier01) return { skip: false as const };
 
     const requiredChecks = [...plan.tier0, ...plan.tier1Parallel];
     // Never claim "verified via Tier 0/1" when zero Tier 0/1 checks matched the changed files (e.g. Swift-only edits).
@@ -793,10 +798,60 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
 };
 
 /**
+ * Prepares JS/TS dependencies (cloning root + workspace `node_modules` from the project checkout
+ * or running frozen-lockfile install via `prepareDependencies`) inside a freshly reset warm slot.
+ * Non-JS repos (no tracked `package.json`) return `{ ok: true, kind: "none" }` immediately.
+ */
+export const prepareSlotDependencies = (p: {
+  readonly repoRoot: string;
+  readonly slotPath: string;
+  readonly packageManager?: ProjectPackageManager;
+  readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
+}): Effect.Effect<
+  | { readonly ok: true; readonly kind: "none" | "cloned" | "installed" | "guarded" }
+  | { readonly ok: false; readonly reason: string }
+> =>
+  Effect.gen(function* () {
+    const realRoot = realpathOrSelf(p.repoRoot);
+    const git = Option.getOrNull(yield* harnessGit(realRoot).pipe(Effect.option));
+    if (git === null) return { ok: false as const, reason: "repository is not a usable git checkout" };
+
+    const list = (at: string, args: ReadonlyArray<string>) =>
+      git.records(at, ["ls-files", "-z", ...args]).pipe(
+        Effect.map((files): ReadonlyArray<string> | null => files),
+        Effect.orElseSucceed(() => null),
+      );
+    const packageJsons = ["--", ":(glob)**/package.json"];
+    const mergedPackages = yield* list(p.slotPath, packageJsons);
+    if (mergedPackages !== null && mergedPackages.length === 0) {
+      return { ok: true as const, kind: "none" as const };
+    }
+    const rootPackages = yield* list(git.realRoot, packageJsons);
+    const mergedSymlinks = yield* git.records(p.slotPath, ["ls-files", "-s", "-z"]).pipe(
+      Effect.map((rows): ReadonlyArray<string> | null =>
+        rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    const outcome = yield* (p.installDeps ?? prepareDependencies)({
+      root: git.realRoot,
+      mergePath: p.slotPath,
+      mergedPackages,
+      mergedSymlinks,
+      rootPackages,
+      ...(p.packageManager === undefined ? {} : { packageManager: p.packageManager }),
+    });
+    if (outcome.kind === "failed") {
+      return { ok: false as const, reason: outcome.reason };
+    }
+    return { ok: true as const, kind: outcome.kind };
+  });
+
+/**
  * Executes deferred `post-merge` / heavy checks asynchronously after a card lands on `main` when
  * `aftermath.workflow.json` enables `merge.optimisticPostMerge: true`. Runs in an isolated warm
- * slot (always purged on release), records telemetry & attestations, and reports any failure so
- * the caller can log activity, emit a wake notice, or auto-revert if configured.
+ * slot (installing deps via `prepareSlotDependencies`, always purged on release), records telemetry
+ * & attestations, and NEVER triggers `autoRevert` on harness/install failures.
  */
 export const runPostMergeDeferredChecks = (p: {
   readonly projectId: string;
@@ -806,7 +861,9 @@ export const runPostMergeDeferredChecks = (p: {
   readonly mainRef: string;
   readonly changedFiles: ReadonlyArray<string>;
   readonly risk: RiskLevel;
+  readonly packageManager?: ProjectPackageManager;
   readonly sandboxFor: (treePath: string) => Effect.Effect<SandboxPolicy | undefined>;
+  readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
   readonly execCheck?: typeof runCheck;
 }): Effect.Effect<
   | { readonly ran: false }
@@ -833,6 +890,23 @@ export const runPostMergeDeferredChecks = (p: {
     if (slot === null) return { ran: false as const };
 
     return yield* Effect.gen(function* () {
+      const depsReady = yield* prepareSlotDependencies({
+        repoRoot: realRoot,
+        slotPath: slot.path,
+        ...(p.packageManager === undefined ? {} : { packageManager: p.packageManager }),
+        ...(p.installDeps === undefined ? {} : { installDeps: p.installDeps }),
+      });
+      if (!depsReady.ok) {
+        // Harness/dependency setup failure must NEVER auto-revert a landed merge commit!
+        return {
+          ran: true as const,
+          passed: false as const,
+          failedCheck: "dependencies",
+          detail: depsReady.reason,
+          autoRevert: false,
+        };
+      }
+
       const resolved = yield* resolveCardChecks({
         trustedRepoRoot: realRoot,
         worktree: slot.path,
@@ -867,6 +941,7 @@ export const runPostMergeDeferredChecks = (p: {
           cwd: check.dir === "" ? slot.path : join(slot.path, check.dir),
           command: check.command,
           sandbox,
+          env: checkCacheEnv(slot.path),
           ...(check.def.timeoutMs === undefined ? {} : { timeoutMs: check.def.timeoutMs }),
         }).pipe(
           Effect.catchCause((cause) =>

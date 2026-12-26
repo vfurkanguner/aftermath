@@ -131,6 +131,7 @@ import {
   adaptiveReviewSectionFor,
   evaluateCardSteward,
   formatStewardFixGuidance,
+  prepareSlotDependencies,
   runParallelTier1Checks,
   shouldSkipE2eViaTestingTrophy,
   syncStackedChildrenForParent,
@@ -6258,6 +6259,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 });
                 if (slot === null) return;
                 yield* Effect.gen(function* () {
+                  const pm = yield* projectProfileState(card.value.projectId).pipe(
+                    Effect.map((s) => s.profile.packageManager),
+                    Effect.catchCause(() => Effect.succeed(undefined)),
+                  );
+                  const depsReady = yield* prepareSlotDependencies({
+                    repoRoot: project.path,
+                    slotPath: slot.path,
+                    ...(pm === undefined ? {} : { packageManager: pm }),
+                  });
+                  if (!depsReady.ok) return;
                   const slotPolicy = yield* chat.harnessSandbox(card.value.projectId, slot.path);
                   if (slotPolicy === undefined) return;
                   yield* runParallelTier1Checks({
@@ -6269,6 +6280,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     changedFiles: verifyPaths,
                     risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
                     sandbox: slotPolicy,
+                    env: checkCacheEnv(slot.path),
                   });
                 }).pipe(Effect.ensuring(slot.release(true)));
               }).pipe(

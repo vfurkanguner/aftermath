@@ -85,11 +85,11 @@ const pathExists = (p: string): Promise<boolean> =>
   );
 
 /**
- * Builds the `git clean` arguments that remove all untracked/build junk while preserving warm
- * toolchain dependency directories (both at root and nested in monorepo packages).
+ * Builds the `git clean` arguments that remove all untracked/build junk (including nested repos
+ * containing `.git` via `-ffdx`) while preserving warm toolchain dependency directories.
  */
 export const buildPreservingCleanArgs = (preserve: ReadonlyArray<string> = DEFAULT_PRESERVE_ON_RESET): ReadonlyArray<string> => {
-  const args = ["clean", "-fdx"];
+  const args = ["clean", "-ffdx"];
   for (const entry of preserve) {
     const clean = entry.trim().replace(/^\/+|\/+$/g, "");
     if (clean === "" || clean.includes("..")) continue;
@@ -122,7 +122,8 @@ export const resetWorktreeSlotInPlace = async (p: {
   await runGit(p.slotPath, ["reset", "--hard", "HEAD"], p.signal);
 
   // Clean untracked files BEFORE checkout so newly tracked files on `main` never fail checkout (M1).
-  const cleanArgs = p.purgeCaches === true ? ["clean", "-fdx"] : buildPreservingCleanArgs(p.preserveOnReset);
+  // Double `-f` (`-ffdx`) ensures nested `.git` dirs (e.g. `node_modules/x/.git`) are purged too.
+  const cleanArgs = p.purgeCaches === true ? ["clean", "-ffdx"] : buildPreservingCleanArgs(p.preserveOnReset);
   await runGit(p.slotPath, cleanArgs, p.signal);
 
   if (p.branchName !== undefined) {
