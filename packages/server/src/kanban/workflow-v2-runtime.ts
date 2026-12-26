@@ -16,6 +16,7 @@ import {
 import { Cause, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as StackDb from "../db/card-stacks.js";
+import { maskSecrets, type ProjectRunEnv } from "../environments/environment.js";
 import { harnessGit } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 import { computeEnvFingerprint, computeInputsHash, isGitWorktreeClean, readGitTreeBlobs, readGitTreeSha } from "./attestations.js";
@@ -29,6 +30,7 @@ import { findSecrets } from "./diff-gates.js";
 import { assertHiddenDirOutsideRepo, loadHiddenChecks, sanitizeHiddenCheckOutput } from "./holdout-tests.js";
 import { checkCacheEnv, runCheck, type CheckOutcome } from "./merge-checks.js";
 import { prepareDependencies, type DepsOutcome, type DepsSpec } from "./merge-deps.js";
+import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
 import { planAdaptiveReview, type AdaptiveReviewPlan } from "./review-swarm.js";
 import { changeRiskFrom, isRiskPolicyFile, RISK_POLICY_MAX_BYTES } from "./risk-policy.js";
 import { syncParentIntoChildAtBoundary } from "./stack-sync.js";
@@ -847,11 +849,21 @@ export const prepareSlotDependencies = (p: {
     return { ok: true as const, kind: outcome.kind };
   });
 
+/** Resolves the checkout's pinned package-manager env for sandboxed checks in `slotPath`. */
+export const pinnedSlotEnv = async (
+  repoRoot: string,
+  slotPath: string,
+): Promise<{ readonly ok: true; readonly env: Record<string, string> } | { readonly ok: false; readonly reason: string }> => {
+  const realRoot = realpathOrSelf(repoRoot);
+  return sandboxedPinnedEnv(await resolveProjectManager(realRoot), realRoot, slotPath);
+};
+
 /**
  * Executes deferred `post-merge` / heavy checks asynchronously after a card lands on `main` when
  * `aftermath.workflow.json` enables `merge.optimisticPostMerge: true`. Runs in an isolated warm
- * slot (installing deps via `prepareSlotDependencies`, always purged on release), records telemetry
- * & attestations, and NEVER triggers `autoRevert` on harness/install failures.
+ * slot (installing deps via `prepareSlotDependencies` with `projectEnv` + `pinnedSlotEnv` +
+ * `checkCacheEnv`, always purged on release), masks secrets in failure details, and NEVER triggers
+ * `autoRevert` on harness, pin, install, or runner errors.
  */
 export const runPostMergeDeferredChecks = (p: {
   readonly projectId: string;
@@ -862,6 +874,11 @@ export const runPostMergeDeferredChecks = (p: {
   readonly changedFiles: ReadonlyArray<string>;
   readonly risk: RiskLevel;
   readonly packageManager?: ProjectPackageManager;
+  readonly projectEnv?: ProjectRunEnv;
+  readonly pinnedCheckEnv?: (
+    root: string,
+    tree: string,
+  ) => Promise<{ readonly ok: true; readonly env: Record<string, string> } | { readonly ok: false; readonly reason: string }>;
   readonly sandboxFor: (treePath: string) => Effect.Effect<SandboxPolicy | undefined>;
   readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
   readonly execCheck?: typeof runCheck;
@@ -907,6 +924,17 @@ export const runPostMergeDeferredChecks = (p: {
         };
       }
 
+      const pin = yield* Effect.promise(() => (p.pinnedCheckEnv ?? pinnedSlotEnv)(realRoot, slot.path));
+      if (!pin.ok) {
+        return {
+          ran: true as const,
+          passed: false as const,
+          failedCheck: "package-manager",
+          detail: pin.reason,
+          autoRevert: false,
+        };
+      }
+
       const resolved = yield* resolveCardChecks({
         trustedRepoRoot: realRoot,
         worktree: slot.path,
@@ -934,21 +962,24 @@ export const runPostMergeDeferredChecks = (p: {
       const treeSha = yield* Effect.promise(() => readGitTreeSha(slot.path, "HEAD").catch(() => ""));
       const blobs = treeSha === "" ? [] : yield* Effect.promise(() => readGitTreeBlobs(slot.path, treeSha).catch(() => []));
       const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
+      const mergedEnv = { ...p.projectEnv?.env, ...checkCacheEnv(slot.path), ...pin.env };
+      const secrets = p.projectEnv?.secretValues ?? [];
 
       for (const check of toRun) {
         const started = Date.now();
+        let runnerError = false;
         const outcome = yield* execute({
           cwd: check.dir === "" ? slot.path : join(slot.path, check.dir),
           command: check.command,
           sandbox,
-          env: checkCacheEnv(slot.path),
+          env: mergedEnv,
           ...(check.def.timeoutMs === undefined ? {} : { timeoutMs: check.def.timeoutMs }),
         }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "post-merge check runner error", timedOut: false }),
-          ),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            runnerError = true;
+            return Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "post-merge check runner error", timedOut: false });
+          }),
         );
         const durationMs = Date.now() - started;
         const passed = outcome.kind === "passed";
@@ -962,7 +993,7 @@ export const runPostMergeDeferredChecks = (p: {
           status: passed ? "passed" : "failed",
         }).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void));
 
-        if (treeSha !== "") {
+        if (treeSha !== "" && !runnerError) {
           const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: check.def.inputs, blobs });
           yield* saveCheckAttestation({
             projectId: p.projectId,
@@ -978,12 +1009,14 @@ export const runPostMergeDeferredChecks = (p: {
         }
 
         if (!passed) {
+          const rawDetail = outcome.kind === "failed" ? outcome.tail : "post-merge check failed";
           return {
             ran: true as const,
             passed: false as const,
             failedCheck: check.label,
-            detail: outcome.kind === "failed" ? outcome.tail : "post-merge check failed",
-            autoRevert: cfg.merge.autoRevertOnMainRed,
+            detail: maskSecrets(rawDetail, secrets),
+            // Runner/harness crashes must NEVER auto-revert a landed merge commit.
+            autoRevert: !runnerError && cfg.merge.autoRevertOnMainRed,
           };
         }
       }

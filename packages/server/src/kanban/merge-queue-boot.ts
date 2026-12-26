@@ -283,6 +283,7 @@ export const startMergeQueue = (
                   Effect.map((s) => s.profile.packageManager),
                   orElse<ProjectPackageManager>("pnpm"),
                 );
+                const projectEnv = yield* board.projectRunEnv(mergedCard.projectId);
                 const postOutcome = yield* runPostMergeDeferredChecks({
                   projectId: mergedCard.projectId,
                   cardId: mergedCard.id,
@@ -292,6 +293,7 @@ export const startMergeQueue = (
                   changedFiles: [],
                   risk: effectiveRisk(cardRiskOfRow(mergedCard)),
                   packageManager: pm,
+                  projectEnv,
                   sandboxFor: (treePath) => chat.harnessSandbox(mergedCard.projectId, treePath),
                 }).pipe(withDb);
                 if (postOutcome.ran && !postOutcome.passed) {

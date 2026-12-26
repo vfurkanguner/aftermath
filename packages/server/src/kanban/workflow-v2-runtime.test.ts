@@ -870,8 +870,9 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
         });
         expect(trophyEnvSkip.skip).toBe(false);
 
-        // #8: deferred heavy/post-merge check ACTUALLY runs in a warm slot and reports autoRevert on failure!
+        // #8: deferred heavy/post-merge check runs with projectEnv + pinnedCheckEnv, masks secrets, and reports autoRevert on real failure!
         let heavyRan = false;
+        let seenEnv: Readonly<Record<string, string>> | undefined;
         const postRes = yield* runPostMergeDeferredChecks({
           projectId: proj.id,
           cardId: "c-post",
@@ -880,18 +881,43 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
           mainRef: "main",
           changedFiles: ["src.ts"],
           risk: "normal",
+          projectEnv: { env: { APP_API_URL: "https://api.example.test", SECRET_KEY: "super-secret-xyz" }, secretValues: ["super-secret-xyz"] },
+          pinnedCheckEnv: async () => ({ ok: true as const, env: { PINNED_PM_BIN: "/pinned/pnpm" } }),
           sandboxFor: (treePath) =>
             Effect.succeed({ allowWrite: [treePath], denyWrite: [], allowRead: [treePath], denyRead: [] }),
-          execCheck: () => {
+          execCheck: (spec) => {
             heavyRan = true;
-            return Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "post-merge regression", timedOut: false });
+            seenEnv = spec.env;
+            return Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "regression with super-secret-xyz", timedOut: false });
           },
         });
         expect(heavyRan).toBe(true);
+        expect(seenEnv?.APP_API_URL).toBe("https://api.example.test");
+        expect(seenEnv?.PINNED_PM_BIN).toBe("/pinned/pnpm");
         expect(postRes.ran).toBe(true);
         if (postRes.ran && !postRes.passed) {
           expect(postRes.failedCheck).toBe("Heavy Post-Merge Suite");
+          expect(postRes.detail).not.toContain("super-secret-xyz");
           expect(postRes.autoRevert).toBe(true);
+        }
+
+        // Regression: runner/harness crash in execCheck must NEVER trigger autoRevert!
+        const runnerCrashRes = yield* runPostMergeDeferredChecks({
+          projectId: proj.id,
+          cardId: "c-post",
+          repoRoot: postRepo,
+          mergedSha: postHead,
+          mainRef: "main",
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          pinnedCheckEnv: async () => ({ ok: true as const, env: {} }),
+          sandboxFor: (treePath) =>
+            Effect.succeed({ allowWrite: [treePath], denyWrite: [], allowRead: [treePath], denyRead: [] }),
+          execCheck: () => Effect.die(new Error("spawn ENOMEM")),
+        });
+        expect(runnerCrashRes.ran).toBe(true);
+        if (runnerCrashRes.ran && !runnerCrashRes.passed) {
+          expect(runnerCrashRes.autoRevert).toBe(false);
         }
 
         // Regression: post-merge dependency install failure must NEVER trigger autoRevert even when autoRevertOnMainRed=true!

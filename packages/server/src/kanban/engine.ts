@@ -131,6 +131,7 @@ import {
   adaptiveReviewSectionFor,
   evaluateCardSteward,
   formatStewardFixGuidance,
+  pinnedSlotEnv,
   prepareSlotDependencies,
   runParallelTier1Checks,
   shouldSkipE2eViaTestingTrophy,
@@ -6269,8 +6270,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     ...(pm === undefined ? {} : { packageManager: pm }),
                   });
                   if (!depsReady.ok) return;
+                  const pin = yield* Effect.promise(() => pinnedSlotEnv(project.path, slot.path));
+                  if (!pin.ok) return;
                   const slotPolicy = yield* chat.harnessSandbox(card.value.projectId, slot.path);
                   if (slotPolicy === undefined) return;
+                  const runEnv = yield* projectRunEnv(card.value.projectId);
                   yield* runParallelTier1Checks({
                     projectId: card.value.projectId,
                     cardId: card.value.id,
@@ -6280,7 +6284,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     changedFiles: verifyPaths,
                     risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
                     sandbox: slotPolicy,
-                    env: checkCacheEnv(slot.path),
+                    env: { ...runEnv.env, ...checkCacheEnv(slot.path), ...pin.env },
                   });
                 }).pipe(Effect.ensuring(slot.release(true)));
               }).pipe(

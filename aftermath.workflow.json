@@ -93,7 +93,7 @@
       ],
       "requires": ["cmd:swift"],
       "os": ["darwin"],
-      "runOn": ["strict", "post-merge"],
+      "runOn": ["normal", "strict"],
       "ecosystem": "swift"
     }
   ]
