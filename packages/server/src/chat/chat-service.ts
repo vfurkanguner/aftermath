@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { diskCommands, type FillInRunner, makeCommandsRegistry, makeFillIns } from "./composer-commands.js";
-import { lstat, mkdir, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { lstat, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -14,6 +14,7 @@ import {
 
 import {
   type AccountContext,
+  type DraftTextRequest,
   type BackgroundJob,
   type EndedJob,
   type McpAppViewSignal,
@@ -33,6 +34,7 @@ import {
   NotFound,
   NotGitRepo,
   OwnerOnlySetting,
+  SummaryFailed,
   ThreadBusy,
   type ThreadMoveState,
   ThreadOnActiveCard,
@@ -78,6 +80,7 @@ import {
   denyRuleMessage,
   type SandboxMode,
   type SandboxPolicy,
+  type ThreadSummary,
   type QuestionAnswers,
   type SubagentRun,
   type Thread,
@@ -102,7 +105,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
-import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, type PeerThreadSnapshot } from "./peer-consult.js";
+import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult, type PeerThreadSnapshot } from "./peer-consult.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -111,6 +114,8 @@ import { turnPromptAndInput } from "./turn-prompt.js";
 import { boardRunTurnContext } from "../kanban/board-plugins.js";
 import { SANDBOXED_TOOL_ENV, suiteSandboxFor, suiteTempEnv } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
+import { parseSummary, SUMMARY_SYSTEM, summaryPrompt } from "./thread-summary.js";
+import { readStatus } from "../git/scm/scm-service.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
 import { mcpConnections } from "../mcp-apps/connections.js";
@@ -127,6 +132,7 @@ import {
   nestedRepoState,
   projectGitDenyPaths,
   projectGitDir,
+  workdirGitCheck,
   worktreeGitDir,
   worktreePointerDenyPath,
   type ProjectGitIssue,
@@ -165,6 +171,8 @@ import {
 } from "./background-turns.js";
 import { classifyFailure, limitResetFromText } from "../kanban/failure-class.js";
 
+/** The small model "Summarize for me" asks on a Claude thread (an alias the CLI resolves). */
+const SUMMARY_MODEL = "haiku";
 /** The project secret that runs a Claude turn on the project's own key (BYOK, `projectEnvFor`). */
 const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
 /** AFT-610: an env without the BYOK key (a job the agent started never gets it). */
@@ -724,6 +732,8 @@ export interface ChatServiceShape {
   readonly forkThread: (threadId: string, turnId: string) => Effect.Effect<Thread, NotFound>;
   /** Ends the agent's session; the next message hands a new one the turns summed up (`SumUpThread`). */
   readonly sumUpThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy>;
+  /** Where the thread stands, for its reader (`SummarizeThread`); `accountId`: the remote caller's. */
+  readonly summarizeThread: (threadId: string, accountId?: string) => Effect.Effect<ThreadSummary, NotFound | SummaryFailed>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly setPermissionMode: (
     threadId: string,
@@ -3502,6 +3512,113 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }).pipe(Effect.ensuring(releaseHold(threadId)));
       });
 
+    /** Uncommitted files in the thread's folder; null when there is no repository to ask. */
+    const changedFilesOf = (thread: ThreadRow): Effect.Effect<number | null> =>
+      Effect.gen(function* () {
+        const workdir = yield* workdirFor(thread.projectId, thread.id).pipe(withDb);
+        if (!workdirGitCheck(workdir.path).ok) return null;
+        const status = yield* readStatus({ projectId: thread.projectId, dir: realpathCached(workdir.path), isProject: workdir.kind === "root" });
+        return status.entries.length;
+      }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+    /**
+     * "Summarize for me": one model call apart from the thread's session, on the thread's account.
+     * An agent that drafts text (Claude) does it with no tools on its small model; another runs a
+     * read-only side query in an empty folder, always sandboxed: nobody watches it, and some agents
+     * apply their own allow rules before our gate.
+     */
+    const summarizeThread: ChatServiceShape["summarizeThread"] = (threadId, accountId) =>
+      Effect.gen(function* () {
+        const refuse = (message: string) => Effect.fail(new SummaryFailed({ message }));
+        const thread = yield* getThread(threadId);
+        const adapter = registry.get(thread.agent);
+        const small = thread.agent === "claude" && (modelAllowed === null || modelAllowed(SUMMARY_MODEL));
+        const model = small ? SUMMARY_MODEL : thread.model;
+        if (modelAllowed !== null && !modelAllowed(model)) return yield* refuse(modelNotAllowedNotice(model));
+        const spendHeld = cloudSpend?.gate({ projectId: thread.projectId, accountId }) ?? null;
+        if (spendHeld !== null) return yield* refuse(spendHeld);
+        const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
+        if (Option.isNone(account)) return yield* refuse(ACCOUNT_REMOVED_MESSAGE);
+        // As a turn's: the project's own key first, else the host's credential.
+        const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { byok: true });
+        if (agentCredentialHold !== null && credentialHoldApplies({ agent: thread.agent, accountConfigDir: account.value.configDir, projectEnv })) {
+          const held = yield* agentCredentialHold;
+          if (held !== null) return yield* refuse(held);
+        }
+        const turnsSoFar = handoffTurnsFromEvents(yield* allEvents(threadId));
+        if (turnsSoFar.length === 0) return yield* refuse("There is nothing to summarize yet");
+        const prompt = summaryPrompt({
+          title: thread.title,
+          turns: turnsSoFar,
+          agent: thread.agent,
+          agentLabel: adapter.info.label,
+          model: thread.model,
+          changedFiles: yield* changedFilesOf(thread),
+        });
+        const agentCredentialEnv =
+          agentCredentialEnvOf === null || (account.value.configDir !== null && account.value.kind !== "claude")
+            ? {}
+            : yield* agentCredentialEnvOf(account.value.configDir === null ? undefined : account.value.id);
+        const call = {
+          model,
+          prompt,
+          projectEnv,
+          agentCredentialEnv,
+          onCost: (usd: number) => cloudSpend?.spent({ projectId: thread.projectId, accountId, model, usd }),
+        };
+        const reply = yield* adapter.draftText !== undefined
+          ? adapter.draftText({ account: account.value, system: SUMMARY_SYSTEM, ...call }).pipe(Effect.mapError((e) => new SummaryFailed({ message: e.message })))
+          : summaryByConsult(thread, account.value, call);
+        const summary = parseSummary(reply);
+        return summary ?? (yield* refuse(`${adapter.info.label} gave no summary`));
+      });
+
+    const summaryByConsult = (thread: ThreadRow, context: AccountContext, call: Omit<DraftTextRequest, "account" | "system">): Effect.Effect<string, SummaryFailed> =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "aftermath-summary-"))),
+        (dir) =>
+          Effect.gen(function* () {
+            const cwd = realpathCached(dir);
+            const project = yield* Projects.get(thread.projectId).pipe(withDb);
+            const policy = sandboxPolicyFor({
+              cwd,
+              cwdSockets: false,
+              worktreeGitCommonDir: null,
+              excluded: [],
+              prefs: { ...settings.get().sandbox, extraWritePaths: [] },
+              home: homedir(),
+              accountConfigDirs: accounts.configDirs(),
+              dataDir: opts.dataDir,
+              turnConfigDir: context.configDir,
+              threadId: thread.id,
+              projectRoots: [...(Option.isSome(project) ? [project.value.path] : []), ...(yield* Worktrees.heldPaths(thread.projectId).pipe(withDb))],
+            });
+            if (!policy.ok) return yield* Effect.fail(new SummaryFailed({ message: SANDBOX_UNAVAILABLE_MESSAGE }));
+            // A summary needs no host but the model's own.
+            const sandboxPolicy: SandboxPolicy = registry.get(thread.agent).limitsHosts === true ? { ...policy.policy, allowedHosts: [] } : policy.policy;
+            const account = (yield* accounts.list()).find((a) => a.id === context.id);
+            const res = yield* runEphemeralConsult({
+              deps: {
+                getAdapter: (id) => registry.get(id),
+                resolveAccount: () => Effect.succeed(account === undefined ? null : { account, context }),
+                credentialEnvFor: () => Effect.succeed(call.agentCredentialEnv ?? {}),
+                agentEnv: E2E_TELEMETRY_ENV,
+              },
+              agent: thread.agent,
+              preferredModel: call.model,
+              exactModel: true,
+              ...(call.projectEnv === undefined ? {} : { projectEnv: call.projectEnv }),
+              ...(call.onCost === undefined ? {} : { onCost: call.onCost }),
+              cwd,
+              sandboxPolicy,
+              systemPromptAppend: SUMMARY_SYSTEM,
+              prompt: call.prompt,
+            });
+            return res.ok ? res.answer : yield* Effect.fail(new SummaryFailed({ message: res.error }));
+          }),
+        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true }).catch(() => undefined)),
+      );
+
     const subscribeThread = (threadId: string, afterSeq: number) =>
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
 
@@ -3611,6 +3728,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       editMessage,
       forkThread,
       sumUpThread,
+      summarizeThread,
       setPermissionMode,
       setEffort,
       setSandbox,

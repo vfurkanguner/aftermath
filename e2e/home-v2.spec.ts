@@ -1,5 +1,5 @@
-import { rmSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { test, expect } from "@playwright/test";
 import { press } from "./helpers/dock";
 import type { Launched } from "./helpers/launch";
@@ -8,7 +8,7 @@ import { createReporter } from "./helpers/report";
 
 /*
  * Home v2 (UI v2, Goal 2: "Empty dock / Home v2"): the empty dock's composer starts a chat in the
- * active project, and once that chat is closed it comes back under "Pick up where you left off".
+ * active project. A chat come back to after hours offers a summary.
  */
 
 const { screenshot, record, writeReport } = createReporter("home-v2");
@@ -81,16 +81,12 @@ test("home-v2-composer-and-pick-up", async () => {
   // The chat Home started has the same composer, with its model chip (AFT-651: it can switch).
   await expect(panel.getByTestId("composer-controls").getByTestId("agent-picker")).toBeVisible();
 
-  // Closed, it waits under "Pick up where you left off"; its card opens it again.
+  // Closed, Home is back with no list of threads: the sidebar has them.
   await press(page, "Meta+KeyW");
   await expect(home).toBeVisible({ timeout: UI_MS });
-  const card = home.locator(`[data-testid="home-recent-card"][data-thread-id="${threadId}"]`);
-  await expect(card).toBeVisible({ timeout: UI_MS });
-  // The card's activity line: an idle chat reads "Idle".
-  await expect(card).toContainText("Idle");
-  await expect(home.getByTestId("home-see-all")).toBeVisible();
-  await screenshot(page, "home-v2-composer-and-pick-up", "pick-up");
-  await card.click();
+  await expect(home.getByTestId("home-recent")).toHaveCount(0);
+  await screenshot(page, "home-v2-composer-and-pick-up", "no-list");
+  await page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
   await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
 });
 
@@ -128,12 +124,54 @@ test("new-chat-draft-is-home-v2", async () => {
   await expect(panel.getByTestId("message-assistant").last()).toHaveText(`You said: ${TEXT}`, { timeout: TURN_MS });
   await expect(panel.getByTestId("draft-thread")).toHaveCount(0);
   await expect(panel.getByTestId("composer")).toHaveCount(1);
-  const threadId = (await panel.getAttribute("data-thread-id"))!;
 
-  // A new chat after it: the same screen, the chat just made under "Pick up where you left off".
+  // A new chat after it: the same screen, with no list of threads.
   await page.getByTestId("new-chat").first().click();
   const next = page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last().getByTestId("draft-thread");
-  await expect(next.locator(`[data-testid="home-recent-card"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
-  await expect(next.getByTestId("home-see-all")).toBeVisible();
-  await screenshot(page, "new-chat-draft-is-home-v2", "pick-up");
+  await expect(next).toBeVisible({ timeout: UI_MS });
+  await expect(next.getByTestId("home-recent")).toHaveCount(0);
+  await screenshot(page, "new-chat-draft-is-home-v2", "no-list");
+});
+
+test("back-after-hours-summarize-for-me", async () => {
+  test.setTimeout(120_000);
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  const draft = page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last().getByTestId("draft-thread");
+  await draft.getByTestId("composer-input").fill(TEXT);
+  await draft.getByTestId("composer-input").press("Enter");
+  const panel = page.locator('[data-testid="chat-panel"][data-thread-id]');
+  await expect(panel.getByTestId("message-assistant").last()).toHaveText(`You said: ${TEXT}`, { timeout: TURN_MS });
+  // The header names the project; a thread just used offers no summary.
+  await expect(panel.getByTestId("chat-project")).toBeVisible();
+  await expect(panel.getByTestId("chat-project")).toHaveText(basename(repo));
+  await expect(panel.getByTestId("thread-return")).toHaveCount(0);
+
+  // Two files change, and four hours pass (the window's clock; the strip reads it every 30 s).
+  writeFileSync(join(repo, "one.txt"), "1");
+  writeFileSync(join(repo, "two.txt"), "2");
+  await page.clock.setFixedTime(Date.now() + 4 * 60 * 60_000);
+  const strip = panel.getByTestId("thread-return");
+  await expect(strip).toContainText("Last active 4h ago", { timeout: 45_000 });
+  await screenshot(page, "back-after-hours-summarize-for-me", "offer");
+  await strip.getByTestId("thread-summarize").click();
+  const card = panel.getByTestId("thread-summary");
+  await expect(card).toBeVisible({ timeout: TURN_MS });
+  await expect(card).toBeInViewport();
+  await expect(card).toContainText("Only you see this");
+  await expect(card).toContainText("Commit 2 changed files");
+  await expect(strip).toHaveCount(0);
+  // The button took its focus with it: the answer has it.
+  await expect(card).toBeFocused();
+  await screenshot(page, "back-after-hours-summarize-for-me", "summary");
+
+  // The summary is no message: the next turn is the thread's second, and the card leaves with it.
+  await panel.getByTestId("composer-input").fill("again");
+  await panel.getByTestId("composer-input").press("Enter");
+  await expect(panel.getByTestId("message-user")).toHaveCount(2, { timeout: TURN_MS });
+  await expect(card).toHaveCount(0);
 });

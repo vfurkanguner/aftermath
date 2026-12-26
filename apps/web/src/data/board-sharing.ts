@@ -90,13 +90,13 @@ const watchAccount = (): void => {
 };
 
 /** Follows a project's sharing (reading it); returns the unsubscriber. The hook's store. */
-export const subscribeBoardSharing = (projectId: string, listener: () => void): (() => void) => {
+export const subscribeBoardSharing = (projectId: string, listener: () => void, reread = true): (() => void) => {
   const entry = entryOf(projectId);
   // A board showing the project anew reads it again (an organization may have shared one since).
   const fresh = entry.listeners.size === 0;
   entry.listeners.add(listener);
   watchAccount();
-  if (fresh || entry.load === "idle") load(projectId);
+  if ((fresh && reread) || entry.load === "idle") load(projectId);
   return () => {
     entry.listeners.delete(listener);
   };
@@ -109,6 +109,16 @@ export const useBoardSharing = (projectId: string): BoardSharing | undefined => 
   const subscribe = useCallback((listener: () => void) => subscribeBoardSharing(projectId, listener), [projectId]);
   const read = useCallback(() => boardSharingNow(projectId), [projectId]);
   // The read doubles as the server snapshot: a board rendered to static markup reads as not yet known.
+  return useSyncExternalStore(subscribe, read, read);
+};
+
+/**
+ * Whether the project lives in Aftermath Cloud, for a badge: read once and kept until a board reads
+ * it again (each read asks the account service), so switching threads asks nothing.
+ */
+export const useIsCloudProject = (projectId: string): boolean => {
+  const subscribe = useCallback((listener: () => void) => subscribeBoardSharing(projectId, listener, false), [projectId]);
+  const read = useCallback(() => boardSharingNow(projectId)?.mode === "shared", [projectId]);
   return useSyncExternalStore(subscribe, read, read);
 };
 

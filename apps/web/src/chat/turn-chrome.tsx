@@ -109,7 +109,7 @@ const RESULT_TEXT: Record<Exclude<CopyResult, "idle">, string> = { copied: "Copi
  * Emptied first, so the same words twice in a row are still spoken.
  */
 let copyAnnouncer: HTMLElement | null = null;
-const announceCopy = (words: string): void => {
+export const announceCopy = (words: string): void => {
   if (copyAnnouncer === null || !copyAnnouncer.isConnected) {
     copyAnnouncer = document.createElement("div");
     copyAnnouncer.setAttribute("role", "status");

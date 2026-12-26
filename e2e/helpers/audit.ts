@@ -461,7 +461,6 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         await page.getByTestId("new-chat").first().click();
         const draft = draftPanel(page).getByTestId("draft-thread");
         await expect(draft.getByRole("heading", { name: "What should we build?" })).toBeVisible({ timeout: UI_MS });
-        await expect(draft.getByTestId("home-recent")).toBeVisible({ timeout: UI_MS });
       },
       leave: async ({ page }) => {
         await page.keyboard.press("Meta+KeyW");

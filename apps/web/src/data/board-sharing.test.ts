@@ -51,6 +51,20 @@ describe("board sharing in the renderer", () => {
     expect(reads).toBe(2);
   });
 
+  test("a badge reads once: mounting again asks nothing, a board does", async () => {
+    boardSharingAccountIs("ada@acme.test");
+    answers = [LOCAL];
+    subscribeBoardSharing("p", () => undefined, false)();
+    await settle();
+    subscribeBoardSharing("p", () => undefined, false)();
+    await settle();
+    expect(reads).toBe(1);
+    answers = [LOCAL];
+    show("p");
+    await settle();
+    expect(reads).toBe(2);
+  });
+
   test("signing out drops the account's offer at once and reads again", async () => {
     boardSharingAccountIs("ada@acme.test");
     answers = [OFFER];

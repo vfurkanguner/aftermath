@@ -26,6 +26,7 @@ import {
   makePeerConsultTools,
   offersPeerConsult,
   readOnlySandboxOf,
+  runEphemeralConsult,
   type PeerConsultDeps,
   type PeerConsultTurnInfo,
   type PeerThreadSnapshot,
@@ -372,4 +373,36 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
     expect(ro?.denyRead).toEqual(["/secret"]);
     expect(ro?.allowedHosts).toEqual(["api.anthropic.com"]);
   });
+});
+
+it("a side query can hold to an unlisted model, carry the project's env and report its cost", async () => {
+  const info = mkInfo("codex", "Codex", "default");
+  const log: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+  const account = mkAccount("acc", "codex");
+  const plain = makeFakeAdapter(info, () => Effect.succeed("ok"), log);
+  const adapter: AgentAdapter = {
+    ...plain,
+    startTurn: (ctx) =>
+      Stream.concat(
+        Stream.fromIterable([{ type: "usage", costUsd: 0.02 } as unknown as Stream.Success<ReturnType<AgentAdapter["startTurn"]>>]),
+        plain.startTurn(ctx),
+      ),
+  };
+  const costs: number[] = [];
+  const ask = {
+    deps: { getAdapter: () => adapter, resolveAccount: () => Effect.succeed({ account, context: mkAccountCtx(account) }) },
+    agent: "codex",
+    preferredModel: "gpt-allowed",
+    cwd: freshDir("consult-exact-"),
+    sandboxPolicy: null,
+    systemPromptAppend: "",
+    prompt: "?",
+  } as const;
+  const res = await Effect.runPromise(runEphemeralConsult({ ...ask, exactModel: true, projectEnv: { KEY: "v" }, onCost: (usd) => costs.push(usd) }));
+  expect(res.ok).toBe(true);
+  expect(log.turns[0]).toMatchObject({ model: "gpt-allowed", projectEnv: { KEY: "v" } });
+  expect(costs).toEqual([0.02]);
+  // Without it, an unlisted model still falls back to the agent's default.
+  await Effect.runPromise(runEphemeralConsult(ask));
+  expect(log.turns[1]?.model).toBe("default");
 });

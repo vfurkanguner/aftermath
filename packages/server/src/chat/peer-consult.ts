@@ -280,10 +280,14 @@ const latestTurnPreview = (events: ReadonlyArray<{ readonly turnId: string; read
  * Never creates DB rows, never shares session IDs, never mounts MCP tools (`depth = 1`),
  * and always stops/cleans up its ephemeral session on completion, failure, or timeout.
  */
-const runEphemeralConsult = (p: {
-  readonly deps: PeerConsultDeps;
+export const runEphemeralConsult = (p: {
+  readonly deps: Pick<PeerConsultDeps, "getAdapter" | "resolveAccount" | "credentialEnvFor" | "agentEnv" | "timeoutMs">;
   readonly agent: AgentId;
   readonly preferredModel?: string;
+  /** `preferredModel` as it is, even when the agent does not list it (yet): never its default instead. */
+  readonly exactModel?: boolean;
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  readonly onCost?: (usd: number) => void;
   readonly cwd: string;
   readonly sandboxPolicy: SandboxPolicy | null;
   readonly systemPromptAppend: string;
@@ -305,7 +309,7 @@ const runEphemeralConsult = (p: {
     const model =
       p.preferredModel !== undefined &&
       p.preferredModel !== "" &&
-      (p.preferredModel === "default" || adapter.info.models.some((m) => m.id === p.preferredModel))
+      (p.exactModel === true || p.preferredModel === "default" || adapter.info.models.some((m) => m.id === p.preferredModel))
         ? p.preferredModel
         : defaultModelOf(adapter.info);
 
@@ -333,6 +337,7 @@ const runEphemeralConsult = (p: {
       sandbox,
       agentEnv: p.deps.agentEnv ?? {},
       ...(Object.keys(credEnv).length === 0 ? {} : { agentCredentialEnv: credEnv }),
+      ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
       systemPromptAppend: p.systemPromptAppend,
       disallowedTools: CONSULT_DISALLOWED_TOOLS,
       maxTurns: CONSULT_MAX_TURNS,
@@ -349,6 +354,8 @@ const runEphemeralConsult = (p: {
         Effect.sync(() => {
           if (event.type === "text-delta" && event.parentToolCallId === undefined) {
             if (answer.length < CONSULT_RESPONSE_MAX_CHARS + 512) answer += event.text;
+          } else if (event.type === "usage") {
+            if (event.costUsd !== null && event.costUsd > 0) p.onCost?.(event.costUsd);
           } else if (event.type === "turn-failed") {
             failureMsg = event.message;
           }

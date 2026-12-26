@@ -441,6 +441,11 @@ export interface DraftTextRequest {
   readonly prompt: string;
   /** A model id or alias ("haiku"). */
   readonly model: string;
+  /** As a turn's (`TurnContext`): the project's vars with its own key, and the host's agent credential. */
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  readonly agentCredentialEnv?: Readonly<Record<string, string>>;
+  /** Told what the call cost, when the agent says. */
+  readonly onCost?: (usd: number) => void;
 }
 
 /** UI 3: one plan window from a usage check. `usedPct` 0 to 100. */

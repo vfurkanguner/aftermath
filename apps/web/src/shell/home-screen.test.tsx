@@ -19,7 +19,6 @@ vi.mock("@/data/store", () => ({
 vi.mock("@/remote/remote-config", () => ({ useIsHostOwner: () => true }));
 vi.mock("./global-lists", () => ({ useOutsideLists: () => state.outside }));
 vi.mock("@/dock/dock-store", () => ({ addProjectAndOpen: vi.fn(), openFromTerminal: vi.fn(), openThread: vi.fn() }));
-vi.mock("@/spotlight/spotlight-host", () => ({ openSpotlight: vi.fn() }));
 // The real composer needs the whole app; the stub shows what it was given.
 vi.mock("@/chat/composer", () => ({
   Composer: ({
@@ -77,8 +76,6 @@ const target = (over: Partial<HomeDraftTarget> = {}): HomeDraftTarget => ({
 const render = (testId = "draft-thread", over: Partial<HomeDraftTarget> = {}): string =>
   renderToStaticMarkup(<HomeScreen testId={testId} target={target(over)} />);
 
-const count = (html: string, needle: string): number => html.split(needle).length - 1;
-
 beforeEach(() => {
   state.hasProjects = true;
   state.projects = [
@@ -106,14 +103,12 @@ describe("HomeScreen", () => {
     expect(html).toContain("2 need you");
     expect(html).toContain("What should we build?");
     expect(html).toContain('data-testid="composer-stub"');
-    expect(html).toContain("Pick up where you left off");
-    expect(html).toContain('data-testid="home-see-all"');
     expect(html).toContain("1 session from your terminal");
   });
 
-  test("shows at most 3 threads to pick up, the newest first", () => {
+  test("offers no threads to pick up: they are in the sidebar", () => {
     const html = render();
-    expect(count(html, 'data-testid="home-recent-card"')).toBe(3);
+    expect(html).not.toContain("Pick up where you left off");
     expect(html).not.toContain("Oldest");
   });
 
@@ -147,14 +142,12 @@ describe("HomeScreen", () => {
     expect(html).toContain('data-blocked=""');
     expect(html).toContain('data-testid="empty-thread-action"');
     expect(html).not.toContain('data-testid="home-status"');
-    expect(html).not.toContain('data-testid="home-recent"');
     expect(html).not.toContain('data-testid="home-terminal"');
   });
 
   test("lays out by its own width, so a narrow split panel falls back like a narrow Home", () => {
     const html = render();
     expect(html).toContain("@container/home");
-    expect(html).toContain("@xl/home:grid-cols-3");
     expect(html).toContain("@max-md/home:px-4");
   });
 });

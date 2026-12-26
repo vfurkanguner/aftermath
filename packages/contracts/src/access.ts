@@ -311,6 +311,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditMessage: OWNER_REMOTE,
   ForkThread: OWNER_REMOTE,
   SumUpThread: OWNER_REMOTE,
+  // Spends the owner's account.
+  SummarizeThread: OWNER_REMOTE,
   // Writes the owner's files with no agent and no approval in between.
   UndoTurn: OWNER_REMOTE,
   StopSubagent: project("thread"),

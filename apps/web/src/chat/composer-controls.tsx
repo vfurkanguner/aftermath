@@ -77,14 +77,15 @@ export function ProjectChip({
         aria-label={isNone ? "No project" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
         title={`${isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`} ${formatShortcut("choose-project")}`}
         aria-keyshortcuts={ariaShortcut("choose-project")}
-        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink data-[state=open]:bg-s3-fill")}
+        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "max-w-60 min-w-0 shrink data-[state=open]:bg-s3-fill")}
       >
         {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
         <span className="min-w-0 truncate">{name}</span>
         {branch === null ? null : (
           <span
             data-testid="composer-project-branch"
-            className="min-w-0 truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
+            // A long name and branch: the branch gives way first.
+            className="min-w-0 shrink-[99] truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
           >
             {branch}
           </span>

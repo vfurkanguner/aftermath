@@ -1,5 +1,6 @@
 import type { PermissionMode, ProjectHead } from "@aftermath/contracts";
 import { type ComponentProps, memo, useEffect, useState } from "react";
+import { useIsCloudProject } from "@/data/board-sharing";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { useThreadMeta } from "@/data/store";
@@ -127,6 +128,21 @@ const DiffStat = memo(function DiffStat({
 const BRANCH_CLASS =
   "inline-flex h-6 min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-ui-sm text-text-muted shadow-hairline";
 
+/** The project the thread works in: its name beside a folder, or a cloud and "Cloud" when it lives in Aftermath Cloud. */
+function ProjectBadge({ projectId, name }: { projectId: string; name: string }) {
+  const cloud = useIsCloudProject(projectId);
+  const label = cloud ? `Cloud project ${name}` : `Project ${name}`;
+  return (
+    <span role="group" aria-label={label} title={label} data-cloud={cloud} className={cn(BRANCH_CLASS, "max-w-48 shrink-0 @max-md/panel:hidden")}>
+      <Icon name={cloud ? "cloud" : "folder"} size="auto" className="size-3" aria-hidden="true" />
+      <span data-testid="chat-project" className="min-w-0 truncate text-ui-xs text-text">
+        {name}
+      </span>
+      {cloud ? <span className="shrink-0 text-ui-xs">Cloud</span> : null}
+    </span>
+  );
+}
+
 /**
  * The branch as one outlined control (UI v2, Chat.dc.html): a git-branch glyph, the branch in mono,
  * then "worktree" when the chat works in its own worktree. A chat's own worktree makes it the
@@ -201,7 +217,7 @@ export const ChatHeader = memo(function ChatHeader({
   projectId: string | null;
   threadId: string | null;
   running: boolean;
-  /** Not drawn (UI v2 leads with the thread's title): named to assistive tech beside the title. */
+  /** Drawn after the title; empty on a thread without a project. */
   projectName: string;
   /** The review pane's state and toggle; null on a draft, which has no diff. */
   review: ReviewToggle | null;
@@ -251,9 +267,7 @@ export const ChatHeader = memo(function ChatHeader({
         </h2>
         {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
       </span>
-      <span data-testid="chat-project" className="sr-only">
-        {projectName}
-      </span>
+      {projectId !== null && projectName !== "" ? <ProjectBadge projectId={projectId} name={projectName} /> : null}
       {meta?.unattended === true ? (
         <span
           data-testid="chat-unattended-badge"

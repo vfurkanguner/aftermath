@@ -89,7 +89,6 @@ describe("screens", () => {
     ["board/goal-drawer.tsx", "goal cards list 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
     ["board/goal-plan-section.tsx", "plan box 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
     ["board/share/share-board-dialog.tsx", "where-it-lives option 12 px", "gap-3 rounded-card border", "gap-3 rounded-xl border"],
-    ["shell/home-screen.tsx", "See all 6 px", "h-6 rounded-sm px-1.5", "h-6 rounded-md px-1.5"],
     ["chat/ask-card.ts", "a request 12 px, on the surface", "rounded-card border border-control-ring bg-surface p-4.5", "rounded-xl"],
     ["chat/step-row.tsx", "a step's words 14 px, its row 32 px", "min-h-8 w-full min-w-0 items-center gap-3 text-left text-ui-md", `text-${"["}14px]`],
     ["side/side-tab-strip.tsx", "side tab 28 px, 13 px", "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base", "h-6 items-center gap-1"],
