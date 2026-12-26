@@ -77,6 +77,15 @@ export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
   return level(undefined, new Set());
 };
 
+/**
+ * The running call a turn's live line speaks for: its last part, when that is a plain call of its
+ * own. Drawing its row too would say the same thing twice. Others still running keep their rows.
+ */
+export const liveCall = (parts: readonly PartView[]): ToolPart | null => {
+  const last = parts.at(-1);
+  return last?.kind === "tool" && last.output === null && last.app === undefined && last.parent === undefined && !isSubagentPart(last) ? last : null;
+};
+
 export type SegmentRole = "text" | "work" | "shown" | "threads";
 
 /** Where a segment belongs: the agent's words, its work, the threads it handed work to, or something that stays on show. */

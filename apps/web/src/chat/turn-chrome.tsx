@@ -4,6 +4,8 @@ import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "@/lib/use-now";
+import { Kbd } from "@/components/ui/kbd";
+import { StepWordsLine } from "./step-row";
 import { spentTime } from "./steps";
 import { SwapIcon } from "@/components/ui/swap-icon";
 
@@ -37,37 +39,40 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
 }
 
 /**
- * The running turn's one live line: the mark at work, what the agent is doing now (`label`), how
- * long the turn has run and how to stop it. While it waits for the owner (`waiting`) it says for
- * what, on an amber dot. Testids `turn-running` / `turn-activity` are the ones e2e reads.
+ * The running turn's one live line, the last row of its work: the dots, what the agent is doing now
+ * (`label`, `detail`), how long the turn has run and, at the far end, the way to stop it (`onStop`;
+ * Esc does the same). While it waits for the owner (`waiting`) it says for what, on an amber dot.
+ * Testids `turn-running` / `turn-activity` are the ones e2e reads.
  */
-export function TurnRunning({ turnId, startedAt, label, waiting, hint = true }: { turnId: string; startedAt?: number; label: string; waiting?: string; /** Esc stops it from here. */ hint?: boolean }) {
+export function TurnRunning({ turnId, startedAt, label, detail, waiting, onStop }: { turnId: string; startedAt?: number; label: string; detail?: string | undefined; waiting?: string; onStop?: () => void }) {
   const elapsed = useElapsed(turnId, startedAt);
   return (
-    <div data-testid="turn-running" className="flex min-h-6 min-w-0 items-center gap-2.5 text-ui-base text-text-muted">
-      {waiting === undefined ? (
-        <>
-          <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5 text-text" />
-          <span data-testid="turn-activity" className="min-w-0 truncate text-text">
-            {label}
-          </span>
-        </>
-      ) : (
-        <>
-          <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
-            <span className="size-1.75 rounded-full bg-status-warning" />
-          </span>
-          <span data-testid="turn-awaiting-approval" className="min-w-0 truncate text-text">
-            {waiting}
-          </span>
-        </>
-      )}
+    // Right under a list of steps it is that list's last row.
+    <div data-testid="turn-running" className="flex h-7 min-w-0 items-center gap-2.5 text-ui-md text-text [[data-slot=work-list]+&]:-mt-3">
+      <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
+        {waiting === undefined ? <Spinner aria-hidden="true" role={undefined} aria-label={undefined} /> : <span className="size-1.75 rounded-full bg-status-warning" />}
+      </span>
+      <span data-testid={waiting === undefined ? "turn-activity" : "turn-awaiting-approval"} className="flex min-w-0 items-center gap-1.5">
+        <StepWordsLine label={waiting ?? label} detail={waiting === undefined ? detail : undefined} />
+      </span>
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
-      <span aria-hidden="true" className="shrink-0 tabular-nums">
-        <span data-testid="turn-elapsed" aria-hidden="true">{spentTime(elapsed)}</span>
-        {hint ? " · Esc to stop" : null}
+      <span data-testid="turn-elapsed" aria-hidden="true" className="-ml-0.5 shrink-0 text-ui-sm text-text-muted tabular-nums">
+        {spentTime(elapsed)}
       </span>
+      {onStop === undefined ? null : (
+        <button
+          type="button"
+          data-testid="turn-stop"
+          className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+          onClick={onStop}
+        >
+          <Kbd aria-hidden="true" className="h-4 border-0 bg-s3-fill px-1.25 text-inherit">
+            esc
+          </Kbd>
+          Stop
+        </button>
+      )}
     </div>
   );
 }

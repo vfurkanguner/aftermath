@@ -1,15 +1,15 @@
 import { ArtifactCard } from "./artifact-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { getThreadMeta, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
+import { getThreadMeta, interrupt, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
 import { AgentMark } from "@/components/agent-mark";
@@ -31,13 +31,16 @@ import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
-import { type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
+import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
-import { activityLabel, stringField, workedText } from "./steps";
+import { activityLine } from "./step-line";
+import { StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { spentTime, stringField, workedText } from "./steps";
 import { subagentTitle, type SubagentSegment } from "./sub-threads";
 import { SubThreads } from "./sub-threads-card";
 import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
+import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
 import { Fold, StepsCard, TaskCard, TasksLeft, useTurnTasks } from "./turn-steps";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
@@ -165,14 +168,23 @@ function FileCard({ attachment, tag }: { attachment: StoredAttachmentRef; tag: s
   );
 }
 
-function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
+/** A thought's row, quieter than a step's. The turn's live line says "Thinking"; the row only names itself meanwhile. */
+function ReasoningRow() {
+  const { isStreaming, duration } = useReasoning();
+  const words = isStreaming || duration === 0 ? "Reasoning" : duration === undefined ? "Thought" : `Thought for ${spentTime(duration * 1000)}`;
+  return <StepTrigger quiet glyph={<WorkGlyph icon="thought" state="done" />} words={<StepWordsLine label={words} />} />;
+}
+
+function ReasoningPart({ id, text, streaming, scopeId, turnOpen }: { id: string; text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
   // so a block that streamed live collapses once, and a historical one starts closed.
   const [openAtMount] = useState(streaming);
+  const row = useRef<HTMLDivElement>(null);
+  useArrival(id, row);
   return (
-    <div data-testid="reasoning">
-      <Reasoning isStreaming={streaming} defaultOpen={openAtMount}>
-        <ReasoningTrigger />
+    <div ref={row} data-testid="reasoning">
+      <Reasoning isStreaming={streaming} defaultOpen={openAtMount} className="flex flex-col">
+        <ReasoningRow />
         <ReasoningContent scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
           {text}
         </ReasoningContent>
@@ -229,7 +241,7 @@ const Part = memo(function Part({
       );
     case "reasoning":
       return (
-        <ReasoningPart text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
+        <ReasoningPart id={part.partId} text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
       );
     case "tool":
       return (
@@ -464,7 +476,7 @@ export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolC
           {prompt}
         </p>
       )}
-      <div data-testid="subagent-steps" className="flex min-w-0 flex-col gap-2 text-text">
+      <div data-testid="subagent-steps" className="flex min-w-0 flex-col gap-1 text-text">
         {drawSegments({ threadId, turn, agentLabel: subagentTitle(part) }, segment.children)}
       </div>
       {!hasReport(segment) ? null : (
@@ -472,7 +484,7 @@ export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolC
           <SubagentReport turn={turn} segment={segment} />
         </div>
       )}
-      {running ? <TurnRunning hint={false} turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} label={activityLabel(turn.parts.filter((p) => "parent" in p && p.parent === toolCallId))} /> : null}
+      {running ? <TurnRunning turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} {...activityLine(turn.parts.filter((p) => "parent" in p && p.parent === toolCallId))} /> : null}
     </div>
   );
 }
@@ -511,9 +523,15 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const awaitingAnswer = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === QUESTION_TOOL);
   // Only a plan open (plan mode's ExitPlanMode): it waits for the owner to review it.
   const awaitingPlan = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === PLAN_TOOL);
-  const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
-  const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   const tasks = useTurnTasks(turn);
+  // The call the live line speaks for: its row takes that line's place once it is done.
+  const live = running && !awaitingApproval && tasks === null ? liveCall(turn.parts) : null;
+  const segments = useMemo(() => segmentParts(live === null ? turn.parts : turn.parts.slice(0, -1)), [turn.parts, live]);
+  const rowIds = useMemo(() => turn.parts.flatMap((p) => (p === live ? [] : p.kind === "tool" ? [p.toolCallId] : p.kind === "reasoning" ? [p.partId] : [])), [turn.parts, live]);
+  const arrived = useArrivals(running, rowIds);
+  const doing = activityLine(turn.parts);
+  const helpers = threadsLabel(segments);
+  const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   /**
    * One flat, keyed list, so the text a turn ends on keeps its place (and its element) when the
    * turn's work folds away above it.
@@ -684,12 +702,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ) : null}
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full gap-4 overflow-visible">
-            {renderBody()}
+            <ArrivalsContext.Provider value={arrived}>{renderBody()}</ArrivalsContext.Provider>
             {running ? (
               <TurnRunning
                 turnId={turn.turnId}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
-                label={threadsLabel(segments) ?? activityLabel(turn.parts)}
+                label={helpers ?? doing.label}
+                detail={helpers === null ? doing.detail : undefined}
+                onStop={() => void interrupt(threadId)}
                 waiting={awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined}
               />
             ) : null}

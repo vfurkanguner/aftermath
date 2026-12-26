@@ -431,7 +431,7 @@ test("command-group-long-command-stays-inside", async () => {
   const group = page.getByTestId("command-group");
   const row = group.getByTestId("tool-row").nth(1);
   await expect(row).toBeVisible();
-  const words = row.locator("button .truncate");
+  const words = row.locator("[data-slot=step-detail]");
   await words.evaluate((el) => {
     el.textContent = `grep -rn "heavy" ${"packages/server/src/kanban/verify-dag.test.ts ".repeat(12)}`;
   });

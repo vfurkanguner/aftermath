@@ -145,7 +145,7 @@ export const mcpWords = (name: string): string => {
   return `${sentence(server.replace(/^aftermath[-_]/, ""))}: ${tool.replaceAll(/[_-]+/g, " ").trim()}`;
 };
 
-const quoted = (value: string): string => `“${value.length > 60 ? `${value.slice(0, 59)}…` : value}”`;
+export const quoted = (value: string): string => `“${value.length > 60 ? `${value.slice(0, 59)}…` : value}”`;
 
 /** One step in plain words, in the tense its state asks for. */
 export const stepText = (part: ToolPart, state: StepState = stepState(part)): string => {
