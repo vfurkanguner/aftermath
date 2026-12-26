@@ -181,10 +181,12 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
       auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
       cloud: {
         gate,
-        wake: () => Effect.succeed(undefined),
-        create: (name) =>
+        wake: () => Effect.succeed("balance-empty" as const),
+        billing: Effect.succeed({ on: true, canPay: true, balanceCents: 1250, prices: { standard: { hourCents: 20, monthCents: 7500 } }, diskDayCents: 17, topUp: { choices: [2000] }, entries: [] }),
+        topUp: (cents) => Effect.succeed(cents === 2000 ? { ok: true as const, url: "https://pay.example.test/1" } : { ok: false as const, status: 502, message: "The payment page could not be opened." }),
+        create: (name, size) =>
           Effect.sync(() => {
-            asked.push(`create ${name}`);
+            asked.push(`create ${name}${size === undefined ? "" : ` (${size})`}`);
             if (refuse !== undefined) return { ok: false as const, ...refuse };
             const host: CloudHostRow = { hostId: "c-new0000001", name, state: "waking", detail: null, limitsReached: [] };
             control.set(host.hostId, host);
@@ -217,6 +219,16 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     t.setRefuse({ status: 503, message: "Cloud hosts are not set up on this server." });
     expect(await Effect.runPromise(Effect.flip(t.service.createCloud("x")))).toMatchObject({ reason: "not-set-up" });
     expect(t.asked).toEqual(["create x", "create x"]);
+  });
+
+  test("the size goes along; the balance is read; a payment page's address or the reason comes back; a wake without balance says so", async () => {
+    const t = await make();
+    const { machineId } = await Effect.runPromise(t.service.createCloud("Big box", "large"));
+    expect(t.asked).toEqual(["create Big box (large)"]);
+    expect(await Effect.runPromise(t.service.cloudBilling)).toMatchObject({ on: true, balanceCents: 1250 });
+    expect(await Effect.runPromise(t.service.cloudTopUp(2000))).toEqual({ url: "https://pay.example.test/1" });
+    expect(await Effect.runPromise(Effect.flip(t.service.cloudTopUp(1)))).toMatchObject({ reason: "provider", message: "The payment page could not be opened." });
+    expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "balance-empty" });
   });
 
   test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {

@@ -3,6 +3,8 @@ import { networkInterfaces } from "node:os";
 import {
   CloudHostFailed,
   type CloudHostStatus,
+  CloudBilling,
+  type CloudSize,
   CloudUsage,
   type ConnectError,
   type Diagnosis,
@@ -112,11 +114,13 @@ export interface MachinesDeps {
   readonly cloud?:
     | {
         readonly gate: CloudGate;
-        readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
+        readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | "balance-empty" | undefined>;
         /** Undefined: this Mac is not signed in. */
-        readonly create?: (name: string) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
+        readonly create?: (name: string, size?: CloudSize) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
+        readonly billing?: Effect.Effect<unknown>;
+        readonly topUp?: (cents: number) => Effect.Effect<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string } | undefined>;
         readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
         /**
          * Cloud 4d: the team's policy, its signature checked (null: none, or it could not be read
@@ -445,17 +449,18 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (known === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
       const woken = yield* deps.cloud.wake(machineId);
       if (woken === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "not-signed-in" }));
+      if (woken === "balance-empty") return yield* Effect.fail(new MachineConnectFailed({ reason: "balance-empty" }));
       deps.cloud.gate.update(woken);
     });
 
   /** Cloud 3: one click: a new cloud host for this Mac's account. */
-  const createCloud = (name: string) =>
+  const createCloud = (name: string, size?: CloudSize) =>
     Effect.gen(function* () {
       const create = deps.cloud?.create;
       const trimmed = name.trim();
       if (trimmed === "" || trimmed.length > 100) return yield* Effect.fail(new CloudHostFailed({ reason: "refused", message: "a name is needed (up to 100 characters)" }));
       if (create === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
-      const result = yield* create(trimmed);
+      const result = yield* create(trimmed, size);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       deps.cloud!.gate.update(result.host);
@@ -482,6 +487,24 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     if (read === undefined) return null;
     return Option.getOrNull(Schema.decodeUnknownOption(CloudUsage)(yield* read));
   });
+
+  /** The prepaid cloud balance and prices (null: not signed in, not set up, an older control plane). */
+  const cloudBilling = Effect.gen(function* () {
+    const read = deps.cloud?.billing;
+    if (read === undefined) return null;
+    return Option.getOrNull(Schema.decodeUnknownOption(CloudBilling)(yield* read));
+  });
+
+  /** A payment page that adds to the balance. */
+  const cloudTopUp = (cents: number) =>
+    Effect.gen(function* () {
+      const start = deps.cloud?.topUp;
+      if (start === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      const result = yield* start(cents);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
+      return { url: result.url };
+    });
 
   /** Cloud 3: sets or removes one of this account's spend limits. */
   const setCloudLimit = (period: "daily" | "weekly" | "monthly", usd: number | null) =>
@@ -723,7 +746,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, cloudBilling, cloudTopUp, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

@@ -12,6 +12,7 @@ import { AddDeviceDialog } from "@/remote/add-device-dialog";
 import type { DevicePath } from "@/remote/add-device-model";
 import { RowNote } from "@/settings/row-note";
 import { AgentSignInDialog, type AgentSignInTarget } from "./agent-sign-in-dialog";
+import { CloudBalanceSection } from "./cloud-balance";
 import { MachineCard, MachineTile } from "./machine-card";
 import { type LeavingMachine, MachineLeaveDialog } from "./machine-leave-dialog";
 import { RemoveSshHostDialog, SshHostsSection } from "./ssh-hosts-section";
@@ -158,6 +159,7 @@ export function MachinesSection() {
           ))}
         </Section>
       ) : null}
+      <CloudBalanceSection />
       {machines?.some((m) => m.kind === "cloud") ? <CloudUsageSection /> : null}
       {/* AFT-525: the SSH hosts this Mac knows; a connected one is also a machine above. */}
       <SshHostsSection />

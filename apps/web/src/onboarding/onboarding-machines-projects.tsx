@@ -207,7 +207,7 @@ export function MachinesStep() {
       </Group>
       {confirming && host === null && usage != null ? (
         <Group data-testid="onboarding-cloud-confirm" className="gap-3 divide-y-0 px-3.5 py-3">
-          <span className="text-ui-sm text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
+          <span className="text-ui-sm text-text-muted">{`${MACHINES_COPY.cloudCreate.sizes.standard.specs}. ${MACHINES_COPY.cloudCreate.help}`}</span>
           <label className="flex items-center gap-4">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-ui-base text-text">{COPY_LIMIT}</span>

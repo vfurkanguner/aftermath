@@ -1,4 +1,4 @@
-import { type CloudUsage, type HostHealth, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import { type CloudBilling, type CloudSize, type CloudUsage, type HostHealth, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -94,13 +94,15 @@ export const primaryAction = (m: Machine): "open" | "connect" | "pair" | "wake" 
   return m.kind === "mac" ? "pair" : "connect";
 };
 
-/** Why a cloud host was not created or removed, in words (the control plane's own when it gave some). */
-export const cloudFailureText = (error: unknown, action: "create" | "remove" = "create"): string => {
+/** Why a cloud host was not created or removed, or a payment page not opened, in words (the control plane's own when it gave some). */
+export const cloudFailureText = (error: unknown, action: "create" | "remove" | "pay" = "create"): string => {
   const e = error as { reason?: keyof typeof MACHINES_COPY.cloudCreate.failures; message?: string } | undefined;
   const refusedOrFailed = e?.reason === undefined || e.reason === "refused" || e.reason === "provider";
   const words =
-    action === "remove" && refusedOrFailed
-      ? MACHINES_COPY.removeCloudFailed
+    action !== "create" && refusedOrFailed
+      ? action === "pay"
+        ? MACHINES_COPY.balance.failed
+        : MACHINES_COPY.removeCloudFailed
       : e?.reason === undefined
         ? MACHINES_COPY.cloudCreate.failures.provider
         : MACHINES_COPY.cloudCreate.failures[e.reason];
@@ -142,6 +144,24 @@ export const parseLimit = (text: string): number | null | undefined => {
   const n = Number(t);
   return Number.isFinite(n) && n >= 0 && n <= 1_000_000 ? Math.round(n * 100) / 100 : undefined;
 };
+
+/** US cents as money: "$20", "$0.17", "-$1.20". */
+export const money = (cents: number): string => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+
+/** What a machine of `size` costs, in a sentence's parts; empty when nothing is charged here. */
+export const priceText = (b: CloudBilling, size: CloudSize): string => {
+  const c = MACHINES_COPY.cloudCreate;
+  const price = b.prices[size];
+  if (!b.on || price === undefined) return "";
+  return [
+    c.price.replace("{hour}", money(price.hourCents)),
+    ...(price.monthCents === null ? [] : [c.priceCap.replace("{month}", money(price.monthCents))]),
+    ...(b.diskDayCents === 0 ? [] : [c.priceDisk.replace("{day}", money(b.diskDayCents))]),
+  ].join(" · ");
+};
+
+/** Whether the balance covers an hour of a machine of `size` (always, where nothing is charged). */
+export const coversHour = (b: CloudBilling, size: CloudSize): boolean => !b.on || (b.balanceCents > 0 && b.balanceCents >= (b.prices[size]?.hourCents ?? 0));
 
 /** The short line on a card: "10 cores · 24 GB · macOS 26.5 · Xcode 26.5". */
 export const specsLine = (c: MachineCapabilities): string =>

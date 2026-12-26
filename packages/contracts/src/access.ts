@@ -580,6 +580,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CreateCloudHost: HOST_ONLY,
   RemoveCloudHost: HOST_ONLY,
   GetCloudUsage: HOST_ONLY,
+  GetCloudBilling: HOST_ONLY,
+  StartCloudTopUp: HOST_ONLY,
   SetCloudLimit: HOST_ONLY,
   AddServer: HOST_ONLY,
   GetHostHealth: OPEN,

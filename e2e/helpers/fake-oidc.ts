@@ -108,6 +108,11 @@ export type FakeIssuer = {
   cloudHosts(): FakeCloudHost[];
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
+  /** Turns the prepaid balance on, at `cents` (off until called: cloud hosts are free). */
+  setCloudBalance(cents: number): void;
+  /** The amounts the app asked a payment page for, and the sizes it created hosts with. */
+  cloudCheckouts(): number[];
+  cloudSizes(): string[];
   /**
    * Settings › Organization and Share board: the real Worker's teams and boards routes
    * (`/cloud/teams…`, `/cloud/invites…`, `/cloud/boards`), present when started with
@@ -153,6 +158,9 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const macs = new Map<string, FakeMac>();
   const cloud = new Map<string, FakeCloudHost & { sub: string }>();
   const wakes: string[] = [];
+  let balance: { cents: number } | null = null;
+  const checkouts: number[] = [];
+  const sizes: string[] = [];
   const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
   const lookups: string[] = [];
   let made = 0;
@@ -338,8 +346,10 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const mine = () => [...cloud.values()].filter((h) => h.sub === sub);
     if (req.method === "GET" && path === "/cloud/hosts") return json(res, 200, { hosts: mine().map(view), cloud: { setUp: true, regions: ["fsn1"] } });
     if (req.method === "POST" && path === "/cloud/hosts") {
-      const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string };
+      const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string; size?: string };
+      if (balance !== null && balance.cents < 20) return json(res, 402, { error: "balance_empty", error_description: "Your cloud balance doesn't cover an hour of this machine. Add to it, then try again." });
       made += 1;
+      sizes.push(body.size ?? "");
       const host = { hostId: `c-e2e${String(made).padStart(8, "0")}`, name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub };
       cloud.set(host.hostId, host);
       return json(res, 202, { host: view(host) });
@@ -355,6 +365,21 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
         limits: [],
       });
     }
+    if (req.method === "GET" && path === "/cloud/billing") {
+      return json(res, 200, {
+        on: balance !== null,
+        canPay: true,
+        balanceCents: balance?.cents ?? 0,
+        prices: { standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: 15000 } },
+        diskDayCents: 17,
+        topUp: { choices: [2000, 5000, 10_000] },
+      });
+    }
+    if (req.method === "POST" && path === "/cloud/billing/checkout") {
+      const { cents } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number };
+      checkouts.push(cents ?? 0);
+      return json(res, 200, { url: `https://checkout.stripe.test/pay/${checkouts.length}` });
+    }
     if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
     if (req.method === "GET" && path === "/cloud/boards") {
       const remote = new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "";
@@ -367,6 +392,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
     if (req.method === "POST" && match![2] === "/wake") {
       wakes.push(host.hostId);
+      if (balance !== null && balance.cents < 20) return json(res, 402, { error: "balance_empty" });
       if (host.state === "asleep" || host.state === "wake_failed") Object.assign(host, { state: "waking", stateDetail: null });
       return json(res, 200, { host: view(host) });
     }
@@ -503,6 +529,11 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
     cloudWakes: () => [...wakes],
+    setCloudBalance: (cents) => {
+      balance = { cents };
+    },
+    cloudCheckouts: () => [...checkouts],
+    cloudSizes: () => [...sizes],
     teams,
     setSharedBoard: (account, remote, board) => {
       boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });

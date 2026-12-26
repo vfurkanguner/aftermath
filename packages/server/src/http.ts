@@ -1215,9 +1215,11 @@ export const startServer = (
       cloud: {
         gate: cloudGate,
         wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
-        create: (name) => Context.get(auth, AuthService).createCloudHost(name),
+        create: (name, size) => Context.get(auth, AuthService).createCloudHost(name, size),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
+        billing: Context.get(auth, AuthService).cloudBilling,
+        topUp: (cents) => Context.get(auth, AuthService).cloudTopUp(cents),
         // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
         teamPolicy: (teamId) =>
           Context.get(auth, AuthService)

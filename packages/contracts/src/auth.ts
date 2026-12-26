@@ -58,6 +58,7 @@ export const ACCOUNT_PUSH_SEND_PATH = "/push/send";
 export const ACCOUNT_CLOUD_HOSTS_PATH = "/cloud/hosts";
 /** Cloud 3: usage (`GET`) and spend limits (`PUT`). */
 export const ACCOUNT_CLOUD_USAGE_PATH = "/cloud/usage";
+export const ACCOUNT_CLOUD_BILLING_PATH = "/cloud/billing";
 export const ACCOUNT_CLOUD_LIMITS_PATH = "/cloud/limits";
 export const HOST_TOKEN_AUDIENCE_PREFIX = "aftermath-host:";
 export const HOST_TOKEN_TYP = "aftermath-host+jwt";

@@ -1,6 +1,6 @@
 import type { Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, limitText, parseLimit, usageTotals, cloudFailureText, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
+import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, limitText, parseLimit, usageTotals, cloudFailureText, coversHour, money, priceText, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -113,6 +113,17 @@ describe("machine words", () => {
     expect(cloudFailureText({ reason: "provider", message: "Not removed yet: Hetzner Cloud did not answer. Try again." }, "remove")).toBe(
       "It wasn't removed: Not removed yet: Hetzner Cloud did not answer. Try again.",
     );
+  });
+
+  it("says what a cloud machine costs before it is made, and whether the balance covers an hour", () => {
+    const billing = { on: true, canPay: true, balanceCents: 20, prices: { standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: null } }, diskDayCents: 17, topUp: { choices: [2000] } };
+    expect(priceText(billing, "standard")).toBe("$0.20 an hour while it is awake · at most $75 a month · $0.17 a day for its disk");
+    expect(priceText(billing, "large")).toBe("$0.40 an hour while it is awake · $0.17 a day for its disk");
+    expect([coversHour(billing, "standard"), coversHour(billing, "large"), coversHour({ ...billing, balanceCents: 0, prices: {} }, "standard")]).toEqual([true, false, false]);
+    // Where nothing is charged: no price, nothing held back.
+    expect([priceText({ ...billing, on: false }, "standard"), coversHour({ ...billing, on: false, balanceCents: 0 }, "large")]).toEqual(["", true]);
+    expect([money(2000), money(17), money(-120), money(0)]).toEqual(["$20", "$0.17", "-$1.20", "$0"]);
+    expect(cloudFailureText({ reason: "provider", message: "" }, "pay")).toBe("The payment page didn't open: the account server did not say why");
   });
 
   it("cloud usage reads as hours, disk GB-hours and dollars; limits parse leniently and refuse nonsense", () => {

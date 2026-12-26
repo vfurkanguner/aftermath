@@ -268,8 +268,9 @@ export const parseDirectoryRoute = (text: string): { readonly address: string; r
  * `invalid-link` (not a pair link), `asleep` (a cloud host that is not awake: wake it first; nothing
  * dials a sleeping host).
  */
+/** `balance-empty`: the prepaid cloud balance does not cover an hour of the machine. */
 /** `update-required` (Cloud 4d): a team's host refused this app, below the team's minimum version. */
-export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep", "update-required"] as const;
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep", "update-required", "balance-empty"] as const;
 export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
@@ -303,8 +304,33 @@ export const CloudUsage = Schema.Struct({
       reached: Schema.Boolean,
     }),
   ),
+  /** What the hosts' time and disks cost the account, in US cents (absent: an older control plane). */
+  charges: Schema.optional(
+    Schema.Struct({
+      cents: Schema.Number,
+      hosts: Schema.Array(Schema.Struct({ hostId: Schema.String, name: Schema.String, hours: Schema.Number, hourCents: Schema.Number, diskCents: Schema.Number })),
+    }),
+  ),
 });
 export type CloudUsage = typeof CloudUsage.Type;
+
+/** A cloud host's hardware: `standard` 4 vCPU / 8 GB, `large` 8 vCPU / 16 GB. */
+export const CLOUD_SIZES = ["standard", "large"] as const;
+export const CloudSize = Schema.Literals(CLOUD_SIZES);
+export type CloudSize = typeof CloudSize.Type;
+
+const CloudPrice = Schema.Struct({ hourCents: Schema.Number, monthCents: Schema.NullOr(Schema.Number) });
+/** The account's prepaid cloud balance and what things cost, in US cents (`GET /cloud/billing`). */
+export const CloudBilling = Schema.Struct({
+  /** False: this account server takes no payments and holds no host back. */
+  on: Schema.Boolean,
+  canPay: Schema.Boolean,
+  balanceCents: Schema.Number,
+  prices: Schema.Struct({ standard: Schema.optional(CloudPrice), large: Schema.optional(CloudPrice) }),
+  diskDayCents: Schema.Number,
+  topUp: Schema.Struct({ choices: Schema.Array(Schema.Number) }),
+});
+export type CloudBilling = typeof CloudBilling.Type;
 
 // ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
 
@@ -361,7 +387,13 @@ export const MACHINES_COPY = {
     namePlaceholder: "My cloud host",
     create: "Create",
     creating: "Creating…",
-    help: "4 vCPU, 8 GB. It sleeps when nobody uses it, so you pay only for its disk, and wakes when you open it, in about a minute. Agents there use your own Anthropic API key: add it in a project's Environment.",
+    sizeLabel: "Size",
+    sizes: { standard: { label: "Standard", specs: "4 vCPU, 8 GB" }, large: { label: "Large", specs: "8 vCPU, 16 GB" } },
+    price: "{hour} an hour while it is awake",
+    priceCap: "at most {month} a month",
+    priceDisk: "{day} a day for its disk",
+    needsBalance: "Your cloud balance is {balance}. Add to it to create this machine.",
+    help: "It sleeps when nobody uses it, then costs only its disk, and wakes when you open it, in about a minute. Agents there use your own Anthropic API key: add it in a project's Environment.",
     failures: {
       "not-signed-in": "Sign in on this Mac first: cloud hosts belong to your account.",
       "not-set-up": "Cloud hosts are not available on this account server yet.",
@@ -405,6 +437,19 @@ export const MACHINES_COPY = {
     spentOf: "${spent} of ${limit}",
     unavailable: "Usage is not available (sign in, or cloud hosts are not set up).",
   },
+  balance: {
+    title: "Cloud balance",
+    note: "Cloud machines use it by the started hour. When it runs out they go to sleep; their files stay.",
+    left: "Balance",
+    month: "Used this month",
+    monthDetail: "{hours} machine hours, {disk} for disks",
+    add: "Add",
+    addAmount: "Add {amount}",
+    opened: "Finish paying in your browser. The balance updates here by itself.",
+    added: "{amount} added to your cloud balance.",
+    failed: "The payment page didn't open: {message}",
+    askPayer: "Someone who manages billing can add to it.",
+  },
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
   serverLinkInvalid: "That isn't a server pair link. Copy the whole line that starts with aftermath://server",
@@ -415,6 +460,7 @@ export const MACHINES_COPY = {
     "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
     "invalid-link": "That isn't a server pair link.",
     asleep: "It's asleep. Wake it first.",
+    "balance-empty": "Your cloud balance doesn't cover an hour of it. Add to the balance below, then wake it.",
     "update-required": "Your team needs a newer Aftermath. Update Aftermath to use the team's machines.",
   },
   cloud: {
@@ -459,7 +505,11 @@ export const MachineRpcs = RpcGroup.make(
    */
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
   /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
-  Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  Rpc.make("CreateCloudHost", { payload: { name: Schema.String, size: Schema.optional(CloudSize) }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  /** The prepaid cloud balance and prices; null when not available. */
+  Rpc.make("GetCloudBilling", { payload: {}, success: Schema.NullOr(CloudBilling), error: DbError }),
+  /** A payment page to add `cents` to the balance: the app opens its `url` in the browser. */
+  Rpc.make("StartCloudTopUp", { payload: { cents: Schema.Number }, success: Schema.Struct({ url: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
   Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /** Cloud 3: this account's cloud usage this month and its spend limits; null when not available. */

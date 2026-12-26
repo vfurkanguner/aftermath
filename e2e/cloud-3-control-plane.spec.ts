@@ -516,6 +516,61 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   expect(issuer.cloudHosts().map((h) => h.hostId)).toEqual([SLEEPER]);
 });
 
+test("cloud3-app-balance-price-topup-and-size", async () => {
+  test.setTimeout(180_000);
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  const a = await launchInstance("A", { env: accountEnv(issuer) });
+  instances.push(a);
+  await signInAccount({ issuer, browser }, a, "owner");
+  issuer.setCloudBalance(0);
+  // The payment page would open in the person's own browser: only its address is kept.
+  await a.app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as { openedUrls?: string[] }).openedUrls = opened;
+    shell.openExternal = async (url: string) => void opened.push(url);
+  });
+  const opened = () => a.app.evaluate(() => (globalThis as { openedUrls?: string[] }).openedUrls ?? []);
+
+  const panel = await openSettings(a.page, "machines");
+  const section = panel.getByTestId("settings-machines");
+  await expect(section.getByTestId("cloud-balance-amount")).toHaveText("$0", { timeout: UI_MS });
+
+  // The price is said before anything is made, and without a balance nothing can be.
+  await section.getByTestId("machines-add-cloud").click();
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog.getByTestId("add-cloud-specs")).toHaveText("4 vCPU, 8 GB", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-cloud-price")).toHaveText("$0.20 an hour while it is awake · at most $75 a month · $0.17 a day for its disk");
+  await dialog.getByTestId("add-cloud-size-large").click();
+  await expect(dialog.getByTestId("add-cloud-specs")).toHaveText("8 vCPU, 16 GB");
+  await expect(dialog.getByTestId("add-cloud-price")).toContainText("$0.40 an hour");
+  await expect(dialog.getByTestId("add-cloud-create")).toBeDisabled();
+  await expect(dialog.getByTestId("add-cloud-needs-balance")).toContainText("Your cloud balance is $0.");
+  await a.page.screenshot({ path: test.info().outputPath("cloud-needs-balance.png") });
+
+  // Adding to it opens Stripe's page; the money shows by itself once it is there.
+  await dialog.locator('[data-testid="cloud-topup"][data-cents="5000"]').click();
+  await expect.poll(opened, { timeout: UI_MS }).toEqual(["https://checkout.stripe.test/pay/1"]);
+  expect(issuer.cloudCheckouts()).toEqual([5000]);
+  await expect(dialog.getByTestId("cloud-topup-opened")).toBeVisible();
+  issuer.setCloudBalance(5000);
+  await expect(dialog.getByTestId("add-cloud-needs-balance")).toHaveCount(0, { timeout: 20_000 });
+  await dialog.getByTestId("add-cloud-create").click();
+  await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
+  expect(issuer.cloudSizes()).toEqual(["large"]);
+  await dialog.getByTestId("add-device-close").click();
+  await a.page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(section.getByTestId("cloud-balance-amount")).toHaveText("$50", { timeout: UI_MS });
+  await a.page.screenshot({ path: test.info().outputPath("cloud-balance.png") });
+
+  // A sleeping machine the balance no longer covers says what to do.
+  issuer.setCloudBalance(5);
+  issuer.setCloudHost("owner", { hostId: "c-e2e0broke001", name: "Team box", state: "asleep", stateDetail: null, limitsReached: [] });
+  const row = section.locator('[data-testid="machine-row"][data-machine-id="c-e2e0broke001"]');
+  await row.getByTestId("machine-wake").click({ timeout: 40_000 });
+  await expect(row).toContainText("Your cloud balance doesn't cover an hour of it.", { timeout: UI_MS });
+});
+
 test("cloud3-app-project-environment", async () => {
   test.setTimeout(180_000);
   const e = await setupP13(p13);
