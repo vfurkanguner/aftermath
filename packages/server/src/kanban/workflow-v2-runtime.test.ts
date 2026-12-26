@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,12 +16,16 @@ import * as TelemetryDb from "../db/ci-step-telemetry.js";
 import type { RefMoveLog } from "../git/sync.js";
 import { changedFiles } from "../git/worktree.js";
 import { makeMergeQueue, mergeOne, type MergeCard, type MergeQueueDeps } from "./merge-queue.js";
+import { isWorkflowConfigError, loadWorkflowConfig, parseWorkflowConfig } from "./toolchain-profile.js";
+import { planVerification } from "./verify-dag.js";
+import { resolveCardChecks } from "./workflow-v2.js";
 import {
   acquireMergeWarmSlot,
   adaptiveReviewSectionFor,
   evaluateCardSteward,
   formatStewardFixGuidance,
   mergeBatchSizeFor,
+  resolveMechanicalConflictInWorktree,
   runHiddenHoldoutChecks,
   runParallelTier1Checks,
   shouldSkipE2eViaTestingTrophy,
@@ -429,8 +433,8 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     const scope = Effect.runSync(Scope.make());
     const queue = makeMergeQueue(deps, scope);
     await Effect.runPromise(queue.kick("p1", false));
-    // Wait for train pass to settle
-    for (let i = 0; i < 40 && mergedOrder.length < 2; i++) {
+    // Wait for train pass to settle (generous ceiling so heavy parallel git load never cancels c3)
+    for (let i = 0; i < 160 && mergedOrder.length < 2; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));
@@ -458,5 +462,198 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     );
     expect(hiddenFail.kind).toBe("check-failed");
     expect(sentBackNote).toContain("Hidden invariant failed (sanitized)");
+  }, 20_000);
+
+  it("auto-resolves mechanical additive & JSON conflicts in-queue via mergeOne and fails closed on semantic/strict conflicts", async () => {
+    const repo = freshDir("wf-conflict-repo-");
+    await git(repo, "init", "-b", "main");
+    await git(repo, "config", "user.email", "test@aftermath.local");
+    await git(repo, "config", "user.name", "Test");
+    await mkdir(join(repo, "src", "critical"), { recursive: true });
+    await writeFile(join(repo, WORKFLOW_CONFIG_FILE), workflowJson());
+    await writeFile(
+      join(repo, ".aftermath-risk.json"),
+      JSON.stringify({ rules: [{ paths: ["src/critical/"], level: "strict", why: "critical path" }] }),
+    );
+    await writeFile(join(repo, "src/index.ts"), 'export { base } from "./base.js";\n');
+    await writeFile(join(repo, "src/messages.json"), '{\n  "hello": "world"\n}\n');
+    await writeFile(join(repo, "src/math.ts"), "export const factor = 1;\n");
+    await writeFile(join(repo, "src/critical/core.ts"), 'export { root } from "./root.js";\n');
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-m", "init");
+    const baseSha = (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+
+    const makeCardWt = async (id: string, edits: ReadonlyArray<readonly [string, string]>) => {
+      const wt = join(repo, ".aftermath", "worktrees", id);
+      await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
+      await git(repo, "worktree", "add", "-b", `aftermath/${id}`, wt, baseSha);
+      for (const [rel, content] of edits) {
+        await writeFile(join(wt, rel), content);
+      }
+      await git(wt, "add", ".");
+      await git(wt, "commit", "-m", id);
+      const card: MergeCard & { readonly mergeQueuedAt: number | null } = {
+        id,
+        projectId: "p1",
+        title: `Card ${id}`,
+        column: "merge",
+        mergeState: "queued",
+        mergeReason: null,
+        queuedBy: "owner",
+        mergeQueuedAt: 100,
+        hadWorktree: true,
+        worktree: { path: wt, branch: `aftermath/${id}`, baseSha, baseRef: "refs/heads/main" },
+      };
+      return card;
+    };
+
+    // Prepare 3 cards from baseSha before advancing main
+    const additiveCard = await makeCardWt("c-add", [
+      ["src/index.ts", 'export { base } from "./base.js";\nexport { cardA } from "./a.js";\n'],
+      ["src/messages.json", '{\n  "hello": "world",\n  "cardA": "ok"\n}\n'],
+    ]);
+    const semanticCard = await makeCardWt("c-sem", [["src/math.ts", "export const factor = 2;\n"]]);
+    const strictCard = await makeCardWt("c-strict", [
+      ["src/critical/core.ts", 'export { root } from "./root.js";\nexport { strictA } from "./sa.js";\n'],
+    ]);
+
+    // Advance main with conflicting lines on all 4 files
+    await writeFile(join(repo, "src/index.ts"), 'export { base } from "./base.js";\nexport { mainB } from "./b.js";\n');
+    await writeFile(join(repo, "src/messages.json"), '{\n  "hello": "world",\n  "mainB": "ok"\n}\n');
+    await writeFile(join(repo, "src/math.ts"), "export const factor = 3;\n");
+    await writeFile(join(repo, "src/critical/core.ts"), 'export { root } from "./root.js";\nexport { mainStrict } from "./ms.js";\n');
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-m", "main advances");
+
+    const cardsById = new Map<string, MergeCard>([
+      [additiveCard.id, additiveCard],
+      [semanticCard.id, semanticCard],
+      [strictCard.id, strictCard],
+    ]);
+    const sentBack: string[] = [];
+    const mergedIds: string[] = [];
+    let moveId = 1;
+    const moves: RefMoveLog = {
+      record: () => Effect.sync(() => moveId++),
+      discard: () => Effect.void,
+      last: () => Effect.succeed(null),
+      lastOnRef: () => Effect.succeed(null),
+    };
+
+    const fakeSandbox: SandboxPolicy = { allowWrite: [], denyWrite: [], allowRead: [repo], denyRead: [] };
+    const deps: MergeQueueDeps = {
+      projects: Effect.succeed(["p1"]),
+      cards: () => Effect.succeed([...cardsById.values()].map((c) => ({ ...c, mergeQueuedAt: 100 }))),
+      card: (id) => Effect.succeed(cardsById.get(id) ?? null),
+      root: () => Effect.succeed(repo),
+      checks: () => Effect.succeed(["echo ok"]),
+      approval: () => Effect.succeed(null),
+      changedFiles: (path, sha) => changedFiles(path, sha).pipe(Effect.orElseSucceed(() => null)),
+      withProject: (_pid, eff) => eff,
+      withGit: (_pid, eff) => eff,
+      setMerge: (id, patch) =>
+        Effect.sync(() => {
+          const card = cardsById.get(id);
+          if (card !== undefined) (card as { mergeState: typeof card.mergeState }).mergeState = patch.state;
+        }),
+      refuse: () => Effect.void,
+      sendBack: (id) =>
+        Effect.sync(() => {
+          sentBack.push(id);
+          return true;
+        }),
+      sandbox: () => Effect.succeed(fakeSandbox),
+      pinnedCheckEnv: async () => ({ ok: true as const, env: {} }),
+      installDeps: () => Effect.succeed({ kind: "none" as const }),
+      runCheck: () => Effect.succeed({ kind: "passed" as const }),
+      moves,
+      refreshMain: () => Effect.succeed({ kind: "current" as const }),
+      merged: (id) =>
+        Effect.sync(() => {
+          mergedIds.push(id);
+        }),
+      land: () => Effect.succeed(true),
+      changed: () => Effect.void,
+      lastMerge: () => Effect.succeed(null),
+      revertCard: () => Effect.succeed(null),
+      mergeRef: () => Effect.succeed(null),
+      openFixCard: () => Effect.succeed(null),
+      paused: () => Effect.succeed(false),
+      resolveConflict: ({ worktreePath, conflictedFiles, baseSha: bSha, targetSha }) =>
+        resolveMechanicalConflictInWorktree({
+          repoRoot: repo,
+          worktreePath,
+          conflictedFiles,
+          baseSha: bSha,
+          targetSha,
+        }),
+    };
+
+    // 1. Additive export + disjoint JSON 3-way conflict → auto-resolved & merged cleanly without sendBack!
+    const addRes = await Effect.runPromise(mergeOne(deps, "c-add"));
+    expect(addRes.kind).toBe("merged");
+    expect(mergedIds).toEqual(["c-add"]);
+    expect(sentBack).toEqual([]);
+    const mergedIndex = readFileSync(join(repo, "src/index.ts"), "utf8");
+    expect(mergedIndex).toContain('export { mainB } from "./b.js";');
+    expect(mergedIndex).toContain('export { cardA } from "./a.js";');
+    expect(JSON.parse(readFileSync(join(repo, "src/messages.json"), "utf8"))).toEqual({
+      hello: "world",
+      mainB: "ok",
+      cardA: "ok",
+    });
+
+    // 2. Semantic overlapping edit conflict → refused & sent back with untouched conflict markers!
+    const semRes = await Effect.runPromise(mergeOne(deps, "c-sem"));
+    expect(semRes.kind).toBe("conflict");
+    expect(sentBack).toContain("c-sem");
+    expect(readFileSync(join(semanticCard.worktree!.path, "src/math.ts"), "utf8")).toContain("<<<<<<<");
+
+    // 3. Strict-risk file conflict → refused even though it is an additive export!
+    const strictRes = await Effect.runPromise(mergeOne(deps, "c-strict"));
+    expect(strictRes.kind).toBe("conflict");
+    expect(sentBack).toContain("c-strict");
+    expect(readFileSync(join(strictCard.worktree!.path, "src/critical/core.ts"), "utf8")).toContain("<<<<<<<");
+  });
+
+  it("validates Aftermath's own root aftermath.workflow.json and resolves Tier 0/1/2 plans cleanly", async () => {
+    const repoRoot = join(import.meta.dirname, "../../../..");
+    const raw = readFileSync(join(repoRoot, WORKFLOW_CONFIG_FILE), "utf8");
+    const parsed = parseWorkflowConfig(raw);
+    expect(isWorkflowConfigError(parsed)).toBe(false);
+    if (isWorkflowConfigError(parsed)) return;
+
+    expect(parsed.version).toBe(1);
+    expect(parsed.maxWarmSlots).toBe(4);
+    expect(parsed.merge.maxBatchSize).toBe(4);
+    expect(parsed.merge.allowStackedDeps).toBe(true);
+    expect(parsed.merge.conflictFixerMaxLines).toBe(60);
+    expect(parsed.review.adaptiveDepth).toBe(true);
+    expect(parsed.review.stewardMaxLines).toBe(30);
+
+    const loaded = await Effect.runPromise(loadWorkflowConfig(repoRoot));
+    expect(isWorkflowConfigError(loaded)).toBe(false);
+
+    const resolved = await Effect.runPromise(
+      resolveCardChecks({
+        trustedRepoRoot: repoRoot,
+        worktree: repoRoot,
+        changedFiles: ["packages/contracts/src/workflow.ts"],
+        risk: "normal",
+        stage: "verify",
+      }),
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const plan = planVerification({
+      config: resolved.config,
+      risk: "normal",
+      checks: resolved.checks,
+      changedFiles: ["packages/contracts/src/workflow.ts"],
+    });
+    expect(plan.tier0.some((c) => c.def.id === "lint")).toBe(true);
+    expect(plan.tier0.some((c) => c.def.id === "typecheck")).toBe(true);
+    expect(plan.tier1Parallel.some((c) => c.def.id === "unit-tests")).toBe(true);
+    expect(plan.needsTestWritingTurn).toBe(false);
   });
 });

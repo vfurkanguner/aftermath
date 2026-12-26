@@ -34,7 +34,12 @@ import {
   recordAndCompareStep,
   saveCheckAttestation,
 } from "./workflow-v2.js";
-import { acquireMergeWarmSlot, mergeBatchSizeFor, runHiddenHoldoutChecks } from "./workflow-v2-runtime.js";
+import {
+  acquireMergeWarmSlot,
+  mergeBatchSizeFor,
+  resolveMechanicalConflictInWorktree,
+  runHiddenHoldoutChecks,
+} from "./workflow-v2-runtime.js";
 import { harnessGit } from "../git/worktree.js";
 import { mergeTree } from "../git/merge.js";
 import { readHeads } from "../git/sync.js";
@@ -431,6 +436,24 @@ export const startMergeQueue = (
             };
           }).pipe(orElse<{ readonly slotId: string; readonly path: string; readonly release: (poisoned: boolean) => Effect.Effect<void> } | null>(null)),
       },
+      // Board Workflow v2.1 (Phase 4): Bounded C0-safe deterministic in-queue mechanical conflict fixer.
+      resolveConflict: ({ projectId, worktreePath, conflictedFiles, baseSha, targetSha }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return { resolved: false as const, reason: "project not found" };
+          return yield* resolveMechanicalConflictInWorktree({
+            repoRoot: project.path,
+            worktreePath,
+            conflictedFiles,
+            baseSha,
+            targetSha,
+          });
+        }).pipe(
+          orElse<Effect.Success<ReturnType<typeof resolveMechanicalConflictInWorktree>>>({
+            resolved: false,
+            reason: "conflict fixer failed",
+          }),
+        ),
       // Board Workflow v2.1 (Phase 5): Repo-external Hidden Holdout Verification Checks when configured.
       hiddenChecks: ({ projectId, treePath }) =>
         Effect.gen(function* () {

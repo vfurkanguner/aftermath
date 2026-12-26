@@ -125,3 +125,342 @@ export const verifyConflictResolution = (p: {
   }
   return { accepted: true };
 };
+
+// ------------------------------------------------------------------------------------- Deterministic mechanical resolver
+
+export type MechanicalResolution =
+  | { readonly ok: true; readonly content: string; readonly strategy: "json-3way" | "identical" | "imports" | "additive" }
+  | { readonly ok: false; readonly reason: string };
+
+const isPlainJsonObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const stableJsonValue = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(stableJsonValue).join(",")}]`;
+  if (isPlainJsonObject(v)) {
+    const keys = Object.keys(v).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonValue(v[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+};
+
+const mergeJsonObjects = (
+  base: Record<string, unknown>,
+  ours: Record<string, unknown>,
+  theirs: Record<string, unknown>,
+  path: string,
+): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly reason: string } => {
+  const out = Object.create(null) as Record<string, unknown>;
+  const keys = new Set([...Object.keys(theirs), ...Object.keys(ours), ...Object.keys(base)]);
+  for (const key of keys) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      return { ok: false, reason: `refusing unsafe JSON key "${key}"` };
+    }
+    const inBase = Object.prototype.hasOwnProperty.call(base, key);
+    const inOurs = Object.prototype.hasOwnProperty.call(ours, key);
+    const inTheirs = Object.prototype.hasOwnProperty.call(theirs, key);
+    const bVal = base[key];
+    const oVal = ours[key];
+    const tVal = theirs[key];
+    const oEqT = inOurs === inTheirs && (!inOurs || stableJsonValue(oVal) === stableJsonValue(tVal));
+    if (oEqT) {
+      if (inOurs) out[key] = oVal;
+      continue;
+    }
+    const oEqB = inOurs === inBase && (!inOurs || stableJsonValue(oVal) === stableJsonValue(bVal));
+    if (oEqB) {
+      if (inTheirs) out[key] = tVal;
+      continue;
+    }
+    const tEqB = inTheirs === inBase && (!inTheirs || stableJsonValue(tVal) === stableJsonValue(bVal));
+    if (tEqB) {
+      if (inOurs) out[key] = oVal;
+      continue;
+    }
+    if (inBase && inOurs && inTheirs && isPlainJsonObject(bVal) && isPlainJsonObject(oVal) && isPlainJsonObject(tVal)) {
+      const nested = mergeJsonObjects(bVal, oVal, tVal, path === "" ? key : `${path}.${key}`);
+      if (!nested.ok) return nested;
+      out[key] = nested.value;
+      continue;
+    }
+    return { ok: false, reason: `JSON key conflict at "${path === "" ? key : `${path}.${key}`}"` };
+  }
+  return { ok: true, value: out };
+};
+
+const detectJsonIndent = (text: string): string | number => {
+  for (const line of text.split("\n")) {
+    const m = /^(\s+)"/.exec(line);
+    if (m !== null && m[1] !== undefined) return m[1];
+  }
+  return 2;
+};
+
+/** Exact, fail-closed 3-way JSON object merge (never guesses on same-key divergence or arrays). */
+export const resolveJson3Way = (baseText: string, oursText: string, theirsText: string): MechanicalResolution => {
+  let base: unknown;
+  let ours: unknown;
+  let theirs: unknown;
+  try {
+    base = JSON.parse(baseText);
+    ours = JSON.parse(oursText);
+    theirs = JSON.parse(theirsText);
+  } catch {
+    return { ok: false, reason: "conflicted JSON could not be parsed cleanly" };
+  }
+  if (!isPlainJsonObject(base) || !isPlainJsonObject(ours) || !isPlainJsonObject(theirs)) {
+    return { ok: false, reason: "JSON 3-way merge only supports plain root objects" };
+  }
+  const merged = mergeJsonObjects(base, ours, theirs, "");
+  if (!merged.ok) return merged;
+  const indent = detectJsonIndent(oursText);
+  const trailingNewline = oursText.endsWith("\n") || theirsText.endsWith("\n") ? "\n" : "";
+  const content = `${JSON.stringify(merged.value, null, indent)}${trailingNewline}`;
+  if (CONFLICT_MARKER_LINE.test(content)) {
+    return { ok: false, reason: "merged JSON contains conflict marker sequence" };
+  }
+  return { ok: true, content, strategy: "json-3way" };
+};
+
+const IMPORT_OR_EXPORT_LINE =
+  /^\s*(?:import\b.*|export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+["'`][^"'`]+["'`]\s*;?|from\s+[\w.]+\s+import\b.*|use\s+[\w:{}*,\s]+;|#include\s+[<"][^>"]+[>"]|"[A-Za-z0-9_./-]+"(?:\s*\/\/.*)?)$/;
+
+const isImportOrExportBlock = (lines: ReadonlyArray<string>): boolean => {
+  const nonEmpty = lines.filter((l) => l.trim() !== "");
+  return nonEmpty.length > 0 && nonEmpty.every((l) => IMPORT_OR_EXPORT_LINE.test(l));
+};
+
+const extractImportedNames = (lines: ReadonlyArray<string>): Set<string> => {
+  const names = new Set<string>();
+  for (const raw of lines) {
+    const line = raw.trim();
+    const brace = /\{\s*([^}]+)\s*\}/.exec(line);
+    if (brace !== null && brace[1] !== undefined) {
+      for (const part of brace[1].split(",")) {
+        const clean = part.trim().replace(/^type\s+/, "");
+        const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(clean);
+        const name = alias?.[1] ?? /^([A-Za-z_$][\w$]*)/.exec(clean)?.[1];
+        if (name) names.add(name);
+      }
+    }
+    const defImp = /^import\s+(?:type\s+)?([A-Za-z_$][\w$]*)\s+from\b/.exec(line);
+    if (defImp?.[1]) names.add(defImp[1]);
+    const nsImp = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(line);
+    if (nsImp?.[1]) names.add(nsImp[1]);
+  }
+  return names;
+};
+
+const extractDeclaredSymbols = (lines: ReadonlyArray<string>): Set<string> => {
+  const symbols = new Set<string>();
+  for (const raw of lines) {
+    const line = raw.trim();
+    const m =
+      /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|var|function|class|type|interface|enum|def|func|fn|struct|trait|protocol)\s+([A-Za-z_$][\w$]*)\b/.exec(
+        line,
+      );
+    if (m?.[1]) symbols.add(m[1]);
+  }
+  return symbols;
+};
+
+const hasBalancedDelimiters = (lines: ReadonlyArray<string>): boolean => {
+  const stack: string[] = [];
+  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  for (const line of lines) {
+    let quote: string | null = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      const next = line[i + 1];
+      if (quote !== null) {
+        if (ch === "\\" && quote !== "`") {
+          i += 1;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "/" && next === "/") break;
+      if (ch === "#" && line.trimStart().startsWith("#")) break;
+      if (ch === "'" || ch === '"' || ch === "`") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        stack.push(ch);
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (stack.pop() !== pairs[ch]) return false;
+      }
+    }
+    if (quote !== null && quote !== "`") return false;
+  }
+  return stack.length === 0;
+};
+
+const setsIntersect = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+  for (const v of a) {
+    if (b.has(v)) return true;
+  }
+  return false;
+};
+
+const lastNonEmptyTrimmed = (lines: ReadonlyArray<string>): string => {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    if (t !== "") return t;
+  }
+  return "";
+};
+
+const dedupePreserveOrder = (lines: ReadonlyArray<string>): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of lines) {
+    const key = line.trim();
+    if (key === "") {
+      out.push(line);
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line);
+  }
+  return out;
+};
+
+/**
+ * Deterministically resolves mechanical diff3 conflict hunks produced by `git merge-file -p --diff3`.
+ *
+ * Accepts ONLY:
+ *   1. Identical edits on both sides (`ours === theirs`).
+ *   2. Pure dual insertions (`base === ""`) of import/export/use/include lines without binding collisions.
+ *   3. Pure dual insertions (`base === ""`) of balanced, non-colliding additive blocks/items.
+ *
+ * Fails closed on any non-empty divergent base, symbol collision, unbalanced delimiter, or missing diff3 base.
+ */
+export const resolveDiff3MechanicalText = (diff3Text: string): MechanicalResolution => {
+  const hadTrailingNewline = diff3Text.endsWith("\n");
+  const lines = (hadTrailingNewline ? diff3Text.slice(0, -1) : diff3Text).split("\n");
+  const out: string[] = [];
+  let sawImports = false;
+  let sawAdditive = false;
+  let sawIdentical = false;
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (/^<{7}(?:\s|$)/.test(line)) {
+      const ours: string[] = [];
+      const base: string[] = [];
+      const theirs: string[] = [];
+      let state: "ours" | "base" | "theirs" = "ours";
+      let sawBaseMarker = false;
+      let closed = false;
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i]!;
+        if (/^<{7}(?:\s|$)/.test(cur)) {
+          return { ok: false, reason: "nested conflict markers are not auto-resolvable" };
+        }
+        if (/^\|{7}(?:\s|$)/.test(cur)) {
+          if (state !== "ours") return { ok: false, reason: "malformed diff3 conflict block" };
+          sawBaseMarker = true;
+          state = "base";
+          i += 1;
+          continue;
+        }
+        if (/^={7}(?:\s|$)/.test(cur)) {
+          if (state !== "base") return { ok: false, reason: "missing diff3 ancestor section" };
+          state = "theirs";
+          i += 1;
+          continue;
+        }
+        if (/^>{7}(?:\s|$)/.test(cur)) {
+          if (state !== "theirs") return { ok: false, reason: "malformed conflict end marker" };
+          closed = true;
+          i += 1;
+          break;
+        }
+        if (state === "ours") ours.push(cur);
+        else if (state === "base") base.push(cur);
+        else theirs.push(cur);
+        i += 1;
+      }
+      if (!closed || !sawBaseMarker) {
+        return { ok: false, reason: "unclosed or non-diff3 conflict block" };
+      }
+
+      // Case 1: identical edits on both sides.
+      if (ours.join("\n").trimEnd() === theirs.join("\n").trimEnd()) {
+        out.push(...ours);
+        sawIdentical = true;
+        continue;
+      }
+
+      // Case 2: pure dual insertion (empty ancestor). Non-empty divergent base always requires review.
+      const baseNonEmpty = base.some((l) => l.trim() !== "");
+      if (baseNonEmpty || ours.every((l) => l.trim() === "") || theirs.every((l) => l.trim() === "")) {
+        return { ok: false, reason: "overlapping edit on existing lines requires review" };
+      }
+
+      if (isImportOrExportBlock(ours) && isImportOrExportBlock(theirs)) {
+        const oursNames = extractImportedNames(ours);
+        const theirsNames = extractImportedNames(theirs);
+        // Allow exact duplicate import lines, reject different imports binding the same symbol.
+        const uniqueOurs = ours.filter((l) => !theirs.some((t) => t.trim() === l.trim()));
+        if (setsIntersect(extractImportedNames(uniqueOurs), theirsNames) && oursNames.size > 0) {
+          return { ok: false, reason: "conflicting import bindings for the same identifier" };
+        }
+        out.push(...dedupePreserveOrder([...theirs, ...ours]));
+        sawImports = true;
+        continue;
+      }
+
+      if (!hasBalancedDelimiters(ours) || !hasBalancedDelimiters(theirs)) {
+        return { ok: false, reason: "unbalanced delimiters in additive conflict hunk" };
+      }
+      const oursSyms = extractDeclaredSymbols(ours);
+      const theirsSyms = extractDeclaredSymbols(theirs);
+      if (setsIntersect(oursSyms, theirsSyms)) {
+        return { ok: false, reason: "both sides declare the same symbol name" };
+      }
+      // Guard against comma-separated list syntax mismatch when one side omits trailing comma.
+      const theirsLast = lastNonEmptyTrimmed(theirs);
+      const oursLast = lastNonEmptyTrimmed(ours);
+      if (theirsLast.endsWith(",") !== oursLast.endsWith(",")) {
+        return { ok: false, reason: "comma-delimited list mismatch requires manual resolution" };
+      }
+      out.push(...dedupePreserveOrder([...theirs, ...ours]));
+      sawAdditive = true;
+      continue;
+    }
+    if (/^(?:\|{7}|={7}|>{7})(?:\s|$)/.test(line)) {
+      return { ok: false, reason: "stray conflict marker outside conflict block" };
+    }
+    out.push(line);
+    i += 1;
+  }
+
+  const content = `${out.join("\n")}${hadTrailingNewline ? "\n" : ""}`;
+  if (CONFLICT_MARKER_LINE.test(content)) {
+    return { ok: false, reason: "conflict markers remain after mechanical resolution" };
+  }
+  const strategy = sawAdditive ? "additive" : sawImports ? "imports" : sawIdentical ? "identical" : "additive";
+  return { ok: true, content, strategy };
+};
+
+/** Entry point combining structured 3-way JSON merge and diff3 mechanical text resolution. */
+export const resolveMechanicalConflictText = (p: {
+  readonly filePath: string;
+  readonly baseText: string;
+  readonly oursText: string;
+  readonly theirsText: string;
+  readonly diff3Text: string;
+}): MechanicalResolution => {
+  if (p.filePath.toLowerCase().endsWith(".json")) {
+    const jsonRes = resolveJson3Way(p.baseText, p.oursText, p.theirsText);
+    if (jsonRes.ok) return jsonRes;
+    return jsonRes;
+  }
+  return resolveDiff3MechanicalText(p.diff3Text);
+};

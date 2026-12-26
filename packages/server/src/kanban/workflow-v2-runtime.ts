@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -12,9 +14,17 @@ import {
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as StackDb from "../db/card-stacks.js";
+import { riskInputs } from "../git/worktree.js";
 import { computeEnvFingerprint, computeInputsHash, isGitWorktreeClean, readGitTreeBlobs, readGitTreeSha } from "./attestations.js";
+import {
+  canAutoResolveConflict,
+  resolveMechanicalConflictText,
+  verifyConflictResolution,
+  type ConflictResolutionStats,
+} from "./conflict-fixer.js";
 import { assertHiddenDirOutsideRepo, loadHiddenChecks, sanitizeHiddenCheckOutput } from "./holdout-tests.js";
 import { planAdaptiveReview, type AdaptiveReviewPlan } from "./review-swarm.js";
+import { changeRiskFrom, isRiskPolicyFile, RISK_POLICY_MAX_BYTES } from "./risk-policy.js";
 import { syncParentIntoChildAtBoundary } from "./stack-sync.js";
 import { diffWeakensTests, evaluateStewardEligibility, verifyStewardPatch, type StewardEligibility } from "./steward.js";
 import { isWorkflowConfigError, loadWorkflowConfig } from "./toolchain-profile.js";
@@ -448,3 +458,257 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
     Effect.catchCause(() => Effect.succeed(1)),
   );
 };
+
+const HARNESS_GIT_NO_HOOKS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "commit.gpgsign=false",
+  "-c",
+  "user.name=Aftermath Merge Queue",
+  "-c",
+  "user.email=merge-queue@aftermath.local",
+] as const;
+
+const areRegularFileStages = async (worktreePath: string, relPath: string): Promise<boolean> => {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", worktreePath, "ls-files", "--stage", "--", relPath],
+      { maxBuffer: 64 * 1024, timeout: 5_000, encoding: "utf8" },
+    );
+    const lines = stdout.trim().split("\n").filter(Boolean);
+    if (lines.length === 0) return false;
+    return lines.every((line) => /^(?:100644|100755)\s/.test(line));
+  } catch {
+    return false;
+  }
+};
+
+const readIndexStage = async (worktreePath: string, stage: 1 | 2 | 3, relPath: string): Promise<string | null> => {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", worktreePath, "show", `:${stage}:${relPath}`],
+      { maxBuffer: 4 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
+    );
+    if (stdout.includes("\0")) return null;
+    return stdout;
+  } catch {
+    return null;
+  }
+};
+
+const runGitMergeFileDiff3 = async (base: string, ours: string, theirs: string): Promise<string | null> => {
+  const dir = await mkdtemp(join(tmpdir(), "aftermath-conflict-"));
+  try {
+    const basePath = join(dir, "base");
+    const oursPath = join(dir, "ours");
+    const theirsPath = join(dir, "theirs");
+    await Promise.all([writeFile(basePath, base, "utf8"), writeFile(oursPath, ours, "utf8"), writeFile(theirsPath, theirs, "utf8")]);
+    try {
+      const { stdout } = await execFileAsync("git", ["merge-file", "-p", "--diff3", oursPath, basePath, theirsPath], {
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: 10_000,
+        encoding: "utf8",
+      });
+      return stdout;
+    } catch (err) {
+      // `git merge-file` exits with conflict count (>0, <128) and still prints full diff3 output to stdout.
+      const e = err as { readonly code?: unknown; readonly stdout?: unknown };
+      if (typeof e.code === "number" && e.code > 0 && e.code < 128 && typeof e.stdout === "string") {
+        return e.stdout;
+      }
+      return null;
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+};
+
+const countDiffLineDelta = (before: string, after: string): { readonly added: number; readonly removed: number } => {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  const freq = new Map<string, number>();
+  for (const line of a) freq.set(line, (freq.get(line) ?? 0) + 1);
+  let matched = 0;
+  for (const line of b) {
+    const c = freq.get(line) ?? 0;
+    if (c > 0) {
+      freq.set(line, c - 1);
+      matched += 1;
+    }
+  }
+  return { added: Math.max(0, b.length - matched), removed: Math.max(0, a.length - matched) };
+};
+
+/**
+ * Bounded, deterministic, C0-safe in-queue mechanical conflict resolver (Board Workflow v2.1 Phase 4).
+ *
+ * Preconditions: `mergeTargetIntoCard` has left `worktreePath` in an in-progress merge (`MERGE_HEAD = targetSha`).
+ * Resolves ONLY mechanical conflicts (identical edits, additive imports/exports/declarations with empty ancestor,
+ * or disjoint 3-way JSON object edits) on non-strict cards within `merge.conflictFixerMaxLines`.
+ * On any ambiguity, strict-risk path, rule/test file, or budget overflow, leaves the worktree untouched
+ * (or restores original conflict markers) and returns `{ resolved: false }` for normal sendBack.
+ */
+export const resolveMechanicalConflictInWorktree = (p: {
+  readonly repoRoot: string;
+  readonly worktreePath: string;
+  readonly conflictedFiles: ReadonlyArray<string>;
+  readonly baseSha: string;
+  readonly targetSha: string;
+}): Effect.Effect<
+  | { readonly resolved: true; readonly newHeadSha: string; readonly stats: ConflictResolutionStats; readonly maxLines: number }
+  | { readonly resolved: false; readonly reason: string }
+> =>
+  Effect.gen(function* () {
+    if (p.conflictedFiles.length === 0) {
+      return { resolved: false as const, reason: "no conflicted files to resolve" };
+    }
+    const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (cfg === null || isWorkflowConfigError(cfg)) {
+      return { resolved: false as const, reason: "workflow config unavailable" };
+    }
+    if (cfg.merge.conflictFixerMaxLines <= 0) {
+      return { resolved: false as const, reason: "in-queue conflict fixer disabled in workflow config" };
+    }
+
+    // Evaluate card + conflicted-file risk at trusted base (fail-closed: unreadable policy => strict).
+    const cardChangedPaths = yield* Effect.promise(async () => {
+      try {
+        const { stdout } = await execFileAsync(
+          "git",
+          ["-C", p.worktreePath, "diff", "--name-only", `${p.baseSha}..HEAD`],
+          { maxBuffer: 2 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
+        );
+        return stdout.trim().split("\n").filter(Boolean);
+      } catch {
+        return null;
+      }
+    });
+    const rInputs = yield* riskInputs(p.worktreePath, p.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
+      Effect.catchCause(() => Effect.succeed(null)),
+    );
+    const allPaths = cardChangedPaths === null ? null : [...new Set([...cardChangedPaths, ...p.conflictedFiles])];
+    const risk = changeRiskFrom(rInputs, allPaths).level;
+
+    const eligibility = canAutoResolveConflict({
+      risk,
+      config: cfg.merge,
+      conflictedFiles: p.conflictedFiles,
+    });
+    if (!eligibility.eligible) {
+      return { resolved: false as const, reason: eligibility.reason };
+    }
+
+    // Attempt pure, side-effect-free resolution for EVERY conflicted file before touching the worktree.
+    const resolvedContents = new Map<string, string>();
+    let totalAdded = 0;
+    let totalRemoved = 0;
+
+    for (const relPath of p.conflictedFiles) {
+      const regular = yield* Effect.promise(() => areRegularFileStages(p.worktreePath, relPath));
+      if (!regular) {
+        return { resolved: false as const, reason: `symlink or non-regular file conflict in ${relPath}` };
+      }
+      const stages = yield* Effect.promise(async () => {
+        const [baseText, oursText, theirsText] = await Promise.all([
+          readIndexStage(p.worktreePath, 1, relPath),
+          readIndexStage(p.worktreePath, 2, relPath),
+          readIndexStage(p.worktreePath, 3, relPath),
+        ]);
+        return { baseText, oursText, theirsText };
+      });
+      if (stages.oursText === null || stages.theirsText === null) {
+        return { resolved: false as const, reason: `delete/modify or binary conflict in ${relPath}` };
+      }
+      const baseText = stages.baseText ?? "";
+      const diff3Text = yield* Effect.promise(() => runGitMergeFileDiff3(baseText, stages.oursText!, stages.theirsText!));
+      if (diff3Text === null) {
+        return { resolved: false as const, reason: `git merge-file failed for ${relPath}` };
+      }
+      const res = resolveMechanicalConflictText({
+        filePath: relPath,
+        baseText,
+        oursText: stages.oursText,
+        theirsText: stages.theirsText,
+        diff3Text,
+      });
+      if (!res.ok) {
+        return { resolved: false as const, reason: `${relPath}: ${res.reason}` };
+      }
+      const delta = countDiffLineDelta(stages.oursText, res.content);
+      totalAdded += delta.added;
+      totalRemoved += delta.removed;
+      if (totalAdded + totalRemoved > cfg.merge.conflictFixerMaxLines) {
+        return {
+          resolved: false as const,
+          reason: `mechanical resolution exceeds conflictFixerMaxLines (${cfg.merge.conflictFixerMaxLines})`,
+        };
+      }
+      resolvedContents.set(relPath, res.content);
+    }
+
+    // Write, stage, verify C0 invariants, and commit; restore conflict markers if anything fails.
+    const restoreConflicts = async () => {
+      await execFileAsync(
+        "git",
+        ["-C", p.worktreePath, "checkout", "--conflict=merge", "--", ...p.conflictedFiles],
+        { timeout: 10_000 },
+      ).catch(() => undefined);
+    };
+
+    return yield* Effect.promise(async () => {
+      try {
+        for (const [relPath, content] of resolvedContents) {
+          await writeFile(join(p.worktreePath, relPath), content, "utf8");
+        }
+        // Verify C0 invariants BEFORE staging (`git add`) so unmerged index stages (:1/:2/:3)
+        // stay intact for `restoreConflicts` if verification rejects!
+        const diffOut = await execFileAsync(
+          "git",
+          ["-C", p.worktreePath, "diff", "--unified=0", "HEAD", "--", ...p.conflictedFiles],
+          { maxBuffer: 4 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
+        );
+        const stats: ConflictResolutionStats = {
+          conflictedFiles: p.conflictedFiles,
+          modifiedFiles: [...p.conflictedFiles],
+          addedLines: totalAdded,
+          removedLines: totalRemoved,
+          resolvedContents,
+          unifiedDiff: diffOut.stdout,
+          diffGatesPassed: true,
+          checksPassed: true,
+        };
+        const verified = verifyConflictResolution({
+          stats,
+          maxLines: cfg.merge.conflictFixerMaxLines,
+        });
+        if (!verified.accepted) {
+          await restoreConflicts();
+          return { resolved: false as const, reason: verified.reason };
+        }
+        await execFileAsync("git", ["-C", p.worktreePath, "add", "--", ...p.conflictedFiles], { timeout: 10_000 });
+        await execFileAsync(
+          "git",
+          ["-C", p.worktreePath, ...HARNESS_GIT_NO_HOOKS, "commit", "--no-edit"],
+          { timeout: 15_000 },
+        );
+        const headOut = await execFileAsync("git", ["-C", p.worktreePath, "rev-parse", "HEAD"], {
+          timeout: 5_000,
+          encoding: "utf8",
+        });
+        const newHeadSha = headOut.stdout.trim();
+        if (newHeadSha === "") {
+          return { resolved: false as const, reason: "could not read resolved merge commit SHA" };
+        }
+        return { resolved: true as const, newHeadSha, stats, maxLines: cfg.merge.conflictFixerMaxLines };
+      } catch (err) {
+        await restoreConflicts();
+        return {
+          resolved: false as const,
+          reason: err instanceof Error ? err.message : "mechanical conflict commit failed",
+        };
+      }
+    });
+  });

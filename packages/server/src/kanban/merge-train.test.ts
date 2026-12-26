@@ -6,7 +6,12 @@ import { promisify } from "node:util";
 import { DEFAULT_WORKFLOW_MERGE_CONFIG } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { canAutoResolveConflict, verifyConflictResolution } from "./conflict-fixer.js";
+import {
+  canAutoResolveConflict,
+  resolveDiff3MechanicalText,
+  resolveJson3Way,
+  verifyConflictResolution,
+} from "./conflict-fixer.js";
 import { executeMergeTrainBatch, planMergeBatch, type MergeTrainCandidate } from "./merge-train.js";
 import { evaluateStackEligibility, orderStacksBottomUp, syncParentIntoChildAtBoundary } from "./stack-sync.js";
 
@@ -181,6 +186,72 @@ describe("conflict-fixer (Phase 4 — Bounded C0-Safe In-Queue Conflict Fixer)",
       },
     });
     expect(clean.accepted).toBe(true);
+  });
+
+  it("deterministically resolves additive import/export & JSON 3-way conflicts while failing closed on semantic overlaps", () => {
+    const importDiff3 = [
+      'import { base } from "./base.js";',
+      "<<<<<<< ours",
+      'import { alpha } from "./alpha.js";',
+      "||||||| base",
+      "=======",
+      'import { beta } from "./beta.js";',
+      ">>>>>>> theirs",
+      "export const ready = true;",
+      "",
+    ].join("\n");
+    const importRes = resolveDiff3MechanicalText(importDiff3);
+    expect(importRes.ok).toBe(true);
+    if (importRes.ok) {
+      expect(importRes.strategy).toBe("imports");
+      expect(importRes.content).toContain('import { beta } from "./beta.js";');
+      expect(importRes.content).toContain('import { alpha } from "./alpha.js";');
+      expect(importRes.content).not.toContain("<<<<<<<");
+    }
+
+    // Same-symbol collision in imports → refused!
+    const collidingImportDiff3 = [
+      "<<<<<<< ours",
+      'import { helper } from "./a.js";',
+      "||||||| base",
+      "=======",
+      'import { helper } from "./b.js";',
+      ">>>>>>> theirs",
+      "",
+    ].join("\n");
+    expect(resolveDiff3MechanicalText(collidingImportDiff3).ok).toBe(false);
+
+    // Non-empty ancestor divergent edit → refused!
+    const semanticDiff3 = [
+      "<<<<<<< ours",
+      "export const rate = 2;",
+      "||||||| base",
+      "export const rate = 1;",
+      "=======",
+      "export const rate = 3;",
+      ">>>>>>> theirs",
+      "",
+    ].join("\n");
+    expect(resolveDiff3MechanicalText(semanticDiff3).ok).toBe(false);
+
+    // Disjoint 3-way JSON object merge → resolved!
+    const jsonOk = resolveJson3Way(
+      '{\n  "base": 1\n}\n',
+      '{\n  "base": 1,\n  "ours": 2\n}\n',
+      '{\n  "base": 1,\n  "theirs": 3\n}\n',
+    );
+    expect(jsonOk.ok).toBe(true);
+    if (jsonOk.ok) {
+      expect(JSON.parse(jsonOk.content)).toEqual({ base: 1, theirs: 3, ours: 2 });
+    }
+
+    // Same-key divergent JSON edit → refused!
+    const jsonConflict = resolveJson3Way(
+      '{\n  "key": "a"\n}\n',
+      '{\n  "key": "b"\n}\n',
+      '{\n  "key": "c"\n}\n',
+    );
+    expect(jsonConflict.ok).toBe(false);
   });
 });
 

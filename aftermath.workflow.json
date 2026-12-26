@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "maxWarmSlots": 4,
+  "preserveOnReset": [
+    "node_modules",
+    "apps/device-helper/.build"
+  ],
+  "merge": {
+    "optimisticPostMerge": false,
+    "autoRevertOnMainRed": false,
+    "maxBatchSize": 4,
+    "allowStackedDeps": true,
+    "conflictFixerMaxLines": 60
+  },
+  "review": {
+    "adaptiveDepth": true,
+    "stewardMaxLines": 30,
+    "microMutationAdvisory": true,
+    "crossModel": true
+  },
+  "checks": [
+    {
+      "id": "lint",
+      "label": "Lint (vp lint)",
+      "tier": "fast",
+      "scope": "files",
+      "command": "vp lint",
+      "affectedCommand": "vp lint {files}",
+      "inputs": [
+        "**/*.{ts,tsx,js,mjs,cjs}",
+        "package.json",
+        "vite.config.*"
+      ],
+      "requires": ["cmd:vp"],
+      "os": ["darwin", "linux"],
+      "ecosystem": "js"
+    },
+    {
+      "id": "typecheck",
+      "label": "TypeScript (vp run -r typecheck)",
+      "tier": "fast",
+      "scope": "repo",
+      "command": "vp run -r typecheck",
+      "inputs": [
+        "**/*.{ts,tsx}",
+        "**/tsconfig*.json",
+        "package.json",
+        "pnpm-lock.yaml"
+      ],
+      "requires": ["cmd:vp"],
+      "os": ["darwin", "linux"],
+      "ecosystem": "js"
+    },
+    {
+      "id": "unit-tests",
+      "label": "Unit tests (vp test run)",
+      "tier": "integration",
+      "scope": "affected-unit",
+      "command": "vp test run",
+      "affectedCommand": "vp test run {unitPaths}",
+      "inputs": [
+        "apps/**/*.{ts,tsx}",
+        "packages/**/*.{ts,tsx}",
+        "package.json",
+        "pnpm-lock.yaml"
+      ],
+      "requires": ["cmd:vp"],
+      "os": ["darwin", "linux"],
+      "ecosystem": "js"
+    },
+    {
+      "id": "script-tests",
+      "label": "Script & harness tests",
+      "tier": "integration",
+      "scope": "repo",
+      "command": "node --test scripts/board-e2e/ e2e/helpers/ scripts/check-externals.test.mjs scripts/vite-config.test.mjs scripts/checks.test.mjs",
+      "inputs": [
+        "scripts/**/*.{js,mjs}",
+        "e2e/helpers/**/*.{js,mjs}"
+      ],
+      "requires": ["cmd:node"],
+      "os": ["darwin", "linux"],
+      "ecosystem": "js"
+    },
+    {
+      "id": "device-helper-build",
+      "label": "Swift device-helper build",
+      "tier": "heavy",
+      "scope": "repo",
+      "command": "swift build -c release --arch arm64 --package-path apps/device-helper",
+      "inputs": [
+        "apps/device-helper/**"
+      ],
+      "requires": ["cmd:swift"],
+      "os": ["darwin"],
+      "runOn": ["strict", "post-merge"],
+      "ecosystem": "swift"
+    }
+  ]
+}

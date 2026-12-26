@@ -1573,6 +1573,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
                     return { kind: "conflict-fixed", newHeadSha: attemptFix.newHeadSha } as const;
                   }
                   yield* log(`merge ${cardId}: conflict fixer rejected (${verified.reason})`);
+                  // If a custom resolver moved HEAD before rejection, roll back and re-establish conflict markers.
+                  if (attemptFix.newHeadSha !== head) {
+                    yield* git.run(worktree.path, ["reset", "--hard", "-q", head]).pipe(Effect.ignore);
+                    yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.ignore);
+                  }
                 }
               }
             }
