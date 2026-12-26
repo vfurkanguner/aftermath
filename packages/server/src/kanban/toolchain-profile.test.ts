@@ -268,5 +268,33 @@ describe("toolchain-profile (Phase 1)", () => {
     });
     // Unsafe Windows metacharacters MUST fall back cleanly to static `def.command` (`go test ./...`)!
     expect(winUnsafe.find((r) => r.def.id === "go:test")?.command).toBe("go test ./...");
+
+    // Manifest changes (`go.mod`) MUST fall back to full `go test ./...` rather than `go test .`!
+    const goModParsed = parseWorkflowConfig(
+      JSON.stringify({
+        version: 1,
+        checks: [
+          {
+            id: "go:test",
+            tier: "fast",
+            scope: "affected-unit",
+            command: "go test ./...",
+            affectedCommand: "go test {dirs}",
+            inputs: ["**/*.go", "go.mod", "go.sum"],
+          },
+        ],
+      }),
+    );
+    expect(isWorkflowConfigError(goModParsed)).toBe(false);
+    if (!isWorkflowConfigError(goModParsed)) {
+      const goModResolved = await resolveWorkflowChecks({
+        config: goModParsed,
+        changedFiles: ["go.mod"],
+        risk: "normal",
+        stage: "verify",
+        probe: okProbe("linux"),
+      });
+      expect(goModResolved[0]?.command).toBe("go test ./...");
+    }
   });
 });

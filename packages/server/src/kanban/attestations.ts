@@ -87,41 +87,69 @@ export interface TreeBlobEntry {
 }
 
 /** Reads `git ls-tree -r` for `treeSha` (returns sorted `(mode, path, blobSha)` entries). */
+const SAFE_ATTEST_GIT_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+] as const;
+
+const SAFE_ATTEST_GIT_ENV = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_LITERAL_PATHSPECS: "1",
+});
+
 export const readGitTreeBlobs = (repoRoot: string, treeSha: string): Promise<ReadonlyArray<TreeBlobEntry>> =>
   new Promise((resolve, reject) => {
-    execFile("git", ["-C", repoRoot, "ls-tree", "-r", "-z", treeSha], { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }, (err, stdout) => {
-      if (err !== null) return reject(err);
-      const entries: TreeBlobEntry[] = [];
-      for (const record of stdout.split("\0")) {
-        if (record === "") continue;
-        const tab = record.indexOf("\t");
-        if (tab === -1) continue;
-        const meta = record.slice(0, tab).split(" ");
-        const mode = meta[0];
-        const blobSha = meta[2];
-        const path = record.slice(tab + 1);
-        if (blobSha !== undefined && path !== "") {
-          entries.push({ path, blobSha, ...(mode !== undefined ? { mode } : {}) });
+    execFile(
+      "git",
+      ["-C", repoRoot, ...SAFE_ATTEST_GIT_ARGS, "ls-tree", "-r", "-z", treeSha],
+      { env: SAFE_ATTEST_GIT_ENV(), maxBuffer: 64 * 1024 * 1024, timeout: 30_000 },
+      (err, stdout) => {
+        if (err !== null) return reject(err);
+        const entries: TreeBlobEntry[] = [];
+        for (const record of stdout.split("\0")) {
+          if (record === "") continue;
+          const tab = record.indexOf("\t");
+          if (tab === -1) continue;
+          const meta = record.slice(0, tab).split(" ");
+          const mode = meta[0];
+          const blobSha = meta[2];
+          const path = record.slice(tab + 1);
+          if (blobSha !== undefined && path !== "") {
+            entries.push({ path, blobSha, ...(mode !== undefined ? { mode } : {}) });
+          }
         }
-      }
-      entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      resolve(entries);
-    });
+        entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        resolve(entries);
+      },
+    );
   });
 
 /** Resolves `git rev-parse <ref>^{tree}` for content-addressed tree identity. */
 export const readGitTreeSha = (repoRoot: string, ref = "HEAD"): Promise<string> =>
   new Promise((resolve, reject) => {
-    execFile("git", ["-C", repoRoot, "rev-parse", `${ref}^{tree}`], { timeout: 10_000 }, (err, stdout) =>
-      err !== null ? reject(err) : resolve(stdout.trim()),
+    execFile(
+      "git",
+      ["-C", repoRoot, ...SAFE_ATTEST_GIT_ARGS, "rev-parse", `${ref}^{tree}`],
+      { env: SAFE_ATTEST_GIT_ENV(), timeout: 10_000 },
+      (err, stdout) => (err !== null ? reject(err) : resolve(stdout.trim())),
     );
   });
 
-/** Returns `true` ONLY when the worktree has zero staged, unstaged, or untracked edits (B3). */
+/**
+ * Returns `true` ONLY when the worktree has zero staged, unstaged, or untracked edits (B3).
+ * Uses `--ignore-submodules=dirty` + `core.fsmonitor=false` + `core.hooksPath=/dev/null` so an
+ * agent-planted nested git repo can NEVER execute `core.fsmonitor` outside the sandbox.
+ */
 export const isGitWorktreeClean = (repoRoot: string): Promise<boolean> =>
   new Promise((resolve) => {
-    execFile("git", ["-C", repoRoot, "status", "--porcelain"], { timeout: 10_000 }, (err, stdout) =>
-      resolve(err === null && stdout.trim() === ""),
+    execFile(
+      "git",
+      ["-C", repoRoot, ...SAFE_ATTEST_GIT_ARGS, "status", "--porcelain", "--ignore-submodules=dirty"],
+      { env: SAFE_ATTEST_GIT_ENV(), timeout: 10_000 },
+      (err, stdout) => resolve(err === null && stdout.trim() === ""),
     );
   });
 

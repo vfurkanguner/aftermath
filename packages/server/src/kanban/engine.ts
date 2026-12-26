@@ -1,9 +1,9 @@
 import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { maskSecretFiles } from "../environments/mask-files.js";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import {
   type Actor,
@@ -133,6 +133,7 @@ import {
   runParallelTier1Checks,
   shouldSkipE2eViaTestingTrophy,
   syncStackedChildrenForParent,
+  syncStackedParentIntoChild,
   validateStewardFixOnWorktree,
 } from "./workflow-v2-runtime.js";
 import * as StackDb from "../db/card-stacks.js";
@@ -3568,6 +3569,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           missing.delete(card.id);
           yield* logWorktree("created");
+          // Board Workflow v2.1: if this card was dispatched stacked on a parent, merge the parent's
+          // committed HEAD into the new worktree BEFORE turn 1 so it starts with the parent's code.
+          const stackSync = yield* syncStackedParentIntoChild({
+            projectId: card.projectId,
+            childCardId: card.id,
+            childWorktreePath: row.path,
+            parentWorktreeOf: (pid) =>
+              Worktrees.byCard(pid).pipe(
+                withDb,
+                Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                Effect.catchCause(() => Effect.succeed(null)),
+              ),
+            childHasLiveRun: false,
+            childTitle: card.title,
+          }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: false, conflict: null })));
+          if (stackSync.conflict !== null) wakeBus.emit(stackSync.conflict);
           // C2 §5: the new card's base (and the header) show up without waiting for a fetch.
           yield* refreshGit(card.projectId);
           return { created: row } as const;
@@ -3764,23 +3781,59 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   if (wt === null || wt.state !== "active") return null;
                   const diffFiles = (yield* changedFiles(wt.path, run.review!.baseSha)).map((f) => f.path);
                   if (diffFiles.length === 0) return null;
-                  const diffOut = yield* Effect.promise(
+                  const diffInfo = yield* Effect.promise(
                     () =>
-                      new Promise<string>((resolve) => {
-                        import("node:child_process").then(({ execFile }) => {
-                          execFile(
-                            "git",
-                            ["-C", wt.path, "diff", "--unified=0", `${run.review!.baseSha}..HEAD`],
-                            { maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
-                            (err, stdout) => resolve(err === null ? stdout : ""),
-                          );
-                        });
+                      new Promise<{ readonly diff: string; readonly lines: number }>(async (resolve) => {
+                        const { execFile } = await import("node:child_process");
+                        const safeArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+                        const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
+                        const runGitDiff = (args: ReadonlyArray<string>) =>
+                          new Promise<{ readonly ok: boolean; readonly stdout: string }>((res) => {
+                            execFile(
+                              "git",
+                              ["-C", wt.path, ...safeArgs, ...args],
+                              { env, maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
+                              (err, stdout) => res({ ok: err === null, stdout: err === null ? stdout : "" }),
+                            );
+                          });
+                        const [diffRes, numstatRes] = await Promise.all([
+                          runGitDiff(["diff", "--no-ext-diff", "--unified=0", `${run.review!.baseSha}..HEAD`]),
+                          runGitDiff(["diff", "--no-ext-diff", "--numstat", `${run.review!.baseSha}..HEAD`]),
+                        ]);
+                        if (!diffRes.ok) {
+                          // Fail closed: diffs > 4 MB or git errors MUST get deepest multi-lane review, never fast-single.
+                          resolve({ diff: "", lines: Number.MAX_SAFE_INTEGER });
+                          return;
+                        }
+                        let lines = 0;
+                        if (numstatRes.ok) {
+                          for (const row of numstatRes.stdout.trim().split("\n").filter(Boolean)) {
+                            const [a, r] = row.split("\t");
+                            const ai = Number.parseInt(a ?? "0", 10);
+                            const ri = Number.parseInt(r ?? "0", 10);
+                            if (Number.isFinite(ai)) lines += ai;
+                            if (Number.isFinite(ri)) lines += ri;
+                          }
+                        } else {
+                          lines = Number.MAX_SAFE_INTEGER;
+                        }
+                        resolve({ diff: diffRes.stdout, lines });
                       }),
                   );
+                  const diffOut = diffInfo.diff;
+                  const currentTreeSha = yield* Effect.promise(() => readGitTreeSha(wt.path, "HEAD").catch(() => ""));
                   const attested = yield* AttestationDb.listForCard(run.cardId).pipe(withDb);
-                  const passedSummaries = [
-                    ...new Set(attested.filter((a) => a.status === "passed").map((a) => `${a.checkId} passed (${a.durationMs}ms)`)),
-                  ].slice(0, 8);
+                  // Show ONLY passed attestations matching the exact current HEAD^{tree} (never stale prior-round passes).
+                  const passedSummaries =
+                    currentTreeSha === ""
+                      ? []
+                      : [
+                          ...new Set(
+                            attested
+                              .filter((a) => a.status === "passed" && a.treeSha === currentTreeSha)
+                              .map((a) => `${a.checkId} passed (${a.durationMs}ms)`),
+                          ),
+                        ].slice(0, 8);
                   const mutants = generateDiffMutants(diffOut, 6);
                   const mutationAdvisory =
                     mutants.length === 0
@@ -3804,6 +3857,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                           repoRoot: project.path,
                           risk: run.review!.risk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
                           unifiedDiff: diffOut,
+                          diffLinesOverride: diffInfo.lines,
                         });
                   return [formatPreReviewPacketPrompt(packet), adaptiveNote].filter((s): s is string => s !== null && s !== "").join("\n\n");
                 }).pipe(Effect.catchCause(() => Effect.succeed(null)))
@@ -6177,10 +6231,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.map((fs) => fs.map((f) => f.path)),
               Effect.catch(() => Effect.succeed([] as string[])),
             );
+            // Keep worktree strictly read-only while granting an isolated out-of-worktree temp/cache
+            // dir so tools (`vp`, `tsc`, `pytest`, etc.) never fail on temp writes or dirty the worktree.
+            const verifyTempDir = mkdtempSync(join(tmpdir(), "aftermath-verify-"));
             const readOnlyVerifySandbox = {
               ...verifyPolicy,
-              allowWrite: [],
+              allowWrite: [verifyTempDir],
               denyWrite: [...new Set([...verifyPolicy.denyWrite, worktree.path])],
+              ...(verifyPolicy.allowUnixSockets === undefined ? {} : { allowUnixSockets: [verifyTempDir] }),
             };
             const verifyFiber = yield* runParallelTier1Checks({
               projectId: card.value.projectId,
@@ -6191,10 +6249,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               changedFiles: verifyPaths,
               risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
               sandbox: readOnlyVerifySandbox,
+              env: {
+                TMPDIR: verifyTempDir,
+                XDG_CACHE_HOME: verifyTempDir,
+                npm_config_cache: join(verifyTempDir, "npm"),
+              },
             }).pipe(
               withDb,
               Effect.catchCause(() => Effect.void),
-              Effect.ensuring(Effect.sync(() => parallelVerifyFibers.delete(run.id))),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  parallelVerifyFibers.delete(run.id);
+                  rmSync(verifyTempDir, { recursive: true, force: true });
+                }),
+              ),
               Effect.forkIn(scope),
             );
             parallelVerifyFibers.set(run.id, verifyFiber);
@@ -6671,11 +6739,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const card = row.value;
           if (stackedParent !== undefined) {
             const parentStack = yield* StackDb.getStackEntry(stackedParent.parentId).pipe(withDb, Effect.catchCause(() => Effect.succeed(null)));
+            // Leave `parentSyncedSha` empty until `createWorktree` actually merges `parentSha` into the child worktree.
             yield* StackDb.upsertStackEntry({
               cardId: card.id,
               projectId,
               parentCardId: stackedParent.parentId,
-              parentSyncedSha: stackedParent.parentSha,
+              parentSyncedSha: "",
               stackRootId: parentStack?.stackRootId ?? stackedParent.parentId,
               updatedAt: new Date().toISOString(),
             }).pipe(withDb, Effect.catchCause(() => Effect.void));
@@ -10160,35 +10229,42 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       Effect.catchCause(() => Effect.succeed(false)),
                     );
                   },
-                  recordOutcome: (check, passed, durationMs) => {
-                    const inputsHash = computeInputsHash({
-                      command: check.command,
-                      dir: check.dir,
-                      inputs: undefined,
-                      blobs: handInTree.blobs,
-                    });
-                    return Effect.all([
-                      saveCheckAttestation({
-                        projectId: card.projectId,
-                        cardId: card.id,
-                        treeSha: handInTree.treeSha,
-                        baseSha: w.baseSha,
-                        checkId: check.label,
-                        inputsHash,
-                        envFingerprint: envFp,
-                        status: passed ? "passed" : "failed",
-                        durationMs,
-                      }),
-                      recordAndCompareStep({
+                  recordOutcome: (check, passed, durationMs) =>
+                    Effect.gen(function* () {
+                      // Re-verify worktree cleanliness & exact tree SHA after each check so a check that
+                      // mutated files never stamps a stale tree as passed.
+                      const stillClean = yield* Effect.promise(() => isGitWorktreeClean(w.path));
+                      const nowTree = stillClean
+                        ? yield* Effect.promise(() => readGitTreeSha(w.path, "HEAD").catch(() => ""))
+                        : "";
+                      const inputsHash = computeInputsHash({
+                        command: check.command,
+                        dir: check.dir,
+                        inputs: undefined,
+                        blobs: handInTree.blobs,
+                      });
+                      if (stillClean && nowTree === handInTree.treeSha) {
+                        yield* saveCheckAttestation({
+                          projectId: card.projectId,
+                          cardId: card.id,
+                          treeSha: handInTree.treeSha,
+                          baseSha: w.baseSha,
+                          checkId: check.label,
+                          inputsHash,
+                          envFingerprint: envFp,
+                          status: passed ? "passed" : "failed",
+                          durationMs,
+                        });
+                      }
+                      yield* recordAndCompareStep({
                         projectId: card.projectId,
                         cardId: card.id,
                         runKind: "hand-in",
                         stepName: `hand-in:${check.label}`,
                         wallMs: durationMs,
                         status: passed ? "passed" : "failed",
-                      }),
-                    ]).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void));
-                  },
+                      });
+                    }).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void)),
                 },
         });
       }).pipe(
@@ -10328,6 +10404,28 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             for (const notice of syncOutcome.conflicts) {
               wakeBus.emit(notice);
+            }
+            // Also catch up `tracked.cardId` itself if it is a stacked child whose earlier parent
+            // sync was deferred while it had a live run (only in `todo`/`in_progress`).
+            const selfRow = Option.getOrNull(yield* Cards.get(tracked.cardId).pipe(withDb));
+            if (selfRow !== null && (selfRow.column === "todo" || selfRow.column === "in_progress")) {
+              const selfSync = yield* withProject(
+                tracked.projectId,
+                syncStackedParentIntoChild({
+                  projectId: tracked.projectId,
+                  childCardId: tracked.cardId,
+                  childWorktreePath: parentWt.path,
+                  parentWorktreeOf: (pid) =>
+                    Worktrees.byCard(pid).pipe(
+                      withDb,
+                      Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                      Effect.catchCause(() => Effect.succeed(null)),
+                    ),
+                  childHasLiveRun: [...runs.values()].some((r) => r.cardId === tracked.cardId && r.id !== tracked.id),
+                  childTitle: selfRow.title,
+                }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: false, conflict: null }))),
+              );
+              if (selfSync.conflict !== null) wakeBus.emit(selfSync.conflict);
             }
           }
         }

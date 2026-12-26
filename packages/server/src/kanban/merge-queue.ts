@@ -951,6 +951,7 @@ export interface MergeDeps {
     }) => Effect.Effect<{
       readonly slotId: string;
       readonly path: string;
+      readonly preserveOnReset?: ReadonlyArray<string>;
       readonly release: (poisoned: boolean) => Effect.Effect<void>;
     } | null>;
   };
@@ -1933,9 +1934,22 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             ran = remote;
           } else {
             const cwd = check.dir === "" ? path : join(path, check.dir);
-            const policy = yield* deps.sandbox(projectId, path);
-            if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-            sandboxed = policy !== null;
+            const rawPolicy = yield* deps.sandbox(projectId, path);
+            if (rawPolicy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+            sandboxed = rawPolicy !== null;
+            // Prevent cross-card warm-slot poisoning: deny writes to preserved dependency/cache dirs
+            // during sandboxed merge checks, and poison the slot whenever a check runs unsandboxed.
+            if (rawPolicy === null) {
+              slotPoisoned = true;
+            }
+            const preservedDenyWrites =
+              warmSlot === null || rawPolicy === null
+                ? []
+                : (warmSlot.preserveOnReset ?? []).map((rel) => join(path, rel));
+            const policy =
+              rawPolicy === null || preservedDenyWrites.length === 0
+                ? rawPolicy
+                : { ...rawPolicy, denyWrite: [...new Set([...rawPolicy.denyWrite, ...preservedDenyWrites])] };
             ran = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } });
           }
           const checkDurationMs = Math.max(0, Date.now() - checkStarted);
@@ -2498,13 +2512,20 @@ export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): Merge
         const parentOf = new Map(projectStacks.map((s) => [s.cardId, s.parentCardId]));
         const mergedIds = new Set(allCards.filter((c) => c.mergeState === "merged").map((c) => c.id));
         const queue = projectStacks.length > 0 ? orderStacksBottomUp(rawQueue, projectStacks) : rawQueue;
-        const eligible = queue.filter((c) => {
-          if (tried.has(c.id)) return false;
-          if (!(c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting"))) return false;
+        const eligible: Array<(typeof queue)[number]> = [];
+        for (const c of queue) {
+          if (tried.has(c.id)) continue;
+          if (!(c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting"))) continue;
           const parentId = parentOf.get(c.id);
-          if (parentId !== undefined && !mergedIds.has(parentId)) return false;
-          return true;
-        });
+          if (parentId !== undefined && !mergedIds.has(parentId)) {
+            const waitReason = `Waiting for parent card ${parentId} to merge first`;
+            if (c.mergeState !== "waiting" || c.mergeReason !== waitReason) {
+              yield* deps.setMerge(c.id, { state: "waiting", reason: waitReason }).pipe(Effect.catchCause(() => Effect.void));
+            }
+            continue;
+          }
+          eligible.push(c);
+        }
         if (eligible.length === 0) return;
 
         // Board Workflow v2.1 (Phase 4, hardened against B4): Merge Train batching + binary-search bisect.

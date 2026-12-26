@@ -1339,6 +1339,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             agentCredentialEnvOf === null || (account.configDir !== null && account.kind !== "claude")
               ? Effect.succeed({})
               : agentCredentialEnvOf(account.configDir === null ? undefined : account.id),
+          checkBudget: (p) => cloudSpend?.gate(p) ?? null,
+          recordSpend: (p) => cloudSpend?.spent(p),
+          isModelAllowed: (model) => modelAllowed === null || modelAllowed(model),
           agentEnv: E2E_TELEMETRY_ENV,
         },
         {

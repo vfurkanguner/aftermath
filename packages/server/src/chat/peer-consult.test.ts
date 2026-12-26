@@ -18,6 +18,7 @@ import {
 import { Effect, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { decide } from "./approval-gate.js";
+import { policyIsSound } from "@aftermath/agent-claude";
 import {
   approveConsultToolCall,
   CONSULT_DISALLOWED_TOOLS,
@@ -25,6 +26,7 @@ import {
   CONSULT_UNTRUSTED_NOTE,
   makePeerConsultTools,
   offersPeerConsult,
+  parseConsultFilesInput,
   readOnlySandboxOf,
   type PeerConsultDeps,
   type PeerConsultTurnInfo,
@@ -362,14 +364,105 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
     expect(approveConsultToolCall({ toolName: "Read", input: { file_path: "/etc/passwd" } }, repo, excluded)).not.toBe("allow");
     expect(approveConsultToolCall({ toolName: "Read", input: { file_path: join(repo, ".aftermath/state.db") } }, repo, excluded)).not.toBe("allow");
 
-    // Sandbox inheritance strips all write paths while preserving network/read restrictions
+    // Sandbox inheritance strips all write paths AND allowUnixSockets (passes Claude policyIsSound on macOS!)
     const ro = readOnlySandboxOf(
-      { allowWrite: [repo], denyWrite: [], allowRead: [repo], denyRead: ["/secret"], allowedHosts: ["api.anthropic.com"] },
+      {
+        allowWrite: [repo],
+        denyWrite: [],
+        allowRead: [repo],
+        denyRead: ["/secret"],
+        allowUnixSockets: [repo],
+        allowedHosts: ["api.anthropic.com"],
+      },
       join(repo, "wt-peer"),
     );
     expect(ro?.allowWrite).toEqual([]);
+    expect(ro?.allowUnixSockets).toBeUndefined();
+    expect(ro !== null && policyIsSound(ro)).toBe(true);
     expect(ro?.allowRead).toContain(join(repo, "wt-peer"));
     expect(ro?.denyRead).toEqual(["/secret"]);
     expect(ro?.allowedHosts).toEqual(["api.anthropic.com"]);
+
+    // files parameter accepts arrays, JSON array strings, and comma-separated strings
+    expect(parseConsultFilesInput(["src/a.ts", "src/b.ts"])).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(parseConsultFilesInput('["src/a.ts", "src/b.ts"]')).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(parseConsultFilesInput("src/a.ts, src/b.ts\nsrc/c.ts")).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+  });
+
+  it("enforces team spend budget, allowed models list, and reports consult spend", async () => {
+    const repo = freshDir("consult-budget-");
+    let budgetReason: string | null = "Team monthly spend limit reached";
+    const spent: Array<{ readonly usd: number; readonly model: string }> = [];
+    const codexAcc = mkAccount("acc-codex", "codex");
+    const baseFake = makeFakeAdapter(mkInfo("codex", "Codex", "gpt-5"), () => Effect.succeed(""), {
+      turns: [],
+      stopped: [],
+      ended: [],
+    });
+    const adapter: AgentAdapter = {
+      ...baseFake,
+      startTurn: () =>
+        Stream.make(
+          { type: "text-delta", partId: "p1", text: "Answer" },
+          { type: "usage", inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, costUsd: 0.04, model: "gpt-5" },
+          { type: "turn-completed" },
+        ),
+    };
+    const deps: PeerConsultDeps = {
+      listProjectThreads: () => Effect.succeed([]),
+      readThreadEvents: () => Effect.succeed([]),
+      listProviders: () => [adapter.info],
+      getAdapter: () => adapter,
+      listAccounts: () => Effect.succeed([codexAcc]),
+      resolveAccount: () => Effect.succeed({ account: codexAcc, context: mkAccountCtx(codexAcc) }),
+      checkBudget: () => budgetReason,
+      recordSpend: (s) => spent.push({ usd: s.usd, model: s.model }),
+      isModelAllowed: (m) => m === "gpt-5",
+    };
+    const servers = makePeerConsultTools(deps, {
+      threadId: "t1",
+      turnId: "u1",
+      projectId: "p1",
+      cwd: repo,
+      agent: "claude",
+      sandboxed: true,
+      sandboxPolicy: null,
+      caller: "local",
+      cardTurn: false,
+      unattended: false,
+    });
+    const consult = servers[0]!.tools.find((t) => t.name === AGENT_CONSULT_TOOL)!;
+
+    // Blocked when team budget gate denies
+    const blocked = await Effect.runPromise(consult.call({ agent: "codex", question: "Help?" }));
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("Team monthly spend limit reached");
+
+    // Blocked when NO provider model is permitted by team policy
+    budgetReason = null;
+    const disallowedServers = makePeerConsultTools(
+      { ...deps, isModelAllowed: () => false },
+      {
+        threadId: "t1",
+        turnId: "u1",
+        projectId: "p1",
+        cwd: repo,
+        agent: "claude",
+        sandboxed: true,
+        sandboxPolicy: null,
+        caller: "local",
+        cardTurn: false,
+        unattended: false,
+      },
+    );
+    const disallowedConsult = disallowedServers[0]!.tools.find((t) => t.name === AGENT_CONSULT_TOOL)!;
+    const deniedModel = await Effect.runPromise(disallowedConsult.call({ agent: "codex", question: "Help?" }));
+    expect(deniedModel.isError).toBe(true);
+    expect(deniedModel.text).toContain("no models permitted");
+
+    // Allowed when within budget + allowed model, and reports spend!
+    const ok = await Effect.runPromise(consult.call({ agent: "codex", question: "Help?" }));
+    expect(ok.isError).toBe(false);
+    expect(spent).toEqual([{ usd: 0.04, model: "gpt-5" }]);
   });
 });
