@@ -27,11 +27,12 @@ import { closeBoardSettings, commitField, openBoardSettings } from "./helpers/bo
 import { handle } from "../infra/auth-worker/src/app";
 import { hetznerProvider } from "../infra/auth-worker/src/cloud/hetzner";
 import { cloudTick } from "../infra/auth-worker/src/cloud/hosts";
+import { SIZES } from "../infra/auth-worker/src/cloud/provider";
 import type { Env } from "../infra/auth-worker/src/env";
 import { randomToken, signingKeys, signJwt } from "../infra/auth-worker/src/jose";
 import { DIRECTORY_SCOPE, TYP } from "../infra/auth-worker/src/oidc";
 import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
-import { d1 } from "../infra/auth-worker/test/harness";
+import { d1, MIGRATIONS } from "../infra/auth-worker/test/harness";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
@@ -40,7 +41,6 @@ import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 
 const ROOT = join(import.meta.dirname, "..");
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const START_MS = Date.UTC(2026, 11, 12, 9, 0, 0);
 
@@ -62,7 +62,7 @@ const bodyOf = (req: IncomingMessage): Promise<Buffer> =>
 /** The Worker over loopback HTTP, the Hetzner adapter in front of the fake API, and a clock. */
 const startWorker = async () => {
   const sqlite = new DatabaseSync(":memory:");
-  for (const m of MIGRATIONS) sqlite.exec(readFileSync(m, "utf8"));
+  for (const m of MIGRATIONS) sqlite.exec(readFileSync(new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url), "utf8"));
   const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const env: Env = { DB: d1(sqlite), SIGNING_KEY: JSON.stringify({ ...(await crypto.subtle.exportKey("jwk", signing.privateKey)), kid: "k-e2e" }), CLOUD_IMAGE: IMAGE };
   const hetzner = fakeHetzner();
@@ -221,7 +221,7 @@ test("cloud3-cut-off-create-is-adopted-and-sleeps", async () => {
   expect(row.control_hash).toBeTruthy();
   expect(counts(w)).toEqual([0, 0, 0, 0]);
   // What the cancelled run would have made at Hetzner.
-  await w.provider.create({ hostId: host.hostId, region: "fsn1", size: { cpus: 4, memoryMb: 8192, diskGb: 40 }, image: IMAGE, env: {}, secret: { AFTERMATH_CONTROL_TOKEN: "never-reaches-the-host-000000000000" } });
+  await w.provider.create({ hostId: host.hostId, region: "fsn1", size: SIZES.standard, image: IMAGE, env: {}, secret: { AFTERMATH_CONTROL_TOKEN: "never-reaches-the-host-000000000000" } });
   expect(counts(w)).toEqual([1, 1, 1, 0]);
   expect(await w.host(host.hostId)).toMatchObject({ state: "waking" });
 
@@ -230,8 +230,12 @@ test("cloud3-cut-off-create-is-adopted-and-sleeps", async () => {
   await w.tick();
   const adopted = w.sqlite.prepare("SELECT volume_id, machine_id FROM cloud_hosts WHERE id = ?").get(host.hostId) as { volume_id: string | null; machine_id: string | null };
   expect(adopted.volume_id).toBe(String([...w.hetzner.volumes.values()][0]!.id));
-  // ...so a host that runs and goes idle is put to sleep: no server billed for ever.
+  // ...so a host that runs and goes idle is put to sleep, near the end of the hour Hetzner bills
+  // anyway: no server billed for ever.
   w.sqlite.prepare("UPDATE cloud_hosts SET state = 'running', last_active_at = 0 WHERE id = ?").run(host.hostId);
+  await w.tick();
+  expect((await w.host(host.hostId)).state).toBe("running");
+  w.advance(45 * 60);
   await w.tick();
   expect((await w.host(host.hostId)).state).toBe("asleep");
   expect(counts(w)).toEqual([0, 1, 1, 0]);
