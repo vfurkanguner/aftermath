@@ -421,6 +421,31 @@ test("chat-no-horizontal-scroll", async () => {
   expect(await log.evaluate((el) => getComputedStyle(el).overflowX)).toBe("hidden");
 });
 
+// A command with no description is shown as it was typed: in a group, a long one ends in "…" like
+// any other row, and does not push the group out of its card (owner's report 2026-12-27).
+test("command-group-long-command-stays-inside", async () => {
+  const { page } = await chatWithProject();
+  await send(page, "commands");
+  await completed(page);
+  await openSteps(page);
+  const group = page.getByTestId("command-group");
+  const row = group.getByTestId("tool-row").nth(1);
+  await expect(row).toBeVisible();
+  const words = row.locator("button .truncate");
+  await words.evaluate((el) => {
+    el.textContent = `grep -rn "heavy" ${"packages/server/src/kanban/verify-dag.test.ts ".repeat(12)}`;
+  });
+  await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished)));
+  const right = async (l: typeof row): Promise<number> => l.evaluate((el) => el.getBoundingClientRect().right);
+  await screenshot(page, "command-group-long-command-stays-inside", "long-command");
+  // Against the composer, which is as wide as the chat's column: the group itself could grow with the row.
+  const column = await right(page.getByTestId("composer").first());
+  for (const [name, l] of [["group", group], ["row", row], ["words", words]] as const) {
+    expect(await right(l), `the ${name} ends inside the chat's column`).toBeLessThanOrEqual(column + 0.5);
+  }
+  expect(await words.evaluate((el) => el.scrollWidth > el.clientWidth), "the words are cut with an ellipsis").toBe(true);
+});
+
 test("command-group-and-copy", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "commands");

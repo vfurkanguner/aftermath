@@ -1246,6 +1246,8 @@
 }
 .am-collapse > .am-collapse-inner {
   min-height: 0;
+  /* A grid item is otherwise as wide as its longest unbroken line: a long command would leave its card. */
+  min-width: 0;
 }
 
 /*
