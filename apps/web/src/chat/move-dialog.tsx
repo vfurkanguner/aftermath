@@ -15,8 +15,7 @@ import { openSettingsTab } from "@/settings/settings-store";
 import { sshFailureAction } from "./machine-groups";
 import type { MoveTarget } from "./move-targets";
 import { canOpenTerminal, openTerminalWith, signInCommand, sshCommand } from "./ssh-terminal";
-import { fill } from "./moves";
-import { refusalOf } from "./thread-move";
+import { fill, refusalOf } from "./moves";
 
 /*
  * "Move to Studio Mac?": what goes with the thread, then the move. The dialog stays while the other
@@ -143,7 +142,7 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
             <DialogTitle>{fill(COPY.title, { name })}</DialogTitle>
             <DialogDescription>{fill(body, { name })}</DialogDescription>
           </DialogHeader>
-          {target === null ? null : <WhatMoves threadId={threadId} to={name} />}
+          {target === null ? null : <WhatMoves threadId={threadId} to={name} cloud={target.how !== "here" && target.how !== "ssh" && target.cloud === true} />}
           {note === null ? null : (
             <div className="flex items-center gap-3">
               <p data-testid="thread-move-note" data-tone={note.tone} role={note.tone === "error" ? "alert" : "status"} className={note.tone === "error" ? "min-w-0 flex-1 text-ui-base text-status-danger" : "min-w-0 flex-1 text-ui-base text-text-muted"}>
@@ -181,7 +180,7 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
 }
 
 /** What goes with the thread: its conversation, its branch and changes, and the account it uses. */
-function WhatMoves({ threadId, to }: { readonly threadId: string; readonly to: string }) {
+function WhatMoves({ threadId, to, cloud }: { readonly threadId: string; readonly to: string; readonly cloud: boolean }) {
   const thread = useThreadMeta(threadId);
   const agents = useAgents();
   const accounts = useAccounts();
@@ -204,7 +203,7 @@ function WhatMoves({ threadId, to }: { readonly threadId: string; readonly to: s
     <dl className="flex flex-col divide-y divide-sidebar-line rounded-lg bg-surface-2 px-3.5">
       {row("conversation", <Icon name="chat" size="sm" />, COPY.conversation, turns === 0 ? COPY.allOfIt : count(turns, COPY.turn, COPY.turns))}
       {thread.worktree === undefined
-        ? row("folder", <Icon name="folder" size="sm" />, COPY.folder, fill(COPY.folderStays, { name: to }))
+        ? row("folder", <Icon name="folder" size="sm" />, COPY.folder, cloud ? COPY.folderGoes : fill(COPY.folderStays, { name: to }))
         : [
             row("branch", <Icon name="branch" size="sm" />, COPY.branch, <span className="font-mono text-ui-sm">{thread.worktree.branch}</span>),
             files === null ? null : row("changes", <Icon name="diff" size="sm" />, COPY.changes, files === 0 ? COPY.noChanges : count(files, COPY.file, COPY.files)),

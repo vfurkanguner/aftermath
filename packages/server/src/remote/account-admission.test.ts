@@ -173,6 +173,16 @@ test("a Mac not connected to its account admits nobody", async () => {
   expect(rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-not-connected"]);
 });
 
+test("an Aftermath Cloud host, signed in to no account, admits who its roster names and nobody else", async () => {
+  const owner: TeamMember = { accountId: SUB, permissions: [], projects: null };
+  const mine = await admitOnce({ token: (issuer) => jwt(claims(issuer)), connected: false, rosterOn: true, team: [owner] });
+  expect(mine.admitted).toBeDefined();
+  expect(mine.rows.devices).toMatchObject([{ accountKind: "owner", sub: SUB }]);
+  const other = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-someone-else" })), connected: false, rosterOn: true, team: [owner] });
+  expect(other.admitted).toBeUndefined();
+  expect(other.rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
+});
+
 test("a malformed request is not an admission at all", async () => {
   const { admitted, rows } = await admitOnce({ token: (issuer) => jwt(claims(issuer)), payload: (token) => ({ v: 1, idToken: token, deviceName: "x", devicePub: "short" }) });
   expect(admitted).toBeUndefined();

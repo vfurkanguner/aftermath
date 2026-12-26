@@ -118,7 +118,12 @@ const pdfBundles = {
   },
 };
 
-export default defineConfig({
+/** The app's version, built in: a cloud host or own server has no desktop to tell it (`src/config.ts`). */
+const APP_VERSION = (JSON.parse(readFileSync(new URL("../../apps/desktop/package.json", import.meta.url), "utf8")) as { version: string }).version;
+
+export default defineConfig(({ mode }) => ({
+  // Not in tests: they run the sources, where no version is known.
+  ...(mode === "test" ? {} : { define: { __AFTERMATH_BUILD_VERSION__: JSON.stringify(APP_VERSION) } }),
   plugins: [protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
   build: {
     ssr: true,
@@ -204,4 +209,4 @@ export default defineConfig({
     globalSetup: ["./src/test-support/direct-git-global.ts"],
     setupFiles: ["./src/test-support/direct-git.ts"],
   },
-});
+}));

@@ -1,13 +1,20 @@
 import { MOVE_COPY, type MoveRefusal, type Thread, type ThreadMoveView } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Progress } from "@/components/ui/progress";
+import { cn } from "@/lib/utils";
 import { call, onConnected } from "@/data/connection";
-import { openThread } from "@/dock/dock-store";
+import { followThread, openThread } from "@/dock/dock-store";
 import { isRemoteWindow, localCall, watchLocal } from "@/remote/remote-config";
-import { fill, isLiveMove, isOf, movesOf, moveStep } from "./moves";
+import { AgentTile, connectTitle, isSignInAgent } from "./draft-machine";
+import { fill, isLiveMove, isOf, movesOf, moveStep, refusalOf } from "./moves";
+import { useMachines } from "./move-targets";
+import { connectAgentsOn } from "@/machines/cloud-setup";
+import { useAgents } from "@/data/store";
+import { Message, MessageContent } from "@/components/ai-elements/message";
+import { ThreadEmpty } from "./thread-empty";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design). The move starts in the header's Move
@@ -27,11 +34,6 @@ export function useMoves(): ReadonlyArray<ThreadMoveView> {
   }, []);
   return moves;
 }
-
-export const refusalOf = (error: unknown): string => {
-  const reason = typeof error === "object" && error !== null && (error as { _tag?: unknown })._tag === "ThreadMoveRefused" ? (error as { reason: MoveRefusal }).reason : "failed";
-  return MOVE_COPY.errors[reason] ?? MOVE_COPY.errors.failed;
-};
 
 const errorText = (error: string | null): string => (error !== null && error in MOVE_COPY.errors ? MOVE_COPY.errors[error as MoveRefusal] : MOVE_COPY.errors.failed);
 
@@ -60,15 +62,40 @@ const writeDismissed = (ids: ReadonlyArray<string>): void => {
 
 const percentOf = (m: ThreadMoveView): number => (m.bytesTotal === 0 ? 0 : Math.min(100, Math.floor((100 * m.bytesDone) / m.bytesTotal)));
 
+/** Where a thread that works on another machine does so, for the composer that writes to it there. */
+export interface There {
+  readonly name: string;
+  readonly cloud: boolean;
+  readonly working: boolean;
+}
+
+/** A thread with no turn here yet: its first message while it waits for the machine it starts on. */
+export function ThreadStart({ thread }: { readonly thread: Thread }) {
+  const message = useMoves().find((m) => isOf(m, thread.id))?.message;
+  if (message === undefined) return <ThreadEmpty branch={thread.worktree?.branch ?? null} />;
+  return (
+    <div data-testid="thread-first-message" className="flex flex-col items-end">
+      <Message from="user" className="relative w-fit max-w-[72%]">
+        <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
+          <span className="whitespace-pre-wrap break-words">{message}</span>
+        </MessageContent>
+      </Message>
+    </div>
+  );
+}
+
 /**
  * Where the composer was, on a thread that is moving, moved away or still arriving; above the
- * composer, on a thread whose move failed.
+ * composer, on a thread whose move failed or that works on another machine (`composer` writes to it).
  */
-export function MoveBanner({ thread }: { thread: Thread }) {
+export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (there: There) => ReactNode }) {
   const move = thread.move;
   const moves = useMoves();
   const remote = isRemoteWindow();
+  const agentLabel = useAgents().find((a) => a.id === thread.agent)?.label ?? "Claude";
   const { mine, back } = movesOf(moves, thread.id);
+  const away = remote || move?.state !== "moved" ? undefined : mine?.away;
+  const machines = useMachines(away !== undefined);
   const [paired, setPaired] = useState(false);
   const [bringing, setBringing] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -84,6 +111,18 @@ export function MoveBanner({ thread }: { thread: Thread }) {
       alive = false;
     };
   }, [move?.state, hostId]);
+
+  // Seen coming back: the tab goes on with the thread that is here again.
+  const cameBack = useRef(false);
+  const returning = back !== undefined && isLiveMove(back);
+  const returned = back?.state === "done" ? back.threadId : null;
+  useEffect(() => {
+    if (returning) cameBack.current = true;
+    else if (returned !== null && cameBack.current) {
+      cameBack.current = false;
+      followThread(thread.id, returned, thread.projectId);
+    }
+  }, [returning, returned, thread.id, thread.projectId]);
 
   const cancel = (moveId: string) => void (remote ? localCall((c) => c.CancelHostMove({ moveId })) : call((c) => c.CancelThreadMove({ moveId })));
   /** A move under way: how far, and Cancel while it can still be undone. */
@@ -122,6 +161,30 @@ export function MoveBanner({ thread }: { thread: Thread }) {
   }
   const name = move.peer?.name ?? mine?.peer.name ?? "";
   if (move.state === "arriving") return progress("arriving", fill(MOVE_COPY.arriving, { name }), MOVE_COPY.arrivingHint, undefined);
+  if (move.state === "moving" && live?.waits !== undefined) {
+    const { waits, moveId } = live;
+    const toHost = move.peer?.hostId ?? live.peer.hostId;
+    const agentWaits = waits === "agent" && isSignInAgent(thread.agent) ? thread.agent : null;
+    return (
+      <Banner
+        state={waits === "agent" ? "waits-agent" : "waits-host"}
+        icon="spinner"
+        {...(waits === "agent" ? { mark: <AgentTile agent={thread.agent} /> } : { spin: true })}
+        title={waits === "agent" ? connectTitle(agentLabel, null) : MOVE_COPY.start.starting.title}
+        text={waits === "agent" ? fill(MOVE_COPY.start.connect.note, { agent: agentLabel }) : MOVE_COPY.start.waitsHost}
+      >
+        <Button type="button" variant="chip" size="sm" data-testid="thread-move-cancel" onClick={() => cancel(moveId)}>
+          {MOVE_COPY.cancel}
+        </Button>
+        {agentWaits === null || toHost === null ? null : (
+          <Button type="button" size="sm" data-testid="thread-move-connect" onClick={() => connectAgentsOn(toHost, { project: null, text: "", start: () => undefined, agent: agentWaits })}>
+            {MOVE_COPY.start.connect.action}
+          </Button>
+        )}
+      </Banner>
+    );
+  }
+  if (move.state === "moving" && live?.message !== undefined) return progress("moving", fill(MOVE_COPY.start.on, { name }), moveStep(live.state, branch), live);
   if (move.state === "moving") return progress("moving", fill(MOVE_COPY.movingTo, { name }), moveStep(live?.state ?? "preparing", branch), live);
 
   if (back !== undefined && isLiveMove(back)) return progress("moved", fill(MOVE_COPY.bringingBack, { name }), moveStep(back.state, branch), back);
@@ -143,6 +206,42 @@ export function MoveBanner({ thread }: { thread: Thread }) {
       if (!r.ok) setRefusal(refusalOf(r.error));
     });
   };
+  if (away !== undefined && composer !== undefined) {
+    const cloud = machines?.find((m) => m.id === hostId)?.kind !== "server" && machines?.find((m) => m.id === hostId)?.kind !== "mac";
+    const words = MOVE_COPY.there;
+    const state = away.state;
+    const title =
+      state === "asking"
+        ? fill(words.asking, { agent: agentLabel })
+        : state === "failed"
+          ? words.failed
+          : state === "done"
+            ? fill(cloud ? words.doneCloud : words.doneOther, { name })
+            : fill(cloud ? words.cloud : words.other, { name });
+    const openThere = window.aftermathShell?.openRemoteWindow;
+    return (
+      <>
+        <Banner
+          state={`there-${state}`}
+          icon={state === "asking" ? "ask" : state === "failed" ? "warning" : state === "done" ? "check" : cloud ? "cloud" : "server"}
+          tone={state === "failed" ? "text-status-danger" : state === "done" ? "text-status-success" : "text-text"}
+          title={title}
+          text={refusal ?? (back?.state === "failed" ? errorText(back.error) : state === "working" ? words.note : (away.line ?? words.note))}
+          error={refusal !== null || back?.state === "failed"}
+        >
+          <Button type="button" variant="chip" size="sm" data-testid="thread-move-bring-back" disabled={bringing} onClick={bringBack}>
+            {MOVE_COPY.bringBack}
+          </Button>
+          {state === "asking" && hostId !== null && openThere !== undefined ? (
+            <Button type="button" size="sm" data-testid="thread-move-answer" onClick={() => void openThere(hostId)}>
+              {words.answer}
+            </Button>
+          ) : null}
+        </Banner>
+        {composer({ name: cloud ? MOVE_COPY.picker.cloud : name, cloud, working: state === "working" || state === "asking" })}
+      </>
+    );
+  }
   const problem = refusal ?? (back?.state === "failed" ? errorText(back.error) : null);
   return (
     <Banner state="moved" icon="check" tone="text-status-success" title={fill(MOVE_COPY.movedTo, { name })} text={problem ?? MOVE_COPY.movedHint} error={problem !== null}>
@@ -171,6 +270,8 @@ function Banner({
   text,
   error = false,
   percent,
+  mark,
+  spin = false,
   children,
 }: {
   readonly state: string;
@@ -180,15 +281,20 @@ function Banner({
   readonly text: string;
   readonly error?: boolean;
   readonly percent?: number;
+  /** In place of the icon and its tile. */
+  readonly mark?: ReactNode;
+  readonly spin?: boolean;
   readonly children?: ReactNode;
 }) {
   return (
     <div className="mx-auto w-full max-w-3xl px-5 pb-4">
       <div data-testid="thread-move-banner" data-state={state} role={state === "failed" ? "alert" : "status"} className="flex flex-col gap-3.5 rounded-card border border-border bg-surface-2 px-4 py-3.5 text-ui-base">
         <div className="flex flex-wrap items-center gap-3">
-          <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-s3-fill">
-            <Icon name={icon} size="md" className={tone} />
-          </span>
+          {mark ?? (
+            <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-s3-fill">
+              <Icon name={icon} size="md" className={cn(tone, spin && "text-status-info motion-safe:animate-spin")} />
+            </span>
+          )}
           <div className="flex min-w-40 flex-1 flex-col gap-0.5">
             <span className="font-semibold text-text">{title}</span>
             <span className={error ? "text-ui-sm text-status-danger" : "text-ui-sm text-text-muted"}>{text}</span>

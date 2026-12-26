@@ -110,6 +110,14 @@ export const appLaunchOf = (env: NodeJS.ProcessEnv): AppLaunch | undefined => {
   return { appBundle, appPid };
 };
 
+/** Set by the server's build (`vite.config.ts`): the app version these sources are. */
+declare const __AFTERMATH_BUILD_VERSION__: string | undefined;
+/**
+ * What the server says it is when no desktop tells it (`AFTERMATH_VERSION`): a cloud host, an own
+ * server. A Mac links only to a host of its own version. From the sources (tests, dev): unknown.
+ */
+const BUILD_VERSION = typeof __AFTERMATH_BUILD_VERSION__ === "string" ? __AFTERMATH_BUILD_VERSION__ : "0.0.0";
+
 export interface ServerConfig {
   readonly dataDir: string;
   readonly profile: Profile;
@@ -371,7 +379,7 @@ export const readConfig = (
   launch: Pick<Launch, "dataDir" | "profile" | "authUrl"> = {},
 ): ServerConfig => {
   const profile: Profile = launch.profile ?? "packaged";
-  const version = env.AFTERMATH_VERSION || "0.0.0";
+  const version = env.AFTERMATH_VERSION || BUILD_VERSION;
   if (profile === "packaged") {
     return {
       dataDir: launch.dataDir || DEFAULT_DATA_DIR,

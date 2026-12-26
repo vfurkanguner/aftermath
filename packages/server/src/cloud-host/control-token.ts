@@ -1,3 +1,5 @@
+import { REMOTE_HOST_ID_PATTERN } from "@aftermath/contracts";
+
 /*
  * Cloud 3: a managed cloud host's control token (`AFTERMATH_CONTROL_TOKEN`, set by the control
  * plane as a provider secret). The headless entry takes it from the environment at once and deletes
@@ -24,3 +26,9 @@ export const takeControlToken = (env: NodeJS.ProcessEnv, fromFile?: () => string
 };
 
 export const controlToken = (): string | undefined => held;
+
+/** The id the control plane gave this host; none on an older one, or when it is not an id a client takes. */
+export const cloudHostId = (env: NodeJS.ProcessEnv): string | undefined => {
+  const id = env.AFTERMATH_HOST_ID?.trim() ?? "";
+  return REMOTE_HOST_ID_PATTERN.test(id) ? id : undefined;
+};

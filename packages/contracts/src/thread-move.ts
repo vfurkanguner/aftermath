@@ -279,6 +279,8 @@ export const ThreadMoveView = Schema.Struct({
   home: Schema.optionalKey(Schema.Boolean),
   /** The first message of a thread made to run there, until its own copy of it shows. */
   message: Schema.optionalKey(Schema.String),
+  /** What a thread made to run there waits for: the machine to be up, or its agent to be signed in there. */
+  waits: Schema.optionalKey(Schema.Literals(["host", "agent"])),
   /** When it began (epoch ms). */
   at: Schema.optionalKey(Schema.Number),
 });
@@ -361,6 +363,7 @@ export const MOVE_COPY = {
     /** A thread that works in the project's own folder: no branch moves. */
     folder: "Files",
     folderStays: "It uses {name}'s copy of the project",
+    folderGoes: "The project goes too, with your changes",
     account: "{agent} account",
     move: "Move thread",
     wake: "Wake and move",
@@ -371,6 +374,30 @@ export const MOVE_COPY = {
   },
   cancel: "Cancel",
   done: "Continued on {name}",
+  /** A new thread's machine (its composer), and the notes under it. */
+  start: {
+    label: "Runs on: {name}",
+    menu: "Where it runs",
+    cloudHint: "Works with your Mac closed",
+    starting: { title: "Starting your cloud host", note: "About a minute. Send now and it begins when the host is up." },
+    connect: { title: "Connect {agent} to start on {name}", yours: "your cloud host", note: "With your {agent} account. It takes a minute.", action: "Connect" },
+    away: { title: "{name} can’t start a thread right now", action: "Open Machines" },
+    failed: "The thread didn’t start on {name}. {why}",
+    /** In the thread, while its first message waits. */
+    waitsHost: "It begins when the host is up. You can close this thread.",
+    on: "Starting on {name}",
+  },
+  /** A thread that was sent to work elsewhere, on its copy here. */
+  there: {
+    cloud: "Working in the cloud",
+    other: "Working on {name}",
+    note: "You can close your Mac",
+    doneCloud: "Done in the cloud",
+    doneOther: "Done on {name}",
+    asking: "{agent} needs your answer",
+    failed: "It stopped before it was done",
+    answer: "Answer",
+  },
   /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
   picker: {
     label: "Runs on {name}. Move to another machine",
@@ -513,6 +540,18 @@ export const ThreadMoveRpcs = RpcGroup.make(
       home: Schema.optionalKey(Schema.Boolean),
     },
     success: Schema.Struct({ moveId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  /** A message for a thread that works on another machine, from the copy here. */
+  Rpc.make("MessageMovedThread", {
+    payload: { threadId: Schema.String, text: Schema.String.check(Schema.isMaxLength(START_TEXT_MAX)) },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  /** Stops what a thread does on another machine, from the copy here. */
+  Rpc.make("StopMovedThread", {
+    payload: { threadId: Schema.String },
+    success: Schema.Void,
     error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
   }),
   /** Pulls a thread that was moved from here back from the machine it went to; it arrives as a new thread. */

@@ -1,4 +1,5 @@
 import {
+  MOVE_COPY,
   type AgentId,
   type AgentInfo,
   type AttachmentRejectedReason,
@@ -18,6 +19,7 @@ import { Effect, Stream } from "effect";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
+import { refusalOf } from "@/chat/moves";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected, startConnection } from "./connection";
@@ -350,6 +352,8 @@ export interface StartThreadInput {
    * the thread; absent or false sends today's request unchanged (no `worktree` key).
    */
   worktree?: boolean;
+  /** Another machine it starts on: the thread is made here and its first message goes there. */
+  host?: { readonly id: string; readonly name: string };
   text: string;
   attachmentIds?: string[];
   /**
@@ -475,10 +479,15 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   const threadId = created.value.id;
   const projectId = created.value.projectId;
   input.onCreated?.(threadId);
-  const sent = await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }));
-  const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
+  const { host } = input;
+  const sent =
+    host === undefined
+      ? await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }))
+      : await call((c) => c.MoveThreadTo({ threadId, hostId: host.id, start: { text: input.text, attachments: input.attachmentIds ?? [] } }));
+  const ok = sent.ok || (host === undefined && (await sendLanded(threadId, input.text, 0, sent.error)));
   if (!ok) {
-    fail("Could not send message", sent.error, threadId);
+    if (host === undefined) fail("Could not send message", sent.error, threadId);
+    else pushNoticeToast(MOVE_COPY.start.failed.replace("{name}", host.name).replace("{why}", refusalOf(sent.error)));
     unsent.set(threadId, input.text);
     unsentAttachments.set(threadId, [...(input.attachmentIds ?? [])]);
     unsentAttachmentMeta.set(threadId, [...(input.attachmentMeta ?? [])]);
@@ -503,6 +512,18 @@ export const send = async (
   if (await sendLanded(threadId, text, turnsBefore, r.error)) return true;
   fail("Could not send message", r.error, threadId);
   return false;
+};
+
+/** A message for a thread that works on another machine: it goes there. True once it did. */
+export const sendThere = async (threadId: string, text: string): Promise<boolean> => {
+  const r = await call((c) => c.MessageMovedThread({ threadId, text }));
+  if (!r.ok) pushNoticeToast(refusalOf(r.error));
+  return r.ok;
+};
+/** Stops what a thread does on another machine. */
+export const stopThere = async (threadId: string): Promise<void> => {
+  const r = await call((c) => c.StopMovedThread({ threadId }));
+  if (!r.ok) pushNoticeToast(refusalOf(r.error));
 };
 
 /**

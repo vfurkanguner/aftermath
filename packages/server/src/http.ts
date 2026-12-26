@@ -39,7 +39,7 @@ import { makeCloudGate } from "./machines/cloud-gate.js";
 import { type ControlAnswer, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
 import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
-import { controlToken } from "./cloud-host/control-token.js";
+import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
 import { cloneFolder } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
@@ -1028,6 +1028,8 @@ export const startServer = (
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // AFT-551: the direct path's sockets and public STUN (an E2E run stays on its fake routes).
     const directNet = opts.testRemoteBind === undefined ? nodeDirectNet() : undefined;
+    // A managed cloud host: reports to the control plane now (set once its heartbeat runs).
+    let beatNow: (() => void) | undefined;
     // The host identity once the direct endpoint is up: the `aftermath pair` CLI builds its link from it.
     let directHost: { readonly hostId: string; readonly noisePub: string } | undefined;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
@@ -1080,9 +1082,12 @@ export const startServer = (
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
         rosterActive: () => teamRoster.current() !== undefined,
+        hostId: controlToken() === undefined ? undefined : cloudHostId(process.env),
         minAppVersion: () => policyStore.current()?.minAppVersion ?? null,
         announceDirect: (host) => {
           directHost = host;
+          // The control plane tells the owner's devices this key: at once, not with the next heartbeat.
+          beatNow?.();
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
           Effect.runFork(
@@ -1315,6 +1320,7 @@ export const startServer = (
           const receiving = await Effect.runPromise(receivingThread);
           return { active: receiving || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
+        noisePub: () => directHost?.noisePub,
         log: (line) => console.error(line),
         // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
         // Only a roster with permissions (a control plane that has them) is acted on.
@@ -1348,6 +1354,8 @@ export const startServer = (
       chatService.setCloudSpend(spendHooks(control));
       controlAnswer = control.last;
       const stopHeartbeat = startHeartbeat(control);
+      // A report already under way may have left without the key: this one follows it.
+      beatNow = () => void control.beat().then(() => control.beat());
       yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
     }
     const threadMove = yield* Layer.buildWithScope(
@@ -1359,6 +1367,7 @@ export const startServer = (
         managed: controlToken() !== undefined,
         projectsFolder: () => cloneFolder(homedir()),
         wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
+        hostName: (hostId) => machines.snapshot.pipe(Effect.map((all) => all.find((m) => m.id === hostId)?.name ?? null), Effect.orElseSucceed(() => null)),
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,

@@ -58,7 +58,11 @@ import {
 import { initialsOf } from "@/components/agent-mark";
 import { AgentSwitchStrip } from "./agent-switch-strip";
 import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ProjectChip } from "./composer-controls";
+import { DraftMachinePicker, CLOUD_HOST, DraftPlaceNote, isSignInAgent } from "./draft-machine";
+import { pickCloud, setNewThreadPlace, useDraftPlace } from "./draft-place";
 import { MachinePicker } from "./machine-picker";
+import { type CloudAsk, connectAgentsOn, openCloudWindow } from "@/machines/cloud-setup";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { noteTextNow } from "@/side/notes/note-drafts";
@@ -66,6 +70,9 @@ import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
+  sendThere,
+  stopThere,
+  useProject,
   sendQueuedNow,
   isGeneralProjectId,
   queueMessage,
@@ -175,6 +182,8 @@ export type ComposerTarget =
       accountId?: string | undefined;
       /** A root chat: it can move to another machine (the machine picker). */
       movable?: boolean | undefined;
+      /** It works on another machine: messages and Stop go there, its settings stay as they are. */
+      there?: { readonly name: string; readonly cloud: boolean } | undefined;
     };
 
 
@@ -524,6 +533,8 @@ const ComposerModeControls = memo(function ComposerModeControls({
   scripted,
   isDraft,
   draftProjectId,
+  machine,
+  fixed,
   draftWorktree,
   draftHasSideTerminal,
   starting,
@@ -537,6 +548,10 @@ const ComposerModeControls = memo(function ComposerModeControls({
   scripted: boolean;
   isDraft: boolean;
   draftProjectId: string | null;
+  /** Where a new thread starts, or where a thread that went elsewhere runs. */
+  machine: ReactNode;
+  /** The thread runs elsewhere: its access stays as it is. */
+  fixed: boolean;
   draftWorktree: boolean;
   draftHasSideTerminal: boolean;
   starting: boolean;
@@ -557,6 +572,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
           onToggle={onDraftWorktreeToggle}
         />
       ) : null}
+      {machine}
       <Button
         type="button"
         variant="ghost"
@@ -566,6 +582,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
         title={`${MODE_HINT[mode]} ${formatShortcut("choose-access")}`}
         aria-keyshortcuts={ariaShortcut("choose-access")}
         className={cn(CHIP_CLASS, CHIP_QUIET_CLASS, "shrink-0")}
+        disabled={fixed}
         onClick={onToggleMode}
       >
           {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
@@ -704,7 +721,7 @@ export function Composer({
   /** Where a file drag opens the drop overlay: the chat's panel, else the composer (set once mounted). */
   const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
   const addFiles = (files: File[]): void => {
-    if (startingRef.current) return;
+    if (startingRef.current || (target.kind === "thread" && target.there !== undefined)) return;
     const added = tray.add(files);
     if (added.length === 0) return;
     // A file dropped on a folded chat unfolds its composer: the tray is where it shows.
@@ -740,7 +757,12 @@ export function Composer({
   const values = isDraft ? target.draft : target;
   const agent = agents.find((a) => a.id === values.agent);
   // Project-free daily chats are allowed: drafts with `projectId === null` are always sendable.
-  const noProject = false;
+  // Where the new thread starts: this Mac, or another machine (a git project only).
+  const placeable = target.kind === "draft" && target.projectId !== null && !isGeneralProjectId(target.projectId) && !isRemoteWindow();
+  const place = useDraftPlace(placeable, values.agent);
+  const draftProject = useProject(target.kind === "draft" ? target.projectId : null);
+  // The picked machine cannot take it now: the note under the composer says why.
+  const noProject = place.send === "away";
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
   const switchesTo = threadMeta?.switchesTo;
@@ -1111,7 +1133,8 @@ export function Composer({
     addFiles(picked);
   };
 
-  const submit = async () => {
+  /** `there`: the cloud window's last button, once a host is up with an agent connected. */
+  const submit = async (there?: { readonly hostId: string; readonly signedIn: ReadonlyArray<AgentInfo["id"]> }) => {
     // Sent while still speaking: the dictation ends, its words go in, then this runs again.
     if (dictatingInto(panelId)) {
       stopDictation({ send: true });
@@ -1124,6 +1147,11 @@ export function Composer({
     // the next one (with the same files) sends it.
     if (secretKey !== "" && secretAsked !== secretKey) {
       setSecretAsked(secretKey);
+      return;
+    }
+    // The message waits in the composer while the window pays for a host or connects the agent.
+    if (there === undefined && target.kind === "draft" && (place.send === "buy" || place.send === "connect" || (place.send === "starting" && place.hostId === null))) {
+      openCloud();
       return;
     }
     setSecretAsked(null);
@@ -1153,20 +1181,26 @@ export function Composer({
       // still creates the thread, and the store reports it through `error`.
       startingRef.current = true;
       setStarting(true);
+      const hostId = there?.hostId ?? place.hostId;
+      // Another agent was connected there than the one picked here: that one answers.
+      const other = there === undefined || there.signedIn.includes(target.draft.agent) ? undefined : agents.find((a) => there.signedIn.includes(a.id));
+      const draft: DraftValues = other === undefined ? target.draft : { agent: other.id, model: other.models[0]?.id ?? "default", mode: target.draft.mode, accountId: null };
+      if (there !== undefined) setNewThreadPlace(there.hostId);
       const result = await startThread({
         projectId: target.projectId,
-        agent: target.draft.agent,
-        model: target.draft.model,
+        agent: draft.agent,
+        model: draft.model,
         // AFT-642: only an effort the model takes; else the model's default.
-        ...draftEffort(agents, target.draft),
-        permissionMode: target.draft.mode,
+        ...draftEffort(agents, draft),
+        permissionMode: draft.mode,
         // Sent explicitly, resolved now: a default that changed or was removed since the draft opened.
-        accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
+        accountId: resolveDraftAccount(accounts, draft.agent, draft.accountId)?.id,
         text: sent,
         attachmentIds,
         // Kept only if the send fails, so the refilled tray labels and names each file as sent.
         attachmentMeta: held.map((item) => ({ kind: item.kind, name: item.name })),
-        ...(target.worktree && target.projectId !== null ? { worktree: true } : {}),
+        // On another machine it works on a branch of its own there.
+        ...(hostId !== null ? { host: { id: hostId, name: place.machine?.name ?? CLOUD_HOST } } : target.worktree && target.projectId !== null ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
       }).finally(() => {
         startingRef.current = false;
@@ -1179,6 +1213,12 @@ export function Composer({
       } else {
         tray.release(held);
         target.onThreadCreated(result.threadId, result.projectId);
+      }
+    } else if (target.there !== undefined) {
+      if (await sendThere(target.threadId, sent)) tray.release(held);
+      else {
+        putBack();
+        failed(target.threadId);
       }
     } else if (running) {
       // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
@@ -1221,7 +1261,7 @@ export function Composer({
     text,
     send: () => void submit(),
     stop: () => {
-      if (target.kind === "thread") void interrupt(target.threadId);
+      if (target.kind === "thread") void (target.there === undefined ? interrupt(target.threadId) : stopThere(target.threadId));
     },
     clear: () => {
       const before = text;
@@ -1239,6 +1279,18 @@ export function Composer({
   // queues it while a turn runs), as Enter would.
   const submitNow = useRef(submit);
   submitNow.current = submit;
+  /** Aftermath Cloud's window over this composer: to buy a host, or to connect an agent on one. */
+  const openCloud = (): void => {
+    if (target.kind !== "draft") return;
+    const ask: CloudAsk = {
+      project: draftProject?.name ?? null,
+      text: text.trim(),
+      start: (hostId, signedIn) => void submitNow.current({ hostId, signedIn }),
+    };
+    const agentId = target.draft.agent;
+    if (place.send === "connect" && place.hostId !== null) connectAgentsOn(place.hostId, isSignInAgent(agentId) ? { ...ask, agent: agentId } : ask);
+    else openCloudWindow({ ask });
+  };
   useEffect(() => {
     if (submitAsked > 0) void submitNow.current();
   }, [submitAsked]);
@@ -1381,6 +1433,31 @@ export function Composer({
     const id = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
     if (id !== undefined) setDraftWorktree(id, !cur.worktree);
   }, []);
+
+  const openCloudRef = useRef(openCloud);
+  openCloudRef.current = openCloud;
+  const there = target.kind === "thread" ? target.there : undefined;
+  // One element while nothing about it changed: the controls beside it are memoised.
+  const machine = useMemo(
+    () =>
+      placeable ? (
+        <DraftMachinePicker
+          place={place}
+          disabled={starting}
+          onCloud={() => {
+            pickCloud();
+            openCloudRef.current();
+          }}
+        />
+      ) : there === undefined ? null : (
+        <span data-testid="thread-runs-there" title={there.name} className={cn(CHIP_CLASS, "inline-flex min-w-0 items-center gap-1.5 text-text-muted")}>
+          <Icon name={there.cloud ? "cloud" : "server"} size="sm" aria-hidden="true" />
+          <span className="min-w-0 truncate @max-md/panel:hidden">{there.name}</span>
+        </span>
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `there` by its parts
+    [placeable, place, starting, there?.name, there?.cloud],
+  );
 
   // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.
   const words = useLiveWords(panelId);
@@ -1706,7 +1783,7 @@ export function Composer({
               size="icon-sm"
               data-testid="attach-button"
               aria-label="Attach files"
-              disabled={starting || blockedHint !== undefined}
+              disabled={starting || blockedHint !== undefined || (target.kind === "thread" && target.there !== undefined)}
               className="size-7.5 shrink-0 rounded-full bg-s3-fill text-text-muted hover:bg-s3-fill-2 hover:text-text"
               onClick={() => fileInput.current?.click()}
             >
@@ -1728,7 +1805,9 @@ export function Composer({
                 mode={values.mode}
                 scripted={agent?.scripted === true}
                 isDraft={target.kind === "draft"}
-                draftProjectId={target.kind === "draft" ? target.projectId : null}
+                draftProjectId={target.kind === "draft" && place.send === "here" ? target.projectId : null}
+                machine={machine}
+                fixed={there !== undefined}
                 draftWorktree={target.kind === "draft" && target.worktree}
                 draftHasSideTerminal={draftHasSideTerminal}
                 starting={starting}
@@ -1758,7 +1837,7 @@ export function Composer({
                   current={accounts.find((a) => a.id === (pending?.accountId ?? target.accountId))}
                   removed={pending?.accountId === undefined && !accounts.some((a) => a.id === target.accountId)}
                   allowSwitchAgent
-                  disabled={target.running || switchingAccount}
+                  disabled={target.running || switchingAccount || target.there !== undefined}
                   disabledHint={ACCOUNT_BUSY_HINT}
                   onChange={onThreadAccountChange}
                 />
@@ -1770,7 +1849,7 @@ export function Composer({
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
                 handsOverFrom={target.kind === "draft" ? undefined : target.agent}
                 // AFT-651: a thread's pick applies from its next turn.
-                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount ? undefined : onThreadModelChange}
+                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || target.there !== undefined ? undefined : onThreadModelChange}
                 onEffortChange={onEffortChange}
               />
             </div>
@@ -1801,7 +1880,7 @@ export function Composer({
                   data-testid="composer-stop"
                   aria-label="Stop"
                   className={SEND_CLASS}
-                  onClick={() => target.kind === "thread" && void interrupt(target.threadId)}
+                  onClick={() => target.kind === "thread" && void (target.there === undefined ? interrupt(target.threadId) : stopThere(target.threadId))}
                 >
                   <span className="size-3 rounded-[2px] bg-current" />
                 </Button>
@@ -1823,7 +1902,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && target.there === undefined && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1851,6 +1930,7 @@ export function Composer({
           </PromptInputFooter>
         </PromptInput>
         </ComposerTray>
+        {placeable ? <DraftPlaceNote place={place} agent={values.agent} agentLabel={agent?.label ?? "Claude"} onConnect={openCloud} /> : null}
       </div>
     </div>
   );

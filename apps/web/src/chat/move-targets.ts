@@ -46,7 +46,7 @@ export type MoveTarget =
   /** A host's window: its thread continues on this Mac. */
   | { readonly how: "here"; readonly name: string }
   /** `alias`: the machine is an SSH host (a sign-in there can fall back to a terminal). */
-  | { readonly how: "move" | "wake"; readonly name: string; readonly hostId: string; readonly alias: string | null }
+  | { readonly how: "move" | "wake"; readonly name: string; readonly hostId: string; readonly alias: string | null; readonly cloud?: boolean }
   | { readonly how: "ssh"; readonly name: string; readonly alias: string };
 
 export interface MoveRow {
@@ -76,7 +76,7 @@ export const moveRows = (machines: ReadonlyArray<Machine>, sshHosts: ReadonlyArr
   const aliasOf = (id: string): string | null => sshHosts.find((h) => h.machineId === id)?.alias ?? null;
   const machineRow = (m: Machine, label: string): MoveRow => {
     const base = { value: m.id, label, icon: MACHINE_ICON[m.kind], cloud: m.kind === "cloud", data: { "data-host-id": m.id } };
-    const at = { name: label, hostId: m.id, alias: aliasOf(m.id) };
+    const at = { name: label, hostId: m.id, alias: aliasOf(m.id), cloud: m.kind === "cloud" };
     if (wakeable(m)) return { ...base, state: MOVE_COPY.menu.asleep, line: COPY.wake, target: { how: "wake", ...at }, testId: "machine-picker-wake" };
     const blocked = blockedBy(m);
     return { ...base, state: blocked ?? COPY.available, line: blocked ?? (m.kind === "cloud" ? COPY.cloudHint : COPY.available), target: blocked === null ? { how: "move", ...at } : null, testId: "thread-move-to" };

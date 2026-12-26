@@ -254,13 +254,15 @@ function AgentsStep({ setup }: { readonly setup: CloudSetup }) {
   const { ask } = useCloudWindow();
   const copy = COPY.agents;
   const { rows, page } = useConnectAgents(setup.host?.id ?? null, setup.host?.name ?? COPY.hostName, setup.agents, setup.refreshAgents);
-  const ready = setup.stage === "ready";
+  const signedIn = (setup.agents ?? []).filter((a) => a.signedIn === true).map((a) => a.agent);
+  const ready = setup.stage === "ready" && (ask?.agent === undefined || signedIn.includes(ask.agent));
+  const text = ask?.text ?? "";
   const settled = ready && page === null;
   const finish = () => {
     const host = setup.host?.id;
     closeCloudWindow();
     setCloudBought(null);
-    if (host !== undefined) ask?.start(host);
+    if (host !== undefined) ask?.start(host, signedIn);
   };
   return (
     <>
@@ -272,10 +274,10 @@ function AgentsStep({ setup }: { readonly setup: CloudSetup }) {
         </StepButton>
       ) : (
         <StepButton className="mt-auto" data-testid="cloud-first-thread" disabled={!ready} onClick={finish}>
-          {ask === null ? copy.done : copy.first}
+          {text === "" ? copy.done : copy.first}
         </StepButton>
       )}
-      <Fine>{settled && ask !== null ? `“${ask.text.length > 80 ? `${ask.text.slice(0, 79)}…` : ask.text}”` : copy.safe}</Fine>
+      <Fine>{settled && text !== "" ? `“${text.length > 80 ? `${text.slice(0, 79)}…` : text}”` : copy.safe}</Fine>
     </>
   );
 }

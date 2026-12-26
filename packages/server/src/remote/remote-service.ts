@@ -179,6 +179,8 @@ export interface RemoteServiceConfig {
   readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
   /** Cloud 4: the host has a team roster (it then decides for every account, the host's own too). */
   readonly rosterActive?: (() => boolean) | undefined;
+  /** An Aftermath Cloud host: the id the control plane knows it by. */
+  readonly hostId?: string | undefined;
   /** Cloud 4d: the team policy's minimum app version (null: none). */
   readonly minAppVersion?: (() => string | null) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
@@ -628,7 +630,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         Effect.gen(function* () {
           if (identity !== undefined) return identity;
           if (identityUnopenable) return yield* resetNow(sealer);
-          return yield* withSql(ensureIdentity(sealer)).pipe(Effect.catchTag("KeyUnopenable", () => resetNow(sealer)));
+          return yield* withSql(ensureIdentity(sealer, config.hostId)).pipe(Effect.catchTag("KeyUnopenable", () => resetNow(sealer)));
         }).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
 
       const advertOf = (id: HostIdentity, listenPort: number) =>

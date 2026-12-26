@@ -11,7 +11,7 @@ import { agentAuthLine } from "@/settings/agent-account-section";
 import { packageOf, useCloudBilling } from "./cloud-billing";
 import { CloudNotice } from "./cloud-notice";
 import { AddHoursDialog } from "./cloud-package";
-import { autoAddLine, canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, dayOf } from "./machine-words";
+import { autoAddLine, canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, TONE_TEXT, dayOf } from "./machine-words";
 
 /*
  * One machine in Settings › Machines: what it is, its state in words, what to do with it, and under
@@ -185,16 +185,6 @@ export function MachineCard({
     </div>
   );
 }
-
-const TONE_TEXT: Readonly<Record<StateBadge["tone"], string>> = {
-  running: "text-text-muted",
-  success: "text-status-success",
-  warning: "text-status-warning",
-  danger: "text-status-danger",
-  neutral: "text-text-muted",
-  info: "text-status-info",
-  waiting: "text-status-waiting",
-};
 
 /** A machine's state: its icon in the state's colour, then the word. */
 export function MachineStateMark({ badge }: { readonly badge: StateBadge }) {

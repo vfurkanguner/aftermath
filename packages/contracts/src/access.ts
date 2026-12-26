@@ -754,6 +754,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // routes on the LAN app (owner devices), never to these.
   MoveThreadTo: HOST_ONLY,
   BringThreadBack: HOST_ONLY,
+  MessageMovedThread: HOST_ONLY,
+  StopMovedThread: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
   StartAgentSignIn: HOST_ONLY,

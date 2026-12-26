@@ -611,6 +611,16 @@ export const openThread = (
   addChatPanel(api, { kind: "thread", projectId, threadId }, opts?.split ? "right" : undefined);
 };
 
+/** The thread goes on under another id (it came back from another machine): its open tab shows that one. */
+export const followThread = (from: string, to: string, projectId: string): void => {
+  const panel = dockApi === null ? undefined : findThreadPanel(dockApi, from);
+  if (dockApi === null || panel === undefined) return;
+  // Only a tab that is looked at goes on by itself; another keeps its banner with the way there.
+  if (dockApi.activePanel?.id !== panel.id) return;
+  openThread(to, projectId);
+  if (findThreadPanel(dockApi, to) !== undefined) panel.api.close();
+};
+
 /**
  * Draft panels whose composer holds nothing (no text, no attachment), as each composer reports
  * it (`setDraftEmpty`). An untouched new chat is never stacked on: the next "new chat" goes back

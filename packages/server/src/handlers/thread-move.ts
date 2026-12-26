@@ -9,6 +9,8 @@ export const threadMoveHandlersLayer = ThreadMoveRpcs.toLayer(
     const moves = yield* ThreadMoveService;
     return {
       MoveThreadTo: ({ threadId, hostId, start, running, home }) => moves.moveTo(threadId, hostId, { ...(start === undefined ? {} : { start }), ...(running === undefined ? {} : { running }), ...(home === undefined ? {} : { home }) }).pipe(dbBoundary("MoveThreadTo")),
+      MessageMovedThread: ({ threadId, text }) => moves.message(threadId, text).pipe(dbBoundary("MessageMovedThread")),
+      StopMovedThread: ({ threadId }) => moves.stop(threadId).pipe(dbBoundary("StopMovedThread")),
       BringThreadBack: ({ threadId }) => moves.bringBack(threadId).pipe(dbBoundary("BringThreadBack")),
       WatchThreadMoves: () => moves.watch.pipe(dbBoundaryStream("WatchThreadMoves")),
       CancelThreadMove: ({ moveId }) => moves.cancel(moveId).pipe(dbBoundary("CancelThreadMove")),

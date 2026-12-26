@@ -144,6 +144,8 @@ export const makeControlClient = (opts: {
   readonly token: string;
   /** Whether anything is happening now, and the next schedule's time (Unix s) if one is set. */
   readonly activity: () => Activity | Promise<Activity>;
+  /** This host's public Noise key, once its endpoint is up: with it the account's Macs and phones find it. */
+  readonly noisePub?: () => string | undefined;
   readonly fetch?: ControlFetch;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
@@ -184,7 +186,7 @@ export const makeControlClient = (opts: {
     if (!add(e)) waiting.push(e);
   };
 
-  const beat = async (): Promise<boolean> => {
+  const report = async (): Promise<boolean> => {
     if (gone) return false;
     if (pending === undefined && fresh.size > 0) {
       // Growing across restarts too: the wall clock, never below the last one used.
@@ -199,7 +201,8 @@ export const makeControlClient = (opts: {
       activity = { active: true, nextWakeAt: null };
     }
     const { active, nextWakeAt } = activity;
-    const body = { active, nextWakeAt, ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
+    const noisePub = opts.noisePub?.();
+    const body = { active, nextWakeAt, ...(noisePub === undefined ? {} : { noisePub }), ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
     let response: Response;
     try {
       response = await doFetch(`${opts.authUrl}/cloud/host/heartbeat`, {
@@ -236,6 +239,15 @@ export const makeControlClient = (opts: {
     // Spend from before the first answer: the owner is known now.
     if (waiting.length > 0) waiting = waiting.filter((e) => !add(e));
     return true;
+  };
+
+  /** One report at a time: a call during one joins it, so no report's spend is dropped by another's answer. */
+  let running: Promise<boolean> | undefined;
+  const beat = (): Promise<boolean> => {
+    running ??= report().finally(() => {
+      running = undefined;
+    });
+    return running;
   };
 
   const blockedFor = (accountId: string | null): LimitReached | undefined => {

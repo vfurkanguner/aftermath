@@ -1,4 +1,4 @@
-import { type CloudBilling, type CloudPackage, type CloudSize, type HostAgentSignIn, MACHINES_COPY, type Machine } from "@aftermath/contracts";
+import { type CloudBilling, type CloudPackage, type CloudSize, type HostAgentSignIn, MACHINES_COPY, type Machine, type SignInAgent } from "@aftermath/contracts";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { useMachines } from "@/chat/move-targets";
@@ -29,7 +29,10 @@ export interface CloudBought {
 export interface CloudAsk {
   readonly project: string | null;
   readonly text: string;
-  readonly start: (hostId: string) => void;
+  /** `signedIn`: the agents connected there. */
+  readonly start: (hostId: string, signedIn: ReadonlyArray<SignInAgent>) => void;
+  /** The agent the message is for; absent: any one that is connected will do. */
+  readonly agent?: SignInAgent;
 }
 
 interface CloudWindowState {
@@ -182,7 +185,10 @@ export function useCloudFollow(): CloudSetup {
   const told = useRef(false);
   useEffect(() => {
     if (stage === "pick" || stage === "pay") told.current = false;
-    if (open) return;
+    if (open) {
+      if (stage === "agents") told.current = true;
+      return;
+    }
     if (stage === "ready") setCloudBought(null);
     else if (stage === "agents" && !told.current) {
       told.current = true;

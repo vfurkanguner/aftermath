@@ -107,6 +107,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
       return r.inStatus(id!, after === null ? undefined : Number(after));
     }
     if (side === "in" && rest === "import") return r.inImport(id!);
+    if (side === "in" && rest === "message") return r.inMessage(caller, id!, body);
     if (side === "in" && rest === "commit") return r.inCommit(caller, id!);
     if (side === "in" && rest === "abort") return r.inAbort(caller, id!);
     return Effect.succeed<MoveRouteAnswer>({ status: 404 });
@@ -336,6 +337,8 @@ moveTest("pull: B continues A's worktree chat; A keeps a link; B's first complet
   // History, with the image under a new id, and the move's notice last.
   const events = await run(B, Events.after(newId, 0, 100));
   expect(events.map((e) => e.body.type)).toEqual(["user-message", "text-delta", "turn-completed", "notice"]);
+  // In the last turn: one of its own would never end.
+  expect(events.at(-1)!.turnId).toBe(events[0]!.turnId);
   const message = events[0]!.body as unknown as { attachments: { id: string }[] };
   const newAttachment = message.attachments[0]!.id;
   expect(newAttachment).not.toBe("att-pull-a");
@@ -633,9 +636,18 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     await until("the copy", async () => (await run(A, Events.after("first", 0, 100))).some((e) => e.body.type === "text-delta" && e.body.text === "done"));
     expect((await run(A, Events.after("first", 0, 100))).filter((e) => e.body.type === "user-message")).toHaveLength(1);
 
-    // A second one finds the project.
+    // A message written on the copy goes to it.
+    await Effect.runPromise(A.moves.message("first", "and this"));
+    expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and this" });
+
+    // A second one finds the project; it waits until its agent is signed in there.
     await rootThread("second");
-    await Effect.runPromise(A.moves.moveTo("second", `host-${C.name}`, { start: { text: "again", attachments: [] } }));
+    signedOutDirs.add(C.configDir);
+    const { moveId: second } = await Effect.runPromise(A.moves.moveTo("second", `host-${C.name}`, { start: { text: "again", attachments: [] } }));
+    const views = () => Effect.runPromise(A.moves.watch.pipe(Stream.runHead, Effect.map(Option.getOrThrow)));
+    await until("what it waits for", async () => (await views()).find((v) => v.moveId === second)?.waits === "agent");
+    expect((await views()).find((v) => v.moveId === second)?.message).toBe("again");
+    signedOutDirs.delete(C.configDir);
     await until("the second message", async () => C.sent.some((s) => s.text === "again"));
     expect(await run(C, Projects.list())).toHaveLength(1);
   } finally {

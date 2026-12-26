@@ -56,6 +56,12 @@ export interface TargetDeps {
   readonly projectsFolder?: () => Promise<string>;
 }
 
+/** The seq of the notice that a thread moved here, right after its history; null: it has none, and no notice. */
+const noticeSeq = (rows: ReadonlyArray<{ readonly seq: number }>): number | null => {
+  const last = rows.at(-1);
+  return last === undefined ? null : last.seq + 1;
+};
+
 /** What an import made, for its rollback. */
 export interface Imported {
   readonly projectId: string;
@@ -335,7 +341,7 @@ export const importBundle = (
         tipSha: manifest.git?.tipSha ?? null,
         attachmentFiles,
         sessionFiles,
-        startSeq: (messages.get(root.id)?.at(-1)?.seq ?? 0) + 1,
+        startSeq: noticeSeq(messages.get(root.id) ?? []) ?? 0,
         ...(manifest.start === undefined
           ? {}
           : {
@@ -358,17 +364,18 @@ export const importBundle = (
                   ${JSON.stringify(t.alwaysAllowedTools)}, ${accountOf.get(t.id)!}, ${t.sandbox}, ${t.createdAt}, ${now},
                   ${t.pinned ? now : null}, ${t.parentId === null ? null : threadIds.get(t.parentId)!}, ${t.hidden ? Date.now() : null},
                   ${t.origin ?? "aftermath"}, ${t.shared === true ? now : null}, 'arriving', ${JSON.stringify(peer)}, ${agentNote(handoff)})`;
-              let seq = 0;
               for (const m of rows) {
-                seq = m.seq;
                 const body = remapIds(m.body, attachmentIds) as EventBody;
                 yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at, actor)
                   VALUES (${id}, ${m.seq}, ${m.turnId}, ${body.type}, ${JSON.stringify(body)}, ${m.at}, ${m.actor === null ? null : JSON.stringify(m.actor)})`;
               }
-              // Where the transcript says the chat moved (a notice in its own turn, after its history).
-              const turnId = randomUUID();
-              yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at)
-                VALUES (${id}, ${seq + 1}, ${turnId}, 'notice', ${JSON.stringify({ type: "notice", text: movedNote })}, ${now})`;
+              // Where the transcript says the chat moved: at the end of its last turn, as a turn of its
+              // own would never end. A thread that begins here has nothing to say it after.
+              const noted = noticeSeq(rows);
+              if (noted !== null) {
+                yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at)
+                  VALUES (${id}, ${noted}, ${rows.at(-1)!.turnId}, 'notice', ${JSON.stringify({ type: "notice", text: movedNote })}, ${now})`;
+              }
             }
             for (const a of attachmentRows) {
               yield* sql`INSERT INTO attachments (id, thread_id, turn_id, name, mime, kind, size, file_name, created_at, account_id)

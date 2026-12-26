@@ -255,7 +255,9 @@ export const takeAgentNote = (threadId: string) =>
 
 const awayView = (r: MoveRow): Pick<ThreadMoveView, "away" | "home"> => {
   const away = r.direction === "out" ? awayOf(r) : null;
-  return { ...(away === null ? {} : { away: { state: away.state, line: away.line } }), ...(r.home ? { home: true } : {}) };
+  // It was sent working: that is what it does until the first look there.
+  const first = away === null && r.follow && r.direction === "out" && (r.state === "committed" || r.state === "done");
+  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line } }), ...(r.home ? { home: true } : {}) };
 };
 const messageOf = (r: MoveRow): Pick<ThreadMoveView, "message"> => {
   const text = r.direction === "out" && r.state === "moving" ? startOf(r)?.first?.text : undefined;

@@ -106,12 +106,15 @@ const newKeys = (sealer: Sealer, keepHostId?: string) => {
   return { privateKey, row: { hostId, publicKey: rawPublicKey(publicKey), privateKeySealed } };
 };
 
-/** The stored identity, or a new one written now (port 0: chosen by the first listen). */
-export const ensureIdentity = (sealer: Sealer) =>
+/**
+ * The stored identity, or a new one written now (port 0: chosen by the first listen). `hostId`: the
+ * id the control plane gave a cloud host, which runs under it.
+ */
+export const ensureIdentity = (sealer: Sealer, hostId?: string) =>
   Effect.gen(function* () {
     const existing = yield* loadIdentity(sealer);
     if (existing !== undefined) return existing;
-    const { privateKey, row } = newKeys(sealer);
+    const { privateKey, row } = newKeys(sealer, hostId);
     yield* insertHost({ ...row, port: 0 });
     return identityOf({ ...row, port: 0 }, privateKey);
   });

@@ -70,6 +70,16 @@ const STATE_ICON: Readonly<Record<MachineState, IconName>> = { working: "running
  * wake, not created, being removed) or held (no hours left, no package, runs paused), else the
  * machine's honest state. The icon says it before the words do.
  */
+export const TONE_TEXT: Readonly<Record<StateBadge["tone"], string>> = {
+  running: "text-text-muted",
+  success: "text-status-success",
+  warning: "text-status-warning",
+  danger: "text-status-danger",
+  neutral: "text-text-muted",
+  info: "text-status-info",
+  waiting: "text-status-waiting",
+};
+
 export const stateBadge = (m: Machine): StateBadge => {
   const c = m.cloud;
   const words = MACHINES_COPY.cloud.states;
