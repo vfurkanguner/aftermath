@@ -253,9 +253,9 @@ export const validateStewardFixOnWorktree = async (p: {
 }): Promise<{ readonly accepted: boolean; readonly reason?: string }> => {
   try {
     const [namesOut, diffOut, numstatOut, untrackedOut] = await Promise.all([
-      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--name-only", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
-      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--unified=0", p.beforeSha], { maxBuffer: 4 * 1024 * 1024, timeout: 10_000 }),
-      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--numstat", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--name-only", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--unified=0", p.beforeSha], { maxBuffer: 4 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--numstat", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
       safeGit(p.worktreePath, ["ls-files", "--others", "--exclude-standard", "-z"], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
     ]);
     const trackedFiles = namesOut.stdout.trim().split("\n").filter(Boolean);
@@ -327,6 +327,8 @@ export const runParallelTier1Checks = (p: {
   readonly execCheck?: typeof runCheck;
 }): Effect.Effect<void, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
+    // Opt-in only: do not run workflow-v2 parallel Tier 1 checks unless aftermath.workflow.json exists.
+    if (!existsSync(join(p.repoRoot, WORKFLOW_CONFIG_FILE))) return;
     const clean = yield* Effect.promise(() => isGitWorktreeClean(p.worktreePath));
     if (!clean) return;
 
@@ -468,6 +470,11 @@ export const shouldSkipE2eViaTestingTrophy = (p: {
     if (plan.needsTestWritingTurn || plan.tier2PreMerge.length > 0 || plan.tier2DeferredPostMerge.length > 0) {
       return { skip: false as const };
     }
+    // Never skip E2E when any applicable Tier 0/1 check could not run due to missing tool/env/service.
+    const envSkippedTier01 = plan.skipped.some(
+      (c) => (c.def.tier === "fast" || c.def.tier === "integration") && (c.skipReason?.startsWith("environment:") ?? false),
+    );
+    if (envSkippedTier01) return { skip: false as const };
 
     const requiredChecks = [...plan.tier0, ...plan.tier1Parallel];
     // Never claim "verified via Tier 0/1" when zero Tier 0/1 checks matched the changed files (e.g. Swift-only edits).
@@ -785,6 +792,130 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
   );
 };
 
+/**
+ * Executes deferred `post-merge` / heavy checks asynchronously after a card lands on `main` when
+ * `aftermath.workflow.json` enables `merge.optimisticPostMerge: true`. Runs in an isolated warm
+ * slot (always purged on release), records telemetry & attestations, and reports any failure so
+ * the caller can log activity, emit a wake notice, or auto-revert if configured.
+ */
+export const runPostMergeDeferredChecks = (p: {
+  readonly projectId: string;
+  readonly cardId: string;
+  readonly repoRoot: string;
+  readonly mergedSha: string;
+  readonly mainRef: string;
+  readonly changedFiles: ReadonlyArray<string>;
+  readonly risk: RiskLevel;
+  readonly sandboxFor: (treePath: string) => Effect.Effect<SandboxPolicy | undefined>;
+  readonly execCheck?: typeof runCheck;
+}): Effect.Effect<
+  | { readonly ran: false }
+  | { readonly ran: true; readonly passed: true; readonly checkCount: number }
+  | { readonly ran: true; readonly passed: false; readonly failedCheck: string; readonly detail: string; readonly autoRevert: boolean },
+  never,
+  SqlClient.SqlClient
+> =>
+  Effect.gen(function* () {
+    const realRoot = realpathOrSelf(p.repoRoot);
+    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) return { ran: false as const };
+    const cfg = yield* loadWorkflowConfig(realRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (cfg === null || isWorkflowConfigError(cfg) || !cfg.merge.optimisticPostMerge) {
+      return { ran: false as const };
+    }
+
+    const slot = yield* acquireMergeWarmSlot({
+      projectId: p.projectId,
+      repoRoot: realRoot,
+      cardId: p.cardId,
+      commitSha: p.mergedSha,
+      mainRef: p.mainRef,
+    });
+    if (slot === null) return { ran: false as const };
+
+    return yield* Effect.gen(function* () {
+      const resolved = yield* resolveCardChecks({
+        trustedRepoRoot: realRoot,
+        worktree: slot.path,
+        changedFiles: p.changedFiles,
+        risk: p.risk,
+        stage: "post-merge",
+      }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+      if (resolved === null || !resolved.ok) return { ran: false as const };
+
+      const toRun = resolved.checks.filter((c) => c.skipReason === null && (c.def.tier === "heavy" || c.def.runOn?.includes("post-merge") === true));
+      if (toRun.length === 0) return { ran: false as const };
+
+      const sandbox = yield* p.sandboxFor(slot.path).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+      if (sandbox === undefined) {
+        return {
+          ran: true as const,
+          passed: false as const,
+          failedCheck: toRun[0]!.label,
+          detail: "Post-merge verification sandbox unavailable.",
+          autoRevert: false,
+        };
+      }
+
+      const execute = p.execCheck ?? runCheck;
+      const treeSha = yield* Effect.promise(() => readGitTreeSha(slot.path, "HEAD").catch(() => ""));
+      const blobs = treeSha === "" ? [] : yield* Effect.promise(() => readGitTreeBlobs(slot.path, treeSha).catch(() => []));
+      const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
+
+      for (const check of toRun) {
+        const started = Date.now();
+        const outcome = yield* execute({
+          cwd: check.dir === "" ? slot.path : join(slot.path, check.dir),
+          command: check.command,
+          sandbox,
+          ...(check.def.timeoutMs === undefined ? {} : { timeoutMs: check.def.timeoutMs }),
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "post-merge check runner error", timedOut: false }),
+          ),
+        );
+        const durationMs = Date.now() - started;
+        const passed = outcome.kind === "passed";
+
+        yield* recordAndCompareStep({
+          projectId: p.projectId,
+          cardId: p.cardId,
+          runKind: "post-merge",
+          stepName: `post-merge:${check.def.id}`,
+          wallMs: durationMs,
+          status: passed ? "passed" : "failed",
+        }).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void));
+
+        if (treeSha !== "") {
+          const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: check.def.inputs, blobs });
+          yield* saveCheckAttestation({
+            projectId: p.projectId,
+            cardId: p.cardId,
+            treeSha,
+            baseSha: p.mergedSha,
+            checkId: check.def.id,
+            inputsHash,
+            envFingerprint,
+            status: passed ? "passed" : "failed",
+            durationMs,
+          }).pipe(Effect.catchCause(() => Effect.void));
+        }
+
+        if (!passed) {
+          return {
+            ran: true as const,
+            passed: false as const,
+            failedCheck: check.label,
+            detail: outcome.kind === "failed" ? outcome.tail : "post-merge check failed",
+            autoRevert: cfg.merge.autoRevertOnMainRed,
+          };
+        }
+      }
+      return { ran: true as const, passed: true as const, checkCount: toRun.length };
+    }).pipe(Effect.ensuring(slot.release(true)));
+  });
+
 const runGitMergeFileDiff3 = async (base: string, ours: string, theirs: string): Promise<string | null> => {
   const dir = await mkdtemp(join(tmpdir(), "aftermath-conflict-"));
   try {
@@ -941,7 +1072,7 @@ export const resolveMechanicalConflictDetached = (p: {
         }
 
         // Evaluate card + conflicted-file risk at BOTH baseSha AND targetSha (fail-closed — B6).
-        const cardChangedOut = await safeGit(realRoot, ["diff", "--name-only", `${p.baseSha}..${p.headSha}`], {
+        const cardChangedOut = await safeGit(realRoot, ["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--name-only", `${p.baseSha}..${p.headSha}`], {
           timeout: 10_000,
         });
         const cardChangedPaths = cardChangedOut.stdout.trim().split("\n").filter(Boolean);

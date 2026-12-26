@@ -104,8 +104,8 @@ describe("toolchain-profile (Phase 1)", () => {
 
     const detected = await Effect.runPromise(detectToolchain(dir));
     expect(detected.ecosystems).toEqual(expect.arrayContaining(["go", "python", "rust", "swift"]));
-    expect(detected.checks.some((c) => c.id === "go:test" && c.affectedCommand === "go test {dirs}")).toBe(true);
-    expect(detected.checks.some((c) => c.id === "python:pytest" && c.command === "uv run pytest")).toBe(true);
+    expect(detected.checks.some((c) => c.id === "go:test" && c.command === "go test ./..." && c.affectedCommand === undefined)).toBe(true);
+    expect(detected.checks.some((c) => c.id === "python:pytest" && c.command === "uv run pytest" && c.affectedCommand === undefined)).toBe(true);
     expect(detected.checks.some((c) => c.id === "rust:test" && c.scope === "affected-unit")).toBe(true);
     expect(detected.checks.some((c) => c.id === "swift:test")).toBe(true);
   });

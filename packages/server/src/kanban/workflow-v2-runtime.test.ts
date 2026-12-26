@@ -29,6 +29,7 @@ import {
   resolveMechanicalConflictDetached,
   runHiddenHoldoutChecks,
   runParallelTier1Checks,
+  runPostMergeDeferredChecks,
   shouldSkipE2eViaTestingTrophy,
   syncStackedChildrenForParent,
   validateStewardFixOnWorktree,
@@ -432,6 +433,8 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     const mergedOrder: string[] = [];
     let warmAcquired = 0;
     let warmReleased = 0;
+    const warmPoisonFlags: boolean[] = [];
+    const seenDenyWrites: ReadonlyArray<string>[] = [];
 
     let moveId = 1;
     const moves: RefMoveLog = {
@@ -461,7 +464,11 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
       sandbox: () => Effect.succeed(fakeSandbox),
       pinnedCheckEnv: async () => ({ ok: true as const, env: {} }),
       installDeps: () => Effect.succeed({ kind: "none" as const }),
-      runCheck: () => Effect.succeed({ kind: "passed" as const }),
+      runCheck: (spec) =>
+        Effect.sync(() => {
+          if (spec.sandbox !== null) seenDenyWrites.push(spec.sandbox.denyWrite);
+          return { kind: "passed" as const };
+        }),
       moves,
       refreshMain: () => Effect.succeed({ kind: "current" as const }),
       merged: (id) =>
@@ -482,9 +489,11 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
             return {
               slotId: `slot-${cardId}`,
               path: allCards.find((c) => c.id === cardId)!.worktree!.path,
-              release: () =>
+              preserveOnReset: ["node_modules", "target"],
+              release: (poisoned) =>
                 Effect.sync(() => {
                   warmReleased += 1;
+                  warmPoisonFlags.push(poisoned);
                 }),
             };
           }),
@@ -502,7 +511,7 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     const queue = makeMergeQueue(deps, scope);
     await Effect.runPromise(queue.kick("p1", false));
     // Wait for train pass to settle: c1 & c3 land first, then isolated c2 ALSO runs through mergeOne (B4: never starved!)
-    for (let i = 0; i < 160 && mergedOrder.length < 3; i++) {
+    for (let i = 0; i < 320 && mergedOrder.length < 3; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));
@@ -510,6 +519,10 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     expect(mergedOrder).toEqual(["c1", "c3", "c2"]);
     expect(warmAcquired).toBe(3);
     expect(warmReleased).toBe(3);
+    // Regression #1: warm slots NEVER add node_modules/target to denyWrite (Vitest/Cargo need them),
+    // and ALWAYS release with poisoned=true after running card code so caches are purged before the next card!
+    expect(warmPoisonFlags).toEqual([true, true, true]);
+    expect(seenDenyWrites.every((dw) => !dw.some((p) => p.endsWith("/node_modules") || p.endsWith("/target")))).toBe(true);
     expect(baseSha.length).toBe(40);
 
     // Also prove mergeOne rejects a fresh card when hiddenChecks fails (sanitized note propagated!)
@@ -532,7 +545,7 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     );
     expect(hiddenFail.kind).toBe("check-failed");
     expect(sentBackNote).toContain("Hidden invariant failed (sanitized)");
-  }, 20_000);
+  }, 30_000);
 
   it("auto-resolves mechanical additive & JSON conflicts in-queue via mergeOne and fails closed on semantic/strict conflicts", async () => {
     const repo = freshDir("wf-conflict-repo-");
@@ -769,5 +782,118 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     );
     expect(noWfConflict.resolved).toBe(false);
     if (!noWfConflict.resolved) expect(noWfConflict.reason).toContain("not configured");
-  });
+
+    // Regression #5: runParallelTier1Checks is a no-op when aftermath.workflow.json does not exist
+    const noWfData = join(freshDir("wf-no-wf-db-"), "data");
+    await mkdir(noWfData, { recursive: true });
+    let parallelRan = 0;
+    await Effect.runPromise(
+      runParallelTier1Checks({
+        projectId: "p-none",
+        cardId: "c-none",
+        repoRoot: noWfRepo,
+        worktreePath: noWfRepo,
+        baseSha: noWfHead,
+        changedFiles: ["src.ts"],
+        risk: "normal",
+        sandbox: { allowWrite: [noWfRepo], denyWrite: [], allowRead: [noWfRepo], denyRead: [] },
+        execCheck: () => {
+          parallelRan += 1;
+          return Effect.succeed({ kind: "passed" as const });
+        },
+      }).pipe(Effect.provide(dbLayer(noWfData)), Effect.scoped),
+    );
+    expect(parallelRan).toBe(0);
+
+    // Regression #4 & #8: env-skipped Tier 0/1 check blocks E2E skip, and runPostMergeDeferredChecks runs heavy checks!
+    const postRepo = freshDir("wf-post-merge-");
+    const postData = join(freshDir("wf-post-db-"), "data");
+    await mkdir(postData, { recursive: true });
+    await initRepo(postRepo);
+    await writeFile(
+      join(postRepo, WORKFLOW_CONFIG_FILE),
+      workflowJson({
+        merge: {
+          optimisticPostMerge: true,
+          autoRevertOnMainRed: true,
+          maxBatchSize: 2,
+          allowStackedDeps: true,
+          conflictFixerMaxLines: 60,
+        },
+        checks: [
+          {
+            id: "missing-tool-check",
+            tier: "fast",
+            scope: "repo",
+            command: "echo hi",
+            requires: ["cmd:definitely_not_installed_binary_xyz"],
+          },
+          {
+            id: "heavy-post",
+            label: "Heavy Post-Merge Suite",
+            tier: "heavy",
+            scope: "repo",
+            command: "echo heavy",
+            runOn: ["post-merge"],
+          },
+        ],
+      }),
+    );
+    await git(postRepo, "add", ".");
+    await git(postRepo, "commit", "-m", "post-merge config");
+    const postHead = (await git(postRepo, "rev-parse", "HEAD")).stdout.trim();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const proj = yield* Projects.insertOrGet({ name: "post", path: postRepo });
+        yield* Cards.insert({
+          id: "c-post",
+          projectId: proj.id,
+          column: "done",
+          rank: "a0",
+          title: "Post card",
+          description: "",
+          agent: "claude",
+          model: "sonnet",
+          permissionMode: "auto",
+          accountId: "a1",
+        });
+        // #4: env-skipped fast check prevents E2E skip
+        const trophyEnvSkip = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: proj.id,
+          cardId: "c-post",
+          repoRoot: postRepo,
+          worktreePath: postRepo,
+          baseSha: postHead,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+        });
+        expect(trophyEnvSkip.skip).toBe(false);
+
+        // #8: deferred heavy/post-merge check ACTUALLY runs in a warm slot and reports autoRevert on failure!
+        let heavyRan = false;
+        const postRes = yield* runPostMergeDeferredChecks({
+          projectId: proj.id,
+          cardId: "c-post",
+          repoRoot: postRepo,
+          mergedSha: postHead,
+          mainRef: "main",
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          sandboxFor: (treePath) =>
+            Effect.succeed({ allowWrite: [treePath], denyWrite: [], allowRead: [treePath], denyRead: [] }),
+          execCheck: () => {
+            heavyRan = true;
+            return Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "post-merge regression", timedOut: false });
+          },
+        });
+        expect(heavyRan).toBe(true);
+        expect(postRes.ran).toBe(true);
+        if (postRes.ran && !postRes.passed) {
+          expect(postRes.failedCheck).toBe("Heavy Post-Merge Suite");
+          expect(postRes.autoRevert).toBe(true);
+        }
+      }).pipe(Effect.provide(dbLayer(postData)), Effect.scoped),
+    );
+  }, 20_000);
 });

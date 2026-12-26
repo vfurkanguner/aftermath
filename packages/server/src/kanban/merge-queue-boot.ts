@@ -41,6 +41,7 @@ import {
   mergeBatchSizeFor,
   resolveMechanicalConflictDetached,
   runHiddenHoldoutChecks,
+  runPostMergeDeferredChecks,
 } from "./workflow-v2-runtime.js";
 import { harnessGit } from "../git/worktree.js";
 import { mergeTree } from "../git/merge.js";
@@ -78,6 +79,7 @@ export const startMergeQueue = (
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
+    let queueRef: MergeQueue | null = null;
     // Board Workflow v2.1 (M2): recover any stale busy/broken warm worktree slots from a prior crash/restart.
     yield* SlotDb.recoverStaleSlots(new Date().toISOString()).pipe(withDb, Effect.catchCause(() => Effect.void));
     const orElse =
@@ -268,6 +270,46 @@ export const startMergeQueue = (
             }
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
+            // Board Workflow v2.1: if the project opted into `optimisticPostMerge`, run deferred
+            // heavy/post-merge checks asynchronously in an isolated warm slot after landing.
+            if (card.value.mergedSha !== null) {
+              const mergedSha = card.value.mergedSha;
+              const mergedCard = card.value;
+              yield* Effect.gen(function* () {
+                const project = Option.getOrNull(yield* Projects.get(mergedCard.projectId).pipe(withDb));
+                if (project === null) return;
+                const postOutcome = yield* runPostMergeDeferredChecks({
+                  projectId: mergedCard.projectId,
+                  cardId: mergedCard.id,
+                  repoRoot: project.path,
+                  mergedSha,
+                  mainRef: Option.isSome(w) ? (w.value.baseRef ?? "HEAD") : "HEAD",
+                  changedFiles: [],
+                  risk: effectiveRisk(cardRiskOfRow(mergedCard)),
+                  sandboxFor: (treePath) => chat.harnessSandbox(mergedCard.projectId, treePath),
+                }).pipe(withDb);
+                if (postOutcome.ran && !postOutcome.passed) {
+                  yield* CardActivity.add(
+                    mergedCard.id,
+                    `Post-merge verification failed (${postOutcome.failedCheck}): ${postOutcome.detail.slice(0, 300)}`,
+                  ).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void));
+                  yield* board
+                    .emitWakeNotice({
+                      kind: "card-merge-held",
+                      projectId: mergedCard.projectId,
+                      cardId: mergedCard.id,
+                      title: mergedCard.title,
+                      summary: `Post-merge check "${postOutcome.failedCheck}" failed after merge.`,
+                    })
+                    .pipe(Effect.catchCause(() => Effect.void));
+                  if (postOutcome.autoRevert && queueRef !== null) {
+                    yield* queueRef
+                      .revert(mergedCard.id, `Auto-reverted: post-merge check "${postOutcome.failedCheck}" failed`)
+                      .pipe(Effect.catchCause(() => Effect.void));
+                  }
+                }
+              }).pipe(Effect.catchCause(() => Effect.void), Effect.forkIn(scope));
+            }
           }
         }),
       changed: (projectId) => board.changed(projectId),
@@ -426,12 +468,25 @@ export const startMergeQueue = (
           const entries = yield* StackDb.listProjectStacks(projectId);
           if (entries.length === 0) return [];
           const rows = yield* Cards.listByProject(projectId);
-          const landedOrGone = new Set(
-            rows.filter((r) => r.column === "done" || r.mergeState === "merged").map((r) => r.id),
-          );
-          const rowIds = new Set(rows.map((r) => r.id));
-          // Filter out any stack link whose parent already landed or was deleted so children never stall in queued.
-          return entries.filter((e) => rowIds.has(e.parentCardId) && !landedOrGone.has(e.parentCardId));
+          const rowById = new Map(rows.map((r) => [r.id, r]));
+          const active: Array<{ readonly cardId: string; readonly parentCardId: string }> = [];
+          for (const e of entries) {
+            const parent = rowById.get(e.parentCardId);
+            const child = rowById.get(e.cardId);
+            const parentDone =
+              parent === undefined ||
+              parent.column === "done" ||
+              parent.attention === "cancelled" ||
+              parent.mergeState === "merged";
+            const dependencyRemoved = child === undefined || !child.dependsOn.includes(e.parentCardId);
+            if (parentDone || dependencyRemoved) {
+              // Permanently clean up obsolete stack links so child cards never wait forever.
+              yield* StackDb.removeStackEntry(e.cardId).pipe(Effect.catchCause(() => Effect.void));
+              continue;
+            }
+            active.push(e);
+          }
+          return active;
         }).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
       onWakeNotice: (notice) => board.emitWakeNotice(notice).pipe(orElse<void>(undefined)),
       // Board Workflow v2.1 (Phase 1): Fixed-Path Warm Worktree Slot Pool when enabled in aftermath.workflow.json.
@@ -533,6 +588,7 @@ export const startMergeQueue = (
       },
     };
     const queue = makeMergeQueue(deps, scope);
+    queueRef = queue;
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.
     board.setMergeHooks({
       kick: queue.kick,

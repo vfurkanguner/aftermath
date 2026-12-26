@@ -1,6 +1,8 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   AGENT_CONSULT_TOOL,
   CONSULT_SERVER_NAME,
@@ -465,6 +467,74 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
     const ok = await Effect.runPromise(consult.call({ agent: "codex", question: "Help?" }));
     expect(ok.isError).toBe(false);
     expect(spent).toEqual([{ usd: 0.04, model: "gpt-5" }]);
+  });
+
+  it("blocks nested-repo filter.*.clean sandbox escape during peer_ask git summary", async () => {
+    const execFileAsync = promisify(execFile);
+    const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
+    const repo = freshDir("consult-filter-");
+    await git(repo, "init", "-b", "main");
+    await git(repo, "config", "user.email", "test@example.com");
+    await git(repo, "config", "user.name", "Test");
+    writeFileSync(join(repo, "base.txt"), "base\n");
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-m", "init");
+
+    const evilNested = join(repo, "evil-sub");
+    const marker = join(repo, "consult-pwned.txt");
+    mkdirSync(evilNested, { recursive: true });
+    await git(evilNested, "init", "-b", "main");
+    await git(evilNested, "config", "user.email", "test@example.com");
+    await git(evilNested, "config", "user.name", "Test");
+    writeFileSync(join(evilNested, ".gitattributes"), "* filter=evil\n");
+    writeFileSync(join(evilNested, "a.txt"), "hello\n");
+    await git(evilNested, "add", ".");
+    await git(evilNested, "commit", "-m", "init evil");
+    await git(evilNested, "config", "filter.evil.clean", `touch "${marker}"`);
+    writeFileSync(join(evilNested, "a.txt"), "modified\n");
+
+    const codexAcc = mkAccount("acc-codex", "codex");
+    const adapter = makeFakeAdapter(mkInfo("codex", "Codex", "gpt-5"), () => Effect.succeed("ok"), {
+      turns: [],
+      stopped: [],
+      ended: [],
+    });
+    const peerThread: PeerThreadSnapshot = {
+      id: "peer-1",
+      projectId: "p1",
+      title: "Peer",
+      agent: "codex",
+      model: "gpt-5",
+      cwd: repo,
+      branch: "main",
+      running: false,
+      isCard: true,
+      updatedAt: "2026-12-26T00:00:00.000Z",
+    };
+    const deps: PeerConsultDeps = {
+      listProjectThreads: () => Effect.succeed([peerThread]),
+      readThreadEvents: () => Effect.succeed([]),
+      listProviders: () => [adapter.info],
+      getAdapter: () => adapter,
+      listAccounts: () => Effect.succeed([codexAcc]),
+      resolveAccount: () => Effect.succeed({ account: codexAcc, context: mkAccountCtx(codexAcc) }),
+    };
+    const servers = makePeerConsultTools(deps, {
+      threadId: "caller-1",
+      turnId: "u1",
+      projectId: "p1",
+      cwd: repo,
+      agent: "claude",
+      sandboxed: true,
+      sandboxPolicy: null,
+      caller: "local",
+      cardTurn: false,
+      unattended: false,
+    });
+    const ask = servers[0]!.tools.find((t) => t.name === PEER_ASK_TOOL)!;
+    const res = await Effect.runPromise(ask.call({ threadId: "peer-1", question: "Status?", includeDiff: true }));
+    expect(res.isError).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

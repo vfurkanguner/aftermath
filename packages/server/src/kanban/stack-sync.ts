@@ -116,7 +116,7 @@ export const syncParentIntoChildAtBoundary = async (p: {
   if (p.childHasLiveRun) {
     return { kind: "deferred", reason: "child card has an active agent turn; will sync at turn boundary" };
   }
-  const status = await runGit(p.childWorktree, ["status", "--porcelain"]);
+  const status = await runGit(p.childWorktree, ["status", "--porcelain", "--ignore-submodules=dirty"]);
   if (!status.ok || status.stdout !== "") {
     return { kind: "deferred", reason: "child worktree has uncommitted edits; will sync once clean" };
   }
@@ -132,7 +132,13 @@ export const syncParentIntoChildAtBoundary = async (p: {
     return { kind: "merged", headSha: head.stdout, parentSha: p.parentSha };
   }
 
-  const conflicts = await runGit(p.childWorktree, ["diff", "--name-only", "--diff-filter=U"]);
+  const conflicts = await runGit(p.childWorktree, [
+    "diff",
+    "--no-ext-diff",
+    "--ignore-submodules=dirty",
+    "--name-only",
+    "--diff-filter=U",
+  ]);
   const conflictedFiles = conflicts.stdout === "" ? [] : conflicts.stdout.split("\n").filter((f) => f !== "");
   await runGit(p.childWorktree, ["merge", "--abort"]);
 

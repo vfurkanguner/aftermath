@@ -1934,22 +1934,13 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             ran = remote;
           } else {
             const cwd = check.dir === "" ? path : join(path, check.dir);
-            const rawPolicy = yield* deps.sandbox(projectId, path);
-            if (rawPolicy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-            sandboxed = rawPolicy !== null;
-            // Prevent cross-card warm-slot poisoning: deny writes to preserved dependency/cache dirs
-            // during sandboxed merge checks, and poison the slot whenever a check runs unsandboxed.
-            if (rawPolicy === null) {
-              slotPoisoned = true;
-            }
-            const preservedDenyWrites =
-              warmSlot === null || rawPolicy === null
-                ? []
-                : (warmSlot.preserveOnReset ?? []).map((rel) => join(path, rel));
-            const policy =
-              rawPolicy === null || preservedDenyWrites.length === 0
-                ? rawPolicy
-                : { ...rawPolicy, denyWrite: [...new Set([...rawPolicy.denyWrite, ...preservedDenyWrites])] };
+            const policy = yield* deps.sandbox(projectId, path);
+            if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+            sandboxed = policy !== null;
+            // Always purge preserved slot caches after card code runs (never denyWrite on
+            // node_modules/target, which breaks Vitest `.vite-temp` & Cargo builds; cleaning on
+            // release wipes root + nested `packages/*/node_modules`, `.venv`, `target`, `.build`).
+            if (warmSlot !== null) slotPoisoned = true;
             ran = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } });
           }
           const checkDurationMs = Math.max(0, Date.now() - checkStarted);

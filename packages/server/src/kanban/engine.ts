@@ -1,9 +1,9 @@
 import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { maskSecretFiles } from "../environments/mask-files.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import {
   type Actor,
@@ -127,6 +127,7 @@ import { compareStepAgainstHistory } from "./ci-telemetry.js";
 import { generateDiffMutants } from "./micro-mutation.js";
 import { filterAndMergeFindings } from "./review-swarm.js";
 import {
+  acquireMergeWarmSlot,
   adaptiveReviewSectionFor,
   evaluateCardSteward,
   formatStewardFixGuidance,
@@ -3797,8 +3798,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                             );
                           });
                         const [diffRes, numstatRes] = await Promise.all([
-                          runGitDiff(["diff", "--no-ext-diff", "--unified=0", `${run.review!.baseSha}..HEAD`]),
-                          runGitDiff(["diff", "--no-ext-diff", "--numstat", `${run.review!.baseSha}..HEAD`]),
+                          runGitDiff(["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--unified=0", `${run.review!.baseSha}..HEAD`]),
+                          runGitDiff(["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--numstat", `${run.review!.baseSha}..HEAD`]),
                         ]);
                         if (!diffRes.ok) {
                           // Fail closed: diffs > 4 MB or git errors MUST get deepest multi-lane review, never fast-single.
@@ -6223,49 +6224,61 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           yield* recordGuard(run);
           // Board Workflow v2.1 (Phase 2): launch Tier 0/1 verification in parallel with Read-Only
-          // Review (interrupted before any worktree mutation on review completion/cancel — M2).
+          // Review ONLY when the project opts in via `aftermath.workflow.json`, inside a dedicated
+          // warm slot so the review worktree is NEVER dirtied and tools (Vitest `.vite-temp`,
+          // Cargo `target/`, macOS seatbelt realpaths) run with normal writable slot permissions.
           const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
-          const verifyPolicy = project === null ? undefined : yield* chat.harnessSandbox(card.value.projectId, worktree.path);
-          if (project !== null && verifyPolicy !== undefined) {
+          if (project !== null && existsSync(join(project.path, WORKFLOW_CONFIG_FILE))) {
             const verifyPaths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
               Effect.map((fs) => fs.map((f) => f.path)),
               Effect.catch(() => Effect.succeed([] as string[])),
             );
-            // Keep worktree strictly read-only while granting an isolated out-of-worktree temp/cache
-            // dir so tools (`vp`, `tsc`, `pytest`, etc.) never fail on temp writes or dirty the worktree.
-            const verifyTempDir = mkdtempSync(join(tmpdir(), "aftermath-verify-"));
-            const readOnlyVerifySandbox = {
-              ...verifyPolicy,
-              allowWrite: [verifyTempDir],
-              denyWrite: [...new Set([...verifyPolicy.denyWrite, worktree.path])],
-              ...(verifyPolicy.allowUnixSockets === undefined ? {} : { allowUnixSockets: [verifyTempDir] }),
-            };
-            const verifyFiber = yield* runParallelTier1Checks({
-              projectId: card.value.projectId,
-              cardId: card.value.id,
-              repoRoot: project.path,
-              worktreePath: worktree.path,
-              baseSha: worktree.baseSha,
-              changedFiles: verifyPaths,
-              risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
-              sandbox: readOnlyVerifySandbox,
-              env: {
-                TMPDIR: verifyTempDir,
-                XDG_CACHE_HOME: verifyTempDir,
-                npm_config_cache: join(verifyTempDir, "npm"),
-              },
-            }).pipe(
-              withDb,
-              Effect.catchCause(() => Effect.void),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  parallelVerifyFibers.delete(run.id);
-                  rmSync(verifyTempDir, { recursive: true, force: true });
-                }),
-              ),
-              Effect.forkIn(scope),
-            );
-            parallelVerifyFibers.set(run.id, verifyFiber);
+            const cardHeadSha = yield* Effect.promise(async () => {
+              try {
+                const { execFile } = await import("node:child_process");
+                const { promisify } = await import("node:util");
+                const { stdout } = await promisify(execFile)(
+                  "git",
+                  ["-C", worktree.path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
+                  { timeout: 5_000, encoding: "utf8" },
+                );
+                return stdout.trim();
+              } catch {
+                return "";
+              }
+            });
+            if (cardHeadSha !== "") {
+              const verifyFiber = yield* Effect.gen(function* () {
+                const slot = yield* acquireMergeWarmSlot({
+                  projectId: card.value.projectId,
+                  repoRoot: project.path,
+                  cardId: card.value.id,
+                  commitSha: cardHeadSha,
+                  mainRef: worktree.baseRef ?? "HEAD",
+                });
+                if (slot === null) return;
+                yield* Effect.gen(function* () {
+                  const slotPolicy = yield* chat.harnessSandbox(card.value.projectId, slot.path);
+                  if (slotPolicy === undefined) return;
+                  yield* runParallelTier1Checks({
+                    projectId: card.value.projectId,
+                    cardId: card.value.id,
+                    repoRoot: project.path,
+                    worktreePath: slot.path,
+                    baseSha: worktree.baseSha,
+                    changedFiles: verifyPaths,
+                    risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
+                    sandbox: slotPolicy,
+                  });
+                }).pipe(Effect.ensuring(slot.release(true)));
+              }).pipe(
+                withDb,
+                Effect.catchCause(() => Effect.void),
+                Effect.ensuring(Effect.sync(() => parallelVerifyFibers.delete(run.id))),
+                Effect.forkIn(scope),
+              );
+              parallelVerifyFibers.set(run.id, verifyFiber);
+            }
           }
           const outcome = yield* send(run, thread.id);
           yield* changed(run.projectId);

@@ -294,7 +294,7 @@ const readOnlyGitSummary = async (cwd: string): Promise<string | null> => {
         timeout: 5_000,
         maxBuffer: 64 * 1024,
       }),
-      execFileAsync("git", ["-C", cwd, ...safeGitArgs, "diff", "--no-ext-diff", "--stat"], {
+      execFileAsync("git", ["-C", cwd, ...safeGitArgs, "diff", "--no-ext-diff", "--ignore-submodules=dirty", "--stat"], {
         env,
         timeout: 5_000,
         maxBuffer: 64 * 1024,

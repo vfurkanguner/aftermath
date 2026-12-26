@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,22 @@ describe("stack-sync (Phase 4 — Force-Push-Free Stacked Worktrees)", () => {
     // Second call is idempotent up-to-date
     const again = await syncParentIntoChildAtBoundary({ childWorktree: childWt, parentSha, childHasLiveRun: false });
     expect(again.kind).toBe("up-to-date");
+
+    // Regression: nested repo with malicious filter.*.clean script must NEVER execute during stack sync!
+    const evilNested = join(childWt, "evil-sub");
+    const marker = join(root, "filter-pwned.txt");
+    await mkdir(evilNested, { recursive: true });
+    await git(evilNested, "init", "-b", "main");
+    await git(evilNested, "config", "user.email", "test@example.com");
+    await git(evilNested, "config", "user.name", "Test");
+    await writeFile(join(evilNested, ".gitattributes"), "* filter=evil\n");
+    await writeFile(join(evilNested, "a.txt"), "hello\n");
+    await git(evilNested, "add", ".");
+    await git(evilNested, "commit", "-m", "init evil");
+    await git(evilNested, "config", "filter.evil.clean", `touch "${marker}"`);
+    await writeFile(join(evilNested, "a.txt"), "modified\n");
+    await syncParentIntoChildAtBoundary({ childWorktree: childWt, parentSha, childHasLiveRun: false });
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("orders stacked cards bottom-up for atomic landing", () => {
