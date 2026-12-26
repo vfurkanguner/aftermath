@@ -40,6 +40,7 @@ const CLEANUP_MS = 60_000;
 
 const IOS_PROJECT = "apps/ios/Aftermath.xcodeproj";
 const KIT_PACKAGE = "apps/ios/AftermathKit";
+const DEVICE_HELPER_PACKAGE = "apps/device-helper";
 
 /** What a check needs on the machine that runs the suite. */
 export const NEEDS = {
@@ -110,6 +111,30 @@ export const OUTSIDE_CHECKS = [
     limitMs: 15 * MIN,
     triggers: [/^apps\/ios\/AftermathKit\//],
     command: (scratch) => ["swift", ["test", "--package-path", KIT_PACKAGE, "--scratch-path", join(scratch, "build")]],
+  },
+  {
+    id: "device-helper-swift-build",
+    os: MAC_ONLY,
+    title: "Device helper and computer-use bundle (swift build)",
+    file: `${DEVICE_HELPER_PACKAGE}/Package.swift`,
+    needs: NEEDS.xcode,
+    limitMs: 15 * MIN,
+    triggers: [/^apps\/device-helper\//],
+    command: (scratch) => [
+      "swift",
+      [
+        "build",
+        "-c",
+        "release",
+        "--arch",
+        "arm64",
+        "--package-path",
+        DEVICE_HELPER_PACKAGE,
+        "--scratch-path",
+        join(scratch, "build"),
+        "--only-use-versions-from-resolved-file",
+      ],
+    ],
   },
   {
     id: "cloud-host-smoke",

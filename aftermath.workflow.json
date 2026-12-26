@@ -81,20 +81,6 @@
       "requires": ["cmd:node"],
       "os": ["darwin", "linux"],
       "ecosystem": "js"
-    },
-    {
-      "id": "device-helper-build",
-      "label": "Swift device-helper build",
-      "tier": "heavy",
-      "scope": "repo",
-      "command": "swift build -c release --arch arm64 --package-path apps/device-helper",
-      "inputs": [
-        "apps/device-helper/**"
-      ],
-      "requires": ["cmd:swift"],
-      "os": ["darwin"],
-      "runOn": ["normal", "strict", "post-merge"],
-      "ecosystem": "swift"
     }
   ]
 }

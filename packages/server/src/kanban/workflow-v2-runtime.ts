@@ -2,15 +2,17 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import { promisify } from "node:util";
 import {
   WORKFLOW_CONFIG_FILE,
   stricterRisk,
+  type CheckOs,
   type ProjectPackageManager,
   type ReviewFinding,
   type RiskLevel,
   type SandboxPolicy,
+  type WorkflowCheckDef,
   type WorkflowWakeNotice,
 } from "@aftermath/contracts";
 import { Cause, Effect, Option } from "effect";
@@ -35,7 +37,17 @@ import { planAdaptiveReview, type AdaptiveReviewPlan } from "./review-swarm.js";
 import { changeRiskFrom, isRiskPolicyFile, RISK_POLICY_MAX_BYTES } from "./risk-policy.js";
 import { syncParentIntoChildAtBoundary } from "./stack-sync.js";
 import { diffWeakensTests, evaluateStewardEligibility, verifyStewardPatch, type StewardEligibility } from "./steward.js";
-import { isWorkflowConfigError, loadWorkflowConfig } from "./toolchain-profile.js";
+import {
+  commandAvailableInWorktree,
+  discoverUnitDirs,
+  discoverUnitNames,
+  isWorkflowConfigError,
+  loadWorkflowConfig,
+  matchesAnyGlob,
+  resolveWorkflowChecks,
+  type CapabilityProbe,
+} from "./toolchain-profile.js";
+import { probeService } from "./worktree-env.js";
 import { planVerification } from "./verify-dag.js";
 import { lookupReusablePass, recordAndCompareStep, resolveCardChecks, saveCheckAttestation } from "./workflow-v2.js";
 import { acquireWorktreeSlot, releaseWorktreeSlot } from "./worktree-pool.js";
@@ -799,35 +811,304 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
   );
 };
 
+export interface WorkflowHeavyCheckCandidate {
+  readonly id: string;
+  readonly label: string;
+  readonly dir: string;
+  /** Command to run on the merged tree (may expand `{files}`/`{dirs}`, capped at 4000 chars). */
+  readonly command: string;
+  /** Unexpanded base command (`def.command`) used for runner placement (`configured`) and `mainRedWhy`. */
+  readonly baseCommand: string;
+  readonly timeoutMs?: number;
+  readonly os?: ReadonlyArray<CheckOs>;
+  readonly requires?: ReadonlyArray<string>;
+}
+
+export type PreMergeHeavyChecksResult =
+  | {
+      readonly kind: "ok";
+      readonly checks: ReadonlyArray<WorkflowHeavyCheckCandidate>;
+      /** Skip notes to surface on the card via `checkSkipped` (invalid config, deleted targets). */
+      readonly skips: ReadonlyArray<string>;
+    }
+  | {
+      /** Unexpected internal error while loading/planning heavy checks: card must wait & retry, never merge unchecked. */
+      readonly kind: "error";
+      readonly reason: string;
+    };
+
+export type LocalHeavyCapabilityResult =
+  | { readonly kind: "ok" }
+  | { readonly kind: "skip"; readonly reason: string }
+  | { readonly kind: "wait"; readonly reason: string };
+
+const COMMAND_PATH_FLAG_RE =
+  /(?:^|\s)(?:--(?:package-path|manifest-path|prefix|cwd|dir)(?:=|\s+)|-C\s+)(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/g;
+const DIRECT_SCRIPT_RE =
+  /(?:^|&&|\|\||;)\s*(?:node|sh|bash|zsh|python3?)\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&-]+[^\s;|&]*))/g;
+
+const cleanRelativeTarget = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.startsWith("-") || trimmed.startsWith("/") || trimmed.startsWith("$") || trimmed.startsWith("~")) {
+    return null;
+  }
+  if (/[*?[\]{}]/.test(trimmed)) return null;
+  const norm = normalize(trimmed.replace(/\\/g, "/").replace(/^\.\//, ""));
+  if (norm === "." || norm === "" || norm.startsWith("..") || norm.startsWith("/")) return null;
+  return norm;
+};
+
+const staticGlobPrefix = (pattern: string): string => {
+  const segs = pattern.replace(/\\/g, "/").replace(/^\.\//, "").split("/");
+  const kept: string[] = [];
+  for (const s of segs) {
+    if (s === "" || /[*?[\]{}]/.test(s)) break;
+    kept.push(s);
+  }
+  return kept.join("/");
+};
+
+/** Checks whether a repo-relative file or directory existed in commit `ref` (e.g. pre-merge `targetSha`). */
+const pathExistedAtRef = async (repoRoot: string, ref: string, rel: string): Promise<boolean> => {
+  const clean = rel.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  if (clean === "" || clean === "." || clean.startsWith("..") || clean.startsWith("/")) return false;
+  try {
+    await safeGit(repoRoot, ["cat-file", "-e", `${ref}:${clean}`], { timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
- * Resolves `tier2PreMerge` heavy checks declared in `aftermath.workflow.json` (e.g. `device-helper-build`)
- * so `mergeOne` runs them pre-merge whenever `optimisticPostMerge` is false (or on `strict` / deploy paths).
+ * Detects when a check's target directory, command path target, or entire scoped `inputs` component
+ * was genuinely deleted by the merge: it MUST have existed in the pre-merge `main` commit (`targetSha`)
+ * AND no longer exist in the merged tree (`treePath`). Paths that never existed in `main` (e.g. build
+ * outputs like `dist/smoke.js`, `--prefix out/pkg`, or subshell-relative `cd src && node tools/x.js`)
+ * never skip the check.
+ */
+export const missingHeavyCheckTarget = async (p: {
+  readonly treePath: string;
+  readonly def: WorkflowCheckDef;
+  readonly changedFiles: ReadonlyArray<string>;
+  readonly existedInBase: (rel: string) => Promise<boolean>;
+}): Promise<string | null> => {
+  const dir = p.def.dir ?? "";
+  if (dir !== "" && !existsSync(join(p.treePath, dir)) && (await p.existedInBase(dir))) {
+    return `directory "${dir}" no longer exists in merged tree`;
+  }
+
+  const checkRel = async (raw: string): Promise<string | null> => {
+    const rel = cleanRelativeTarget(raw);
+    if (rel === null) return null;
+    if (existsSync(join(p.treePath, rel))) return null;
+    if (dir !== "" && existsSync(join(p.treePath, dir, rel))) return null;
+    const existed =
+      (await p.existedInBase(rel)) ||
+      (dir !== "" && (await p.existedInBase(normalize(join(dir, rel)).replace(/\\/g, "/"))));
+    return existed ? rel : null;
+  };
+
+  for (const m of p.def.command.matchAll(COMMAND_PATH_FLAG_RE)) {
+    const raw = m[1] ?? m[2] ?? m[3] ?? "";
+    const missing = await checkRel(raw);
+    if (missing !== null) return `target "${missing}" no longer exists in merged tree`;
+  }
+  for (const m of p.def.command.matchAll(DIRECT_SCRIPT_RE)) {
+    const raw = m[1] ?? m[2] ?? m[3] ?? "";
+    if (!raw.includes("/")) continue;
+    const missing = await checkRel(raw);
+    if (missing !== null) return `script "${missing}" no longer exists in merged tree`;
+  }
+
+  if (p.def.inputs !== undefined && p.def.inputs.length > 0 && p.changedFiles.length > 0) {
+    const matchingFiles = p.changedFiles.filter((f) => matchesAnyGlob(f, p.def.inputs));
+    if (matchingFiles.length > 0 && matchingFiles.every((f) => !existsSync(join(p.treePath, f)))) {
+      const prefixes = p.def.inputs.map(staticGlobPrefix);
+      if (prefixes.every((pref) => pref !== "" && !existsSync(join(p.treePath, pref)))) {
+        let allExistedInBase = true;
+        for (const pref of prefixes) {
+          if (!(await p.existedInBase(pref))) {
+            allExistedInBase = false;
+            break;
+          }
+        }
+        if (allExistedInBase) {
+          const unique = [...new Set(prefixes)];
+          return `target "${unique.join(", ")}" no longer exists in merged tree`;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+/** Checks OS compatibility for a heavy check placed on `this-mac` (never called for remote runner placements). */
+export const checkLocalHeavyOs = (
+  check: Pick<WorkflowHeavyCheckCandidate, "label" | "os">,
+  platform: NodeJS.Platform = process.platform,
+): string | null => {
+  if (check.os === undefined || check.os.length === 0) return null;
+  if (check.os.includes(platform as CheckOs)) return null;
+  return `Workflow heavy check skipped: ${check.label} (requires OS ${check.os.join("/")}, current is ${platform})`;
+};
+
+/**
+ * Probes `env:`, `cmd:`, and `tcp:` requirements for a heavy check placed on `this-mac` AFTER
+ * dependency installation (`installInto`) and `pinEnv` preparation.
+ * - Missing `env:` or `cmd:` -> `skip` (surfaced via `checkSkipped` on the card).
+ * - Unreachable `tcp:` service or unexpected probe error -> `wait` (card waits & retries, never merges unchecked).
+ */
+export const probeLocalHeavyRequirements = async (p: {
+  readonly check: Pick<WorkflowHeavyCheckCandidate, "label" | "dir" | "requires">;
+  readonly treePath: string;
+  readonly extraPath?: string;
+  readonly probe?: Pick<CapabilityProbe, "fileExists" | "tcpListening" | "hasCommand">;
+}): Promise<LocalHeavyCapabilityResult> => {
+  const reqs = p.check.requires ?? [];
+  if (reqs.length === 0) return { kind: "ok" };
+  const fileExistsFn = p.probe?.fileExists ?? (async (rel: string) => existsSync(join(p.treePath, rel)));
+  const tcpFn = p.probe?.tcpListening ?? ((host: string, port: number) => probeService({ kind: "tcp", host, port }));
+  const cmdFn =
+    p.probe?.hasCommand ??
+    ((bin: string) =>
+      commandAvailableInWorktree(p.treePath, bin, {
+        ...(p.check.dir !== "" ? { dir: p.check.dir } : {}),
+        ...(p.extraPath !== undefined ? { extraPath: p.extraPath } : {}),
+      }));
+
+  try {
+    for (const req of reqs) {
+      if (req.startsWith("env:")) {
+        const rel = req.slice(4);
+        if (!(await fileExistsFn(rel))) {
+          return { kind: "skip", reason: `Workflow heavy check skipped: ${p.check.label} (missing env file ${rel})` };
+        }
+      } else if (req.startsWith("tcp:")) {
+        const spec = req.slice(4);
+        const at = spec.lastIndexOf(":");
+        const host = at === -1 ? "127.0.0.1" : spec.slice(0, at);
+        const port = Number(at === -1 ? spec : spec.slice(at + 1));
+        if (!Number.isInteger(port) || port < 1 || port > 65535 || !(await tcpFn(host, port))) {
+          return {
+            kind: "wait",
+            reason: `Workflow heavy check "${p.check.label}" waiting for required service at ${host}:${port}`,
+          };
+        }
+      } else if (req.startsWith("cmd:")) {
+        const bin = req.slice(4);
+        if (!(await cmdFn(bin))) {
+          return { kind: "skip", reason: `Workflow heavy check skipped: ${p.check.label} (required tool "${bin}" not installed)` };
+        }
+      }
+    }
+    return { kind: "ok" };
+  } catch (err) {
+    return {
+      kind: "wait",
+      reason: `Workflow heavy check "${p.check.label}" failed requirement probe: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+};
+
+/**
+ * Resolves `tier2PreMerge` heavy check candidates declared in `aftermath.workflow.json` WITHOUT
+ * probing local OS or `requires` yet, so `mergeOne` can choose runner placement first and probe
+ * local `cmd:` / `env:` / `tcp:` after dependency installation.
  */
 export const resolvePreMergeHeavyChecks = (p: {
   readonly repoRoot: string;
   readonly treePath: string;
   readonly changedFiles: ReadonlyArray<string>;
   readonly risk: RiskLevel;
-}): Effect.Effect<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>> =>
+  /** Pre-merge `main` commit SHA used to verify a missing target genuinely existed before this merge. */
+  readonly targetSha?: string;
+}): Effect.Effect<PreMergeHeavyChecksResult> =>
   Effect.gen(function* () {
     const realRoot = realpathOrSelf(p.repoRoot);
-    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) return [];
-    const resolved = yield* resolveCardChecks({
-      trustedRepoRoot: realRoot,
-      worktree: p.treePath,
-      changedFiles: p.changedFiles,
-      risk: p.risk,
-      stage: "merge",
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
-    if (resolved === null || !resolved.ok) return [];
+    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) {
+      return { kind: "ok" as const, checks: [], skips: [] };
+    }
+    const cfg = yield* loadWorkflowConfig(realRoot);
+    if (isWorkflowConfigError(cfg)) {
+      return {
+        kind: "ok" as const,
+        checks: [],
+        skips: [`Workflow heavy checks skipped: invalid ${cfg.file} (${cfg.error})`],
+      };
+    }
+    const knownUnitDirs = yield* Effect.promise(() => discoverUnitDirs(p.treePath));
+    const unitNameByPath = yield* Effect.promise(() => discoverUnitNames(p.treePath, knownUnitDirs));
+    const resolved = yield* Effect.promise(() =>
+      resolveWorkflowChecks({
+        config: cfg,
+        changedFiles: p.changedFiles,
+        risk: p.risk,
+        stage: "merge",
+        deferCapabilities: true,
+        probe: {
+          platform: process.platform,
+          fileExists: async (rel) => existsSync(join(p.treePath, rel)),
+          tcpListening: async () => true,
+          hasCommand: async () => true,
+        },
+        knownUnitDirs,
+        unitNameByPath,
+      }),
+    );
     const plan = planVerification({
-      config: resolved.config,
+      config: cfg,
       risk: p.risk,
-      checks: resolved.checks,
+      checks: resolved,
       changedFiles: p.changedFiles,
     });
-    return plan.tier2PreMerge.map((c) => ({ label: c.label, dir: c.dir, command: c.command }));
-  });
+    const baseRef = p.targetSha ?? "HEAD";
+    const baseExistsCache = new Map<string, boolean>();
+    const existedInBase = async (rel: string): Promise<boolean> => {
+      const key = rel.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+      const cached = baseExistsCache.get(key);
+      if (cached !== undefined) return cached;
+      const exists = await pathExistedAtRef(realRoot, baseRef, key);
+      baseExistsCache.set(key, exists);
+      return exists;
+    };
+    const checks: WorkflowHeavyCheckCandidate[] = [];
+    const skips: string[] = [];
+    for (const check of plan.tier2PreMerge) {
+      const missingTarget = yield* Effect.promise(() =>
+        missingHeavyCheckTarget({
+          treePath: p.treePath,
+          def: check.def,
+          changedFiles: p.changedFiles,
+          existedInBase,
+        }),
+      );
+      if (missingTarget !== null) {
+        skips.push(`Workflow heavy check skipped: ${check.label} (${missingTarget})`);
+        continue;
+      }
+      checks.push({
+        id: check.def.id,
+        label: check.label,
+        dir: check.dir,
+        command: check.command,
+        baseCommand: check.def.command,
+        ...(check.def.timeoutMs !== undefined ? { timeoutMs: check.def.timeoutMs } : {}),
+        ...(check.def.os !== undefined && check.def.os.length > 0 ? { os: check.def.os } : {}),
+        ...(check.def.requires !== undefined && check.def.requires.length > 0 ? { requires: check.def.requires } : {}),
+      });
+    }
+    return { kind: "ok" as const, checks, skips };
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.succeed<PreMergeHeavyChecksResult>({
+            kind: "error",
+            reason: `Workflow heavy checks failed unexpectedly: ${Cause.pretty(cause).split("\n")[0] ?? "internal error"}`,
+          }),
+    ),
+  );
 
 /**
  * Prepares JS/TS dependencies (cloning root + workspace `node_modules` from the project checkout

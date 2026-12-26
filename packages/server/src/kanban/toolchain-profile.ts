@@ -10,6 +10,7 @@ import {
   DEFAULT_WORKFLOW_MERGE_CONFIG,
   DEFAULT_WORKFLOW_REVIEW_CONFIG,
   ECOSYSTEM_KINDS,
+  MERGE_CHECK_KEY_MAX,
   WORKFLOW_CHECKS_MAX,
   WORKFLOW_CONFIG_FILE,
   WORKFLOW_CONFIG_MAX_BYTES,
@@ -701,30 +702,47 @@ export interface CapabilityProbe {
   readonly hasCommand: (binary: string) => Promise<boolean>;
 }
 
-const commandOnPath = (binary: string): Promise<boolean> =>
+/** Maximum command length accepted by remote runners (`RunMergeCheck` schema: `MERGE_CHECK_KEY_MAX * 2` = 4000). */
+export const WORKFLOW_COMMAND_MAX_LENGTH = MERGE_CHECK_KEY_MAX * 2;
+
+const commandOnPath = (binary: string, extraPath?: string): Promise<boolean> =>
   new Promise((resolve) => {
     const cmd = process.platform === "win32" ? "where" : "which";
-    execFile(cmd, [binary], { timeout: 5_000 }, (err) => resolve(err === null));
+    const env =
+      extraPath === undefined || extraPath === ""
+        ? process.env
+        : { ...process.env, PATH: extraPath };
+    execFile(cmd, [binary], { timeout: 5_000, env }, (err) => resolve(err === null));
   });
 
-const commandAvailable = async (worktree: string, binary: string): Promise<boolean> => {
-  if (await commandOnPath(binary)) return true;
+export const commandAvailableInWorktree = async (
+  worktree: string,
+  binary: string,
+  opts?: { readonly dir?: string; readonly extraPath?: string },
+): Promise<boolean> => {
+  if (await commandOnPath(binary, opts?.extraPath)) return true;
   if (!/^[\w.-]+$/.test(binary)) return false;
-  const localCandidates =
-    process.platform === "win32"
-      ? [join(worktree, "node_modules", ".bin", `${binary}.cmd`), join(worktree, "node_modules", ".bin", binary)]
-      : [join(worktree, "node_modules", ".bin", binary)];
-  for (const candidate of localCandidates) {
-    if (await fileExists(candidate)) return true;
+  const dirs = opts?.dir !== undefined && opts.dir !== "" ? [worktree, join(worktree, opts.dir)] : [worktree];
+  for (const base of dirs) {
+    const localCandidates =
+      process.platform === "win32"
+        ? [join(base, "node_modules", ".bin", `${binary}.cmd`), join(base, "node_modules", ".bin", binary)]
+        : [join(base, "node_modules", ".bin", binary)];
+    for (const candidate of localCandidates) {
+      if (await fileExists(candidate)) return true;
+    }
   }
   return false;
 };
 
-export const defaultCapabilityProbe = (worktree: string): CapabilityProbe => ({
+export const defaultCapabilityProbe = (
+  worktree: string,
+  opts?: { readonly dir?: string; readonly extraPath?: string },
+): CapabilityProbe => ({
   platform: process.platform,
   fileExists: (rel) => fileExists(join(worktree, rel)),
   tcpListening: (host, port) => probeService({ kind: "tcp", host, port }),
-  hasCommand: (bin) => commandAvailable(worktree, bin),
+  hasCommand: (bin) => commandAvailableInWorktree(worktree, bin, opts),
 });
 
 export interface ResolvedWorkflowCheck {
@@ -755,7 +773,6 @@ export const checkAppliesToRisk = (
   if (stage === "hand-in") return def.tier === "fast";
   if (stage === "post-merge") return def.tier === "heavy" || def.tier === "integration";
   if (risk === "light") return def.tier === "fast";
-  if (risk === "normal") return def.tier === "fast" || def.tier === "integration";
   return true;
 };
 
@@ -799,16 +816,17 @@ export const resolveWorkflowChecks = async (p: {
   readonly probe: CapabilityProbe;
   readonly knownUnitDirs?: ReadonlyArray<string>;
   readonly unitNameByPath?: ReadonlyMap<string, string>;
+  /** When true, skip local OS and `requires` checks so callers can choose runner placement & install deps first. */
+  readonly deferCapabilities?: boolean;
 }): Promise<ReadonlyArray<ResolvedWorkflowCheck>> => {
   const out: ResolvedWorkflowCheck[] = [];
-  const quote = (s: string) => shellQuote(s, p.probe.platform);
 
   for (const def of p.config.checks) {
     const label = def.label ?? def.id;
     const dir = def.dir ?? "";
     if (!checkAppliesToRisk(def, p.risk, p.stage)) continue;
 
-    if (def.os !== undefined && def.os.length > 0 && !def.os.includes(p.probe.platform as CheckOs)) {
+    if (!p.deferCapabilities && def.os !== undefined && def.os.length > 0 && !def.os.includes(p.probe.platform as CheckOs)) {
       out.push({
         def,
         label,
@@ -832,36 +850,46 @@ export const resolveWorkflowChecks = async (p: {
       continue;
     }
 
-    // Check capability requirements (`env:`, `tcp:`, `cmd:`)
-    let missingReq: string | null = null;
-    for (const req of def.requires ?? []) {
-      if (req.startsWith("env:")) {
-        const rel = req.slice(4);
-        if (!(await p.probe.fileExists(rel))) {
-          missingReq = `missing env file ${rel}`;
-          break;
-        }
-      } else if (req.startsWith("tcp:")) {
-        const spec = req.slice(4);
-        const at = spec.lastIndexOf(":");
-        const host = at === -1 ? "127.0.0.1" : spec.slice(0, at);
-        const port = Number(at === -1 ? spec : spec.slice(at + 1));
-        if (!(await p.probe.tcpListening(host, port))) {
-          missingReq = `service not reachable at ${host}:${port}`;
-          break;
-        }
-      } else if (req.startsWith("cmd:")) {
-        const bin = req.slice(4);
-        if (!(await p.probe.hasCommand(bin))) {
-          missingReq = `required tool "${bin}" not installed`;
-          break;
+    // Check capability requirements (`env:`, `tcp:`, `cmd:`) unless deferred until runner placement & deps install.
+    if (!p.deferCapabilities) {
+      let missingReq: string | null = null;
+      for (const req of def.requires ?? []) {
+        if (req.startsWith("env:")) {
+          const rel = req.slice(4);
+          if (!(await p.probe.fileExists(rel))) {
+            missingReq = `missing env file ${rel}`;
+            break;
+          }
+        } else if (req.startsWith("tcp:")) {
+          const spec = req.slice(4);
+          const at = spec.lastIndexOf(":");
+          const host = at === -1 ? "127.0.0.1" : spec.slice(0, at);
+          const port = Number(at === -1 ? spec : spec.slice(at + 1));
+          if (!(await p.probe.tcpListening(host, port))) {
+            missingReq = `service not reachable at ${host}:${port}`;
+            break;
+          }
+        } else if (req.startsWith("cmd:")) {
+          const bin = req.slice(4);
+          if (!(await p.probe.hasCommand(bin))) {
+            missingReq = `required tool "${bin}" not installed`;
+            break;
+          }
         }
       }
+      if (missingReq !== null) {
+        out.push({ def, label, command: def.command, dir, skipReason: `environment: ${missingReq}` });
+        continue;
+      }
     }
-    if (missingReq !== null) {
-      out.push({ def, label, command: def.command, dir, skipReason: `environment: ${missingReq}` });
-      continue;
-    }
+
+    const effectivePlatform: NodeJS.Platform =
+      p.deferCapabilities && def.os !== undefined && def.os.length > 0 && !def.os.includes(p.probe.platform as CheckOs)
+        ? def.os[0] === "win32"
+          ? "win32"
+          : "linux"
+        : p.probe.platform;
+    const quote = (s: string) => shellQuote(s, effectivePlatform);
 
     let command = def.command;
     const touchesManifest = matchingFiles.some((f) =>
@@ -880,7 +908,7 @@ export const resolveWorkflowChecks = async (p: {
         .filter((n): n is string => n !== undefined && n !== "");
 
       const safeForWin = (items: ReadonlyArray<string>): boolean =>
-        p.probe.platform !== "win32" || items.every((s) => !UNSAFE_WIN32_SHELL_CHARS.test(s));
+        effectivePlatform !== "win32" || items.every((s) => !UNSAFE_WIN32_SHELL_CHARS.test(s));
 
       const values: Record<string, string | null> = {
         unitPaths: targets.unitPaths.length > 0 && safeForWin(targets.unitPaths) ? targets.unitPaths.map(quote).join(" ") : null,
@@ -898,7 +926,11 @@ export const resolveWorkflowChecks = async (p: {
       const canSubstitute = usedKeys.length > 0 && usedKeys.every((k) => values[k] !== null && values[k] !== undefined);
       if (canSubstitute) {
         // Single-pass replacement guarantees substituted values are NEVER re-scanned as placeholders (B1).
-        command = def.affectedCommand.replace(PLACEHOLDER_RE, (_m, key: string) => values[key]!);
+        const expanded = def.affectedCommand.replace(PLACEHOLDER_RE, (_m, key: string) => values[key]!);
+        // Runner RPC enforces a 4000-char limit (`MERGE_CHECK_KEY_MAX * 2`); fall back to plain `def.command` if exceeded.
+        if (expanded.length <= WORKFLOW_COMMAND_MAX_LENGTH) {
+          command = expanded;
+        }
       }
     }
 

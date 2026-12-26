@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   MERGE_CHECK_MAX_CHARS,
   MERGE_CHECKS_MAX,
+  type CheckOs,
   type MergeQueuedBy,
   type MergeState,
   type ProjectPackageManager,
@@ -76,6 +77,13 @@ import { reportResultNames } from "./test-run.js";
 import { orderStacksBottomUp } from "./stack-sync.js";
 import { verifyConflictResolution, type ConflictResolutionStats } from "./conflict-fixer.js";
 import { executeMergeTrainBatch, planMergeBatch } from "./merge-train.js";
+import {
+  checkLocalHeavyOs,
+  probeLocalHeavyRequirements,
+  type LocalHeavyCapabilityResult,
+  type PreMergeHeavyChecksResult,
+  type WorkflowHeavyCheckCandidate,
+} from "./workflow-v2-runtime.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
 
 /**
@@ -384,6 +392,13 @@ export interface ResolvedCheck {
   /** Relative to the merge worktree ("" for its root). */
   readonly dir: string;
   readonly command: string;
+  /** Unexpanded base command used by `mainRedWhy` so `{files}` with brand-new files never blames `main`. */
+  readonly mainCommand?: string;
+  /** Optional per-check timeout override (ms); defaults to `MERGE_CHECK_TIMEOUT_MS`. */
+  readonly timeoutMs?: number;
+  /** Local-only metadata for workflow heavy checks (evaluated AFTER runner placement & dependency install). */
+  readonly heavyOs?: ReadonlyArray<CheckOs>;
+  readonly heavyRequires?: ReadonlyArray<string>;
   /**
    * AFT-562: set when the check is skipped, not run: why (a configured Aftermath-only check whose
    * script the merged tree lacks). The merge goes on; the note is the card's activity.
@@ -844,6 +859,7 @@ export interface MergeDeps {
     readonly command: string;
     readonly sandbox: SandboxPolicy | null;
     readonly env?: Readonly<Record<string, string>>;
+    readonly timeoutMs?: number;
   }) => Effect.Effect<CheckOutcome>;
   /**
    * AFT-576: the env that makes a sandboxed check in `tree` run the checkout's (`root`) pinned
@@ -973,13 +989,22 @@ export interface MergeDeps {
       }
     | { readonly resolved: false; readonly reason: string }
   >;
-  /** Board Workflow v2.1: `tier2PreMerge` heavy checks from `aftermath.workflow.json` run inside `mergeOne` (optional). */
+  /** Board Workflow v2.1: `tier2PreMerge` heavy check candidates from `aftermath.workflow.json` run inside `mergeOne` (optional). */
   readonly workflowHeavyChecks?: (p: {
     readonly projectId: string;
     readonly treePath: string;
+    readonly targetSha: string;
     readonly changedFiles: ReadonlyArray<string>;
     readonly risk: RiskLevel;
-  }) => Effect.Effect<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>>;
+  }) => Effect.Effect<PreMergeHeavyChecksResult>;
+  /** Optional seam for probing local heavy check `requires` (`env:`/`cmd:`/`tcp:`) AFTER `installInto` (tests). */
+  readonly probeHeavyRequirements?: (p: {
+    readonly check: Pick<WorkflowHeavyCheckCandidate, "label" | "dir" | "requires">;
+    readonly treePath: string;
+    readonly extraPath?: string;
+  }) => Promise<LocalHeavyCapabilityResult>;
+  /** Optional local platform override for OS matching on `this-mac` placements (tests). */
+  readonly localPlatform?: NodeJS.Platform;
   /** Board Workflow v2.1 (Phase 5): repo-external hidden holdout verification checks with sanitized output (optional). */
   readonly hiddenChecks?: (p: {
     readonly projectId: string;
@@ -1618,12 +1643,12 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       const commands = yield* deps.checks(projectId);
       /** AFT-613: main's health checks all ran and passed on the merged tree. */
       let staticGreen = false;
-      if (commands.length > 0) {
+      if (commands.length > 0 || deps.workflowHeavyChecks !== undefined) {
         // AFT-596: the project's environment. A service its checks need that does not answer: the
         // card waits (an environment problem, never a failed check, no round), retried by the sync
         // cycle until it answers.
         const env = deps.environment === undefined ? null : yield* deps.environment(projectId);
-        if (env !== null) {
+        if (commands.length > 0 && env !== null) {
           const down = yield* (deps.servicesDown ?? servicesDown)(env.services);
           if (down.length > 0) return yield* waiting(servicesDownReason(down));
         }
@@ -1684,38 +1709,97 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         // unchecked on what every user hits.
         const unverified = deps.mainUnverified === undefined ? null : yield* deps.mainUnverified(projectId);
         const baseResolved = withCoreSet(runnableChecks(all), unverified);
-        const extraHeavy =
+        const heavyPlan: PreMergeHeavyChecksResult =
           deps.workflowHeavyChecks === undefined
-            ? []
+            ? { kind: "ok", checks: [], skips: [] }
             : yield* deps
                 .workflowHeavyChecks({
                   projectId,
                   treePath: path,
+                  targetSha,
                   changedFiles: paths,
                   risk: card.risk ?? "normal",
                 })
-                .pipe(Effect.catchCause(() => Effect.succeed([])));
-        const seenCmds = new Set(baseResolved.map((c) => `${c.dir}\0${c.command}`));
-        const resolved = [
-          ...baseResolved,
-          ...extraHeavy
-            .filter((c) => !seenCmds.has(`${c.dir}\0${c.command}`))
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.failCause(cause)
+                      : Effect.succeed<PreMergeHeavyChecksResult>({
+                          kind: "error",
+                          reason: `Workflow heavy checks failed: ${Cause.pretty(cause).split("\n")[0] ?? "internal error"}`,
+                        }),
+                  ),
+                );
+        if (heavyPlan.kind === "error") {
+          return yield* waiting(heavyPlan.reason);
+        }
+        for (const skipNote of heavyPlan.skips) {
+          yield* log(`merge ${cardId}: ${skipNote}`);
+          if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, skipNote);
+        }
+        if (commands.length === 0 && heavyPlan.checks.length > 0 && env !== null) {
+          const down = yield* (deps.servicesDown ?? servicesDown)(env.services);
+          if (down.length > 0) return yield* waiting(servicesDownReason(down));
+        }
+        // Preserve heavy check `timeoutMs` even when the same command is already configured in `merge.checks`.
+        const heavyByKey = new Map<string, WorkflowHeavyCheckCandidate>();
+        for (const h of heavyPlan.checks) {
+          heavyByKey.set(`${h.dir}\0${h.command}`, h);
+          if (h.baseCommand !== h.command) heavyByKey.set(`${h.dir}\0${h.baseCommand}`, h);
+        }
+        const mergedBase = baseResolved.map((c) => {
+          const match = heavyByKey.get(`${c.dir}\0${c.command}`) ?? heavyByKey.get(`${c.dir}\0${c.configured}`);
+          if (match === undefined) return c;
+          return {
+            ...c,
+            ...(match.timeoutMs !== undefined && c.timeoutMs === undefined ? { timeoutMs: match.timeoutMs } : {}),
+          };
+        });
+        const seenCmds = new Set(mergedBase.flatMap((c) => [`${c.dir}\0${c.command}`, `${c.dir}\0${c.configured}`]));
+        const candidateResolved = [
+          ...mergedBase,
+          ...heavyPlan.checks
+            .filter((c) => !seenCmds.has(`${c.dir}\0${c.command}`) && !seenCmds.has(`${c.dir}\0${c.baseCommand}`))
             .map((c): ResolvedCheck & { readonly configured: string } => ({
               label: c.label,
               dir: c.dir,
               command: c.command,
-              configured: c.command,
+              ...(c.baseCommand !== c.command ? { mainCommand: c.baseCommand } : {}),
+              ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}),
+              ...(c.os !== undefined && c.os.length > 0 ? { heavyOs: c.os } : {}),
+              ...(c.requires !== undefined && c.requires.length > 0 ? { heavyRequires: c.requires } : {}),
+              configured: c.baseCommand,
             })),
         ];
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
-        // AFT-629: where each check runs, chosen before anything is installed (a check no machine
-        // may run now waits, like a service that is down: retried on the sync cycle).
-        const placements: MergeRunnerChoice[] = [];
-        for (const check of resolved) placements.push(deps.runner === undefined ? ON_THIS_MAC : yield* deps.runner.choose(projectId, check.configured));
-        const unplaced = placements.findIndex((p) => p.kind === "none");
+        // AFT-629: where each check runs, chosen BEFORE local OS / tool probing and before anything is
+        // installed (a check no machine may run now waits, like a service that is down: retried on the sync cycle).
+        const rawPlacements: MergeRunnerChoice[] = [];
+        for (const check of candidateResolved) {
+          rawPlacements.push(deps.runner === undefined ? ON_THIS_MAC : yield* deps.runner.choose(projectId, check.configured));
+        }
+        const unplaced = rawPlacements.findIndex((p) => p.kind === "none");
         if (unplaced >= 0) {
-          const none = placements[unplaced] as Extract<MergeRunnerChoice, { kind: "none" }>;
-          return yield* waiting(noRunnerReason(resolved[unplaced]!.label, none.why));
+          const none = rawPlacements[unplaced] as Extract<MergeRunnerChoice, { kind: "none" }>;
+          return yield* waiting(noRunnerReason(candidateResolved[unplaced]!.label, none.why));
+        }
+        // Check local OS compatibility ONLY for heavy checks placed on `this-mac` (remote runners have their own OS).
+        const localPlatform = deps.localPlatform ?? process.platform;
+        const resolved: Array<ResolvedCheck & { readonly configured: string }> = [];
+        const placements: MergeRunnerChoice[] = [];
+        for (let i = 0; i < candidateResolved.length; i += 1) {
+          const check = candidateResolved[i]!;
+          const placed = rawPlacements[i]!;
+          if (placed.kind === "this-mac" && check.heavyOs !== undefined && check.heavyOs.length > 0) {
+            const osSkip = checkLocalHeavyOs({ label: check.label, os: check.heavyOs }, localPlatform);
+            if (osSkip !== null) {
+              yield* log(`merge ${cardId}: ${osSkip}`);
+              if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, osSkip);
+              continue;
+            }
+          }
+          resolved.push(check);
+          placements.push(placed);
         }
         const anyHere = placements.some((p) => p.kind === "this-mac");
         // Review of AFT-629: the runner installs with the manager the guards checked (`installGuards`:
@@ -1733,7 +1817,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             command: check.command,
             env,
             packageManager: runnerManager,
-            timeoutMs: MERGE_CHECK_TIMEOUT_MS,
+            timeoutMs: check.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
           });
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
@@ -1822,18 +1906,22 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           Effect.gen(function* () {
             const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
             if (nightly !== null) return { why: nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`, errors: [] };
-            const key = `${git.realRoot}\0${targetSha}\0${check.dir}\0${check.command}`;
+            // Always test main with the unexpanded base command so `{files}` referencing brand-new
+            // card files never falsely declares main red.
+            const mainCmd = check.mainCommand ?? check.command;
+            const key = `${git.realRoot}\0${targetSha}\0${check.dir}\0${mainCmd}`;
             let fails = mainCheckFails.get(key);
             if (fails === undefined) {
               const mainPath = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, targetSha).pipe(Effect.option));
               if (mainPath === null) return null;
+              if (check.dir !== "" && !existsSync(join(mainPath, check.dir))) return null;
               // AFT-610: the same env the card's tree ran with (its output masked), so a check that
               // needs a project secret never blames main for the secret it lacked.
               const mainEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
               let ran: CheckOutcome;
               if (placed.kind === "machine") {
                 // AFT-629: on the runner the card's check ran on (its setup, its tools), main's tree sent.
-                const remote = yield* onRunner(placed.machineId, check, mainPath, targetSha, mainEnv.env);
+                const remote = yield* onRunner(placed.machineId, { ...check, command: mainCmd }, mainPath, targetSha, mainEnv.env);
                 // A runner lost or unable tells nothing about main: the card's failure stands.
                 if (remote.kind === "lost" || remote.kind === "unavailable") return null;
                 ran = remote;
@@ -1849,9 +1937,10 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
                 if (policy === undefined) return null;
                 ran = yield* (deps.runCheck ?? runCheck)({
                   cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
-                  command: check.command,
+                  command: mainCmd,
                   sandbox: policy,
                   env: { ...mainEnv.env, ...checkCacheEnv(mainPath), ...mainPin.env },
+                  ...(check.timeoutMs !== undefined ? { timeoutMs: check.timeoutMs } : {}),
                 });
               }
               const onMain = maskSecretsDeep(ran, mainEnv.secretValues);
@@ -1928,10 +2017,47 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             pinEnv = pinned.env;
           }
         }
+        // Probe local `cmd:` / `env:` / `tcp:` requirements for `this-mac` heavy checks AFTER
+        // dependency installation (`installInto`) and `pinEnv` preparation.
+        const runnableChecksFinal: Array<{
+          readonly check: ResolvedCheck & { readonly configured: string };
+          readonly placed: MergeRunnerChoice;
+        }> = [];
+        const probeHeavy = deps.probeHeavyRequirements ?? probeLocalHeavyRequirements;
+        for (let i = 0; i < resolved.length; i += 1) {
+          const check = resolved[i]!;
+          const placed = placements[i]!;
+          if (placed.kind === "this-mac" && check.heavyRequires !== undefined && check.heavyRequires.length > 0) {
+            const reqOutcome = yield* Effect.promise(() =>
+              probeHeavy({
+                check: { label: check.label, dir: check.dir, requires: check.heavyRequires },
+                treePath: path,
+                ...(pinEnv.PATH !== undefined ? { extraPath: pinEnv.PATH } : {}),
+              }),
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.succeed<LocalHeavyCapabilityResult>({
+                      kind: "wait",
+                      reason: `Workflow heavy check "${check.label}" failed requirement probe: ${Cause.pretty(cause).split("\n")[0] ?? "internal error"}`,
+                    }),
+              ),
+            );
+            if (reqOutcome.kind === "wait") {
+              return yield* waiting(reqOutcome.reason);
+            }
+            if (reqOutcome.kind === "skip") {
+              yield* log(`merge ${cardId}: ${reqOutcome.reason}`);
+              if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, reqOutcome.reason);
+              continue;
+            }
+          }
+          runnableChecksFinal.push({ check, placed });
+        }
         const run = deps.runCheck ?? runCheck;
         let skips: SandboxSkips | null = null;
-        for (const [index, check] of resolved.entries()) {
-          const placed = placements[index]!;
+        for (const { check, placed } of runnableChecksFinal) {
           if (!(yield* mark("merging", placed.kind === "machine" ? runnerCheckLabel(check.label, placed.name) : check.label)))
             return { kind: "skipped", reason: "left Merge" } as const;
           // Board Workflow v2.1: sound pass reuse skips identical already-attested checks in 0ms.
@@ -1971,7 +2097,13 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             // node_modules/target, which breaks Vitest `.vite-temp` & Cargo builds; cleaning on
             // release wipes root + nested `packages/*/node_modules`, `.venv`, `target`, `.build`).
             if (warmSlot !== null) slotPoisoned = true;
-            ran = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } });
+            ran = yield* run({
+              cwd,
+              command: check.command,
+              sandbox: policy,
+              env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv },
+              ...(check.timeoutMs !== undefined ? { timeoutMs: check.timeoutMs } : {}),
+            });
           }
           const checkDurationMs = Math.max(0, Date.now() - checkStarted);
           // Its output is masked of the secrets before it reaches the card's note or a fix agent.
@@ -2037,7 +2169,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         }
         // AFT-613: every check main's health runs (the whole-tree typecheck and lint) passed on
         // this exact tree: once it is main, main is green there without checking it again.
-        const ranChecks = new Set(resolved.map((c) => `${c.dir}\0${c.command}`));
+        const ranChecks = new Set(runnableChecksFinal.map(({ check }) => `${check.dir}\0${check.command}`));
         const healthChecks = mainHealthChecks(resolveChecks(commands, [], (rel) => existsSync(join(path, rel)), null, unitTestSourceAt(profile, path)));
         staticGreen = healthChecks.length > 0 && healthChecks.every((c) => ranChecks.has(`${c.dir}\0${c.command}`));
         const passed = deps.checksPassed;

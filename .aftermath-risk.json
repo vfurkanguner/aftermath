@@ -15,6 +15,7 @@
     { "paths": ["packages/server/src/kanban/", "packages/server/src/scheduled/board-*"], "level": "strict", "why": "the board's own pipeline" },
     { "paths": ["scripts/board-e2e*", "scripts/board-test-wait.mjs", "e2e/helpers/", "e2e/fixtures/", "e2e/*.mjs", "e2e/playwright.config.ts", "e2e/quarantine.json", "packages/server/src/test-support/"], "level": "strict", "why": "the test harness" },
     { "paths": ["scripts/package*", "scripts/signing*", "scripts/check-*", "scripts/node-pty-helper.mjs", "apps/desktop/electron-builder*", "apps/desktop/build/", "packages/server/src/self-update/", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"], "level": "strict", "why": "packaging and self-update" },
+    { "paths": ["apps/device-helper/"], "level": "strict", "why": "native Swift helper (built outside merge sandbox)" },
     { "paths": ["infra/"], "level": "strict", "why": "deployed infrastructure" }
   ]
 }

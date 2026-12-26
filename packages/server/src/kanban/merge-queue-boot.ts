@@ -546,17 +546,29 @@ export const startMergeQueue = (
           }),
         ),
       // Board Workflow v2.1: run `tier2PreMerge` heavy checks from `aftermath.workflow.json` pre-merge.
-      workflowHeavyChecks: ({ projectId, treePath, changedFiles: files, risk }) =>
+      workflowHeavyChecks: ({ projectId, treePath, targetSha, changedFiles: files, risk }) =>
         Effect.gen(function* () {
           const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
-          if (project === null) return [];
+          if (project === null) {
+            return { kind: "error" as const, reason: "Project not found while resolving workflow heavy checks." };
+          }
           return yield* resolvePreMergeHeavyChecks({
             repoRoot: project.path,
             treePath,
+            targetSha,
             changedFiles: files,
             risk,
           });
-        }).pipe(orElse<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>>([])),
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.succeed({
+                  kind: "error" as const,
+                  reason: `Workflow heavy checks failed: ${Cause.pretty(cause).split("\n")[0] ?? "internal error"}`,
+                }),
+          ),
+        ),
       // Board Workflow v2.1 (Phase 5, B3): Repo-external Hidden Holdout Verification Checks (fail-closed).
       hiddenChecks: ({ projectId, treePath }) =>
         Effect.gen(function* () {

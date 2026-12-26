@@ -130,8 +130,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0101_card_keep_sandboxed`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 101;
+/** The newest migration this helper undoes (`0105_ci_step_telemetry`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 105;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -177,6 +177,12 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
+  // 0105, 0104, 0103, 0102: Board Workflow v2.1 tables (their indexes go with them).
+  for (const table of ["ci_step_telemetry", "card_stacks", "worktree_slots", "check_attestations"]) {
+    if (!hasTable(table)) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
   // 0101: a column of `cards`.
   dropColumns([["cards", "keep_sandboxed"]]);
   // 0100, 0099, then 0098: each table before the one it references.

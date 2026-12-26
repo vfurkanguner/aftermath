@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { WORKFLOW_CONFIG_FILE, type SandboxPolicy } from "@aftermath/contracts";
+import { RISK_POLICY_FILE, WORKFLOW_CONFIG_FILE, type SandboxPolicy } from "@aftermath/contracts";
 import { Effect, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as AttestationDb from "../db/check-attestations.js";
@@ -17,7 +17,15 @@ import type { RefMoveLog } from "../git/sync.js";
 import { changedFiles } from "../git/worktree.js";
 import { harnessCwdSockets } from "../sandbox/harness-policy.js";
 import { makeMergeQueue, mergeOne, type MergeCard, type MergeQueueDeps } from "./merge-queue.js";
-import { isWorkflowConfigError, loadWorkflowConfig, parseWorkflowConfig } from "./toolchain-profile.js";
+import { changeRiskFrom, parseRiskPolicy } from "./risk-policy.js";
+import {
+  checkAppliesToRisk,
+  isWorkflowConfigError,
+  loadWorkflowConfig,
+  parseWorkflowConfig,
+  resolveWorkflowChecks,
+  WORKFLOW_COMMAND_MAX_LENGTH,
+} from "./toolchain-profile.js";
 import { planVerification } from "./verify-dag.js";
 import { resolveCardChecks } from "./workflow-v2.js";
 import {
@@ -556,7 +564,19 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
         {
           ...deps,
           workflowHeavyChecks: () =>
-            Effect.succeed([{ label: "Swift device-helper build", dir: "", command: "swift build --heavy" }]),
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "device-helper-build",
+                  label: "Swift device-helper build",
+                  dir: "",
+                  command: "swift build --heavy",
+                  baseCommand: "swift build --heavy",
+                },
+              ],
+              skips: [],
+            }),
           runCheck: (spec) =>
             Effect.sync(() => {
               ranHeavyCmds.push(spec.command);
@@ -779,7 +799,10 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     expect(plan.tier1Parallel.some((c) => c.def.id === "unit-tests")).toBe(true);
     expect(plan.needsTestWritingTurn).toBe(false);
 
-    // Pre-merge heavy checks: 0 for non-device-helper changes, device-helper-build when apps/device-helper/** changes on darwin!
+    // device-helper-build is NOT in aftermath.workflow.json (Swift is blocked by ESCAPE_RULES in the
+    // merge sandbox and runs via scripts/board-e2e/outside-checks.mjs instead). Instead, .aftermath-risk.json
+    // marks apps/device-helper/ as strict so Swift+TS cards NEVER skip E2E!
+    expect(parsed.checks.some((c) => c.id === "device-helper-build")).toBe(false);
     const heavyUnrelated = await Effect.runPromise(
       resolvePreMergeHeavyChecks({
         repoRoot,
@@ -788,18 +811,87 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
         risk: "normal",
       }),
     );
-    expect(heavyUnrelated).toEqual([]);
-    if (process.platform === "darwin") {
-      const heavySwift = await Effect.runPromise(
-        resolvePreMergeHeavyChecks({
-          repoRoot,
-          treePath: repoRoot,
-          changedFiles: ["apps/device-helper/Sources/main.swift"],
+    expect(heavyUnrelated).toEqual({ kind: "ok", checks: [], skips: [] });
+
+    const riskRaw = readFileSync(join(repoRoot, RISK_POLICY_FILE), "utf8");
+    const riskPolicy = parseRiskPolicy(RISK_POLICY_FILE, riskRaw);
+    expect("error" in riskPolicy).toBe(false);
+    if ("error" in riskPolicy) return;
+    const mixedFiles = ["apps/device-helper/Sources/DeviceHelper/Protocol.swift", "packages/contracts/src/workflow.ts"];
+    const mixedRisk = changeRiskFrom({ policies: [{ path: RISK_POLICY_FILE, text: riskRaw }], changedLines: 10 }, mixedFiles);
+    expect(mixedRisk.level).toBe("strict");
+
+    // Prove a card touching BOTH Swift (apps/device-helper/) and TS never skips E2E even when all TS Tier 0/1 checks
+    // already have valid passing attestations on HEAD^{tree}!
+    const mixedRepo = freshDir("wf-swift-ts-e2e-");
+    const mixedData = join(freshDir("wf-swift-ts-db-"), "data");
+    await mkdir(join(mixedRepo, "apps", "device-helper", "Sources", "DeviceHelper"), { recursive: true });
+    await mkdir(join(mixedRepo, "packages", "contracts", "src"), { recursive: true });
+    await mkdir(mixedData, { recursive: true });
+    await initRepo(mixedRepo);
+    await writeFile(join(mixedRepo, RISK_POLICY_FILE), riskRaw);
+    await writeFile(
+      join(mixedRepo, WORKFLOW_CONFIG_FILE),
+      workflowJson({
+        checks: [{ id: "ts-fast", tier: "fast", scope: "repo", command: "echo ok", inputs: ["**/*.ts"] }],
+      }),
+    );
+    await writeFile(join(mixedRepo, "apps", "device-helper", "Sources", "DeviceHelper", "Protocol.swift"), "struct P {}\n");
+    await writeFile(join(mixedRepo, "packages", "contracts", "src", "workflow.ts"), "export const x = 1;\n");
+    await git(mixedRepo, "add", ".");
+    await git(mixedRepo, "commit", "-m", "swift+ts change");
+    const mixedHead = (await git(mixedRepo, "rev-parse", "HEAD")).stdout.trim();
+    const mixedComputedRisk = changeRiskFrom({ policies: [{ path: RISK_POLICY_FILE, text: riskRaw }], changedLines: 10 }, mixedFiles);
+    expect(mixedComputedRisk.level).toBe("strict");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const proj = yield* Projects.insertOrGet({ name: "mixed", path: mixedRepo });
+        yield* Cards.insert({
+          id: "c-swift-ts",
+          projectId: proj.id,
+          column: "review",
+          rank: "a0",
+          title: "Swift + TS Card",
+          description: "",
+          agent: "claude",
+          model: "sonnet",
+          permissionMode: "auto",
+          accountId: "a1",
+        });
+        // Run & attest the TS fast check first so normal-risk would skip E2E, proving strict risk blocks the skip!
+        yield* runParallelTier1Checks({
+          projectId: proj.id,
+          cardId: "c-swift-ts",
+          repoRoot: mixedRepo,
+          worktreePath: mixedRepo,
+          baseSha: mixedHead,
+          changedFiles: mixedFiles,
           risk: "normal",
-        }),
-      );
-      expect(heavySwift.some((c) => c.label === "Swift device-helper build")).toBe(true);
-    }
+          sandbox: { allowWrite: [mixedRepo], denyWrite: [], allowRead: [], denyRead: [] },
+          execCheck: () => Effect.succeed({ kind: "passed" as const }),
+        });
+        const skipIfNormal = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: proj.id,
+          cardId: "c-swift-ts",
+          repoRoot: mixedRepo,
+          worktreePath: mixedRepo,
+          baseSha: mixedHead,
+          changedFiles: mixedFiles,
+          risk: "normal",
+        });
+        expect(skipIfNormal.skip).toBe(true);
+        const skipWithPolicyRisk = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: proj.id,
+          cardId: "c-swift-ts",
+          repoRoot: mixedRepo,
+          worktreePath: mixedRepo,
+          baseSha: mixedHead,
+          changedFiles: mixedFiles,
+          risk: mixedComputedRisk.level,
+        });
+        expect(skipWithPolicyRisk.skip).toBe(false);
+      }).pipe(Effect.provide(dbLayer(mixedData)), Effect.scoped),
+    );
 
     // Regression #11: warm slots directory is allowed to bind unix sockets under harnessCwdSockets
     expect(harnessCwdSockets(repoRoot, join(repoRoot, ".aftermath", "slots", "slot-1"), [])).toBe(true);
@@ -1027,4 +1119,544 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
       }).pipe(Effect.provide(dbLayer(osData)), Effect.scoped),
     );
   }, 20_000);
+
+  it("enforces heavy check invariants in mergeOne & toolchain-profile (items 2–11: empty merge.checks, normal-risk heavy without runOn, post-install cmd probe, skip notes, tcp/error wait, runner-first OS/tool, mainRedWhy base command, timeoutMs everywhere, deleted component skip, 4000-char cap)", async () => {
+    // Item 3: heavy check without `runOn` applies on normal risk at merge (and verify), not dropped!
+    const noRunOnCfg = parseWorkflowConfig(
+      workflowJson({
+        checks: [{ id: "heavy-default", label: "Heavy default", tier: "heavy", scope: "repo", command: "echo heavy", inputs: ["src/**"] }],
+      }),
+    );
+    expect(isWorkflowConfigError(noRunOnCfg)).toBe(false);
+    if (isWorkflowConfigError(noRunOnCfg)) return;
+    expect(checkAppliesToRisk(noRunOnCfg.checks[0]!, "normal", "merge")).toBe(true);
+    expect(checkAppliesToRisk(noRunOnCfg.checks[0]!, "light", "merge")).toBe(false);
+    expect(checkAppliesToRisk(noRunOnCfg.checks[0]!, "normal", "hand-in")).toBe(false);
+
+    // Item 11: {files} expansion exceeding 4000 chars falls back cleanly to plain `def.command`!
+    const longFiles = Array.from({ length: 120 }, (_, i) => `packages/very-long-package-directory-name/src/file-number-${String(i).padStart(3, "0")}.ts`);
+    const longCfg = parseWorkflowConfig(
+      workflowJson({
+        checks: [
+          {
+            id: "lint-long",
+            tier: "heavy",
+            scope: "files",
+            command: "lint-all",
+            affectedCommand: "lint-files {files}",
+            inputs: ["**/*.ts"],
+            runOn: ["normal", "strict"],
+          },
+        ],
+      }),
+    );
+    expect(isWorkflowConfigError(longCfg)).toBe(false);
+    if (isWorkflowConfigError(longCfg)) return;
+    const resolvedLong = await resolveWorkflowChecks({
+      config: longCfg,
+      changedFiles: longFiles,
+      risk: "normal",
+      stage: "merge",
+      probe: { platform: "darwin", fileExists: async () => true, tcpListening: async () => true, hasCommand: async () => true },
+    });
+    expect(resolvedLong[0]?.command).toBe("lint-all");
+    expect(resolvedLong[0]!.command.length).toBeLessThanOrEqual(WORKFLOW_COMMAND_MAX_LENGTH);
+    const resolvedShort = await resolveWorkflowChecks({
+      config: longCfg,
+      changedFiles: ["packages/a/src/one.ts", "packages/a/src/two.ts"],
+      risk: "normal",
+      stage: "merge",
+      probe: { platform: "darwin", fileExists: async () => true, tcpListening: async () => true, hasCommand: async () => true },
+    });
+    expect(resolvedShort[0]?.command).toContain("lint-files ");
+    expect(resolvedShort[0]?.command).toContain("packages/a/src/one.ts");
+
+    // Shared real-git harness for Items 2, 4, 5, 6, 7, 8, 9, 10
+    const repo = freshDir("wf-heavy-invariants-");
+    await git(repo, "init", "-b", "main");
+    await git(repo, "config", "user.email", "test@aftermath.local");
+    await git(repo, "config", "user.name", "Test");
+    await mkdir(join(repo, "apps", "old-comp"), { recursive: true });
+    await writeFile(join(repo, "apps", "old-comp", "main.txt"), "legacy\n");
+    await writeFile(join(repo, "base.txt"), "base\n");
+    await writeFile(
+      join(repo, WORKFLOW_CONFIG_FILE),
+      workflowJson({
+        merge: { maxBatchSize: 3, optimisticPostMerge: false, autoRevertOnMainRed: false, allowStackedDeps: true, conflictFixerMaxLines: 60 },
+        checks: [
+          {
+            id: "old-comp-build",
+            label: "Old component build",
+            tier: "heavy",
+            scope: "repo",
+            command: "tool build --package-path apps/old-comp",
+            inputs: ["apps/old-comp/**"],
+            runOn: ["normal", "strict"],
+          },
+          {
+            id: "old-comp-dir",
+            label: "Old component dir check",
+            tier: "heavy",
+            scope: "repo",
+            dir: "apps/old-comp",
+            command: "make test",
+            inputs: ["apps/old-comp/**"],
+            runOn: ["normal", "strict"],
+          },
+          {
+            id: "old-comp-inputs",
+            label: "Old component inputs-only check",
+            tier: "heavy",
+            scope: "repo",
+            command: "make legacy-smoke",
+            inputs: ["apps/old-comp/**"],
+            runOn: ["normal", "strict"],
+          },
+        ],
+      }),
+    );
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-m", "initial");
+
+    await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
+    const baseCards = new Map<string, MergeCard & { readonly mergeQueuedAt: number | null }>();
+    let cardSeq = 0;
+    const makeBranchCard = async (
+      edit: (wt: string) => Promise<void>,
+      risk: "light" | "normal" | "strict" = "normal",
+    ): Promise<MergeCard & { readonly mergeQueuedAt: number | null }> => {
+      cardSeq += 1;
+      const id = `hc-${cardSeq}`;
+      const baseSha = (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+      const wt = join(repo, ".aftermath", "worktrees", id);
+      await git(repo, "worktree", "add", "-b", `aftermath/${id}`, wt, baseSha);
+      await edit(wt);
+      await git(wt, "add", "-A");
+      await git(wt, "commit", "-m", `card ${id}`);
+      const card: MergeCard & { readonly mergeQueuedAt: number | null } = {
+        id,
+        projectId: "proj-hc",
+        title: `Card ${id}`,
+        column: "merge",
+        mergeState: "queued",
+        mergeReason: null,
+        queuedBy: "owner",
+        mergeQueuedAt: cardSeq * 100,
+        hadWorktree: true,
+        risk,
+        worktree: { path: wt, branch: `aftermath/${id}`, baseSha, baseRef: "refs/heads/main" },
+      };
+      baseCards.set(id, card);
+      return card;
+    };
+
+    let hcMoveId = 1;
+    const refMoves: RefMoveLog = {
+      record: () => Effect.sync(() => hcMoveId++),
+      discard: () => Effect.void,
+      last: () => Effect.succeed(null),
+      lastOnRef: () => Effect.succeed(null),
+    };
+    const mkBaseDeps = (): Parameters<typeof mergeOne>[0] => ({
+      root: () => Effect.succeed(repo),
+      card: (id) => Effect.succeed(baseCards.get(id) ?? null),
+      checks: () => Effect.succeed([]), // Item 2: empty merge.checks!
+      sandbox: () => Effect.succeed(null),
+      approval: () => Effect.succeed(null),
+      changedFiles: (path, sha) => changedFiles(path, sha).pipe(Effect.orElseSucceed(() => null)),
+      setMerge: (id, s) =>
+        Effect.sync(() => {
+          const cur = baseCards.get(id);
+          if (cur !== undefined) baseCards.set(id, { ...cur, mergeState: s.state, mergeReason: s.reason });
+        }),
+      sendBack: () => Effect.succeed(true),
+      refuse: () => Effect.void,
+      merged: () => Effect.void,
+      changed: () => Effect.void,
+      withProject: (_p, eff) => eff,
+      withGit: (_p, eff) => eff,
+      moves: refMoves,
+      installDeps: () => Effect.succeed({ kind: "none" as const }),
+      pinnedCheckEnv: async () => ({ ok: true as const, env: {} }),
+    });
+
+    // Item 2: empty merge.checks STILL runs workflowHeavyChecks and rejects failing heavy check!
+    const cEmpty = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item2.ts"), "export const x = 2;\n");
+    });
+    const item2Ran: string[] = [];
+    const item2Res = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [{ id: "h2", label: "Heavy 2", dir: "", command: "heavy-2", baseCommand: "heavy-2" }],
+              skips: [],
+            }),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              item2Ran.push(spec.command);
+              if (existsSync(join(spec.cwd, "item2.ts"))) {
+                return { kind: "failed" as const, exitCode: 1, tail: "broken heavy-2", timedOut: false };
+              }
+              return { kind: "passed" as const };
+            }),
+        },
+        cEmpty.id,
+      ),
+    );
+    expect(item2Ran).toContain("heavy-2");
+    expect(item2Res.kind).toBe("check-failed");
+
+    // Item 4: cmd: requirement is probed AFTER installDeps (tool only exists once installDeps populates node_modules/.bin)!
+    const cPostInstall = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item4.ts"), "export const x = 4;\n");
+    });
+    const item4Ran: string[] = [];
+    const item4Skips: string[] = [];
+    const item4Res = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          installDeps: (spec) =>
+            Effect.promise(async () => {
+              const binDir = join(spec.mergePath, "node_modules", ".bin");
+              await mkdir(binDir, { recursive: true });
+              await writeFile(join(binDir, "installed-only-tool-xyz"), "#!/bin/sh\nexit 0\n");
+              return { kind: "installed" as const };
+            }),
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "h4",
+                  label: "Post-install tool check",
+                  dir: "",
+                  command: "installed-only-tool-xyz --check",
+                  baseCommand: "installed-only-tool-xyz --check",
+                  requires: ["cmd:installed-only-tool-xyz"],
+                },
+              ],
+              skips: [],
+            }),
+          checkSkipped: (_id, note) =>
+            Effect.sync(() => {
+              item4Skips.push(note);
+            }),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              item4Ran.push(spec.command);
+              return { kind: "passed" as const };
+            }),
+        },
+        cPostInstall.id,
+      ),
+    );
+    expect(item4Skips).toEqual([]);
+    expect(item4Ran).toContain("installed-only-tool-xyz --check");
+    expect(item4Res.kind).toBe("merged");
+
+    // Item 5: invalid config, wrong OS, and missing tool are all reported via `checkSkipped` (never silently dropped)!
+    const badCfgRepo = freshDir("wf-bad-cfg-");
+    await initRepo(badCfgRepo);
+    await writeFile(join(badCfgRepo, WORKFLOW_CONFIG_FILE), "{ invalid json");
+    const badCfgRes = await Effect.runPromise(
+      resolvePreMergeHeavyChecks({
+        repoRoot: badCfgRepo,
+        treePath: badCfgRepo,
+        changedFiles: ["a.ts"],
+        risk: "normal",
+      }),
+    );
+    expect(badCfgRes.kind).toBe("ok");
+    if (badCfgRes.kind === "ok") {
+      expect(badCfgRes.checks).toEqual([]);
+      expect(badCfgRes.skips.some((s) => s.includes("invalid aftermath.workflow.json"))).toBe(true);
+    }
+
+    const cSkipNotes = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item5.ts"), "export const x = 5;\n");
+    });
+    const item5Skips: string[] = [];
+    const item5Res = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          localPlatform: "darwin",
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                { id: "win-only", label: "Windows heavy", dir: "", command: "win-check", baseCommand: "win-check", os: ["win32"] },
+                {
+                  id: "missing-bin",
+                  label: "Missing tool heavy",
+                  dir: "",
+                  command: "nope-check",
+                  baseCommand: "nope-check",
+                  requires: ["cmd:definitely-missing-tool-99999"],
+                },
+              ],
+              skips: ["Workflow heavy checks skipped: invalid aftermath.workflow.json (not valid JSON)"],
+            }),
+          checkSkipped: (_id, note) =>
+            Effect.sync(() => {
+              item5Skips.push(note);
+            }),
+          runCheck: () => Effect.succeed({ kind: "passed" as const }),
+        },
+        cSkipNotes.id,
+      ),
+    );
+    expect(item5Res.kind).toBe("merged");
+    expect(item5Skips.some((s) => s.includes("invalid aftermath.workflow.json"))).toBe(true);
+    expect(item5Skips.some((s) => s.includes("requires OS win32"))).toBe(true);
+    expect(item5Skips.some((s) => s.includes("definitely-missing-tool-99999"))).toBe(true);
+
+    // Item 6: unreachable tcp: service OR internal heavy-check error makes card WAIT (never merges unchecked!)
+    const cTcpWait = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item6a.ts"), "export const x = 6;\n");
+    });
+    const tcpWaitRes = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "tcp-heavy",
+                  label: "Postgres heavy",
+                  dir: "",
+                  command: "pg-heavy",
+                  baseCommand: "pg-heavy",
+                  requires: ["tcp:127.0.0.1:1"],
+                },
+              ],
+              skips: [],
+            }),
+        },
+        cTcpWait.id,
+      ),
+    );
+    expect(tcpWaitRes.kind).toBe("waiting");
+
+    const cErrWait = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item6b.ts"), "export const x = 66;\n");
+    });
+    const errWaitRes = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          workflowHeavyChecks: () => Effect.die(new Error("boom inside heavy planner")),
+        },
+        cErrWait.id,
+      ),
+    );
+    expect(errWaitRes.kind).toBe("waiting");
+
+    // Item 7 + Item 9 (runner timeoutMs): runner placement runs BEFORE local OS & local tool probing!
+    // On darwin, a linux-only check requiring a missing local tool STILL runs on the remote Linux runner with its timeoutMs!
+    const cRunner = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item7.ts"), "export const x = 7;\n");
+    });
+    const runnerSpecs: Array<{ command: string; timeoutMs: number }> = [];
+    const runnerRes = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          localPlatform: "darwin",
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "linux-heavy",
+                  label: "Linux runner heavy",
+                  dir: "",
+                  command: "linux-only-suite",
+                  baseCommand: "linux-only-suite",
+                  os: ["linux"],
+                  requires: ["cmd:linux-only-tool-99999"],
+                  timeoutMs: 77_000,
+                },
+              ],
+              skips: [],
+            }),
+          runner: {
+            choose: () => Effect.succeed({ kind: "machine" as const, machineId: "m-linux", name: "Linux Runner" }),
+            run: (_machineId, spec) =>
+              Effect.sync(() => {
+                runnerSpecs.push({ command: spec.command, timeoutMs: spec.timeoutMs });
+                return { kind: "passed" as const };
+              }),
+          },
+        },
+        cRunner.id,
+      ),
+    );
+    expect(runnerRes.kind).toBe("merged");
+    expect(runnerSpecs).toEqual([{ command: "linux-only-suite", timeoutMs: 77_000 }]);
+
+    // Item 8 + Item 9 (local & mainRedWhy timeoutMs): mainRedWhy uses unexpanded baseCommand (not {files} with brand-new file!)
+    // and passes timeoutMs on BOTH the card check and mainRedWhy!
+    const cMainCmd = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "brand-new-file.ts"), "export const bad = true;\n");
+    });
+    const seenMainCmdCalls: Array<{ command: string; timeoutMs: number | undefined; hasNewFile: boolean }> = [];
+    const mainCmdRes = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "h8",
+                  label: "Files heavy",
+                  dir: "",
+                  command: "heavy-check 'brand-new-file.ts'",
+                  baseCommand: "heavy-check .",
+                  timeoutMs: 42_000,
+                },
+              ],
+              skips: [],
+            }),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              const hasNewFile = existsSync(join(spec.cwd, "brand-new-file.ts"));
+              seenMainCmdCalls.push({ command: spec.command, timeoutMs: spec.timeoutMs, hasNewFile });
+              if (hasNewFile) {
+                return { kind: "failed" as const, exitCode: 1, tail: "lint error in brand-new-file.ts", timedOut: false };
+              }
+              // On main (where brand-new-file.ts does NOT exist): fail if asked for brand-new-file.ts, pass on baseCommand!
+              if (spec.command.includes("brand-new-file.ts")) {
+                return { kind: "failed" as const, exitCode: 1, tail: "No such file: brand-new-file.ts", timedOut: false };
+              }
+              return { kind: "passed" as const };
+            }),
+        },
+        cMainCmd.id,
+      ),
+    );
+    expect(mainCmdRes.kind).toBe("check-failed");
+    expect(seenMainCmdCalls).toEqual([
+      { command: "heavy-check 'brand-new-file.ts'", timeoutMs: 42_000, hasNewFile: true },
+      { command: "heavy-check .", timeoutMs: 42_000, hasNewFile: false },
+    ]);
+
+    // Item 9 (dedup with merge.checks preserves heavy timeoutMs!)
+    const cDedupTimeout = await makeBranchCard(async (wt) => {
+      await writeFile(join(wt, "item9.ts"), "export const x = 9;\n");
+    });
+    const dedupCalls: Array<{ command: string; timeoutMs: number | undefined }> = [];
+    const dedupRes = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          checks: () => Effect.succeed(["shared-heavy-cmd"]),
+          workflowHeavyChecks: () =>
+            Effect.succeed({
+              kind: "ok" as const,
+              checks: [
+                {
+                  id: "h9",
+                  label: "Shared heavy",
+                  dir: "",
+                  command: "shared-heavy-cmd",
+                  baseCommand: "shared-heavy-cmd",
+                  timeoutMs: 99_000,
+                },
+              ],
+              skips: [],
+            }),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              dedupCalls.push({ command: spec.command, timeoutMs: spec.timeoutMs });
+              return { kind: "passed" as const };
+            }),
+        },
+        cDedupTimeout.id,
+      ),
+    );
+    expect(dedupRes.kind).toBe("merged");
+    expect(dedupCalls).toEqual([{ command: "shared-heavy-cmd", timeoutMs: 99_000 }]);
+
+    // Item 10: missingHeavyCheckTarget ONLY skips targets that existed in pre-merge main (`targetSha`)
+    // and are gone in the merged tree. Paths that NEVER existed in main (generated dist/smoke.js,
+    // --prefix out/pkg, subshell `cd src && node tools/x.js`, or never-tracked dir) MUST still run!
+    const nonDeletedRepo = freshDir("wf-nondeleted-");
+    await git(nonDeletedRepo, "init", "-b", "main");
+    await git(nonDeletedRepo, "config", "user.email", "test@aftermath.local");
+    await git(nonDeletedRepo, "config", "user.name", "Test");
+    await mkdir(join(nonDeletedRepo, "src", "tools"), { recursive: true });
+    await writeFile(join(nonDeletedRepo, "src", "tools", "x.js"), "console.log('ok');\n");
+    await writeFile(join(nonDeletedRepo, "src", "app.ts"), "export const a = 1;\n");
+    await writeFile(
+      join(nonDeletedRepo, WORKFLOW_CONFIG_FILE),
+      workflowJson({
+        merge: { maxBatchSize: 3, optimisticPostMerge: false, autoRevertOnMainRed: false, allowStackedDeps: true, conflictFixerMaxLines: 60 },
+        checks: [
+          { id: "smoke-build", label: "Build smoke", tier: "heavy", scope: "repo", command: "pnpm build && node dist/smoke.js", inputs: ["src/**"], runOn: ["normal", "strict"] },
+          { id: "prefix-out", label: "Out pkg check", tier: "heavy", scope: "repo", command: "npm test --prefix out/pkg", inputs: ["src/**"], runOn: ["normal", "strict"] },
+          { id: "cd-tools", label: "Subshell tools", tier: "heavy", scope: "repo", command: "cd src && node tools/x.js", inputs: ["src/**"], runOn: ["normal", "strict"] },
+          { id: "untracked-dir", label: "Generated dir check", tier: "heavy", scope: "repo", dir: "out/generated", command: "echo ok", inputs: ["src/**"], runOn: ["normal", "strict"] },
+        ],
+      }),
+    );
+    await git(nonDeletedRepo, "add", ".");
+    await git(nonDeletedRepo, "commit", "-m", "init non-deleted");
+    const nonDeletedMainSha = (await git(nonDeletedRepo, "rev-parse", "HEAD")).stdout.trim();
+    const nonDeletedRes = await Effect.runPromise(
+      resolvePreMergeHeavyChecks({
+        repoRoot: nonDeletedRepo,
+        treePath: nonDeletedRepo,
+        targetSha: nonDeletedMainSha,
+        changedFiles: ["src/app.ts"],
+        risk: "normal",
+      }),
+    );
+    expect(nonDeletedRes.kind).toBe("ok");
+    if (nonDeletedRes.kind === "ok") {
+      expect(nonDeletedRes.skips).toEqual([]);
+      expect(nonDeletedRes.checks.map((c) => c.id)).toEqual(["smoke-build", "prefix-out", "cd-tools", "untracked-dir"]);
+    }
+
+    // Genuinely deleted component (existed in targetSha, gone in merged tree): skipped with note and merges cleanly!
+    const cDeleteComp = await makeBranchCard(async (wt) => {
+      rmSync(join(wt, "apps", "old-comp"), { recursive: true, force: true });
+      await writeFile(join(wt, WORKFLOW_CONFIG_FILE), workflowJson({ checks: [] }));
+    });
+    const item10Skips: string[] = [];
+    const item10Ran: string[] = [];
+    const item10Res = await Effect.runPromise(
+      mergeOne(
+        {
+          ...mkBaseDeps(),
+          workflowHeavyChecks: ({ treePath, targetSha, changedFiles, risk }) =>
+            resolvePreMergeHeavyChecks({ repoRoot: repo, treePath, targetSha, changedFiles, risk }),
+          checkSkipped: (_id, note) =>
+            Effect.sync(() => {
+              item10Skips.push(note);
+            }),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              item10Ran.push(spec.command);
+              return { kind: "passed" as const };
+            }),
+        },
+        cDeleteComp.id,
+      ),
+    );
+    expect(item10Ran).toEqual([]);
+    expect(item10Skips.some((s) => s.includes("Old component build") && s.includes("apps/old-comp"))).toBe(true);
+    expect(item10Skips.some((s) => s.includes("Old component dir check") && s.includes("apps/old-comp"))).toBe(true);
+    expect(item10Skips.some((s) => s.includes("Old component inputs-only check") && s.includes("apps/old-comp"))).toBe(true);
+    expect(item10Res.kind).toBe("merged");
+  }, 30_000);
 });

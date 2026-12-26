@@ -19,7 +19,14 @@ test("every check and outside check states the OSes it runs on", () => {
 test("a Linux runner takes tsc, lint, unit tests, script tests, the smoke and actionlint; Macs keep the rest", () => {
   const linux = checksFor(LINUX);
   assert.deepEqual(ids(linux.run), ["actionlint", "cloud-host-smoke", "lint", "script-tests", "typecheck", "unit-tests"]);
-  assert.deepEqual(ids(linux.elsewhere), ["aftermathkit-swift-test", "device-helper-build", "ios-simulator-build", "package", "signing-tests"]);
+  assert.deepEqual(ids(linux.elsewhere), [
+    "aftermathkit-swift-test",
+    "device-helper-build",
+    "device-helper-swift-build",
+    "ios-simulator-build",
+    "package",
+    "signing-tests",
+  ]);
   const mac = checksFor(MAC);
   assert.deepEqual(mac.elsewhere, []);
   assert.equal(mac.run.length, CHECKS.length + OUTSIDE_CHECKS.length);

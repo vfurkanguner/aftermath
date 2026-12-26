@@ -32,6 +32,10 @@ test("what the card sandbox blocks gets its check in the Test stage: the iPhone 
   const kit = outsideChecksFor(["apps/ios/AftermathKit/Sources/AftermathKit/Noise.swift"]);
   assert.deepEqual(ids(kit), ["ios-simulator-build", "aftermathkit-swift-test"]);
   assert.deepEqual(kit[1].because, ["apps/ios/AftermathKit/Sources/AftermathKit/Noise.swift"]);
+  // The native Swift device-helper / computer-use bundle: blocked by merge sandbox ESCAPE_RULES, built here.
+  const helper = outsideChecksFor(["apps/device-helper/Sources/DeviceHelper/Protocol.swift"]);
+  assert.deepEqual(ids(helper), ["device-helper-swift-build"]);
+  assert.deepEqual(helper[0].because, ["apps/device-helper/Sources/DeviceHelper/Protocol.swift"]);
   // The own-server CLI card: its CLI and the image's smoke script.
   const cli = outsideChecksFor(["packages/server/src/cli/main.ts", "infra/cloud-host/smoke.sh", "README.md"]);
   assert.deepEqual(ids(cli), ["cloud-host-smoke"]);
@@ -73,6 +77,21 @@ test("the checks run the commands the agents could not", () => {
     "-skipPackageUpdates",
   ]);
   assert.deepEqual(byId("aftermathkit-swift-test").command("/s"), ["swift", ["test", "--package-path", "apps/ios/AftermathKit", "--scratch-path", "/s/build"]]);
+  assert.deepEqual(byId("device-helper-swift-build").command("/s"), [
+    "swift",
+    [
+      "build",
+      "-c",
+      "release",
+      "--arch",
+      "arm64",
+      "--package-path",
+      "apps/device-helper",
+      "--scratch-path",
+      "/s/build",
+      "--only-use-versions-from-resolved-file",
+    ],
+  ]);
   assert.deepEqual(byId("cloud-host-smoke").command("/s"), ["sh", ["infra/cloud-host/smoke.sh"]]);
 });
 
