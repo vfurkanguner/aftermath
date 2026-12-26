@@ -585,7 +585,7 @@ test("ask-mode-deny", async () => {
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
   await completed(page);
-  await expand(row);
+  // A step that failed is open on why.
   await expect(row).toContainText("Denied by the user.");
   await screenshot(page, "ask-mode-deny", "denied");
 });

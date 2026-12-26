@@ -1708,7 +1708,7 @@ test("server-respawn-with-panels", async () => {
     await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
     threads.push((await panel.getAttribute("data-thread-id"))!);
     await expect
-      // Without the working line under it ("Writing2s · Esc to stop").
+      // Without the working line under it ("Writing", its clock and Stop).
       .poll(async () => ((await assistantIn(panel).textContent()) ?? "").replace(/Writing.*$/, "").length, { timeout: UI_TIMEOUT_MS })
       .toBeGreaterThan(MID_STREAM_CHARS);
   }

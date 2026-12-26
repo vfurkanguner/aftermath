@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
-import { liveCall } from "./segments";
+import { liveCall, segmentParts } from "./segments";
 import { activityLine, batchLine, checkCounts, failurePeek, nestedLine, stepLine, stepTitle } from "./step-line";
 import type { ToolPart } from "./steps";
 
@@ -23,6 +23,7 @@ describe("a step's row", () => {
   test("a command shows itself after its words, once", () => {
     expect(said(tool("Bash", { command: "cd /r && ls -a\npwd", description: "List the files" }))).toBe("terminal: Listed the files | ls -a");
     expect(said(tool("Bash", { command: "ls", description: "ls" }))).toBe("terminal: ls");
+    expect(said(tool("Bash", { command: "cd /r && find . -name x", description: "cd /r && find . -name x" }))).toBe("terminal: find . -name x");
     expect(said(tool("Bash", { command: "pnpm test" }, "Test Files 3 passed (3)\nTests 48 passed (48)"))).toBe("terminal: Ran the checks | 48 passed");
     expect(said(tool("Bash", { command: "pnpm test", description: "Run the cart checks" }, "Tests 1 failed | 47 passed (48)", true))).toBe("terminal: The checks did not pass | 1 failed, 47 passed");
     expect(said(tool("Bash", { command: "pnpm lint" }))).toBe("terminal: Ran the checks | pnpm lint");
@@ -54,6 +55,9 @@ test("a check's counts and a failure's first lines come from its output", () => 
   expect(checkCounts("Test Files  1 failed (1)\nTests  2 failed | 47 passed (49)")).toBe("2 failed, 47 passed");
   expect(checkCounts("done")).toBeUndefined();
   const esc = String.fromCharCode(27);
+  expect(checkCounts(`Tests ${esc}[31m2 failed${esc}[0m | ${esc}[32m47 passed${esc}[0m`)).toBe("2 failed, 47 passed");
+  expect(failurePeek("start\n0 errors\nTypeError: x").lines).toEqual(["TypeError: x"]);
+  expect(failurePeek("start\n0 errors, 1 failed").lines).toEqual(["0 errors, 1 failed"]);
   expect(failurePeek(`Exit code 1\n> vitest run\n\n${esc}[31mFAIL${esc}[0m a.test.ts\nexpected 1\n1\n2\n3\n4`)).toEqual({ lines: ["FAIL a.test.ts", "expected 1", "1", "2"], more: 3 });
   expect(failurePeek("Denied by the user.")).toEqual({ lines: ["Denied by the user."], more: 0 });
 });
@@ -67,6 +71,12 @@ test("the live line speaks for the running call, whose row waits until it is don
   // A helper has its own card, and a helper's call its own page.
   expect(liveCall([tool("Agent", {}, null)])).toBeNull();
   expect(liveCall([{ ...grep, parent: "p" }])).toBeNull();
+  expect(liveCall([{ ...grep, parent: "p" }], "p")).toMatchObject({ name: "Grep" });
+  // Its request, once answered, comes after it; one still open keeps the row on show.
+  const ask = { kind: "approval", requestId: "r", toolName: "Grep", input: {}, decision: "allowed" } as unknown as PartView;
+  expect(liveCall([read, grep, ask])).toBe(grep);
+  expect(liveCall([grep, { ...ask, decision: null } as PartView])).toBeNull();
+  expect(segmentParts([read, grep, ask], grep).map((s) => s.index)).toEqual([0, 2]);
   const text: PartView = { kind: "text", partId: "t", text: "x" };
   expect(activityLine([grep, text])).toEqual({ label: "Writing" });
   expect(activityLine([])).toEqual({ label: "Thinking" });

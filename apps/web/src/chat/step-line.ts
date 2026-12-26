@@ -71,8 +71,12 @@ const sumDiffs = (parts: readonly ToolPart[]): DiffCount | undefined => {
   return all.length === 0 ? undefined : { added: all.reduce((n, d) => n + d.added, 0), removed: all.reduce((n, d) => n + d.removed, 0) };
 };
 
+// Built from its code: a control character in a pattern is easy to lose in an edit.
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
+
 /** "1 failed, 47 passed", where a check's output counts them. */
-export const checkCounts = (output: string): string | undefined => {
+export const checkCounts = (raw: string): string | undefined => {
+  const output = raw.replace(ANSI, "");
   // The last count is the total: a runner prints files first, then tests.
   const last = (words: string): number => Number([...output.matchAll(new RegExp(`\\b(\\d+) (?:${words})\\b`, "gi"))].at(-1)?.[1] ?? 0);
   const failed = last("failed|failing");
@@ -117,9 +121,9 @@ export const stepLine = (part: ToolPart, state: StepState = stepState(part)): St
         const label = state === "error" ? "The checks did not pass" : description === undefined ? "Ran the checks" : describedStep(description, state);
         return { icon, label, detail: result ?? plain };
       }
-      const label = stepText(part, state);
-      // An agent that names a command by the command itself says it once.
-      return { icon, label, detail: plain === label ? undefined : plain };
+      // Some agents name a command by the command itself: said once, as it is.
+      if (plain !== undefined && description !== undefined && oneLine(plainCommand(description)) === plain) return { icon, label: plain };
+      return { icon, label: stepText(part, state), detail: plain };
     }
     case "Read":
     case "NotebookRead":
@@ -213,8 +217,6 @@ export const activityLine = (parts: readonly PartView[]): Pick<StepWords, "label
 /** The full words of a row, for its hover line: the exact command, or the whole path. */
 export const stepTitle = (part: ToolPart, done: boolean): string => stringField(part, "command") ?? (part.name === UNKNOWN_TOOL ? stepLine(part).label : toolSummary(part.name, part.input, done));
 
-// Built from its code: a control character in a pattern is easy to lose in an edit.
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
 const PEEK_LINES = 4;
 
 /** The lines of a failure worth reading first, and how many more there are. */
@@ -225,6 +227,6 @@ export const failurePeek = (output: string): { readonly lines: readonly string[]
     .map((l) => l.trimEnd())
     .filter((l) => l.trim() !== "" && !/^(?:Exit code \d+|<\/?tool_use_error>)$/.test(l.trim()));
   // A runner's banner comes before what went wrong.
-  const from = Math.max(0, all.findIndex((l) => /\b(?:FAIL(?:ED)?|failed|error)\b|^\s*[✗×✘]/i.test(l) && !/\b0 (?:failed|errors?)\b/i.test(l)));
+  const from = Math.max(0, all.findIndex((l) => /\b(?:FAIL(?:ED)?|\w*errors?)\b|^\s*[✗×✘]/i.test(l.replace(/\b0 (?:failed|errors?)\b/gi, ""))));
   return { lines: all.slice(from, from + PEEK_LINES), more: all.length - Math.min(PEEK_LINES, all.length - from) };
 };

@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { memo, type ReactNode, useRef, useState } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { useArrival } from "@/motion/arrivals";
@@ -51,8 +51,8 @@ function FailurePeek({ output, onMore }: { output: string; onMore: () => void })
   );
 }
 
-/** One call. `within`: a row of its batch, which already shows the kind of work. */
-export function ToolRow({ part, turnOpen = true, within }: { part: ToolPart; turnOpen?: boolean; within?: BatchKind }) {
+/** One call. `within`: a row of its batch, which already shows the kind of work. Memoised: a turn draws again on every streamed word. */
+export const ToolRow = memo(function ToolRow({ part, turnOpen = true, within }: { part: ToolPart; turnOpen?: boolean; within?: BatchKind }) {
   const [chosen, setChosen] = useRowChoice(part.toolCallId);
   const mark = markOf(part, turnOpen);
   // A failure shows itself, until the owner opens all of it or puts it away.
@@ -74,7 +74,14 @@ export function ToolRow({ part, turnOpen = true, within }: { part: ToolPart; tur
       />
       <CollapsibleContent className={within === undefined ? STEP_INDENT : undefined}>
         {peek ? (
-          <FailurePeek output={part.output!} onMore={() => setChosen(true)} />
+          <FailurePeek
+            output={part.output!}
+            onMore={() => {
+              setChosen(true);
+              // The button goes with the peek: the keyboard stays on this row.
+              row.current?.querySelector("button")?.focus();
+            }}
+          />
         ) : (
           <div className={STEP_DETAILS_CLASS}>
             <ToolDetails part={part} />
@@ -83,7 +90,7 @@ export function ToolRow({ part, turnOpen = true, within }: { part: ToolPart; tur
       </CollapsibleContent>
     </Collapsible>
   );
-}
+});
 
 /** Calls of one kind in a row, as one step that opens to each of them ("Read 4 files", "Ran 3 commands"). */
 export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: readonly ToolPart[]; turnOpen: boolean }) {
@@ -96,7 +103,8 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
   const glyph = useRef<HTMLSpanElement>(null);
   useArrival(id, row, glyph);
   const { icon, ...line } = batchLine(kind, parts);
-  const open = chosen ?? failed > 0;
+  // A call the owner is reading stays in view when the next one joins it.
+  const open = chosen ?? (failed > 0 || parts.some((p) => rowChoice.get(p.toolCallId) === true));
   // Open, its rows name what it is about.
   const words = failed > 0 ? { ...line, detail: `${failed} failed` } : open ? { ...line, detail: undefined } : line;
   return (

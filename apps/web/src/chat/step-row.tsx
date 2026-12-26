@@ -44,7 +44,7 @@ export function StepGlyph({ state }: { state: StepMarkState }) {
 }
 
 /** The mark of work done: its kind. The live line's dots while it runs, a cross once it failed. */
-export function WorkGlyph({ icon, state, ref }: { icon: IconName; state: StepMarkState; ref?: RefObject<HTMLSpanElement | null> }) {
+export function WorkGlyph({ icon, state, ref }: { icon: IconName; /** Left out where the words say it all (a thought). */ state?: StepMarkState; ref?: RefObject<HTMLSpanElement | null> }) {
   const own = useRef<HTMLSpanElement>(null);
   useImperativeHandle<HTMLSpanElement | null, HTMLSpanElement | null>(ref, () => own.current);
   const shows = state === "running" ? "dots" : state === "error" ? "close" : icon;
@@ -59,7 +59,7 @@ export function WorkGlyph({ icon, state, ref }: { icon: IconName; state: StepMar
       <span ref={own} className="flex">
         {shows === "dots" ? <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="text-text" /> : <Icon name={shows} size="md" aria-hidden className={state === "error" ? "text-danger-text" : "text-text-muted"} />}
       </span>
-      <span className="sr-only">{MARK_LABEL[state]}</span>
+      {state === undefined ? null : <span className="sr-only">{MARK_LABEL[state]}</span>}
     </span>
   );
 }

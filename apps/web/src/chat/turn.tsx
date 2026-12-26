@@ -172,7 +172,7 @@ function FileCard({ attachment, tag }: { attachment: StoredAttachmentRef; tag: s
 function ReasoningRow() {
   const { isStreaming, duration } = useReasoning();
   const words = isStreaming || duration === 0 ? "Reasoning" : duration === undefined ? "Thought" : `Thought for ${spentTime(duration * 1000)}`;
-  return <StepTrigger quiet glyph={<WorkGlyph icon="thought" state="done" />} words={<StepWordsLine label={words} />} />;
+  return <StepTrigger quiet glyph={<WorkGlyph icon="thought" />} words={<StepWordsLine label={words} />} />;
 }
 
 function ReasoningPart({ id, text, streaming, scopeId, turnOpen }: { id: string; text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
@@ -464,7 +464,8 @@ const drawSegments = (at: DrawnIn, list: readonly PartSegment[]): ReactNode => {
 export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolCallId: string }) {
   const select = useCallback((view: ThreadView) => view.turns.findLast((t) => t.parts.some((p) => p.kind === "tool" && p.toolCallId === toolCallId)), [toolCallId]);
   const turn = useThreadSelector(threadId, select);
-  const segment = useMemo(() => (turn === undefined ? undefined : segmentParts(turn.parts).find((s) => s.kind === "subagent" && s.part.toolCallId === toolCallId)), [turn, toolCallId]);
+  const own = useMemo(() => turn?.parts.filter((p) => "parent" in p && p.parent === toolCallId), [turn, toolCallId]);
+  const segment = useMemo(() => (turn === undefined ? undefined : segmentParts(turn.parts, own === undefined || turn.state !== "running" ? null : liveCall(own, toolCallId)).find((s) => s.kind === "subagent" && s.part.toolCallId === toolCallId)), [turn, own, toolCallId]);
   if (turn === undefined || segment?.kind !== "subagent") return <p className="m-auto text-ui-base text-text-muted">This helper is gone.</p>;
   const { part } = segment;
   const prompt = stringField(part, "prompt");
@@ -484,7 +485,7 @@ export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolC
           <SubagentReport turn={turn} segment={segment} />
         </div>
       )}
-      {running ? <TurnRunning turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} {...activityLine(turn.parts.filter((p) => "parent" in p && p.parent === toolCallId))} /> : null}
+      {running ? <TurnRunning turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} {...activityLine(own ?? [])} /> : null}
     </div>
   );
 }
@@ -525,12 +526,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const awaitingPlan = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === PLAN_TOOL);
   const tasks = useTurnTasks(turn);
   // The call the live line speaks for: its row takes that line's place once it is done.
-  const live = running && !awaitingApproval && tasks === null ? liveCall(turn.parts) : null;
-  const segments = useMemo(() => segmentParts(live === null ? turn.parts : turn.parts.slice(0, -1)), [turn.parts, live]);
+  // While helpers work it counts them instead, and every other call keeps its row.
+  const helpers = useMemo(() => threadsLabel(segmentParts(turn.parts)), [turn.parts]);
+  const live = running && !awaitingApproval && tasks === null && helpers === null ? liveCall(turn.parts) : null;
+  const segments = useMemo(() => segmentParts(turn.parts, live), [turn.parts, live]);
   const rowIds = useMemo(() => turn.parts.flatMap((p) => (p === live ? [] : p.kind === "tool" ? [p.toolCallId] : p.kind === "reasoning" ? [p.partId] : [])), [turn.parts, live]);
   const arrived = useArrivals(running, rowIds);
   const doing = activityLine(turn.parts);
-  const helpers = threadsLabel(segments);
   const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   /**
    * One flat, keyed list, so the text a turn ends on keeps its place (and its element) when the
