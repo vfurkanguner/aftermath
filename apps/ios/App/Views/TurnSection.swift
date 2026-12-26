@@ -118,16 +118,78 @@ private struct LiveLine: View {
     }
 }
 
+/// The footer/ending row of a turn, used directly by virtualized transcript cells as well as `TurnSection`.
+struct TurnEndingView: View {
+    let turn: AftermathKit.TurnView
+    let last: Bool
+    let queueStopped: Bool
+    let agentName: String
+    let answerText: String?
+
+    var body: some View {
+        let running = turn.state == .running
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            ending
+            if !running, let answer = answerText { TurnFoot(turn: turn, text: answer, last: last) }
+        }
+        .environment(\.turnRunning, running)
+    }
+
+    @ViewBuilder private var ending: some View {
+        switch turn.state {
+        case .running:
+            LiveLine(turn: turn)
+        case .failed:
+            if last { FailedCard(turn: turn, agentName: agentName) } else { endLine(.failed, turn.error ?? "The turn failed") }
+        case .interrupted:
+            if !(last && queueStopped) { endLine(.queued, interruptedText) }
+        case .completed:
+            EmptyView()
+        }
+    }
+
+    private func endLine(_ state: WorkState, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
+            StateShape(state, size: Theme.Size.pillShape)
+            Text(text)
+        }
+        .messageFont(.worked)
+        .foregroundStyle(Theme.textTertiary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var interruptedText: String {
+        switch turn.interruptedBy {
+        case "app-restart": return "Stopped when Aftermath restarted"
+        case "watchdog-idle", "watchdog-total": return "Stopped, the turn ran too long"
+        default:
+            if let actor = turn.interruptActor { return "Stopped by \(actor.name)" }
+            return "Stopped"
+        }
+    }
+}
+
 /// The work of a turn. Ended: "Worked for 1m 12s ›". Running: its last steps, the rest folded.
 struct WorkFold: View {
     let steps: [TurnStep]
     let worked: TimeInterval?
     let live: Bool
-    @State private var open = false
+    var externalOpen: Binding<Bool>? = nil
+    @State private var localOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// While it runs, this many steps stay in view.
     private static let shown = 3
+
+    private var open: Bool { externalOpen?.wrappedValue ?? localOpen }
+
+    private func toggleOpen() {
+        if let externalOpen {
+            externalOpen.wrappedValue.toggle()
+        } else {
+            localOpen.toggle()
+        }
+    }
 
     var body: some View {
         // What runs now has its own line under the turn.
@@ -139,7 +201,7 @@ struct WorkFold: View {
         VStack(alignment: .leading, spacing: 0) {
             if !folded.isEmpty {
                 Button {
-                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.toggle() }
+                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { toggleOpen() }
                 } label: {
                     HStack(spacing: Theme.Space.s1_5) {
                         Text(title(folded.count))
