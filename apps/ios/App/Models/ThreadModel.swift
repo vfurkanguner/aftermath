@@ -20,6 +20,9 @@ final class ThreadModel {
     /// AFT-587: the chat's "/" menu (`ListComposerCommands`), read each time the menu opens.
     private(set) var commands: [ComposerCommand] = []
 
+    /// When the copy this began from was saved on this iPhone, and its last seq; nil: none was.
+    @ObservationIgnored private var saved: (at: Date, seq: Int)?
+
     init(threadId: String) { self.threadId = threadId }
 
     func loadCommands(on connection: HostConnection) {
@@ -31,16 +34,65 @@ final class ThreadModel {
         }
     }
 
-    func follow(_ connection: HostConnection) {
+    /// Shows the copy saved on this iPhone, then what came after it.
+    func follow(_ host: HostModel) {
+        left = nil
         guard task == nil else { return }
         let id = threadId
+        let hostId = host.id
+        let connection = host.connection
+        self.hostId = hostId
         task = Task { [weak self] in
+            if self?.received == 0, let copy = await ThreadCache.app.thread(id, host: hostId) { self?.begin(from: copy) }
+            if Task.isCancelled { return }
             await connection.followThread(
                 id,
                 lastSeq: { await MainActor.run { self?.received ?? 0 } },
                 apply: { events in await MainActor.run { self?.receive(events) } },
-                failed: { f in await MainActor.run { self?.error = f.message } }
+                failed: { f in await self?.refused(f) }
             )
+        }
+    }
+
+    @ObservationIgnored private var hostId = ""
+
+    private func begin(from copy: ThreadCache.SavedThread) {
+        guard received == 0, copy.view.lastSeq > 0 else { return }
+        saved = (copy.savedAt, copy.view.lastSeq)
+        received = copy.view.lastSeq
+        view = copy.view
+        loaded = true
+        derive()
+    }
+
+    /// Gone on the Mac, or no longer this person's to read: the copy goes too.
+    private func refused(_ failure: RpcFailure) async {
+        error = failure.message
+        guard case let .fail(tag, _) = failure, tag == "NotFound" || tag == "AccessRemoved" else { return }
+        await ThreadCache.app.remove(thread: threadId, host: hostId)
+        startOver()
+        loaded = true
+    }
+
+    private func startOver() {
+        view = ThreadView()
+        buffer = []
+        received = 0
+        saved = nil
+        loaded = false
+        derive()
+    }
+
+    /// The Mac's history ends before the copy does (its database was put back): read it all again.
+    func check(against summary: ThreadSummary?, on host: HostModel) {
+        guard let saved, let at = host.workspaceAt, at > saved.at, let last = summary?.lastSeq else { return }
+        guard last < saved.seq else { self.saved = nil; return }
+        stop()
+        startOver()
+        let id = threadId
+        Task {
+            await ThreadCache.app.remove(thread: id, host: host.id)
+            follow(host)
         }
     }
 
@@ -67,6 +119,12 @@ final class ThreadModel {
         guard !buffer.isEmpty else { return }
         view.fold(buffer)
         buffer = []
+        let (copy, id, host) = (view, threadId, hostId)
+        Task { await ThreadCache.app.save(copy, thread: id, host: host) }
+        derive()
+    }
+
+    private func derive() {
         // Update narrow scalar derivations only when they change so `ComposerBar` skips 30 Hz
         // text-delta redraws while a turn streams.
         let runningNow = view.turns.last?.state == .running
@@ -82,6 +140,10 @@ final class ThreadModel {
         if questionOpen != questionNow { questionOpen = questionNow }
         let suggestionNow = view.composerSuggestion(enabled: true, running: runningNow)
         if suggestedPrompt != suggestionNow { suggestedPrompt = suggestionNow }
+        let repliesNow = view.turns.reduce(0) { n, turn in
+            n + turn.parts.reduce(0) { m, part in if case .text(_, _, nil) = part { m + 1 } else { m } }
+        }
+        if replies != repliesNow { replies = repliesNow }
         // An answer that landed (or was made elsewhere) frees its card.
         if !answering.isEmpty {
             var decided = Set<String>()
@@ -94,8 +156,13 @@ final class ThreadModel {
 
     // MARK: steering (spec §7.3)
 
+    /// The reader writes in a card of the transcript (what to change in a plan, their own answer).
+    var writingInCard = false
+    /// The composer is taking dictation: what it hears replaces the draft.
+    var dictating = false
     /// The composer's text.
     var draft = ""
+    let tray = AttachmentTray()
     private(set) var sending = false
     /// The last steering failure, shown over the composer until the next action.
     private(set) var actionError: String?
@@ -111,14 +178,32 @@ final class ThreadModel {
     private(set) var turnRunning = false
     private(set) var questionOpen = false
     private(set) var suggestedPrompt: String?
+    /// How many messages the agent has written, for "new since you scrolled up".
+    private(set) var replies = 0
 
     func queues(_ summary: ThreadSummary?) -> Bool {
         Composer.queues(status: summary?.status, turnRunning: turnRunning, queued: summary?.queue.count ?? 0)
     }
 
+    /// The thread closed while a message was on its way: where its words wait if it does not go.
+    @ObservationIgnored private var left: HostModel?
+
+    /// The thread closed. Files a message still needs stay until it went.
+    func leave(_ host: HostModel) {
+        if sending { left = host } else { tray.close(on: host.connection) }
+    }
+
+    /// The end of a send whose thread closed meanwhile: what did not go waits in the thread.
+    private func finishLeaving(unsent text: String?, _ why: String?) {
+        guard let host = left else { return }
+        left = nil
+        if let text, !text.isEmpty { host.outbox.add(text, threadId: threadId, error: why) }
+        tray.close(on: host.connection)
+    }
+
     func send(on connection: HostConnection, summary: ThreadSummary?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard !text.isEmpty || !tray.items.isEmpty, !sending, tray.preparing == 0 else { return }
         let queue = queues(summary)
         let id = threadId
         sending = true
@@ -126,15 +211,58 @@ final class ThreadModel {
         Task {
             do {
                 let client = try await connection.connectedClient()
-                let outcome = try await Composer.send(text, threadId: id, queue: queue, via: client)
+                // Warned of a file with secrets: nothing went yet.
+                guard let ids = try await tray.upload(via: client) else {
+                    sending = false
+                    finishLeaving(unsent: text, "Not sent: a file with it may hold secrets.")
+                    return
+                }
+                let outcome = try await Composer.send(text, threadId: id, attachmentIds: ids, queue: queue, via: client)
+                tray.sent(ids)
                 // Words typed while it was sending stay.
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
                 if case .queued = outcome { flashQueued() }
+                finishLeaving(unsent: nil, nil)
             } catch {
                 actionError = Self.words(error)
+                finishLeaving(unsent: text, actionError)
             }
             sending = false
         }
+    }
+
+    /// Something of ours sent for the reader ("Continue", "Try again"), never through the draft.
+    func say(_ text: String, on connection: HostConnection, summary: ThreadSummary?) {
+        guard !sending else { return }
+        let queue = queues(summary)
+        let id = threadId
+        sending = true
+        actionError = nil
+        Task {
+            do {
+                let client = try await connection.connectedClient()
+                _ = try await Composer.send(text, threadId: id, queue: queue, via: client)
+            } catch { actionError = Self.words(error) }
+            finishLeaving(unsent: nil, nil)
+            sending = false
+        }
+    }
+
+    /// The last message once more, in its own place.
+    func tryAgain(_ turn: AftermathKit.TurnView, on connection: HostConnection) {
+        run(.edit(threadId: threadId, turnId: turn.turnId, text: turn.userText), on: connection) { _ in }
+    }
+
+    private(set) var undoing = false
+
+    func undo(_ turn: AftermathKit.TurnView, on connection: HostConnection) {
+        guard !undoing else { return }
+        undoing = true
+        run(.undoTurn(threadId: threadId, turnId: turn.turnId), on: connection) { [weak self] _ in self?.undoing = false }
+    }
+
+    func stopJob(_ id: String, on connection: HostConnection) {
+        run(.stopJob(threadId: threadId, jobId: id), on: connection) { _ in }
     }
 
     func respond(_ approval: ApprovalPart, _ answer: ApprovalAnswer, on connection: HostConnection) {

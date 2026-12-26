@@ -81,3 +81,22 @@ describe("how full the thread is", () => {
     expect(usageOf({ other: row })).not.toHaveProperty("contextTokens");
   });
 });
+
+describe("a host the sandbox refused", () => {
+  const bash = (stderr: string): SDKMessage =>
+    ({
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "out", is_error: false }] },
+      parent_tool_use_id: null,
+      tool_use_result: { stdout: "out", stderr, interrupted: false },
+      session_id: "s1",
+    }) as unknown as SDKMessage;
+
+  it("is reported after the call's own result, which stays as it was", () => {
+    const state = makeMapState({ usageBaseline: null, resumed: false });
+    const blocked = "<sandbox_violations>\ndeny network-outbound a.dev:443 (host is not on the allow list)\n</sandbox_violations>";
+    const result = { type: "tool-result", toolCallId: "t1", output: "out", isError: false };
+    expect(mapSdkMessage(bash(blocked), state).slice(-2)).toMatchObject([result, { type: "network-blocked", hosts: ["a.dev"] }]);
+    expect(mapSdkMessage(bash(""), state)).toMatchObject([result]);
+  });
+});

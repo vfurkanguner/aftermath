@@ -3803,6 +3803,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             Effect.catchCause(() => Effect.succeed<RunPlacementAnswer>({ where: "local" })),
           );
           if (placed.where === "wait") return yield* Effect.fail(placed.text);
+          // 0101: read last, after everything `sentText` holds: text from a remote person or a
+          // sandboxed agent never reaches an unsandboxed turn (a review's or a test's included). A
+          // goal's card is told the goal's title and its plan's reasons too (`withGoalContext`).
+          const goalId = card.value.parentId;
+          if ((yield* Cards.mustSandbox(run.cardId).pipe(withDb)) || (goalId !== null && (yield* Cards.anyConfined([goalId]).pipe(withDb)))) {
+            yield* Threads.setSandbox(threadId, "on").pipe(withDb);
+            yield* hub.workspaceChanged;
+          }
           const sent = yield* chat.sendFromBoard(threadId, sentText, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
           if (sent._tag === "Failure" && placed.where === "runner") placed.release();
           if (sent._tag === "Failure") {
@@ -5895,6 +5903,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               parentThreadId: reviewParent,
               hidden: true,
               shared: true,
+              // As confined as the card's own thread.
+              boardAgent: {
+                from: [card.value.threadId, card.value.createdByThreadId],
+                nonOwner: card.value.nonOwnerAuthor !== null,
+              },
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
@@ -5971,6 +5984,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               parentThreadId: placement.parentThreadId,
               hidden: placement.hidden,
               shared: true,
+              boardAgent: { from: [card.value.createdByThreadId], nonOwner: card.value.nonOwnerAuthor !== null },
             })
             .pipe(
               Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),

@@ -123,7 +123,7 @@ export const importOne = (
      * agent hold on the update branch too (`updateRules`). `mayManageGoal`: whether this agent may
      * edit a goal's cards (the owner's own chat or the goal's planning run).
      */
-    readonly agent?: { readonly mayManageGoal: (goalId: string) => Effect.Effect<boolean> } | undefined;
+    readonly agent?: { readonly mayManageGoal: (goalId: string) => Effect.Effect<boolean>; readonly keepSandboxed?: true } | undefined;
   },
 ): Effect.Effect<TicketOutcome, NotFound, SqlClient.SqlClient> =>
   Effect.gen(function* () {
@@ -146,6 +146,7 @@ export const importOne = (
           title: t.title,
           description: t.description,
           ...(nonOwnerAuthor === undefined ? {} : { nonOwnerAuthor }),
+          ...(p.agent?.keepSandboxed === true ? { keepSandboxed: true } : {}),
         });
         if (rules.priority !== undefined || rules.type !== undefined) {
           yield* board.setFields({
@@ -173,6 +174,7 @@ export const importOne = (
         ticket: { source: t.source, key: t.key, url: t.url },
         ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
         ...p.extra,
+        ...(p.agent?.keepSandboxed === true ? { keepSandboxed: true } : {}),
       })
       .pipe(
         Effect.map((card) => ({ kind: "added", key: t.key, cardId: card.id }) as const),

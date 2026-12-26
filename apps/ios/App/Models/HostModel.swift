@@ -10,15 +10,22 @@ final class HostModel: Identifiable {
     private(set) var state: ConnectionState = .connecting
     private(set) var workspace: Workspace?
     private(set) var workspaceError: String?
+    /// When the Mac last sent `workspace` in this run; nil while it is the one saved on this iPhone.
+    private(set) var workspaceAt: Date?
     /// Pre-indexed workspace derivations built once per snapshot so `ThreadScreen`, `ComposerBar`,
     /// `ThreadsView`, and tab badges read in O(1) instead of rescanning and re-sorting on every render.
     private(set) var threadsById: [String: ThreadSummary] = [:]
     private(set) var projectsById: [String: Project] = [:]
     private(set) var projects: [Project] = []
-    private(set) var chatItems: [ChatItem] = []
+    /// The thread list, each thread with the ones it started, in order.
+    private(set) var nodes: [ThreadNode] = []
+    /// When the shown list left the Mac.
+    private(set) var listAt: Date?
     private(set) var waitingCount = 0
     private(set) var runningCount = 0
     let connection: HostConnection
+    /// Messages written while the Mac was away.
+    let outbox: Outbox
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pushTask: Task<Void, Never>?
 
@@ -29,6 +36,7 @@ final class HostModel: Identifiable {
     init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup, onChange: @escaping @Sendable (PairedHost) -> Void) {
         self.paired = paired
         connectionId = paired.hostId
+        outbox = Outbox(hostId: paired.hostId)
         connection = HostConnection(host: paired, key: key, transport: transport, noise: noise)
         let conn = connection
         pushSettings = PushSettingsModel(
@@ -51,11 +59,23 @@ final class HostModel: Identifiable {
     func start() {
         guard tasks.isEmpty else { return }
         let conn = connection
+        let hostId = id
         tasks.append(Task { [weak self] in
             await conn.start()
             for await s in conn.states() {
                 self?.state = s
+                self?.watchReach()
+                // The pairing ended on the Mac: its threads leave this iPhone.
+                if case .connected = s { self?.outbox.flush(on: conn) }
+                if s == .unpaired { self?.outbox.clear() }
+                if s == .unpaired { await ThreadCache.app.remove(host: hostId) }
             }
+        })
+        tasks.append(Task { [weak self] in
+            await ThreadCache.app.allow(host: hostId)
+            guard let saved = await ThreadCache.app.savedWorkspace(host: hostId), let self, self.workspace == nil else { return }
+            self.listAt = saved.savedAt
+            self.show(saved.workspace)
         })
         tasks.append(Task { [weak self] in
             await conn.followWorkspace(
@@ -103,10 +123,61 @@ final class HostModel: Identifiable {
     func stop() {
         pushTask?.cancel()
         pushTask = nil
+        reachTask?.cancel()
+        reachTask = nil
         for t in tasks { t.cancel() }
         tasks = []
         let conn = connection
         Task { await conn.stop() }
+    }
+
+    func check(networkChanged: Bool, cellular: Bool) {
+        let conn = connection
+        Task { await conn.checkNow(networkChanged: networkChanged, cellular: cellular) }
+    }
+
+    func network(cellular: Bool) {
+        let conn = connection
+        Task { await conn.network(cellular: cellular) }
+    }
+
+    /// How reachable the Mac is, as the screens say it: a short drop says nothing, a longer one shows
+    /// "Connecting", and one that lasts offers something to do.
+    enum Reach { case ready, connecting, slow }
+    private(set) var reach = Reach.ready
+    @ObservationIgnored private var reachTask: Task<Void, Never>?
+    private static let quietDrop: Duration = .seconds(3)
+    private static let slowAfter: Duration = .seconds(8)
+
+    private func watchReach() {
+        if (isConnected && workspaceAt != nil) || updateNeeded != nil || state == .unpaired {
+            reachTask?.cancel()
+            reachTask = nil
+            reach = .ready
+            return
+        }
+        guard reachTask == nil else { return }
+        reachTask = Task { [weak self] in
+            if self?.reach != .connecting {
+                try? await Task.sleep(for: Self.quietDrop)
+                guard !Task.isCancelled else { return }
+                self?.reach = .connecting
+            }
+            try? await Task.sleep(for: Self.slowAfter)
+            guard !Task.isCancelled else { return }
+            self?.reach = .slow
+        }
+    }
+
+    /// "Try again".
+    func tryAgain() {
+        if reach != .ready {
+            reachTask?.cancel()
+            reachTask = nil
+            reach = .connecting
+            watchReach()
+        }
+        reconnect()
     }
 
     func reconnect() {
@@ -133,17 +204,31 @@ final class HostModel: Identifiable {
     }
 
     private func applyWorkspace(_ ws: Workspace) {
-        workspace = ws
+        let before = threadsById.keys
+        let first = workspaceAt == nil
+        workspaceAt = Date()
+        listAt = workspaceAt
         workspaceError = nil
+        show(ws)
+        watchReach()
+        let left = first || before.contains { threadsById[$0] == nil }
+        let hostId = id
+        Task {
+            await ThreadCache.app.save(ws, host: hostId)
+            // Deleted there, or no longer shared with this person: gone from here too.
+            if left { await ThreadCache.app.keepOnly(threadsOf: ws, host: hostId) }
+        }
+    }
+
+    private func show(_ ws: Workspace) {
+        workspace = ws
         var byThread: [String: ThreadSummary] = [:]
         var byProject: [String: Project] = [:]
         byProject.reserveCapacity(ws.projects.count)
         var projectList: [Project] = []
         projectList.reserveCapacity(ws.projects.count)
-        var keyed: [(offset: Int, item: ChatItem, waits: Bool, date: Date?)] = []
         var waiting = 0
         var running = 0
-        var offset = 0
         for entry in ws.projects {
             let project = entry.project
             byProject[project.id] = project
@@ -151,27 +236,14 @@ final class HostModel: Identifiable {
             for thread in entry.threads {
                 byThread[thread.id] = thread
                 guard !thread.hidden else { continue }
-                let waits = thread.status == .awaitingApproval
-                if waits { waiting += 1 }
+                if thread.status == .awaitingApproval { waiting += 1 }
                 if thread.status == .running { running += 1 }
-                let date = ChatRow.date(thread.updatedAt)
-                keyed.append((offset, ChatItem(thread: thread, project: project, updatedAtDate: date), waits, date))
-                offset += 1
-            }
-        }
-        keyed.sort { a, b in
-            if a.waits != b.waits { return a.waits }
-            switch (a.date, b.date) {
-            case let (da?, db?) where da != db: return da > db
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return a.offset < b.offset
             }
         }
         threadsById = byThread
         projectsById = byProject
         projects = projectList
-        chatItems = keyed.map(\.item)
+        nodes = ThreadList.nodes(ws)
         waitingCount = waiting
         runningCount = running
     }

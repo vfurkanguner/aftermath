@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { DockLayout, LayoutTooLarge, LayoutVersionUnsupported, SaveLayoutEnvelope } from "./dock.js";
+import { HtmlRenderGrant } from "./browser.js";
 import { DbError, NotFound } from "./errors.js";
 import { ThreadMoveRefused, ThreadMoveView } from "./thread-move.js";
 
@@ -1064,6 +1065,8 @@ export const RemoteWindowRpcs = RpcGroup.make(
    * `NotFound` when the host refuses it, the link is not up, or the page is too large.
    */
   Rpc.make("OpenHostTestReport", { payload: { path: Schema.String }, success: Schema.Struct({ url: Schema.String }), error: NotFound }),
+  /** A design's screen from the host, shown by this Mac as its own designs are: an opaque frame that reaches no network. */
+  Rpc.make("GrantDesignScreen", { payload: { html: Schema.String }, success: HtmlRenderGrant, error: NotFound }),
   /**
    * Thread move (pull): this Mac takes the host's idle thread (the window's host, from the path).
    * Answers once the move started; progress comes from `WatchHostMoves`.

@@ -32,6 +32,8 @@ export const GUEST_HELD_MAX = 20;
 export const GUEST_PATH_PREFIX = "/guest";
 export const GUEST_CLAIM_PATH = "/guest-api/claim";
 export const GUEST_RPC_PATH = "/guest-api/rpc";
+/** The page's own files (`apps/web/dist/guest`): the same for every link, nothing of the chat or the host. */
+export const GUEST_ASSETS_PATH = "/guest-assets";
 /** The cookie that carries the bound browser's secret. */
 export const GUEST_COOKIE = "aftermath_guest";
 

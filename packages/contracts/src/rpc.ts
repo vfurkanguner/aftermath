@@ -8,6 +8,7 @@ import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
+import { ArtifactRpcs } from "./artifacts.js";
 import { GuestRpcs } from "./guest.js";
 import { FrameRpcs } from "./browser.js";
 import { ComputerRpcs } from "./computer.js";
@@ -506,6 +507,7 @@ export const AftermathRpcs = AppRpcs.merge(
   BookmarkRpcs,
   BoardSharingRpcs,
   NoteRpcs,
+  ArtifactRpcs,
   GuestRpcs,
   DeviceRpcs,
   SimulatorRpcs,

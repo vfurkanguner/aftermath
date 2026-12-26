@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccessGuard, type Actor, GUEST_CLAIM_PATH, GUEST_RPC_PATH, GuestRpcs } from "@aftermath/contracts";
@@ -15,7 +15,7 @@ import { guestHandlersLayer } from "./guest-handlers.js";
 import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
 import { createLink, type GuestReach, guestLinkUrls, guestReach } from "./guest-links.js";
 import { RemoteService, type RemoteServiceShape } from "./remote-service.js";
-import { guestCookieName, guestRoutes } from "./guest-route.js";
+import { guestCookieName, guestRoutes, isGuestPath } from "./guest-route.js";
 
 /*
  * Cloud 4c, the guest's HTTP routes end to end in process: the page's claim binds one browser
@@ -90,7 +90,15 @@ const setUp = async () => {
     Layer.provide(testGuard),
     Layer.provide(Layer.succeed(RpcServer.Protocol, protocol.protocol)),
   );
-  const app = Layer.mergeAll(server, guestRoutes(protocol.httpEffect)).pipe(Layer.provide(dbL));
+  // The web build: the guest's folder inside the app's, whose own files are never served here.
+  const dist = join(dir, "dist");
+  for (const sub of ["guest/assets", "fonts/inter", "assets"]) mkdirSync(join(dist, sub), { recursive: true });
+  writeFileSync(join(dist, "guest/guest.html"), "<!doctype html><title>Guest</title>");
+  writeFileSync(join(dist, "guest/assets/guest-1.js"), "guest()");
+  writeFileSync(join(dist, "guest/assets/notes.txt"), "not served");
+  writeFileSync(join(dist, "fonts/inter/Inter.woff2"), "font");
+  writeFileSync(join(dist, "assets/app.js"), "app()");
+  const app = Layer.mergeAll(server, guestRoutes(protocol.httpEffect, join(dist, "guest"))).pipe(Layer.provide(dbL));
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
   disposers.push(dispose);
   return { handler: handler as (r: Request) => Promise<Response>, token: seeded.token, linkId: seeded.link.id, sent, dbL, handlers };
@@ -125,6 +133,10 @@ describe("guest routes", () => {
     const page = await handler(new Request(`http://host/guest/${token}`));
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    const csp = page.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("script-src 'self';");
+    expect(csp).toContain("img-src data:;");
 
     const first = await claim(handler, token);
     expect(first.status).toBe(200);
@@ -161,6 +173,29 @@ describe("guest routes", () => {
 
     // Without the bound browser's cookie: nothing.
     expect((await rpc(handler, linkId, `${guestCookieName(linkId)}=forged`, "GuestReadChat", {})).status).toBe(404);
+  });
+
+  test("the page's own files are served to anyone, and nothing else is", async () => {
+    const { handler } = await setUp();
+    const get = (path: string) => handler(new Request(`http://host${path}`));
+    const script = await get("/guest-assets/assets/guest-1.js");
+    expect([script.status, script.headers.get("content-type"), await script.text()]).toEqual([200, "text/javascript; charset=utf-8", "guest()"]);
+    expect((await get("/guest-assets/fonts/inter/Inter.woff2")).headers.get("content-type")).toBe("font/woff2");
+    for (const path of [
+      "assets/notes.txt",
+      "assets/app.js",
+      "guest.html",
+      "..%2fassets/app.js",
+      "%2e%2e/assets/app.js",
+      "assets/..%5c..%5cassets/app.js",
+      "fonts/..%2fassets/app.js",
+      "fonts//inter/Inter.woff2",
+      "assets/missing.js",
+      "",
+    ])
+      expect((await get(`/guest-assets/${path}`)).status, path).toBe(404);
+    expect(isGuestPath("/guest-assets/assets/guest-1.js")).toBe(true);
+    expect(isGuestPath("/guest-assetsx")).toBe(false);
   });
 
   test("a revoked link ends the bound browser's access", async () => {

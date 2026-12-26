@@ -24,9 +24,10 @@ import { useWorkspace } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { agoText } from "@/scm/scm-view";
-import { onTabClosed, type SideTab } from "../side-tabs-store";
+import type { SideTab } from "../side-tabs-store";
 import type { SaveStatus } from "./autosave";
 import { NoteEditor } from "./note-editor";
+import { memoryOf, type Scope, type TabMemory, useShownNote } from "./note-memory";
 import { adoptStored, autosaveOf, beginEdit, discardDraft, noteTextNow, saveFailureOf } from "./note-drafts";
 
 /*
@@ -36,30 +37,6 @@ import { adoptStored, autosaveOf, beginEdit, discardDraft, noteTextNow, saveFail
  * CodeMirror markdown editor with a live preview toggle; it saves itself a moment after each edit
  * (⌘S saves at once). Export writes a `.md` file. The composer's `@` attaches a note to a message.
  */
-
-type Scope = "project" | "global";
-
-/** Per tab, what the owner picked: kept while the tab is hidden (only the active tab is mounted). */
-interface TabMemory {
-  scope: Scope;
-  openId: string | null;
-  query: string;
-  preview: boolean;
-  archivedOpen: boolean;
-}
-const memory = new Map<string, TabMemory>();
-const memoryOf = (tabId: string): TabMemory => {
-  let m = memory.get(tabId);
-  if (m === undefined) {
-    m = { scope: "project", openId: null, query: "", preview: false, archivedOpen: false };
-    memory.set(tabId, m);
-  }
-  return m;
-};
-
-onTabClosed((tab) => {
-  if (tab.kind === "notes") memory.delete(tab.id);
-});
 
 const isSave = (e: KeyboardEvent): boolean => (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s";
 
@@ -411,6 +388,8 @@ function NoteView({
 
 export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const mem = memoryOf(tab.id);
+  // An agent may show another note in this tab.
+  useShownNote();
   const [, setNonce] = useState(0);
   const rerender = () => setNonce((n) => n + 1);
   const [notice, setNotice] = useState<string | null>(null);

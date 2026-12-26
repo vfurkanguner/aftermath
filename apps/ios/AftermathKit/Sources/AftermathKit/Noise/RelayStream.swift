@@ -334,11 +334,11 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         }
         guard let candidates = await waitForHostSignal(inbox, within: max(0.05, left())) else {
             punch.cancel()
-            paths.punched(hostId, ok: false)
+            if !Task.isCancelled { paths.punched(hostId, ok: false) }
             return nil
         }
         let stream = await punch.connect(toward: candidates, within: left())
-        paths.punched(hostId, ok: stream != nil)
+        if stream != nil || !Task.isCancelled { paths.punched(hostId, ok: stream != nil) }
         return stream
     }
 

@@ -83,6 +83,11 @@ test(
     // A client from before the choice sends the section without it.
     const older = await withSettings(dir, (s) => s.update({ sandbox: { extraWritePaths: [], newChats: "on" } }));
     expect(older.sandbox).toEqual({ extraWritePaths: [], newChats: "on", newChatMode: "ask" });
+    const agents = await withSettings(dir, (s) => s.update({ sandbox: { extraWritePaths: [], agentThreads: "off" } }));
+    expect(agents.sandbox).toEqual({ extraWritePaths: [], newChats: "on", newChatMode: "ask", agentThreads: "off" });
+    // A client from before the agent-thread choice keeps it.
+    const kept = await withSettings(dir, (s) => s.update({ sandbox: { extraWritePaths: [] } }));
+    expect(kept.sandbox.agentThreads).toBe("off");
     const reloaded = await withSettings(dir, (s) => Effect.succeed(s.get().sandbox));
     expect(newChatMode(reloaded)).toBe("ask");
   },

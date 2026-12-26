@@ -16,7 +16,7 @@ import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
-import { createEntry, deleteEntry, filterListed, listDir, readEditorFile, refused, renameEntry, walkFiles, writeEditorFile } from "../editor/files.js";
+import { createEntry, deleteEntry, filterListed, listDir, readEditorBytes, readEditorFile, refused, renameEntry, walkFiles, writeEditorFile } from "../editor/files.js";
 import { type Checkout, resolveIn } from "../editor/paths.js";
 import { editedBy, linkedCards } from "../editor/doc-info.js";
 import { infoOf, inspectChatPath, knownCommands, openArgsFor, type PathScopeDirs, unchangedSince } from "../editor/chat-paths.js";
@@ -287,6 +287,13 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
       place(projectId, target).pipe(
         Effect.flatMap((p) => attempt("Opening the file", () => readEditorFile(p.checkout, path))),
         dbBoundary("EditorReadFile"),
+      ),
+
+    EditorReadBytes: ({ projectId, target, path }) =>
+      place(projectId, target).pipe(
+        Effect.flatMap((p) => attempt("Opening the file", () => readEditorBytes(p.checkout, path))),
+        Effect.map((bytes) => ({ bytes })),
+        dbBoundary("EditorReadBytes"),
       ),
 
     EditorDocInfo: ({ projectId, target, path }) =>

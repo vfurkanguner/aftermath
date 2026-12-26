@@ -1,6 +1,10 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { languageNames, useEngineLocales } from "@/voice/dictation-locales";
+import { voiceLabel } from "@/voice/reply-voices";
+import { useReplyVoices } from "@/voice/use-reply-voices";
+import { cancelWhisper, downloadWhisper, removeWhisper, useWhisperActive, useWhisperStatus } from "@/voice/whisper";
+import { Progress } from "@/components/ui/progress";
 import { parseWords, sameKey, setDictationPrefs, useDictationPrefs } from "@/voice/dictation-prefs";
 import { COMMAND_PHRASES, type CommandId } from "@/voice/commands";
 import { AUTO_SEND_CHOICES, type AutoSendDelay } from "@/voice/auto-send";
@@ -116,10 +120,120 @@ function HotkeyRecorder({
 const AUTO_SEND_OFF = "off";
 const autoSendLabel = (ms: AutoSendDelay): string => (ms === null ? "Off" : `After ${ms / 1000} s of silence`);
 
+/** Radix's select takes no empty value: a voice picked per reply is this. */
+const AUTOMATIC_VOICE = "automatic";
+
+/** The voice that reads voice mode's replies; hidden where this Mac's voices can't be listed. */
+function ReplyVoiceSection() {
+  const { replyVoice } = useDictationPrefs();
+  const voices = useReplyVoices();
+  if (voices.length === 0) return null;
+  const names = languageNames([...new Set(voices.map((v) => v.language))]);
+  return (
+    <Section
+      title="Voice mode"
+      description="Replies are read aloud on this Mac, in the reply's own language. More natural voices install from System Settings › Accessibility › Spoken Content."
+    >
+      <SettingRow label="Reply voice" hint="Used when it speaks the reply's language; otherwise another voice reads it.">
+        <Select
+          value={voices.some((v) => v.id === replyVoice) ? replyVoice : AUTOMATIC_VOICE}
+          onValueChange={(v) => setDictationPrefs({ replyVoice: v === AUTOMATIC_VOICE ? "" : v })}
+        >
+          <SelectTrigger data-testid="reply-voice" aria-label="Reply voice" size="sm" className="w-56 shrink-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUTOMATIC_VOICE}>Automatic</SelectItem>
+            {voices.map((voice) => (
+              <SelectItem key={voice.id} value={voice.id}>
+                {voiceLabel(voice, names.get(voice.language) ?? voice.language)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+    </Section>
+  );
+}
+
+const megabytes = (bytes: number): string => `${Math.round(bytes / 1_000_000)} MB`;
+const WHISPER_ERRORS = {
+  network: "The download stopped. Check the connection and continue.",
+  disk: "The model couldn't be saved. Check the free space on this Mac.",
+  check: "The download wasn't the expected file, so it wasn't kept. Try again.",
+  prepare: "The model couldn't be prepared on this Mac. Try again.",
+} as const;
+
+/** The recogniser, and with Whisper chosen its model: download, progress, remove. */
+function RecogniserRows() {
+  const { engine } = useDictationPrefs();
+  const status = useWhisperStatus();
+  if (status === null) return null;
+  const error = status.state === "absent" ? status.error : undefined;
+  return (
+    <>
+      <SettingRow label="Recogniser" hint="Whisper is better at Turkish and at mixed languages; its text shows a moment later. Both run on this Mac.">
+        <Select value={engine} onValueChange={(v) => setDictationPrefs({ engine: v === "whisper" ? "whisper" : "apple" })}>
+          <SelectTrigger data-testid="dictation-engine" aria-label="Recogniser" size="sm" className="w-56 shrink-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="apple">Apple</SelectItem>
+            <SelectItem value="whisper" data-testid="dictation-engine-whisper">
+              Whisper
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      {engine === "whisper" || status.state !== "absent" ? (
+        <SettingRow
+          label="Whisper model"
+          hint={
+            <span data-testid="whisper-status" data-state={status.state} role={error === undefined ? undefined : "alert"}>
+              {status.state === "ready"
+                ? `On this Mac, ${megabytes(status.size)}.`
+                : status.state === "preparing"
+                  ? "Preparing it for this Mac. This takes a minute or two, once."
+                  : status.state === "downloading"
+                    ? `${megabytes(status.received)} of ${megabytes(status.size)}`
+                    : error !== undefined
+                      ? WHISPER_ERRORS[error]
+                      : `A ${megabytes(status.size)} download. Until it is here, Apple's recogniser runs.`}
+            </span>
+          }
+        >
+          {status.state === "ready" ? (
+            <Button data-testid="whisper-remove" variant="secondary" size="sm" onClick={removeWhisper}>
+              Remove
+            </Button>
+          ) : status.state === "absent" ? (
+            <Button data-testid="whisper-download" variant="secondary" size="sm" onClick={downloadWhisper}>
+              {error === undefined ? "Download" : "Try again"}
+            </Button>
+          ) : (
+            <div className="flex shrink-0 items-center gap-3">
+              <Progress
+                aria-label="Whisper model"
+                className="w-28"
+                value={status.state === "downloading" ? status.received : null}
+                max={status.size}
+              />
+              <Button data-testid="whisper-cancel" variant="secondary" size="sm" onClick={cancelWhisper}>
+                Stop
+              </Button>
+            </div>
+          )}
+        </SettingRow>
+      ) : null}
+    </>
+  );
+}
+
 /** Settings › Dictation: the key, the language, the words to expect and how it sends. Kept per profile. */
 export function DictationSection() {
   const prefs = useDictationPrefs();
   const engine = useEngineLocales();
+  const whisper = useWhisperActive();
   const [wordsText, setWordsText] = useState(prefs.words.join("\n"));
   useEffect(() => setWordsText(prefs.words.join("\n")), [prefs.words]);
   const locales = prefs.locale === "" || engine.locales.includes(prefs.locale) ? engine.locales : [prefs.locale, ...engine.locales];
@@ -217,13 +331,17 @@ export function DictationSection() {
             </SelectContent>
           </Select>
         </SettingRow>
-        <SettingRow label="Language" hint="Models download the first time a language is used.">
+        <RecogniserRows />
+        <SettingRow
+          label="Language"
+          hint={whisper ? "Automatic picks among your Mac's languages, from what you say." : "Models download the first time a language is used."}
+        >
           <Select value={prefs.locale === "" ? SYSTEM : prefs.locale} onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM ? "" : v })}>
             <SelectTrigger data-testid="dictation-locale" aria-label="Dictation language" size="sm" className="w-56 shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={SYSTEM}>System language</SelectItem>
+              <SelectItem value={SYSTEM}>{whisper ? "Automatic" : "System language"}</SelectItem>
               {locales.map((tag) => (
                 <SelectItem key={tag} value={tag} data-testid={`dictation-locale-${tag}`}>
                   <span lang={tag}>{names.get(tag) ?? tag}</span>
@@ -248,6 +366,7 @@ export function DictationSection() {
           </Field>
         </div>
       </Section>
+      <ReplyVoiceSection />
       <Section title="Voice commands" description="Say one on its own. Anything else is added to the composer as text; nothing is guessed.">
         <details data-testid="dictation-commands" className="group">
           <summary className="flex min-h-13 cursor-pointer items-center px-4 py-3 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">

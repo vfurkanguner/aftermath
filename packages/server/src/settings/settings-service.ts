@@ -367,7 +367,7 @@ export const settingsServiceLayer = (
             const current = base;
             const patched: AppSettings = {
               notify: patch.notify ?? current.notify,
-              // A sandbox patch without `newChats` or `newChatMode` (a client from before it) keeps
+              // A sandbox patch without `newChats`, `agentThreads` or `newChatMode` (a client from before it) keeps
               // the current choice.
               sandbox:
                 patch.sandbox === undefined
@@ -375,6 +375,9 @@ export const settingsServiceLayer = (
                   : {
                       ...patch.sandbox,
                       ...(patch.sandbox.newChats === undefined && current.sandbox.newChats !== undefined ? { newChats: current.sandbox.newChats } : {}),
+                      ...(patch.sandbox.agentThreads === undefined && current.sandbox.agentThreads !== undefined
+                        ? { agentThreads: current.sandbox.agentThreads }
+                        : {}),
                       ...(patch.sandbox.newChatMode === undefined && current.sandbox.newChatMode !== undefined
                         ? { newChatMode: current.sandbox.newChatMode }
                         : {}),

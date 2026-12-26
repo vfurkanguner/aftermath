@@ -1,21 +1,20 @@
 import AftermathDesign
 import SwiftUI
 
-/// Nothing here yet, and the one thing that fills it (Calm v2, spec card 3b): a monochrome
-/// illustration in a soft radial pool of light, a 22/600 title, an optional line, then the actions
-/// (one primary pill, an optional text link: `EmptyStateActions`). Centred in the space it gets.
+/// Nothing here yet, or nothing to show: one flat shape, a title, at most one line under it and one
+/// thing to do.
 ///
-///     EmptyState(.chats, title: "No chats yet") {
-///         EmptyStateActions(primary: "Start a chat", primaryIdentifier: "new-thread", onPrimary: start)
+///     EmptyState(.shape(.needsYou), title: "No threads yet") {
+///         EmptyStateActions(primary: "Start a thread", onPrimary: start)
 ///     }
-///
-/// The spec's "less" rule: an illustration, a title and one button; `message` only where the
-/// screen truly needs it. The older inits (`icon:`, `illustration:` with the desktop's coloured
-/// set) still work until each screen moves to the Calm drawings.
 struct EmptyState<Action: View>: View {
-    private enum Art {
-        case calm(CalmIllustration.Name)
-        case legacy(Illustration.Name)
+    enum Art {
+        case none
+        /// One work state's shape, large.
+        case shape(WorkState)
+        /// Three shapes in a row (an empty board).
+        case shapes
+        case mac(MacKind, asleep: Bool)
         case icon(IconName)
     }
 
@@ -24,26 +23,8 @@ struct EmptyState<Action: View>: View {
     var message: String?
     let action: Action
 
-    /// The Calm v2 empty state: a monochrome drawing (`CalmIllustration`), a title, an optional
-    /// line, the actions.
-    init(_ illustration: CalmIllustration.Name, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
-        art = .calm(illustration)
-        self.title = title
-        self.message = message
-        self.action = action()
-    }
-
-    /// A duotone icon instead of a drawing (an error, a lock).
-    init(icon: IconName, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
-        art = .icon(icon)
-        self.title = title
-        self.message = message
-        self.action = action()
-    }
-
-    /// The desktop's coloured illustrations (UI 9). Prefer the Calm drawings.
-    init(illustration: Illustration.Name, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
-        art = .legacy(illustration)
+    init(_ art: Art, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
+        self.art = art
         self.title = title
         self.message = message
         self.action = action()
@@ -52,22 +33,17 @@ struct EmptyState<Action: View>: View {
     var body: some View {
         VStack(spacing: Theme.Space.s3) {
             artwork
-                .padding(.bottom, Theme.Space.s3)
             Text(title)
                 .font(Theme.Typeface.display)
-                .tracking(Theme.Tracking.display)
                 .foregroundStyle(Theme.text)
-                .riseIn(1)
             if let message {
                 Text(message)
                     .font(Theme.Typeface.body)
                     .foregroundStyle(Theme.textTertiary)
                     .frame(maxWidth: Theme.Size.emptyCopy)
-                    .riseIn(2)
             }
             action
-                .padding(.top, Theme.Space.s3)
-                .riseIn(3)
+                .padding(.top, Theme.Space.s2)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Theme.Size.emptySide)
@@ -78,41 +54,27 @@ struct EmptyState<Action: View>: View {
 
     @ViewBuilder private var artwork: some View {
         switch art {
-        case let .calm(name):
-            CalmIllustration(name)
-                .shadow(color: Theme.Chrome.illustrationShadow, radius: Theme.Size.illustrationShadow, y: Theme.Size.illustrationShadowY)
-                .background(LightPool())
-                .accessibilityIdentifier("empty-illustration-\(name.rawValue)")
-                .riseIn(0)
-        case let .legacy(name):
-            Illustration(name, size: .md)
-                .accessibilityIdentifier("empty-illustration-\(name.rawValue)")
+        case .none:
+            EmptyView()
+        case let .shape(state):
+            StateShape(state, size: Theme.Size.emptyShape).padding(.bottom, Theme.Space.s4)
+        case .shapes:
+            HStack(spacing: Theme.Space.s8) {
+                Capsule().fill(Theme.avatar).frame(width: Theme.Size.emptyBar.width, height: Theme.Size.emptyBar.height)
+                StateShape(.working, size: Theme.Size.emptyShape)
+                StateShape(.done, size: Theme.Size.emptyDot)
+            }
+            .padding(.bottom, Theme.Space.s4)
+            .accessibilityHidden(true)
+        case let .mac(kind, asleep):
+            MacTile(kind: kind, badge: asleep ? .asleep : nil).padding(.bottom, Theme.Space.s5)
         case let .icon(icon):
-            Icon(icon, size: .illustration, weight: .duotone)
-                .foregroundStyle(Theme.textMuted)
+            Icon(icon, size: .illustration).foregroundStyle(Theme.textTertiary)
         }
     }
 }
 
-/// The soft radial pool of light an illustration sits in (Calm `.empty` background): neutral,
-/// brightest just above the drawing's middle, gone by its edges.
-private struct LightPool: View {
-    var body: some View {
-        Ellipse()
-            .fill(
-                RadialGradient(
-                    colors: [Theme.Chrome.pool, Theme.Chrome.pool.opacity(0)],
-                    center: .center, startRadius: 0, endRadius: Theme.Size.emptyPool.width / 2
-                )
-            )
-            .frame(width: Theme.Size.emptyPool.width, height: Theme.Size.emptyPool.height)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-/// An empty state's actions: one full-width primary pill and an optional text link under it.
-/// Identifiers are the ones the UI tests tap.
+/// An empty state's actions: at most one main button and one quiet link.
 struct EmptyStateActions: View {
     var primary: String?
     var primaryIdentifier: String?
@@ -122,15 +84,15 @@ struct EmptyStateActions: View {
     var onLink: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: Theme.Space.s4) {
+        VStack(spacing: Theme.Space.s3) {
             if let primary, let onPrimary {
                 Button(primary, action: onPrimary)
-                    .buttonStyle(PrimaryButtonStyle(fullWidth: true))
+                    .buttonStyle(PrimaryButtonStyle())
                     .accessibilityIdentifier(primaryIdentifier ?? "")
             }
             if let link, let onLink {
                 Button(link, action: onLink)
-                    .buttonStyle(TextButtonStyle())
+                    .buttonStyle(GhostButtonStyle())
                     .accessibilityIdentifier(linkIdentifier ?? "")
             }
         }

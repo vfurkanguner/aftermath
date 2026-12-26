@@ -16,6 +16,9 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { artifactsMigration } from "./artifacts-schema.js";
+import { artifactSharesMigration } from "./artifact-shares-schema.js";
+import { designCommentsMigration } from "./design-comments-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
@@ -765,6 +768,23 @@ const cardNonOwnerAuthorMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
   if (!columns.some((c) => c.name === "non_owner_author")) yield* sql`ALTER TABLE cards ADD COLUMN non_owner_author TEXT`;
+});
+
+/**
+ * 0101: `cards.keep_sandboxed`, 1 when text from someone the owner's rights do not cover reaches
+ * the card's agent (`Cards.keepSandboxed`): its runs are sandboxed whatever its thread says.
+ * Marked here: cards a remote person's comment waits on or reached, and unstarted cards made by a
+ * thread that is sandboxed or gone. Idempotent.
+ */
+const cardKeepSandboxedMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (columns.some((c) => c.name === "keep_sandboxed")) return;
+  yield* sql`ALTER TABLE cards ADD COLUMN keep_sandboxed INTEGER NOT NULL DEFAULT 0`;
+  yield* sql`UPDATE cards SET keep_sandboxed = 1
+    WHERE id IN (SELECT card_id FROM card_comments WHERE author_kind = 'person' AND mentions <> '[]')
+      OR (thread_id IS NULL AND created_by_thread_id IS NOT NULL
+        AND created_by_thread_id NOT IN (SELECT id FROM threads WHERE sandbox = 'off'))`;
 });
 
 /**
@@ -1810,4 +1830,8 @@ export const migrations = {
   "0095_thread_triage": threadTriageMigration,
   "0096_background_job_titles": backgroundJobTitlesMigration,
   "0097_thread_shared": threadSharedMigration,
+  "0098_artifacts": artifactsMigration,
+  "0099_design_comments": designCommentsMigration,
+  "0100_artifact_shares": artifactSharesMigration,
+  "0101_card_keep_sandboxed": cardKeepSandboxedMigration,
 };

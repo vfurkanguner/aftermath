@@ -3,8 +3,8 @@ import { TOOL_KIND_IDS, type ToolKind } from "./recent-store";
 
 /*
  * Pinned tools (the "Open" page's footer: "Pin a tool to keep it in the tab bar"). A pinned tool
- * keeps a tab in every chat's side tab strip: the column adds it, in the background, whenever a
- * chat that can open it is shown (`ensurePinnedTabs`). Kept in `localStorage`, per profile.
+ * keeps a tab in the side tab strip: the column adds it, in the background, when it opens with a
+ * chat in front that can open it (`ensurePinnedTabs`). Kept in `localStorage`, per profile.
  */
 
 export const PINNED_STORE_KEY = "aftermath.side.pinnedTools";

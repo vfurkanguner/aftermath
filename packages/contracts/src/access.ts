@@ -52,6 +52,8 @@ export const RESOLVER_IDS = [
   "device-session",
   /** `TakeOverDevice`: the session's project, and `chatKey` (where it goes) must be granted too. */
   "device-take-over",
+  /** `id`: a design, and so its project; one made in a chat not shared with the caller is a missing one. */
+  "design",
 ] as const;
 export type ResolverId = (typeof RESOLVER_IDS)[number];
 
@@ -343,6 +345,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListSkills: HOST_ONLY,
   // AFT-587: a chat's "/" menu (the iPhone composer reads it too).
   ListComposerCommands: project("thread"),
+  ListDraftCommands: project("project"),
   SetSkillEnabled: HOST_ONLY,
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,
@@ -459,6 +462,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  GetAllowedHosts: OWNER_REMOTE,
+  SetAllowedHosts: OWNER_REMOTE,
   GetAgentDenyRules: OWNER_REMOTE,
   SetAgentDenyRules: OWNER_REMOTE,
   // AFT-612: which of the owner's plugins board runs load is the owner's alone.
@@ -523,6 +528,38 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UpdateNote: OWNER_REMOTE,
   SetNotePinned: OWNER_REMOTE,
   SetNoteArchived: OWNER_REMOTE,
+  // Artifacts (side panel): what the owner's agents made. A design is worked on together: a project's
+  // people see and change it, in a host's window too, which shows its screens from its own Mac. A person's
+  // list holds only designs. The rest shows in this Mac's own window (`/frame` is loopback-only).
+  ListArtifacts: project("project"),
+  GetArtifact: project("design"),
+  ReadDesignScreen: project("design"),
+  WatchDesign: project("design"),
+  PointInDesign: project("design"),
+  GrantArtifact: HOST_ONLY,
+  GetDesign: project("design"),
+  EditDesign: project("design"),
+  GetWhiteboard: HOST_ONLY,
+  EditWhiteboard: HOST_ONLY,
+  GetPdf: HOST_ONLY,
+  EditPdf: HOST_ONLY,
+  PrintArtifact: HOST_ONLY,
+  ExportArtifact: HOST_ONLY,
+  FindInDesign: project("design"),
+  GetDesignSystem: HOST_ONLY,
+  EditDesignSystem: HOST_ONLY,
+  GetSheet: HOST_ONLY,
+  EditSheet: HOST_ONLY,
+  RestoreArtifact: project("design"),
+  ShareArtifact: HOST_ONLY,
+  UnshareArtifact: HOST_ONLY,
+  WatchDesignComments: HOST_ONLY,
+  SetDesignFollower: HOST_ONLY,
+  AddDesignComment: HOST_ONLY,
+  ReplyDesignComment: HOST_ONLY,
+  ResolveDesignComment: HOST_ONLY,
+  SendDesignComment: HOST_ONLY,
+  SendDesignRequest: HOST_ONLY,
   // device panel (Task 12): a session belongs to the chat that opened it, and so to its project
   ListDevices: filtered("devices"),
   OpenDevice: project("chat-key"),
@@ -579,6 +616,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WakeMachine: HOST_ONLY,
   CreateCloudHost: HOST_ONLY,
   RemoveCloudHost: HOST_ONLY,
+  RemoveMachine: HOST_ONLY,
   GetCloudUsage: HOST_ONLY,
   GetCloudBilling: HOST_ONLY,
   StartCloudTopUp: HOST_ONLY,
@@ -690,6 +728,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorGitStatus: OWNER_REMOTE,
   EditorListFiles: OWNER_REMOTE,
   EditorReadFile: OWNER_REMOTE,
+  EditorReadBytes: OWNER_REMOTE,
   EditorDocInfo: OWNER_REMOTE,
   EditorWriteFile: OWNER_REMOTE,
   EditorCreate: OWNER_REMOTE,

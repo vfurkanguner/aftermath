@@ -300,6 +300,7 @@ describe("Aftermath's own policy", () => {
     "infra/auth-worker/src/index.ts",
     "packages/server/src/sandbox/policy.ts",
     "packages/server/src/kanban/agent-env-allow.ts",
+    "packages/contracts/src/allowed-hosts.ts",
     "packages/server/src/db/migrations.ts",
     "packages/server/src/db/card-metrics.ts",
     "packages/server/src/kanban/engine.ts",

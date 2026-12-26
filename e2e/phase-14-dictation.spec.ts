@@ -20,6 +20,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *    the words to expect; both reach the recogniser with the next dictation.
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
+ *  - dictation-whisper: Settings › Dictation's Whisper model is downloaded (pretended with the
+ *    stand-in), then a dictation is told to run on it; until then, and once removed, on Apple's.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer,
  *    whose button floats at the chat column's bottom right (not over the new-chat screen's title).
  *  - dictation-hotkey-tap-inserts: a tap of ⌥Space starts, the next tap inserts (unsent).
@@ -245,6 +247,43 @@ test("dictation-locale-unavailable", async () => {
   await screenshot(page, "dictation-locale-unavailable", "error");
   expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("is-IS");
   await expect(draft.getByTestId("composer-input")).toHaveValue("");
+});
+
+test("dictation-whisper", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  const model = page.getByTestId("whisper-status");
+  /** Dictates once and returns the recogniser's `start`. */
+  const dictate = async (nth: number): Promise<Record<string, unknown> | undefined> => {
+    await input.fill("");
+    await dictateWithButton(draft);
+    await draft.getByTestId("dictation-button").click();
+    await expect(input).toHaveValue(DICTATED, { timeout: UI_MS });
+    return commands(speechLog).filter((c) => c.type === "start")[nth];
+  };
+
+  // Chosen but not downloaded: Apple's recogniser runs.
+  await openSettings(page, "voice");
+  await page.getByTestId("dictation-engine").click();
+  await page.getByTestId("dictation-engine-whisper").click();
+  await expect(model).toHaveAttribute("data-state", "absent", { timeout: UI_MS });
+  await screenshot(page, "dictation-whisper", "absent");
+  await closeSettings(page);
+  expect(await dictate(0)).not.toHaveProperty("whisper");
+
+  await openSettings(page, "voice");
+  await page.getByTestId("whisper-download").click();
+  await expect(model).toHaveAttribute("data-state", "ready", { timeout: UI_MS });
+  await screenshot(page, "dictation-whisper", "ready");
+  await closeSettings(page);
+  expect((await dictate(1))?.whisper).toContain("speech-models");
+
+  // Removed: back to Apple's.
+  await openSettings(page, "voice");
+  await page.getByTestId("whisper-remove").click();
+  await expect(model).toHaveAttribute("data-state", "absent", { timeout: UI_MS });
+  await closeSettings(page);
+  expect(await dictate(2)).not.toHaveProperty("whisper");
 });
 
 /** Starts a dictation with the mic button and waits for the stand-in's live text. */

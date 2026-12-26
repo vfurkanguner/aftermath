@@ -1,0 +1,172 @@
+import { type DefaultTreeAdapterMap, parse } from "parse5";
+
+/*
+ * A screen's HTML changed by hand: the element the canvas picked is found by its path as the page
+ * itself told it (`design-picker.ts`), and only its own characters are written over, so the rest
+ * stays as the agent wrote it. The page is read as a browser reads it (parse5). Pure.
+ */
+
+type Element = DefaultTreeAdapterMap["element"];
+type Node = DefaultTreeAdapterMap["node"];
+
+/** One step of a picked path: `#id`, `div` or `li:nth-of-type(2)`. */
+const STEP = /^(?:#([A-Za-z][\w-]*)|([a-zA-Z][\w-]*)(?::nth-of-type\((\d+)\))?)$/;
+
+export const isElement = (node: Node): node is Element => "tagName" in node;
+const elementsIn = (node: Node): Element[] => ("childNodes" in node ? node.childNodes.filter(isElement) : []);
+const attr = (el: Element, name: string): string | undefined => el.attrs.find((a) => a.name === name)?.value;
+const walk = (node: Node, see: (node: Node) => void): void => {
+  see(node);
+  if ("childNodes" in node) for (const child of node.childNodes) walk(child, see);
+};
+const read = (html: string) => parse(html, { sourceCodeLocationInfo: true });
+const bodyOf = (html: string): { readonly document: Node; readonly body: Element | undefined } => {
+  const document = read(html);
+  const root = elementsIn(document).find((e) => e.tagName === "html");
+  return { document, body: root === undefined ? undefined : elementsIn(root).find((e) => e.tagName === "body") };
+};
+
+/** The element at a picked path in the page as it is written; null when a script made it, or it is gone. */
+const elementAt = (html: string, selector: string): Element | null => {
+  const { document, body } = bodyOf(html);
+  if (body === undefined || selector === "") return null;
+  let at: Element = body;
+  for (const [i, text] of selector.split(" > ").entries()) {
+    const step = STEP.exec(text.trim());
+    if (step === null) return null;
+    let next: Element | undefined;
+    if (step[1] !== undefined) {
+      if (i > 0) return null;
+      const all: Element[] = [];
+      walk(document, (n) => void (isElement(n) && attr(n, "id") === step[1] && all.push(n)));
+      next = all.length === 1 ? all[0] : undefined;
+    } else {
+      const same = elementsIn(at).filter((e) => e.tagName.toLowerCase() === step[2]!.toLowerCase());
+      next = step[3] === undefined ? (same.length === 1 ? same[0] : undefined) : same[Number(step[3]) - 1];
+    }
+    if (next === undefined) return null;
+    at = next;
+  }
+  return at;
+};
+
+/** Where it stands in the text, both ends; null for one the parser put there itself. */
+const placeOf = (el: Element | null): { readonly start: number; readonly end: number } | null => {
+  const at = el?.sourceCodeLocation;
+  return at == null || !("startOffset" in at) ? null : { start: at.startOffset, end: at.endOffset };
+};
+
+/** `style`'s text as its properties, in order; what is not one is left out. */
+export const declarations = (style: string): Map<string, string> => {
+  const out = new Map<string, string>();
+  let from = 0;
+  let depth = 0;
+  let quote = "";
+  const take = (to: number): void => {
+    const one = style.slice(from, to);
+    const colon = one.indexOf(":");
+    if (colon > 0) {
+      const name = one.slice(0, colon).trim();
+      const value = one.slice(colon + 1).trim();
+      if (name !== "" && value !== "") out.set(name.startsWith("--") ? name : name.toLowerCase(), value);
+    }
+    from = to + 1;
+  };
+  for (let i = 0; i < style.length; i++) {
+    const c = style[i]!;
+    if (c === "\\") i++;
+    else if (quote !== "") quote = c === quote ? "" : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+    else if (c === ";" && depth === 0) take(i);
+  }
+  take(style.length);
+  return out;
+};
+
+const PROPERTY = /^-{0,2}[a-z][a-z0-9-]{0,60}$/;
+const VALUE = /^[^;{}<>\\\n\r]{0,300}$/;
+/** Whether these are properties and values that stay inside a `style`. */
+export const plainStyle = (set: Readonly<Record<string, string>>): boolean => Object.entries(set).every(([name, value]) => PROPERTY.test(name) && VALUE.test(value) && balanced(value));
+const balanced = (value: string): boolean => {
+  let depth = 0;
+  for (const c of value.replace(/"[^"]*"|'[^']*'/g, "")) {
+    if (c === "(") depth++;
+    else if (c === ")" && --depth < 0) return false;
+    else if (c === '"' || c === "'") return false;
+  }
+  return depth === 0;
+};
+
+const inAttribute = (text: string): string => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+/** The screen with these properties set on the element itself; null when it is not in the text. */
+export const styled = (html: string, selector: string, set: Readonly<Record<string, string>>): string | null => {
+  const el = elementAt(html, selector);
+  const tag = el?.sourceCodeLocation != null && "startTag" in el.sourceCodeLocation ? el.sourceCodeLocation.startTag : el?.sourceCodeLocation;
+  if (el === null || tag == null) return null;
+  const own = declarations(attr(el, "style") ?? "");
+  for (const [name, value] of Object.entries(set)) {
+    // Set last, so it wins over a shorthand before it.
+    own.delete(name);
+    if (value.trim() !== "") own.set(name, value.trim());
+  }
+  const text = [...own].map(([name, value]) => `${name}: ${value}`).join("; ");
+  const at = "attrs" in tag ? (tag.attrs as Readonly<Record<string, { readonly startOffset: number; readonly endOffset: number }>> | undefined)?.["style"] : undefined;
+  if (at !== undefined) return text === "" ? html.slice(0, at.startOffset).trimEnd() + html.slice(at.endOffset) : `${html.slice(0, at.startOffset)}style="${inAttribute(text)}"${html.slice(at.endOffset)}`;
+  if (text === "") return html;
+  const name = /^<[^\s/>]+/.exec(html.slice(tag.startOffset))?.[0].length ?? 0;
+  const after = tag.startOffset + name;
+  return `${html.slice(0, after)} style="${inAttribute(text)}"${html.slice(after)}`;
+};
+
+export const elementHtml = (html: string, selector: string): string | null => {
+  const at = placeOf(elementAt(html, selector));
+  return at === null ? null : html.slice(at.start, at.end);
+};
+export const withoutElement = (html: string, selector: string): string | null => {
+  const at = placeOf(elementAt(html, selector));
+  return at === null ? null : html.slice(0, at.start) + html.slice(at.end);
+};
+/** A copy of it right after it. */
+export const withCopy = (html: string, selector: string): string | null => {
+  const at = placeOf(elementAt(html, selector));
+  return at === null ? null : html.slice(0, at.end) + html.slice(at.start, at.end) + html.slice(at.end);
+};
+/** What `change` makes of the element's own text; null when either is not there. */
+export const inElement = (html: string, selector: string, change: (part: string) => string | null): string | null => {
+  const at = placeOf(elementAt(html, selector));
+  const next = at === null ? null : change(html.slice(at.start, at.end));
+  return at === null || next === null ? null : html.slice(0, at.start) + next + html.slice(at.end);
+};
+
+export const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const UNSEEN = new Set(["script", "style", "title", "template", "noscript"]);
+const AROUND = 24;
+
+/** The words wherever they stand in what one reads of the page: how often, the text around the first, and the page with `to` in their place. */
+export const replaced = (html: string, from: string, to: string, matchCase: boolean): { readonly count: number; readonly around: string; readonly html: string } => {
+  const words = escapeHtml(from).split(/\s+/).map(escapeRegExp).join("\\s+");
+  if (from.trim() === "") return { count: 0, around: "", html };
+  const pattern = new RegExp(words, matchCase ? "g" : "gi");
+  const spots: [number, number][] = [];
+  let around = "";
+  const see = (node: Node): void => {
+    if (isElement(node) && UNSEEN.has(node.tagName)) return;
+    if (node.nodeName === "#text" && node.sourceCodeLocation != null) {
+      const { startOffset, endOffset } = node.sourceCodeLocation;
+      const text = html.slice(startOffset, endOffset);
+      for (const m of text.matchAll(pattern)) {
+        if (spots.length === 0) around = text.slice(Math.max(0, m.index - AROUND), m.index + m[0].length + AROUND).replace(/\s+/g, " ").trim();
+        spots.push([startOffset + m.index, startOffset + m.index + m[0].length]);
+      }
+    }
+    if ("childNodes" in node) for (const child of node.childNodes) see(child);
+  };
+  see(read(html));
+  let out = html;
+  for (const [start, end] of spots.sort((a, b) => b[0] - a[0])) out = out.slice(0, start) + escapeHtml(to) + out.slice(end);
+  return { count: spots.length, around: around.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&"), html: out };
+};

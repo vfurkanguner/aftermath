@@ -856,7 +856,7 @@ export const socketDirRegex = (dir: string): string => {
  * dirs, the data dir) except inside its `allowRead`, which comes after so it wins, as the agent's
  * own Bash sandbox does: a test the agent wrote cannot read `~/.ssh` in the Test column either.
  */
-export const seatbeltProfile = (policy: SandboxPolicy): string => {
+export const seatbeltProfile = (policy: SandboxPolicy, localOnly = false): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
   const socketDirs = [...new Set((policy.allowUnixSockets ?? []).flatMap((p) => [p, realpathOrSelf(p)]))];
   return [
@@ -870,6 +870,10 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
+    // A background job while the project's allowed hosts are on: this computer alone (ports, a dev
+    // server), as seatbelt cannot tell one internet host from another. DNS goes through a unix
+    // socket, denied above.
+    ...(localOnly ? ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))'] : []),
     // AFT-597: after ESCAPE_RULES' unix-socket deny (the later rule wins), connects re-opened only
     // under the policy's socket dirs (the worktree, the CLI's sandbox temp dir); docker.sock and
     // every other daemon's socket stay denied. `sandboxPolicyFor`'s `unixSocketDirsFor` says why.
@@ -962,10 +966,13 @@ export const sandboxedDoctorVerdict = (
 
 /**
  * The suite sandbox for `policy` on `platform` (Cloud 1): macOS's seatbelt profile, or on Linux
- * the same policy as bubblewrap arguments (`sandbox/suite-sandbox.ts`).
+ * the same policy as bubblewrap arguments (`sandbox/suite-sandbox.ts`). `localOnly`: no network but
+ * this computer (a suite never asks for it: its network stays open).
  */
-export const suiteSandboxFor = (policy: SandboxPolicy, platform: NodeJS.Platform = process.platform): SuiteSandbox =>
-  platform === "linux" ? { kind: "bwrap", args: bwrapArgs(policy) } : { kind: "seatbelt", profile: seatbeltProfile(policy) };
+export const suiteSandboxFor = (policy: SandboxPolicy, platform: NodeJS.Platform = process.platform, localOnly = false): SuiteSandbox =>
+  platform === "linux"
+    ? { kind: "bwrap", args: bwrapArgs(policy, undefined, undefined, localOnly) }
+    : { kind: "seatbelt", profile: seatbeltProfile(policy, localOnly) };
 
 /**
  * The one place a suite or app child starts: `/bin/sh -c '<command> "$@"' sh …args` in `cwd`, in

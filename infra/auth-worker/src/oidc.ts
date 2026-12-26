@@ -1,5 +1,5 @@
 import { accountById, type Account, type Provider } from "./accounts.js";
-import { isClient, redirectAllowed, IOS_CLIENT } from "./clients.js";
+import { isClient, redirectAllowed, IOS_CLIENT, SHARE_CLIENT } from "./clients.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered, providers, type WebProvider } from "./env.js";
 import { appleButton, googleButton } from "./brand.js";
@@ -19,6 +19,9 @@ export const TYP = {
   request: "aftermath-request+jwt",
   state: "aftermath-state+jwt",
   host: "aftermath-host+jwt",
+  shareLogin: "aftermath-share-login+jwt",
+  shareSession: "aftermath-share-session+jwt",
+  shareFiles: "aftermath-share-files+jwt",
 } as const;
 
 /**
@@ -57,11 +60,11 @@ type Parsed =
   /** Trusted redirect, bad request: send the error back to the client. */
   | { kind: "error"; redirectUri: string; state: string | undefined; error: string; description: string };
 
-export const parseAuthorize = (params: URLSearchParams): Parsed => {
+export const parseAuthorize = (params: URLSearchParams, shareUrl?: string): Parsed => {
   const clientId = params.get("client_id");
   const redirectUri = params.get("redirect_uri");
-  if (!isClient(clientId)) return { kind: "refused", message: "This app is not one of Aftermath's." };
-  if (!redirectAllowed(clientId, redirectUri)) return { kind: "refused", message: "This sign-in would return somewhere Aftermath does not allow." };
+  if (clientId === null || (clientId !== SHARE_CLIENT && !isClient(clientId))) return { kind: "refused", message: "This app is not one of Aftermath's." };
+  if (!redirectAllowed(clientId, redirectUri, shareUrl)) return { kind: "refused", message: "This sign-in would return somewhere Aftermath does not allow." };
   const rawState = params.get("state");
   const state = rawState !== null && rawState !== "" && rawState.length <= STATE_MAX ? rawState : undefined;
   const fail = (error: string, description: string): Parsed => ({ kind: "error", redirectUri, state, error, description });
@@ -79,13 +82,13 @@ export const parseAuthorize = (params: URLSearchParams): Parsed => {
   return { kind: "ok", request, provider };
 };
 
-const isAuthRequest = (value: unknown): value is AuthRequest => {
+const isAuthRequest = (value: unknown, shareUrl: string | undefined): value is AuthRequest => {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
   return (
     typeof r.clientId === "string" &&
     typeof r.redirectUri === "string" &&
-    redirectAllowed(r.clientId, r.redirectUri) &&
+    redirectAllowed(r.clientId, r.redirectUri, shareUrl) &&
     typeof r.state === "string" &&
     typeof r.codeChallenge === "string" &&
     (r.nonce === undefined || typeof r.nonce === "string")
@@ -99,13 +102,13 @@ export const sealRequest = (ctx: Ctx, request: AuthRequest): Promise<string> =>
 export const openRequest = async (ctx: Ctx, sealed: string | null | undefined): Promise<AuthRequest | null> => {
   if (typeof sealed !== "string" || sealed === "") return null;
   const payload = await verifyJwt(ctx.keys, sealed, TYP.request, ctx.nowS);
-  return payload !== null && payload.iss === ctx.issuer && isAuthRequest(payload.req) ? payload.req : null;
+  return payload !== null && payload.iss === ctx.issuer && isAuthRequest(payload.req, ctx.env.SHARE_URL) ? payload.req : null;
 };
 
-export const parseRequestJson = (text: string): AuthRequest | null => {
+export const parseRequestJson = (ctx: Ctx, text: string): AuthRequest | null => {
   try {
     const value = JSON.parse(text) as unknown;
-    return isAuthRequest(value) ? value : null;
+    return isAuthRequest(value, ctx.env.SHARE_URL) ? value : null;
   } catch {
     return null;
   }
@@ -113,7 +116,7 @@ export const parseRequestJson = (text: string): AuthRequest | null => {
 
 /** Back to the app (RFC 9207 `iss` included). Only ever called with a redirect that passed the client's rules. */
 export const toClient = (ctx: Ctx, request: Pick<AuthRequest, "redirectUri" | "state" | "clientId">, params: Record<string, string>, cookies: string[] = []): Response => {
-  if (!redirectAllowed(request.clientId, request.redirectUri)) return page(400, { title: "Sign-in refused", icon: "alert", lead: "This sign-in cannot return to the app.", next: BACK_TO_APP });
+  if (!redirectAllowed(request.clientId, request.redirectUri, ctx.env.SHARE_URL)) return page(400, { title: "Sign-in refused", icon: "alert", lead: "This sign-in cannot return to the app.", next: BACK_TO_APP });
   const target = new URL(request.redirectUri);
   for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
   if (request.state !== "") target.searchParams.set("state", request.state);
@@ -143,7 +146,7 @@ export const finishSignIn = async (ctx: Ctx, request: AuthRequest, account: Acco
 const LABELS: Record<WebProvider, string> = { apple: "Continue with Apple", google: "Continue with Google", email: "Email me a link" };
 
 export const authorize = async (ctx: Ctx, start: (ctx: Ctx, provider: "apple" | "google", request: AuthRequest) => Promise<Response>, emailForm: (ctx: Ctx, request: AuthRequest) => Promise<Response>): Promise<Response> => {
-  const parsed = parseAuthorize(ctx.url.searchParams);
+  const parsed = parseAuthorize(ctx.url.searchParams, ctx.env.SHARE_URL);
   if (parsed.kind === "refused") return page(400, { title: "Sign-in refused", icon: "alert", lead: parsed.message, next: BACK_TO_APP });
   if (parsed.kind === "error") {
     return toClient(ctx, { clientId: ctx.url.searchParams.get("client_id") ?? "", redirectUri: parsed.redirectUri, state: parsed.state ?? "" }, { error: parsed.error, error_description: parsed.description });
@@ -171,7 +174,7 @@ export const authorize = async (ctx: Ctx, start: (ctx: Ctx, provider: "apple" | 
   );
   return page(200, {
     title: "Sign in to Aftermath",
-    lead: "Your phone, the cloud and shared boards need an account. Choose how to sign in.",
+    lead: request.clientId === SHARE_CLIENT ? "Someone shared an artifact with you. Sign in to see it." : "Your phone, the cloud and shared boards need an account. Choose how to sign in.",
     body: `<div class="actions">\n${buttons.join("\n")}\n</div>`,
     note: `By continuing you agree to the <a href="https://getaftermath.co/terms">Terms</a> and the <a href="https://getaftermath.co/privacy">Privacy Policy</a>.`,
   });

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-panel", "tool": "panel_close", "input": {} },
+    { "type": "text", "text": "Done." }
+  ]
+}

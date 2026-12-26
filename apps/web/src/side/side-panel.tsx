@@ -9,18 +9,20 @@ import {
   type ActiveChat,
   activeChatPanelId,
   focusComposerIn,
+  getActiveChat,
   openThread,
   useActiveChat,
+  useChatOfKey,
 } from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
-import { getThreadMeta } from "@/data/store";
+import { getThreadMeta, isGeneralProjectId } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { ensurePinnedTabs } from "./launcher/pinned-tabs";
 import { usePinnedTools } from "./launcher/pin-store";
 import { NewTabPage } from "./new-tab-page";
-import { kindOf } from "./side-kinds";
+import { kindOf, NO_PROJECT_NOTE } from "./side-kinds";
 import { SideTabStrip } from "./side-tab-strip";
-import { chooseKind, openNewTab, useSideTabs } from "./side-tabs-store";
+import { chooseKind, keyOfTab, openNewTab, type SideTab, usePanelTabs } from "./side-tabs-store";
 import { SIDE_PANEL_ID, SIDE_TABPANEL_ID, Z_SIDE_PANEL_CLASS, sideTabElementId } from "./ids";
 import {
   DOCK_MIN_PX,
@@ -76,11 +78,20 @@ interface Drag {
 /** The empty state's copy, with no chat to follow. */
 const EMPTY_COPY = "Open a thread to use the side panel";
 
-/** The active tab of the chat's set: only this body is ever mounted. */
-function SideBody({ chat }: { chat: ActiveChat }) {
-  const { tabs, activeId } = useSideTabs(chat.key);
-  const tab = tabs.find((t) => t.id === activeId);
-  // A chat with no tab shows the launcher; choosing a card there makes its first tab.
+const SideNote = ({ text }: { text: string }) => (
+  <div data-testid="side-empty" className="flex h-full items-center justify-center p-4 text-center text-xs text-text-muted">
+    {text}
+  </div>
+);
+
+/**
+ * The tab the column shows, for the chat it was opened for: only this body is ever mounted. The
+ * launcher (an empty column, a New tab page) opens its tool for `active`, the chat in front.
+ */
+function SideBody({ active, tab }: { active: ActiveChat | null; tab: SideTab | undefined }) {
+  const own = useChatOfKey(tab === undefined ? null : keyOfTab(tab.id));
+  const chat = tab === undefined || tab.kind === "new" ? (active ?? own) : own;
+  if (chat === null) return tab === undefined ? <SideNote text={EMPTY_COPY} /> : null;
   if (tab === undefined) {
     return (
       <NewTabPage
@@ -97,10 +108,12 @@ function SideBody({ chat }: { chat: ActiveChat }) {
   if (tab.kind === "new") {
     return <NewTabPage chat={chat} onChoose={(kind) => (chooseKind(chat, tab.id, kind) ? tab.id : null)} />;
   }
-  // Keyed by tab: a chat switch must unmount the other chat's view, never reuse its instance.
+  const kind = kindOf(tab.kind);
+  if (kind?.needsProject === true && isGeneralProjectId(chat.projectId)) return <SideNote text={NO_PROJECT_NOTE} />;
+  // Keyed by tab: another tab of the same kind mounts its own view, never reuses this one's.
   return (
     <CrashGuard key={tab.id} scope={`side-${tab.kind}`} note={() => "The thread beside it still works."}>
-      {kindOf(tab.kind)?.render({ chat, tab })}
+      {kind?.render({ chat, tab })}
     </CrashGuard>
   );
 }
@@ -109,10 +122,12 @@ export function SidePanel() {
   const chat = useActiveChat();
   const { rightOpen, rightWidth, rightMaximised } = useSideLayout();
   const pinned = usePinnedTools();
-  // A pinned tool keeps its tab in the strip of the chat the open column shows.
+  // A pinned tool keeps its tab in the open column's strip. Not on a chat switch: that changes nothing here.
+  const hasChat = chat !== null;
   useEffect(() => {
-    if (rightOpen && chat !== null) ensurePinnedTabs(chat);
-  }, [rightOpen, chat, pinned]);
+    const front = getActiveChat();
+    if (rightOpen && hasChat && front !== null) ensurePinnedTabs(front);
+  }, [rightOpen, hasChat, pinned]);
   const rootRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
   // The widest the column may be in the current window; the STORED width is never clamped by it.
@@ -163,11 +178,12 @@ export function SidePanel() {
   const inset = overlay ? width : 0;
   useEffect(() => setDockInset(inset), [inset]);
   // The tabpanel is named by the selected tab; an empty set (the launcher) has no tab, so no role.
-  const { tabs: chatTabs, activeId } = useSideTabs(chat?.key ?? "");
+  const { tabs, activeId } = usePanelTabs();
+  const shown = tabs.find((t) => t.id === activeId);
   // A thread of its own opens as its own page from here; anything else fills the window.
-  const active = chatTabs.find((t) => t.id === activeId)?.thread;
+  const active = shown?.thread;
   const page = active?.toolCallId === undefined ? active?.threadId : undefined;
-  const tabpanel = rightOpen && chat !== null && chatTabs.length > 0 && activeId !== null;
+  const tabpanel = rightOpen && shown !== undefined;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
 
@@ -242,8 +258,8 @@ export function SidePanel() {
           )}
         >
           {/* A closed column mounts no tab strip and no body. */}
-          {rightOpen && chat !== null ? (
-            <SideTabStrip chatKey={chat.key} />
+          {rightOpen && (chat !== null || tabs.length > 0) ? (
+            <SideTabStrip chat={chat} />
           ) : (
             <div className="flex-1" />
           )}
@@ -289,16 +305,7 @@ export function SidePanel() {
           aria-labelledby={tabpanel && activeId !== null ? sideTabElementId(activeId) : undefined}
           className={cn("min-h-0 flex-1", HANDLE_BODY_INSET_CLASS)}
         >
-          {!rightOpen ? null : chat === null ? (
-            <div
-              data-testid="side-empty"
-              className="flex h-full items-center justify-center p-4 text-center text-xs text-text-muted"
-            >
-              {EMPTY_COPY}
-            </div>
-          ) : (
-            <SideBody chat={chat} />
-          )}
+          {rightOpen ? <SideBody active={chat} tab={shown} /> : null}
         </div>
       </div>
     </aside>

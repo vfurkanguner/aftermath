@@ -104,7 +104,7 @@ test("C0 §1: denyWrite holds the top-level rule files under the cwd and each pr
   expect(result.ok).toBe(true);
   if (!result.ok) return;
   const roots = [p("repo/.aftermath/worktrees/a"), p("repo"), p("repo/.aftermath/worktrees/b")];
-  const names = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows"];
+  const names = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows", ".vscode", ".idea", ".gitmodules"];
   expect(result.policy.denyWrite).toEqual(
     expect.arrayContaining(roots.flatMap((root) => names.map((name) => join(root, name)))),
   );

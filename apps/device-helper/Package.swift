@@ -14,9 +14,14 @@ let package = Package(
         // scripts/bundle-computer-use.mjs wraps it in the app bundle).
         .executable(name: "aftermath-computer-use", targets: ["ComputerUse"]),
     ],
+    dependencies: [
+        // Whisper dictation (Whisper.swift). Exact: Package.resolved pins the commit.
+        .package(url: "https://github.com/argmaxinc/argmax-oss-swift", exact: "1.2.0"),
+    ],
     targets: [
         .executableTarget(
             name: "DeviceHelper",
+            dependencies: [.product(name: "WhisperKit", package: "argmax-oss-swift")],
             path: "Sources/DeviceHelper",
             linkerSettings: [
                 .linkedFramework("CoreMedia"),

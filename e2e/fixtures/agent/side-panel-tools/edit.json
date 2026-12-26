@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-notes", "tool": "note_update", "input": { "note": "{{promptLast}}", "old_text": "Friday", "new_text": "Monday" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

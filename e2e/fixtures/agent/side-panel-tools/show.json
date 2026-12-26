@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-panel", "tool": "panel_open", "input": { "tab": "notes", "item": "{{promptLast}}" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

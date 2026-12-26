@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_create",
+      "input": {
+        "title": "Checkout",
+        "screens": "Cart\nPayment\nDone"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Three screens: Cart, Payment and Done."
+    }
+  ]
+}

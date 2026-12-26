@@ -1,5 +1,5 @@
 import { getSideLayout, toggleRight, useSideLayout } from "../side-layout-store";
-import { openThreadTab, type SideThreadRef, useSideTabs } from "../side-tabs-store";
+import { openThreadTab, type SideThreadRef, usePanelTabs } from "../side-tabs-store";
 
 export type { SideThreadRef };
 
@@ -11,9 +11,9 @@ export const openSideThread = (chatKey: string, ref: SideThreadRef, title: strin
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
-/** Whether `ref` is what the side panel shows beside `chatKey` now. */
-export const useOpenSideThread = (chatKey: string, ref: SideThreadRef): boolean => {
-  const { tabs, activeId } = useSideTabs(chatKey);
+/** Whether `ref` is what the side panel shows now. */
+export const useOpenSideThread = (ref: SideThreadRef): boolean => {
+  const { tabs, activeId } = usePanelTabs();
   const { rightOpen } = useSideLayout();
   return rightOpen && same(tabs.find((t) => t.id === activeId)?.thread, ref);
 };

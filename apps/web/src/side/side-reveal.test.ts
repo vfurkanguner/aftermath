@@ -89,6 +89,22 @@ test("the owner is in another thread: only a hint, nothing takes their focus", a
   expect(revealHintOf(chat)).toBeNull();
 });
 
+test("the column is open in another thread: it shows the agent's tab, unless the owner is typing in it", async () => {
+  const chat = "t-elsewhere";
+  activeChat = "t-owner";
+  rightOpen = true;
+  const mine = tabs.openTabOfKind("t-owner", "terminal");
+  const page = chatWithAgentPage(chat, null);
+  vi.stubGlobal("document", { activeElement: { closest: () => ({}) } });
+  expect(await revealSideTool(chat, BROWSER_OPEN, { url: "https://example.com" }, NONE)).toBe("hint");
+  expect(tabs.panelTabs().activeId).toBe(mine);
+  vi.unstubAllGlobals();
+  expect(await revealSideTool(chat, BROWSER_OPEN, { url: "https://example.com" }, NONE)).toBe("reveal");
+  expect(tabs.panelTabs().activeId).toBe(page);
+  expect(revealHintOf(chat)).toBeNull();
+  expect(toggleRight).not.toHaveBeenCalled();
+});
+
 test("every kind goes through the same path: a kind's own target picks the item", async () => {
   const chat = "t-device";
   activeChat = chat;

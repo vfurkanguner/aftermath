@@ -689,3 +689,20 @@ describe("decide: no asks in card turns (C1 §6)", () => {
     expect(line.length).toBe("Plan approved automatically: ".length + 500);
   });
 });
+
+test("an unattended turn's unsandboxed Bash in Auto asks only for a guarded path", () => {
+  const elsewhere: Row = { name: "x", thread: "wt", tool: "Bash", blockedPath: "R/else/f", auto: "allow", ask: "outside" };
+  const card = { ...inputOf(elsewhere), cardTurn: true };
+  expect(decide(card)).toEqual({ kind: "allow" });
+  // The project's own checkout is a plain outside path too.
+  expect(decide({ ...card, blockedPath: abs("R/proj/f") })).toEqual({ kind: "allow" });
+  // Claude config and another card's worktree still go to the owner.
+  for (const path of ["R/else/.claude/settings.json", "R/proj/.claude/settings.json", "R/proj/.aftermath/worktrees/b/f"]) {
+    expect(decide({ ...card, blockedPath: abs(path) }).kind).toBe("ask");
+  }
+  // An owner's chat, Ask mode, a write tool and a non-owner's turn: unchanged.
+  expect(decide({ ...card, cardTurn: false }).kind).toBe("ask");
+  expect(decide({ ...card, mode: "ask" }).kind).toBe("ask");
+  expect(decide({ ...card, toolName: "Write", input: { file_path: abs("R/else/f") } }).kind).toBe("ask");
+  expect(decide({ ...card, forceAsk: true }).kind).toBe("ask");
+});

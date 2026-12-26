@@ -27,6 +27,7 @@ import {
   PULL_REQUESTS_COMPONENT,
   SKILLS_COMPONENT,
   PLUGINS_COMPONENT,
+  ARTIFACTS_COMPONENT,
   asRestore,
   boardPanelId,
   scmPanelId,
@@ -172,6 +173,7 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     prs: { component: PULL_REQUESTS_COMPONENT, tab: PULL_REQUESTS_COMPONENT },
     skills: { component: SKILLS_COMPONENT, tab: SKILLS_COMPONENT },
     plugins: { component: PLUGINS_COMPONENT, tab: PLUGINS_COMPONENT },
+    artifacts: { component: ARTIFACTS_COMPONENT, tab: ARTIFACTS_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
     scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
     settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
@@ -243,7 +245,7 @@ const prune = (
       continue;
     }
     // UI 1: Scheduled, From terminal and (UI v2) Pull requests and Docs are singletons under their kind's id, like Usage.
-    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs" || p.kind === "docs" || p.kind === "skills" || p.kind === "plugins") {
+    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs" || p.kind === "docs" || p.kind === "skills" || p.kind === "plugins" || p.kind === "artifacts") {
       if (panel.id !== p.kind || seenSingletons.has(p.kind)) doomed.push(panel);
       else seenSingletons.add(p.kind);
       continue;
@@ -291,7 +293,7 @@ const prune = (
 export const dropOwnerOnlyPanels = (api: DockviewApi): void => {
   const doomed = api.panels.filter((panel) => {
     const kind = panelParams(panel)?.kind;
-    return kind === "scheduled" || kind === "from-terminal" || kind === "prs" || kind === "skills" || kind === "plugins";
+    return kind === "scheduled" || kind === "from-terminal" || kind === "prs" || kind === "skills" || kind === "plugins" || kind === "artifacts";
   });
   if (doomed.length === 0) return;
   for (const panel of doomed) closeSilently(panel);

@@ -244,11 +244,14 @@ function DropdownMenuSubContent({
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
   return (
-    <DropdownMenuPrimitive.SubContent
-      data-slot="dropdown-menu-sub-content"
-      className={cn(MENU_SURFACE, "min-w-44 origin-(--radix-dropdown-menu-content-transform-origin)", className)}
-      {...props}
-    />
+    // Beside its menu, not in it: a menu clips what is inside.
+    <DropdownMenuPrimitive.Portal>
+      <DropdownMenuPrimitive.SubContent
+        data-slot="dropdown-menu-sub-content"
+        className={cn(MENU_SURFACE, "min-w-44 origin-(--radix-dropdown-menu-content-transform-origin)", className)}
+        {...props}
+      />
+    </DropdownMenuPrimitive.Portal>
   );
 }
 

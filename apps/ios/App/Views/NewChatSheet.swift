@@ -1,8 +1,6 @@
 import AftermathDesign
 import AftermathKit
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A thread to open after a new chat was started (and the words, when its first message didn't go).
 struct OpenedThread: Hashable, Identifiable {
@@ -14,23 +12,24 @@ struct OpenedThread: Hashable, Identifiable {
     var id: String { "\(hostId)/\(threadId)" }
 }
 
-/// The new-chat sheet (spec §12, Calm v2 card 6): one step. The project is a chip above the message
-/// (the last used one, else the Mac's first); tapping it opens the project list (Back / Done), which
-/// also holds the Mac picker. The message is focused with the keyboard up and Send is the sheen circle
-/// inside the field. Photos and any file (the document picker); a compact row of the Mac's choices
-/// (model, account, mode, Worktree) with its defaults; Send creates the thread, sends the first message
-/// and opens the thread. Errors show inline; the draft is kept as it changes (it survives the
-/// background). Before anything is typed, the Aftermath mark asks what Claude should work on.
+/// A new thread: the mark and "What should we build?", then the project, the worktree and the same
+/// composer a thread has. Send makes the thread, sends the first message and opens it. The draft is
+/// kept as it changes, so it survives the background.
 struct NewChatSheet: View {
     let hosts: [HostModel]
     let onOpen: (OpenedThread) -> Void
     @State private var model: NewChatModel
     @FocusState private var focused: Bool
-    @State private var picked: [PhotosPickerItem] = []
-    @State private var showCamera = false
-    @State private var showFiles = false
-    @State private var choosingProject = false
+    @State private var covered = false
+    @State private var sheet: Sheet?
+    @State private var dictation = Dictation()
+    @State private var dictationError: String?
     @Environment(\.dismiss) private var dismiss
+
+    private enum Sheet: Identifiable {
+        case project, mode, model
+        var id: Self { self }
+    }
 
     init(hosts: [HostModel], host: HostModel, projectId: String?, onOpen: @escaping (OpenedThread) -> Void) {
         self.hosts = hosts
@@ -38,40 +37,54 @@ struct NewChatSheet: View {
         _model = State(initialValue: NewChatModel(host: host, projectId: projectId))
     }
 
-    /// The project list shows when asked for, or while there is no project to write in.
-    private var showsProjects: Bool { choosingProject || model.draft.projectId == nil }
-
     var body: some View {
-        // A radius-28 sheet on `elevated` with its own bar: Cancel and the title over the message,
-        // Back / Project / Done over the project list.
         VStack(spacing: 0) {
-            if showsProjects {
-                SheetBar("Project", cancelTitle: "Back", cancelIdentifier: "new-chat-project-back", cancel: back) {
-                    Button("Done", action: back)
-                        .buttonStyle(.secondary)
-                        .accessibilityIdentifier("new-chat-project-done")
+            header
+            // The mark sits in the middle of what the keyboard leaves.
+            GeometryReader { geo in
+                ScrollView {
+                    NewChatStart()
+                        .padding(.vertical, Theme.Space.s4)
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
-                projectList
-            } else {
-                SheetBar("New chat", cancelIdentifier: "new-chat-cancel", cancel: { dismiss() }) {
-                    EmptyView()
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
+            }
+            bottom
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .readsAtMessageSize()
+        .sheet(item: $sheet) { which in
+            switch which {
+            case .project: ProjectSheet(host: model.host, selected: model.draft.projectId) { model.draft.projectId = $0 }
+            case .mode:
+                ModeSheet(agent: shortName, modes: ThreadAgent.modes, current: model.choice?.mode) { mode in model.setChoice { $0.mode = mode } }
+            case .model:
+                ModelSheet(options: model.options.options, agent: model.choice?.agent, model: model.choice?.model, effort: model.choice?.effort, accountId: model.choice?.accountId, accounts: true) { change in
+                    model.setChoice {
+                        $0.agent = change.agent
+                        $0.model = change.model
+                        $0.effort = change.effort
+                        $0.accountId = change.accountId
+                    }
                 }
-                compose
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .calmSheet()
         .onAppear {
             model.loadOptions()
             pickDefaultProject()
         }
         .onChange(of: model.host.id) { pickDefaultProject() }
         .onChange(of: model.host.projects.map(\.id)) { pickDefaultProject() }
+        .onChange(of: dictation.draft) {
+            if let heard = dictation.draft { model.draft.text = heard }
+        }
         // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
         // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
         .onDisappear {
+            dictation.done()
             DraftStore.flushPending()
-            guard !showCamera, !showFiles else { return }
+            guard !covered else { return }
             model.cancelPendingAttachments()
             model.discardUploaded()
         }
@@ -82,277 +95,149 @@ struct NewChatSheet: View {
             model.discardUploaded()
             if model.options.options == nil { model.loadOptions() }
         }
-        .onChange(of: picked) { _, items in Task { await take(items) } }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { image in
-                let token = model.beginAttachmentWork()
-                Task {
-                    defer { model.endAttachmentWork() }
-                    let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(image) }.value
-                    guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { return }
-                    if let data = jpeg { model.addPhoto(data, name: "Photo.jpg", mime: "image/jpeg") }
-                }
-            }
-            .ignoresSafeArea()
-        }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case let .success(urls) = result { model.addFiles(urls) }
+        .task {
+            // The keyboard up at once (spec §12).
+            try? await Task.sleep(for: .milliseconds(300))
+            if sheet == nil { focused = true }
         }
         .interactiveDismissDisabled(model.sending)
     }
 
-    /// No project yet (a first chat, or the last one is gone): the Mac's first, so the sheet opens on
-    /// the message. With no projects at all the list says so.
+    /// No project yet (a first chat, or the last one is gone): the Mac's first.
     private func pickDefaultProject() {
         guard model.draft.projectId == nil, let first = model.host.projects.first else { return }
         model.draft.projectId = first.id
     }
 
-    /// Back and Done leave the list for the message; with no project to write in there is nothing
-    /// to go back to, so the sheet closes.
-    private func back() {
-        if model.draft.projectId == nil {
-            dismiss()
-        } else {
-            choosingProject = false
-        }
-    }
-
-    // MARK: the project list
-
-    private var projectList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Layout.sectionGap) {
-                if hosts.count > 1 {
-                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                        SectionHeader("Mac")
-                        RowGroup(fill: Theme.hover) {
-                            HStack(spacing: Theme.Space.s3) {
-                                Text("Mac")
-                                    .font(Theme.Typeface.rowTitle)
-                                    .foregroundStyle(Theme.text)
-                                Spacer(minLength: 0)
-                                hostPicker
-                            }
-                            .padding(.horizontal, Theme.Space.s4)
-                            .frame(minHeight: Theme.Layout.rowMin)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                    SectionHeader("Project")
-                    if model.host.projects.isEmpty {
-                        RowGroup(fill: Theme.hover) {
-                            Text(model.host.isConnected ? "No projects on \(model.host.name)." : model.host.stateText)
-                                .font(Theme.Typeface.md)
-                                .foregroundStyle(Theme.textSecondary)
-                                .padding(Theme.Space.s4)
-                        }
-                    } else {
-                        RowGroup(fill: Theme.hover) {
-                            ForEach(Array(model.host.projects.enumerated()), id: \.element.id) { i, p in
-                                if i > 0 { RowDivider() }
-                                Button {
-                                    model.draft.projectId = p.id
-                                    choosingProject = false
-                                } label: {
-                                    ListRow(icon: .folder, title: p.name, titleLines: 1) {
-                                        if p.id == model.draft.projectId {
-                                            Icon(.check, size: .sm).foregroundStyle(Theme.text)
-                                        } else {
-                                            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(p.id == model.draft.projectId ? .isSelected : [])
-                                .accessibilityIdentifier("new-chat-project-\(p.id)")
-                            }
-                        }
-                    }
+    private var header: some View {
+        HStack(spacing: Theme.Space.s2) {
+            CircleButton(.close, label: "Close") { dismiss() }
+                .disabled(model.sending)
+                .accessibilityIdentifier("new-chat-cancel")
+            Spacer(minLength: 0)
+            let others = hosts.filter(\.offersNewChat)
+            HeaderPicker(model.host.name, choosable: others.count > 1, identifier: "new-chat-host") {
+                Picker("Mac", selection: Binding(get: { model.host.id }, set: { id in
+                    if let h = hosts.first(where: { $0.id == id }) { model.switchHost(h) }
+                })) {
+                    ForEach(others) { h in Text(h.name).tag(h.id) }
                 }
             }
-            .padding(.horizontal, Theme.Layout.screenEdge)
-            .padding(.top, Theme.Space.s4)
-            .padding(.bottom, Theme.Space.s4)
         }
-    }
-
-    private var hostPicker: some View {
-        Picker("Mac", selection: Binding(get: { model.host.id }, set: { id in
-            if let h = hosts.first(where: { $0.id == id }) { model.switchHost(h) }
-        })) {
-            ForEach(hosts.filter(\.offersNewChat)) { h in Text(h.name).tag(h.id) }
-        }
-        .labelsHidden()
-        .tint(Theme.textSecondary)
-        .accessibilityIdentifier("new-chat-host")
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.vertical, Theme.Space.s1_5)
     }
 
     // MARK: the message
 
-    private var compose: some View {
-        @Bindable var model = model
-        return ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                Button {
-                    choosingProject = true
-                } label: {
-                    ProjectChip(name: projectName)
+    private var bottom: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+            if let status = model.status {
+                HStack(spacing: Theme.Space.s2) {
+                    Spinner()
+                    Text(status.replacingOccurrences(of: "…", with: ""))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Project, \(projectName)")
-                .accessibilityHint("Choose another project")
-                .accessibilityIdentifier("new-chat-project")
-
-                messageField
-
-                if !model.draft.attachments.isEmpty { attachmentStrip }
-
-                HStack(spacing: Theme.Space.s1) {
-                    PhotosPicker(selection: $picked, maxSelectionCount: 5, matching: .images) {
-                        Icon(.addImage, size: .lg)
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
+                .font(Theme.Typeface.md)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.horizontal, Theme.Space.s2)
+            }
+            if let notice = model.secretNotice {
+                InlineNotice(text: notice)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("new-chat-secret-warning")
+            }
+            if let error = model.error ?? dictationError {
+                InlineError(text: error) {
+                    model.clearError()
+                    dictationError = nil
+                }
+            } else if let error = model.options.error {
+                InlineError(text: error, dismiss: nil)
+            } else if !model.host.isConnected {
+                InlineError(text: model.host.stateText, dismiss: nil)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Theme.Space.s2) {
+                    Button { sheet = .project } label: { ProjectChip(name: projectName).frame(minHeight: Theme.Size.touch).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Project, \(projectName)")
+                        .accessibilityHint("Choose another project")
+                        .accessibilityIdentifier("new-chat-project")
+                    if let choice = model.choice {
+                        Button { model.setChoice { $0.worktree.toggle() } } label: {
+                            Chip(text: "Worktree", icon: .branch, on: choice.worktree)
+                                .frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(choice.worktree ? .isSelected : [])
+                        .accessibilityValue(choice.worktree ? "On" : "Off")
+                        .accessibilityIdentifier("choice-worktree")
                     }
-                    .accessibilityLabel("Add photos")
-                    .accessibilityIdentifier("new-chat-photos")
-                    .disabled(!model.canAttachMore)
-                    // Any file (PDF, text, code, archives…): the host judges each by its bytes.
-                    IconButton(.attach, label: "Attach files", size: .lg) {
-                        if let path = Self.testPickedFile { model.addFiles([URL(fileURLWithPath: path)]) } else { showFiles = true }
-                    }
-                        .disabled(!model.canAttachMore)
-                        .accessibilityIdentifier("new-chat-files")
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        IconButton(.camera, label: "Take a photo", size: .lg) { showCamera = true }
-                            .accessibilityIdentifier("new-chat-camera")
-                    }
-                    Spacer()
-                }
-
-                ChoiceRow(loader: model.options, choice: model.choice, modes: ChatMode.allCases, showsWorktree: true) { update in
-                    model.setChoice(update)
-                }
-
-                if let status = model.status {
-                    HStack(spacing: Theme.Space.s1_5) {
-                        Spinner(tone: .running)
-                        Text(status)
-                    }
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
-                }
-                if let notice = model.secretNotice {
-                    InlineNotice(text: notice)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("new-chat-secret-warning")
-                }
-                if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
-                    InlineError(text: error) { model.clearError() }
-                }
-
-                if model.draft.text.isEmpty, model.draft.attachments.isEmpty {
-                    NewChatStart()
-                        .padding(.top, Theme.Space.s8)
                 }
             }
-            .padding(.horizontal, Theme.Layout.screenEdge)
-            .padding(.top, Theme.Space.s1_5)
-            .padding(.bottom, Theme.Space.s4)
+            if dictation.denied {
+                MicOffCard { dictation.denied = false }
+            } else if let listener = dictation.listener {
+                DictationCard(text: model.draft.text, level: listener.level, startedAt: dictation.startedAt) {
+                    model.draft.text = dictation.cancel()
+                } done: {
+                    dictation.done()
+                    focused = true
+                }
+            } else {
+                composer
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .task {
-            // The keyboard up at once (spec §12); the system dictation key is the voice input.
-            try? await Task.sleep(for: .milliseconds(300))
-            focused = true
-        }
+        .padding(.horizontal, Theme.Size.composerSide)
+        .padding(.bottom, Theme.Space.s2)
     }
 
-    /// The message in a `hover` field with Send, the sheen circle, at its bottom right.
-    private var messageField: some View {
+    private var composer: some View {
         @Bindable var model = model
-        return VStack(alignment: .trailing, spacing: 0) {
-            TextField("Message", text: $model.draft.text, axis: .vertical)
-                .font(Theme.Typeface.body)
-                .foregroundStyle(Theme.text)
-                .lineLimit(3 ... 14)
-                .focused($focused)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("new-chat-input")
-            SendCircle(working: model.sending, enabled: model.canSend) {
-                Task { await send() }
+        return ComposerCard {
+            if !model.draft.attachments.isEmpty {
+                AttachmentStrip(items: model.draft.attachments, failures: model.failures, locked: model.sending) { model.remove($0) }
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.vertical, Theme.Space.s2)
             }
-            .accessibilityIdentifier("new-chat-send")
+            MessageField(placeholder: "Message \(shortName)", text: $model.draft.text, identifier: "new-chat-input", focused: $focused)
+            HStack(spacing: Theme.Space.s1) {
+                AttachMenu(to: model, covered: $covered)
+                if let choice = model.choice {
+                    ModeButton(mode: choice.mode, identifier: "choice-mode") { sheet = .mode }
+                }
+                Spacer(minLength: Theme.Space.s1)
+                if let choice = model.choice {
+                    let option = model.options.options?.agent(choice.agent)?.models.first { $0.id == choice.model }
+                    ModelButton(
+                        agent: choice.agent, model: option?.label ?? choice.model,
+                        effort: ThreadAgent.effortShown(option: option, chosen: choice.effort).map(ThreadAgent.effortLabel),
+                        identifier: "choice-model"
+                    ) { sheet = .model }
+                } else if model.options.error == nil {
+                    Spinner()
+                }
+                if VoiceSupport.available, model.draft.text.isEmpty {
+                    MicButton {
+                        focused = false
+                        dictation.start(model.draft.text) { dictationError = $0 }
+                    }
+                }
+                RoundAction(icon: .arrowUp, label: "Send", busy: model.sending) { Task { await send() } }
+                    .disabled(!model.canSend)
+                    .accessibilityIdentifier("new-chat-send")
+            }
+            .padding(.horizontal, Theme.Space.s1_5)
         }
-        .padding(.leading, Theme.Space.s4)
-        .padding(.trailing, Theme.Space.s2)
-        .padding(.top, Theme.Space.s3)
-        .padding(.bottom, Theme.Space.s1)
-        .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 
     private var projectName: String {
         model.host.projects.first { $0.id == model.draft.projectId }?.name ?? "Project"
     }
 
-    private var attachmentStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: Theme.Space.s2) {
-                ForEach(model.draft.attachments) { a in
-                    ZStack(alignment: .topTrailing) {
-                        if a.isImage {
-                            DraftThumb(attachment: a)
-                        } else {
-                            DraftFileChip(attachment: a, error: model.failures[a.id])
-                        }
-                        // Calm: a small canvas-dark disc with its ×, over the tile's corner.
-                        Button { model.remove(a) } label: {
-                            Icon(.close, size: .sm)
-                                .foregroundStyle(Theme.text)
-                                .padding(Theme.Space.s1)
-                                .background(Circle().fill(Theme.bg))
-                                .padding(Theme.Space.s1)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(a.isImage ? "Remove photo" : "Remove \(a.name)")
-                        .accessibilityIdentifier("new-chat-remove-\(a.id)")
-                    }
-                }
-            }
-        }
-        .accessibilityIdentifier("new-chat-photo-strip")
-    }
-
-    // MARK: actions
-
-    private func take(_ items: [PhotosPickerItem]) async {
-        guard !items.isEmpty else { return }
-        let token = model.beginAttachmentWork()
-        defer { model.endAttachmentWork() }
-        for item in items {
-            guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { break }
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(from: data) }.value
-            guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { break }
-            if let jpeg {
-                model.addPhoto(jpeg, name: "Photo.jpg", mime: "image/jpeg")
-            }
-        }
-        picked = []
-    }
-
-    /// Debug builds only (the e2e rig in `e2e/ios`): `-AftermathTestPickFile <path>` stands in for the
-    /// document picker, which runs out of process where a UI test can't pick a file. Compiled out of
-    /// Release.
-    static var testPickedFile: String? {
-        #if DEBUG
-        guard let path = UserDefaults.standard.string(forKey: "AftermathTestPickFile"), !path.isEmpty else { return nil }
-        return path
-        #else
-        return nil
-        #endif
+    private var shortName: String {
+        let label = model.choice.flatMap { model.options.options?.agent($0.agent)?.label } ?? "Claude"
+        return label.split(separator: " ").first.map(String.init) ?? label
     }
 
     private func send() async {
@@ -362,163 +247,98 @@ struct NewChatSheet: View {
     }
 }
 
-/// The compact options row: model, account, mode and (for a chat) Worktree, each a plain filled menu
-/// chip with the host's choices (never a hard-coded list).
-struct ChoiceRow: View {
-    let loader: ChatOptionsLoader
-    let choice: ChatChoice?
-    let modes: [ChatMode]
-    let showsWorktree: Bool
-    let set: ((inout ChatChoice) -> Void) -> Void
+/// The Mac's projects, to pick one: a letter on its colour, the name and where it is.
+struct ProjectSheet: View {
+    let host: HostModel
+    let selected: String?
+    let pick: (String) -> Void
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    private var shown: [Project] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return q.isEmpty ? host.projects : host.projects.filter { $0.name.localizedCaseInsensitiveContains(q) || ($0.path ?? "").localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
-        if let options = loader.options, let choice {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Space.s2) {
-                    if options.agents.count > 1 {
-                        Menu {
-                            Picker("Agent", selection: Binding(get: { choice.agent }, set: { a in set { $0.agent = a; $0.model = options.agent(a)?.models.first?.id ?? $0.model; $0.accountId = nil } })) {
-                                ForEach(options.agents) { Text($0.label).tag($0.id) }
+        VStack(spacing: 0) {
+            SheetHeader("Project", identifier: "new-chat-project-back") { dismiss() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                    // Nothing to search in a handful.
+                    if host.projects.count > 5 {
+                        SearchField(text: $query, prompt: "Search projects", identifier: "new-chat-project-search", focused: $searching)
+                    }
+                    if shown.isEmpty {
+                        Text(!query.isEmpty ? "No project matches" : host.isConnected ? "No projects on \(host.name)" : host.stateText)
+                            .font(Theme.Typeface.body)
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, Theme.Space.s8)
+                    } else {
+                        RowGroup(fill: Theme.hover) {
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { i, p in
+                                if i > 0 { RowDivider() }
+                                Button {
+                                    pick(p.id)
+                                    dismiss()
+                                } label: { row(p) }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(p.id == selected ? .isSelected : [])
+                                    .accessibilityIdentifier("new-chat-project-\(p.id)")
                             }
-                        } label: { Chip(text: options.agent(choice.agent)?.label ?? choice.agent) }
-                            .accessibilityIdentifier("choice-agent")
-                    }
-                    Menu {
-                        Picker("Model", selection: Binding(get: { choice.model }, set: { m in set { $0.model = m } })) {
-                            ForEach(options.agent(choice.agent)?.models ?? []) { Text($0.label).tag($0.id) }
                         }
-                    } label: {
-                        Chip(text: options.agent(choice.agent)?.models.first { $0.id == choice.model }?.label ?? choice.model)
-                    }
-                    .accessibilityIdentifier("choice-model")
-                    let accounts = options.accounts(of: choice.agent)
-                    if !accounts.isEmpty {
-                        Menu {
-                            Picker("Account", selection: Binding(get: { choice.accountId ?? "" }, set: { a in set { $0.accountId = a } })) {
-                                ForEach(accounts) { a in
-                                    Text(a.label + (a.isDefault ? " (default)" : "") + (a.needsLogin ? " · needs login" : "")).tag(a.id)
-                                }
-                            }
-                        } label: {
-                            Chip(text: options.account(for: choice)?.label ?? "Account", warn: options.account(for: choice)?.needsLogin == true)
-                        }
-                        .accessibilityIdentifier("choice-account")
-                    }
-                    Menu {
-                        Picker("Mode", selection: Binding(get: { choice.mode }, set: { m in set { $0.mode = m } })) {
-                            ForEach(modes) { Text($0.label).tag($0) }
-                        }
-                    } label: { Chip(text: choice.mode.label) }
-                        .accessibilityIdentifier("choice-mode")
-                    if showsWorktree {
-                        Button { set { $0.worktree.toggle() } } label: {
-                            Chip(text: "Worktree", on: choice.worktree)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(choice.worktree ? .isSelected : [])
-                        .accessibilityValue(choice.worktree ? "On" : "Off")
-                        .accessibilityIdentifier("choice-worktree")
                     }
                 }
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.vertical, Theme.Space.s3)
             }
-        } else if let error = loader.error {
-            InlineError(text: error, dismiss: nil)
-        } else {
-            HStack(spacing: Theme.Space.s2) {
-                Spinner(tone: .running)
-                Text("Reading the Mac's options…").font(Theme.Typeface.base).foregroundStyle(Theme.textMuted)
-            }
+            .scrollDismissesKeyboard(.interactively)
         }
-    }
-}
-
-/// A sheet's bar (Calm redesign 6): Cancel as a secondary pill, the title (17/600) in the middle and
-/// the confirm action as the primary pill (the `hover` pill while it can't act). At large Dynamic
-/// Type sizes the title moves under the two pills instead of clipping.
-struct SheetBar<Confirm: View>: View {
-    let title: String
-    var cancelTitle = "Cancel"
-    let cancelIdentifier: String
-    let cancel: () -> Void
-    let confirm: Confirm
-
-    init(_ title: String, cancelTitle: String = "Cancel", cancelIdentifier: String, cancel: @escaping () -> Void, @ViewBuilder confirm: () -> Confirm) {
-        self.title = title
-        self.cancelTitle = cancelTitle
-        self.cancelIdentifier = cancelIdentifier
-        self.cancel = cancel
-        self.confirm = confirm()
+        .appSheet([.medium, .large])
     }
 
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Theme.Space.s2) {
-                cancelButton.frame(maxWidth: .infinity, alignment: .leading)
-                titleText.fixedSize()
-                confirm.frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                HStack(spacing: Theme.Space.s2) {
-                    cancelButton
-                    Spacer(minLength: 0)
-                    confirm
+    private func row(_ p: Project) -> some View {
+        HStack(spacing: Theme.Space.s3) {
+            LetterTile(name: p.name, index: host.projects.firstIndex { $0.id == p.id } ?? 0)
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                Text(p.name).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text)
+                if let path = p.path, !path.isEmpty {
+                    Text(Self.short(path)).font(Theme.Typeface.md).foregroundStyle(Theme.textTertiary).truncationMode(.head)
                 }
-                titleText.frame(maxWidth: .infinity)
             }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if p.id == selected { Icon(.check).foregroundStyle(Theme.text) }
         }
-        .padding(.horizontal, Theme.Space.s4)
-        .padding(.top, Theme.Space.s5)
-        .padding(.bottom, Theme.Space.s1_5)
+        .padding(.horizontal, Theme.Layout.rowHorizontal)
+        .padding(.vertical, Theme.Space.s3)
+        .frame(minHeight: Theme.Layout.rowMin)
+        .contentShape(Rectangle())
     }
 
-    private var cancelButton: some View {
-        Button(cancelTitle, action: cancel)
-            .buttonStyle(.secondary)
-            .accessibilityIdentifier(cancelIdentifier)
-    }
-
-    private var titleText: some View {
-        Text(title)
-            .font(Theme.Typeface.title.weight(.semibold))
-            .foregroundStyle(Theme.text)
-            .multilineTextAlignment(.center)
-            .accessibilityAddTraits(.isHeader)
+    /// "~/code/atlas-web": the owner's home folder says nothing.
+    static func short(_ path: String) -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count > 2, parts[0] == "Users" else { return path }
+        return "~/" + parts.dropFirst(2).joined(separator: "/")
     }
 }
 
-/// A sheet's confirm pill: its words, or a spinner while it works.
-struct SheetConfirm: View {
-    let title: String
-    let working: Bool
-    let enabled: Bool
-    let identifier: String
-    let action: () -> Void
+/// A project's first letter on its colour.
+struct LetterTile: View {
+    let name: String
+    let index: Int
 
     var body: some View {
-        Button(action: action) {
-            if working { Spinner(tone: .running) } else { Text(title) }
-        }
-        .buttonStyle(.primary)
-        .disabled(!enabled)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
+        Text(name.prefix(1).uppercased())
+            .font(Theme.Typeface.title.weight(.heavy))
+            .foregroundStyle(Theme.ink)
+            .frame(width: Theme.Size.tile, height: Theme.Size.tile)
+            .background(Theme.tiles[index % Theme.tiles.count], in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+            .accessibilityHidden(true)
     }
-}
-
-/// A Calm sheet (Calm redesign 6): the `elevated` surface with radius 28 corners and its grabber.
-struct CalmSheet: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .scrollContentBackground(.hidden)
-            .background(Theme.elevated.ignoresSafeArea())
-            .presentationBackground(Theme.elevated)
-            .presentationCornerRadius(Theme.Radius.sheet)
-            .presentationDragIndicator(.visible)
-    }
-}
-
-extension View {
-    func calmSheet() -> some View { modifier(CalmSheet()) }
 }
 
 /// An error inline in a sheet, with its dismiss button.
@@ -660,16 +480,5 @@ struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
-    }
-}
-
-extension ChatMode {
-    /// The mode's icon (the desktop's: Auto a bolt, Ask a hand, Plan a clipboard).
-    var icon: IconName {
-        switch self {
-        case .auto: return .auto
-        case .ask: return .ask
-        case .plan: return .plan
-        }
     }
 }

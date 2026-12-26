@@ -9,7 +9,7 @@ import { Notifier } from "./notifier.js";
 import { Presence, sameViewers, viewersOf } from "./presence.js";
 
 /** Who the current request reports presence as (Cloud 4b): the host owner, or the paired account. */
-const currentViewer: Effect.Effect<Viewer> = Effect.map(currentRemote, (remote) =>
+export const currentViewer: Effect.Effect<Viewer> = Effect.map(currentRemote, (remote) =>
   remote === undefined || remote.isOwner ? OWNER_VIEWER : { accountId: remote.accountId, name: remote.name, isOwner: false },
 );
 

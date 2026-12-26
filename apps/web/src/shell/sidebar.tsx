@@ -1,7 +1,7 @@
 import { isGeneralProject } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useSidebarError, useWorkspace } from "@/data/store";
-import { activeProjectId, openDraft, openScheduled, openSkills, useDockState } from "@/dock/dock-store";
+import { activeProjectId, openArtifacts, openDraft, openScheduled, openSkills, useDockState } from "@/dock/dock-store";
 import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
@@ -390,6 +390,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             }
           />
           {hostOwner ? <AutomationsRow count={scheduled} current={dock.activeKind === "scheduled"} /> : null}
+          {/* Artifacts show only in the window of the Mac that holds them. */}
+          {ownWindow ? <NavRow testId="sidebar-artifacts" icon="artifact" label="Artifacts" current={dock.activeKind === "artifacts"} onClick={openArtifacts} /> : null}
           {/* Skills and Plugins read and switch the host owner's ~/.claude: this Mac's own window only. */}
           {ownWindow ? (
             <NavRow

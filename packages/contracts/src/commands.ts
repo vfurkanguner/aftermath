@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AgentId } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -60,7 +61,8 @@ export interface CommandsSignal {
  * Code's name, syntax and behaviour. Offered only when the chat's agent has no command of that
  * name; where it has one, its own runs. Aftermath runs a fill-in itself (never an agent turn):
  * the server's runner for it (`ChatService.registerFillIn`; AFT-586 registers `/loop`) takes the
- * message instead of the agent. A fill-in with no runner is never offered.
+ * message instead of the agent. A fill-in with no runner is never offered, but for those in
+ * `PROMPT_FILL_INS`.
  */
 export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
   {
@@ -69,7 +71,79 @@ export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
     argumentHint: "[interval] <prompt>",
     source: "fill-in",
   },
+  {
+    name: "design",
+    description: "Draw screens on a canvas, then build them",
+    argumentHint: "<what to design>",
+    source: "fill-in",
+  },
+  {
+    name: "pdf",
+    description: "Make a PDF, or open one and work on it",
+    argumentHint: "<what it should say, or which file>",
+    source: "fill-in",
+  },
+  {
+    name: "sheet",
+    description: "Make a spreadsheet with formulas",
+    argumentHint: "<what it works out>",
+    source: "fill-in",
+  },
+  {
+    name: "whiteboard",
+    description: "Draw a flow, a plan or notes on a whiteboard",
+    argumentHint: "<what to draw>",
+    source: "fill-in",
+  },
 ];
+
+/**
+ * Fill-ins that are a turn of the agent's own: the message stays as typed in the chat, and the
+ * agent gets this in its place. They need no runner.
+ */
+export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>> = {
+  pdf: (args) =>
+    [
+      args === "" ? "The owner wants to work on a PDF and has not said which. Ask them in one short question whether to open a file or to make one, and make nothing yet." : `The owner asks about a PDF:\n\n${args}`,
+      "Use the pdf_ tools (aftermath-artifacts); it shows in Aftermath's side panel. One that is there: open it with pdf_open and read it with pdf_read before you say anything about it, and give the page with each thing you say. To point something out, highlight it with a note (pdf_highlight), then bring the owner to it (pdf_show). One to make: write the page as HTML for paper and make it with pdf_create, then read it back and fix what falls badly between pages. Do not change the project's files.",
+    ].join("\n\n"),
+  sheet: (args) =>
+    [
+      args === "" ? "The owner wants a spreadsheet and has not said of what. Start an empty one with sheet_create, titled Spreadsheet, and say in one line that they can fill it in or tell you what it should work out." : `The owner asks for a spreadsheet:\n\n${args}`,
+      "Make it in Aftermath's side panel with the sheet_ tools (aftermath-artifacts), not as a file in the project. Name the columns in a first row (header true), keep what is put in apart from what is worked out, write every total and rate as a formula, and give numbers their kind with sheet_format. Read it once at the end and fix any cell that is an error. Then answer in a line or two: what it says, not what you did.",
+    ].join("\n\n"),
+  whiteboard: (args) =>
+    [
+      args === "" ? "The owner wants a whiteboard and has not said of what. Start an empty one with whiteboard_create, titled Whiteboard, and say in one line that they can draw on it or tell you what to put there." : `The owner asks for a whiteboard:\n\n${args}`,
+      "Draw it in Aftermath's side panel with the whiteboard_ tools (aftermath-artifacts). For a flow or an architecture give a diagram, which lays itself out; for ideas, notes in columns under a text each. Use few words on each item and colour only to say something. Read the board with whiteboard_read before you change it: the owner draws on it too. Do not change the project's files. End with a line on what you drew.",
+    ].join("\n\n"),
+  design: (args) =>
+    [
+      args === "" ? "The owner wants a design and has not said of what. Ask them in one short question, and draw nothing yet." : `The owner asks for a design:\n\n${args}`,
+      "Design it on a canvas in Aftermath's side panel, with the design_ tools (aftermath-artifacts):",
+      [
+        "- First look at what the project already has: its colours, type, spacing, components and wording. Use them; do not invent a brand.",
+        "- Then call design_create with a title and the name of every screen, so the owner sees what is coming. Draw them one by one with design_screen.",
+        "- Each screen is one whole, self-contained HTML document at the screen's size, with inline CSS and no network: no CDN, web font or remote image.",
+        "- Join the screens as they would work: link a button to the next screen with data-go=\"<screen id>\" (or href=\"<screen id>.html\"). The owner plays the design as a prototype.",
+        "- Give the owner two to five tweaks with design_tweak for what they may want to try: the accent, the radius, density, dark mode. Read them in every screen's CSS with a fallback.",
+        "- Put another direction or platform on a page of its own with design_page.",
+        "- Use real copy and believable data, and draw the states that matter (empty, error, done), not only the happy one.",
+        "- If artifact_list shows a design system, read it with system_read and put it on the design with design_use_system before you draw. If the owner asks for one, or the project has its own colours and type, make it with system_create.",
+        "- Look at what you drew with design_look and fix what is off before you go on.",
+        "- For the look of one element use design_style; for words everywhere, design_find.",
+        "- For a small change to a drawn screen use design_edit. Change only what was asked.",
+        "- This is a design, not the implementation: do not change the project's files until the owner asks you to build it.",
+        "- End with a line or two on what you drew and what you need decided.",
+      ].join("\n"),
+    ].join("\n\n"),
+};
+
+/** What the agent gets for a sent message: a prompt fill-in's text, when the agent has no command of that name; else null. */
+export const promptFillInOf = (text: string, agentCommands: ReadonlyArray<ComposerCommand>): string | null => {
+  const command = fillInOf(text, agentCommands, Object.keys(PROMPT_FILL_INS));
+  return command === null ? null : (PROMPT_FILL_INS[command.name]?.(command.args) ?? null);
+};
 
 /**
  * Agent built-ins whose UI is the CLI's own terminal: never offered (each agent announces some
@@ -180,13 +254,17 @@ export const commandQuery = (text: string): string | null => {
   return m === null ? null : m[1]!;
 };
 
-/** Ranks `commands` for a query: a name starting with it first, then a name containing it, then a description containing it. */
+/**
+ * Ranks `commands` for a query: a name starting with it first, then a name containing it, then a
+ * description containing it. "/skills" also lists every skill, a plugin's included, last.
+ */
 export const filterCommands = (
   commands: ReadonlyArray<ComposerCommand>,
   query: string,
 ): ReadonlyArray<ComposerCommand> => {
   const q = query.toLowerCase();
   if (q === "") return commands;
+  const allSkills = q === "skill" || q === "skills";
   const rank = (c: ComposerCommand): number => {
     const name = c.name.toLowerCase();
     if (name.startsWith(q)) return 0;
@@ -194,6 +272,7 @@ export const filterCommands = (
     if (name.includes(`:${q}`)) return 1;
     if (name.includes(q)) return 2;
     if (c.description.toLowerCase().includes(q)) return 3;
+    if (allSkills && c.source === "skill") return 4;
     return -1;
   };
   return commands
@@ -220,6 +299,19 @@ export const CommandsRpcs = RpcGroup.make(
    */
   Rpc.make("ListComposerCommands", {
     payload: { threadId: Schema.String },
+    success: CommandCatalog,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * The catalog a chat not started yet would have: what the picked agent loads from the project
+   * (null: a project-free chat) and the account (absent: the agent's default) on disk.
+   */
+  Rpc.make("ListDraftCommands", {
+    payload: {
+      projectId: Schema.NullOr(Schema.String),
+      agent: AgentId,
+      accountId: Schema.optionalKey(Schema.String),
+    },
     success: CommandCatalog,
     error: Schema.Union([NotFound, DbError]),
   }),

@@ -13,7 +13,9 @@ import type { SandboxPolicy } from "@aftermath/contracts";
  * - `denyRead`: a directory is covered by an empty tmpfs, a file by `/dev/null`; then `allowRead`
  *   re-opened inside it from the host (writable only where `allowWrite` says so), and the
  *   `denyWrite` entries inside a re-opened path bound read-only again;
- * - its own PID, IPC and UTS namespaces; the network stays (ports, the app under test), as on macOS;
+ * - its own PID, IPC and UTS namespaces; the network stays (ports, the app under test), as on macOS,
+ *   but for a background job while the project's allowed hosts are on (`localOnly`): that one gets a
+ *   network of its own with loopback alone, as nothing here filters by host;
  * - DNS keeps working on a host whose `/etc/resolv.conf` points into `/run` (systemd-resolved's
  *   stub on Ubuntu and Debian): that one file is bound back, read-only, after `/run` is emptied.
  *
@@ -65,11 +67,13 @@ const unique = (paths: ReadonlyArray<string>): string[] => [...new Set(paths)];
 /**
  * The bubblewrap arguments for `policy` (before the command). `kindOf` says whether a path is a
  * directory, a file or missing (the real file system by default; tests pass their own).
+ * `localOnly`: no network but its own loopback.
  */
 export const bwrapArgs = (
   policy: SandboxPolicy,
   kindOf: (path: string) => Kind = kindOfPath,
   realOf: (path: string) => string | undefined = realPathOf,
+  localOnly = false,
 ): string[] => {
   const writable = (path: string) =>
     policy.allowWrite.some((w) => atOrUnder(path, w)) && !policy.denyWrite.some((d) => atOrUnder(path, d));
@@ -78,6 +82,7 @@ export const bwrapArgs = (
     "--unshare-pid",
     "--unshare-ipc",
     "--unshare-uts",
+    ...(localOnly ? ["--unshare-net"] : []),
     "--ro-bind",
     SEP,
     SEP,

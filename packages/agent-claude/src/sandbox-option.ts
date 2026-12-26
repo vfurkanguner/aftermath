@@ -1,4 +1,4 @@
-import { ENV_FILE_GLOB, SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
+import { ENV_FILE_GLOB, isHostName, SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { realpathSync } from "node:fs";
 import { isAbsolute, normalize } from "node:path";
@@ -6,7 +6,8 @@ import { isAbsolute, normalize } from "node:path";
 /**
  * Task 0's S2: open egress with no permission ask. With `network` omitted the sandbox asks
  * `canUseTool` as `SandboxNetworkAccess` for every host and refuses loopback; this form passes
- * both with no ask. Ruling R9-4: phase 9 sandboxes writes only, the network stays open.
+ * both with no ask. Ruling R9-4: phase 9 sandboxes writes only, the network stays open, unless
+ * the project's allowed hosts are on (`SandboxPolicy.allowedHosts`).
  */
 export const SANDBOX_NETWORK = { allowedDomains: ["*"], allowLocalBinding: true } as const;
 
@@ -116,7 +117,12 @@ export const sandboxOption = (
         // CLI emits a `subpath` bind and connect rule per entry). `sandboxPolicyFor`'s
         // `unixSocketDirsFor` says why these and nothing else (never docker.sock).
         network: {
-          allowedDomains: [...SANDBOX_NETWORK.allowedDomains],
+          // The project's allowed hosts: any other is refused at once, never an ask (a card's turn
+          // has nobody to answer). `strictAllowlist` also leaves out what the project's own
+          // `.claude` settings would add.
+          ...(policy.allowedHosts === undefined
+            ? { allowedDomains: [...SANDBOX_NETWORK.allowedDomains] }
+            : { allowedDomains: [...policy.allowedHosts], strictAllowlist: true }),
           allowLocalBinding: SANDBOX_NETWORK.allowLocalBinding,
           allowAllUnixSockets: false,
           ...(policy.allowUnixSockets === undefined || policy.allowUnixSockets.length === 0
@@ -124,3 +130,22 @@ export const sandboxOption = (
             : { allowUnixSockets: [...policy.allowUnixSockets] }),
         },
       };
+
+/** The CLI's line for a host that is not on the list, in its `<sandbox_violations>` block. */
+const BLOCKED_HOST = /^deny network-outbound (\S+):\d+ \(host is not on the allow list\)$/;
+
+/**
+ * The hosts a Bash call was refused, from the structured result (`tool_use_result`) of its frame.
+ * Only its `stderr` counts: the CLI merges what the command printed (both streams) into `stdout`
+ * and writes its own block there, so a command cannot print a refusal that never happened.
+ */
+export const blockedHostsOf = (toolUseResult: unknown): ReadonlyArray<string> => {
+  if (typeof toolUseResult !== "object" || toolUseResult === null) return [];
+  const { stdout, stderr } = toolUseResult as { readonly stdout?: unknown; readonly stderr?: unknown };
+  if (typeof stdout !== "string" || typeof stderr !== "string") return [];
+  const hosts = stderr
+    .split("\n")
+    .map((line) => BLOCKED_HOST.exec(line.trim())?.[1]?.toLowerCase())
+    .filter((h): h is string => h !== undefined && isHostName(h));
+  return [...new Set(hosts)];
+};

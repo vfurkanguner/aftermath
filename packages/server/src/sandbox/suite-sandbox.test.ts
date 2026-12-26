@@ -205,3 +205,34 @@ describe.skipIf(!canBwrap)("the policy under the real bwrap", () => {
     expect(r.status, r.stderr).toBe(0);
   });
 });
+
+/** A background job while the project's allowed hosts are on: its own loopback, nothing else. A suite's network stays open. */
+describe("localOnly", () => {
+  const limited: SandboxPolicy = { ...policy, allowedHosts: ["pypi.org"] };
+  const outbound = (profile: string) => profile.split("\n").filter((l) => l.includes("network-outbound"));
+
+  test("Linux: a network namespace of its own", () => {
+    expect(suiteSandboxFor(limited, "linux", true)).toMatchObject({ args: expect.arrayContaining(["--unshare-net"]) });
+    expect(suiteSandboxFor(limited, "linux")).toEqual(suiteSandboxFor(policy, "linux"));
+    expect(JSON.stringify(suiteSandboxFor(limited, "linux"))).not.toContain("--unshare-net");
+  });
+
+  test("macOS: outbound denied, then localhost and the policy's socket dirs re-opened", () => {
+    const at = suiteSandboxFor({ ...limited, allowUnixSockets: ["/tmp"] }, "darwin", true);
+    const rules = at.kind === "seatbelt" ? outbound(at.profile) : [];
+    const deny = rules.indexOf("(deny network-outbound)");
+    expect(deny).toBeGreaterThanOrEqual(0);
+    expect(rules[deny + 1]).toBe('(allow network-outbound (remote ip "localhost:*"))');
+    expect(rules.slice(deny + 2).every((r) => r.startsWith("(allow network-outbound (remote unix-socket"))).toBe(true);
+    expect(rules.length).toBeGreaterThan(deny + 2);
+    expect(suiteSandboxFor(limited, "darwin")).toEqual(suiteSandboxFor(policy, "darwin"));
+  });
+
+  test.skipIf(process.platform !== "linux" || !existsSync(BWRAP))("Linux: such a job reaches its own loopback and no other interface", () => {
+    const box = suiteSandboxFor({ allowWrite: ["/tmp"], denyWrite: [], denyRead: [], allowRead: [] }, "linux", true);
+    const [file, argv] = sandboxedArgv(box, "/bin/sh", ["-c", "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '"]);
+    const run = spawnSync(file, argv, { encoding: "utf8" });
+    expect(run.stderr).toBe("");
+    expect(run.stdout.trim().split("\n")).toEqual(["lo"]);
+  });
+});

@@ -10,7 +10,7 @@ import type { SideKindId } from "../side-kinds";
 export type ToolKind = Exclude<SideKindId, "new" | "thread">;
 
 /** Every tool, in the registry's order (`SIDE_KINDS`), kept here so this module loads no view. */
-export const TOOL_KIND_IDS: readonly ToolKind[] = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes", "metrics"];
+export const TOOL_KIND_IDS: readonly ToolKind[] = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes", "metrics", "artifacts"];
 
 export type RecentTarget =
   | { readonly type: "tool"; readonly kind: ToolKind }

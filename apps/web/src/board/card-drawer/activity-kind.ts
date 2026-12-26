@@ -52,6 +52,7 @@ const RULES: readonly Rule[] = [
   [/^Rule files changed\b|^The card changes rule files\b|^Risk\b/, "attention", "important", "warning"],
   // An automatic run that never started (the steward's main-conflict fix): it waits for the owner.
   [/\bdid not start\b/, "attention", "warning", "warning"],
+  [/^Network blocked: /, "attention", "lock", "warning"],
   [/^Secret found\b|^The card's changes add a secret\b/, "attention", "lock", "danger"],
   // Reviews.
   [/^Review approved\b/, "review", "approve", "success"],

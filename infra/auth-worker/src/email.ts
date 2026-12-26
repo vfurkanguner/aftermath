@@ -200,7 +200,7 @@ export const emailConfirm = (ctx: Ctx): Response => {
     lead: "You opened your sign-in link. Continue to finish signing in.",
     body: `<form method="post" action="/email/verify"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" class="btn-solid">Continue to Aftermath</button></form>`,
     next: "Aftermath opens and you are signed in. The link then stops working.",
-  });
+  }, [], ctx.env.SHARE_URL?.trim());
 };
 
 /** `POST /email/verify`: uses the link (once, within 10 minutes) and returns to the app. */
@@ -214,7 +214,7 @@ export const emailVerify = async (ctx: Ctx): Promise<Response> => {
   )
     .bind(ctx.nowS, await linkHash(token), ctx.nowS)
     .first<{ email: string; request_json: string }>();
-  const request = row === null ? null : parseRequestJson(row.request_json);
+  const request = row === null ? null : parseRequestJson(ctx, row.request_json);
   if (row === null || request === null) return usedOrExpired();
   const account = await resolveAccount(ctx.env.DB, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
   return finishSignIn(ctx, request, account, "email");

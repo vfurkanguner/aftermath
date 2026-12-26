@@ -309,11 +309,14 @@ function ContextMenuSubTrigger({
 
 function ContextMenuSubContent({ className, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   return (
-    <ContextMenuPrimitive.SubContent
-      data-slot="context-menu-sub-content"
-      className={cn(MENU_SURFACE, "min-w-44 origin-(--radix-context-menu-content-transform-origin)", className)}
-      {...props}
-    />
+    // Beside its menu, not in it: a menu clips what is inside.
+    <ContextMenuPrimitive.Portal>
+      <ContextMenuPrimitive.SubContent
+        data-slot="context-menu-sub-content"
+        className={cn(MENU_SURFACE, "min-w-44 origin-(--radix-context-menu-content-transform-origin)", className)}
+        {...props}
+      />
+    </ContextMenuPrimitive.Portal>
   );
 }
 

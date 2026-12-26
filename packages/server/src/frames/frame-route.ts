@@ -1,11 +1,12 @@
 import { open } from "node:fs/promises";
 import { extname, sep } from "node:path";
 import { FRAME_PATH, HTML_BLOCK_FILE, MCP_APP_VIEW_FILE, mcpAppCsp } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeStream } from "@effect/platform-node";
 import { isInsideDir } from "../fs/physical-path.js";
 import { OPEN_FLAGS, provenAt } from "../media/grants.js";
+import { PICKER } from "./design-picker.js";
 import { HtmlRenders, type RenderEntry } from "./html-renders.js";
 
 /*
@@ -74,6 +75,27 @@ export const frameCsp = (self: string): string =>
     "base-uri 'none'",
   ].join("; ");
 
+/**
+ * The CSP of an artifact's responses: its own files and inline code, nothing else. An artifact opens
+ * by itself when an agent publishes it, so a page that could reach the network would be a way out
+ * for an agent whose sandbox has none (a request's URL alone carries data).
+ */
+export const artifactCsp = (self: string): string =>
+  [
+    "sandbox allow-scripts allow-forms",
+    "default-src 'none'",
+    `script-src 'unsafe-inline' 'unsafe-eval' ${self}`,
+    `style-src 'unsafe-inline' ${self}`,
+    `img-src ${self} data: blob:`,
+    `font-src ${self} data:`,
+    `media-src ${self} data: blob:`,
+    `connect-src ${self}`,
+    "frame-src 'none'",
+    "worker-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join("; ");
+
 const headersFor = (self: string, type: string, csp = frameCsp(self)) => ({
   "content-type": type,
   "content-security-policy": csp,
@@ -130,10 +152,17 @@ const serveFile = (entry: Extract<RenderEntry, { kind: "file" }>, segments: stri
     // The opened inode sits at this exact, symlink-free path, inside the thread's confinement.
     if (provenAt(target, stats, entry.confinement) !== "ok") return notFound();
     if (stats.size > FRAME_FILE_MAX_BYTES) return HttpServerResponse.empty({ status: HTTP_TOO_LARGE });
-    const headers = { ...headersFor(self, contentTypeOf(target)), "content-length": String(stats.size) };
-    if (head || stats.size === 0) return HttpServerResponse.empty({ status: 200, headers });
+    const picker = entry.pick === true && contentTypeOf(target).startsWith("text/html") ? PICKER : null;
+    const size = stats.size + (picker?.byteLength ?? 0);
+    const headers = {
+      ...headersFor(self, contentTypeOf(target), entry.closed === true ? artifactCsp(self) : frameCsp(self)),
+      // A `<link rel=dns-prefetch>` is a request no CSP covers.
+      ...(entry.closed === true ? { "x-dns-prefetch-control": "off" } : {}),
+      "content-length": String(size),
+    };
+    if (head || size === 0) return HttpServerResponse.empty({ status: 200, headers });
     const body = NodeStream.fromReadable({ evaluate: () => handle.createReadStream({ autoClose: false }) });
-    return HttpServerResponse.stream(body, { status: 200, contentLength: stats.size, headers });
+    return HttpServerResponse.stream(picker === null ? body : Stream.concat(body, Stream.succeed(picker)), { status: 200, contentLength: size, headers });
   });
 
 export const frameHandler = (renders: HtmlRenders["Service"]) => (request: HttpServerRequest.HttpServerRequest) =>
@@ -164,10 +193,16 @@ export const frameHandler = (renders: HtmlRenders["Service"]) => (request: HttpS
     if (entry.kind === "block") {
       // A block has one file; its relative links resolve under the cap and find nothing.
       if (parsed.segments.length !== 1 || parsed.segments[0] !== HTML_BLOCK_FILE) return notFound();
-      const headers = { ...headersFor(self, contentTypeOf(HTML_BLOCK_FILE)), "content-length": String(entry.html.byteLength) };
+      const screen = entry.screen === true;
+      const html = screen ? Buffer.concat([entry.html, PICKER]) : entry.html;
+      const headers = {
+        ...headersFor(self, contentTypeOf(HTML_BLOCK_FILE), screen ? artifactCsp(self) : frameCsp(self)),
+        ...(screen ? { "x-dns-prefetch-control": "off" } : {}),
+        "content-length": String(html.byteLength),
+      };
       return head
         ? HttpServerResponse.empty({ status: 200, headers })
-        : HttpServerResponse.uint8Array(entry.html, { status: 200, headers });
+        : HttpServerResponse.uint8Array(html, { status: 200, headers });
     }
     return yield* serveFile(entry, parsed.segments, self, head);
   });

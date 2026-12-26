@@ -108,6 +108,9 @@ test("cloud-4c-guest-link-propose-owner-sends-no-diff", async () => {
   const guest = await openBrowser(e.app, "guest-a", url);
   await expect(guest.getByTestId("guest-title")).toHaveText(TITLE, { timeout: UI_MS });
   await expect(guest.getByTestId("guest-lines")).toContainText("hello from the owner");
+  await expect(guest.getByTestId("guest-reply").first()).toBeVisible();
+  // The page's own files and fonts load under its content policy.
+  await expect.poll(() => guest.evaluate(() => document.fonts.check("14px Inter Variable") && [...document.fonts].some((f) => f.status === "loaded"))).toBe(true);
   await screenshot(guest, TITLE, "guest");
 
   // A second browser is refused.

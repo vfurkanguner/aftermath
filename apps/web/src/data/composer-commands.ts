@@ -1,5 +1,5 @@
-import type { ComposerCommand } from "@aftermath/contracts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import type { AgentId, ComposerCommand } from "@aftermath/contracts";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { call } from "./connection";
 
 const EMPTY_LIST: ReadonlyArray<ComposerCommand> = [];
@@ -10,16 +10,17 @@ interface CachedCatalog {
   readonly names: ReadonlySet<string>;
 }
 
+/** By `scopeKey`: a thread's id, or a draft's choices. */
 const cache = new Map<string, CachedCatalog>();
 const listeners = new Set<() => void>();
 
 const sameNames = (a: ReadonlySet<string>, b: ReadonlyArray<ComposerCommand>): boolean =>
   a.size === b.length && b.every((c) => a.has(c.name));
 
-const setCached = (threadId: string, list: ReadonlyArray<ComposerCommand>): void => {
-  const prev = cache.get(threadId);
+const setCached = (key: string, list: ReadonlyArray<ComposerCommand>): void => {
+  const prev = cache.get(key);
   const names = prev !== undefined && sameNames(prev.names, list) ? prev.names : new Set(list.map((c) => c.name));
-  cache.set(threadId, { list, names });
+  cache.set(key, { list, names });
   for (const fn of listeners) fn();
 };
 
@@ -28,28 +29,42 @@ const subscribe = (fn: () => void): (() => void) => {
   return () => listeners.delete(fn);
 };
 
+/** Whose "/" menu: a thread's, or that of a chat not started yet (its picked project, agent and account). */
+export type CommandScope =
+  | { readonly threadId: string }
+  | { readonly projectId: string | null; readonly agent: AgentId; readonly accountId: string | null };
+
+const scopeKey = (s: CommandScope): string =>
+  "threadId" in s ? s.threadId : `draft:${s.agent}:${s.accountId ?? ""}:${s.projectId ?? ""}`;
+
+const fetchCommands = (s: CommandScope) =>
+  call((c) =>
+    "threadId" in s
+      ? c.ListComposerCommands({ threadId: s.threadId })
+      : c.ListDraftCommands({ projectId: s.projectId, agent: s.agent, ...(s.accountId === null ? {} : { accountId: s.accountId }) }),
+  );
+
 /**
- * AFT-587: a chat's "/" menu catalog (`ListComposerCommands`), read when the menu opens: the
- * agent's session may have announced new commands since (a turn ran, a skill was added).
+ * AFT-587: a chat's "/" menu catalog (`ListComposerCommands`, a draft's `ListDraftCommands`), read
+ * each time the menu opens: the agent's session may have announced new commands since (a turn ran,
+ * a skill was added). The last list read shows meanwhile.
  */
-export const useComposerCommands = (threadId: string | null, open: boolean): ReadonlyArray<ComposerCommand> => {
-  const [commands, setCommands] = useState<{ readonly threadId: string | null; readonly list: ReadonlyArray<ComposerCommand> }>({
-    threadId: null,
-    list: EMPTY_LIST,
-  });
+export const useComposerCommands = (scope: CommandScope, open: boolean): ReadonlyArray<ComposerCommand> => {
+  const key = scopeKey(scope);
+  const list = useSyncExternalStore(
+    subscribe,
+    () => cache.get(key)?.list ?? EMPTY_LIST,
+    () => EMPTY_LIST,
+  );
+  const latest = useRef(scope);
+  latest.current = scope;
   useEffect(() => {
-    if (!open || threadId === null) return;
-    let live = true;
-    void call((c) => c.ListComposerCommands({ threadId })).then((r) => {
-      if (!r.ok) return;
-      setCached(threadId, r.value.commands);
-      if (live) setCommands({ threadId, list: r.value.commands });
+    if (!open) return;
+    void fetchCommands(latest.current).then((r) => {
+      if (r.ok) setCached(key, r.value.commands);
     });
-    return () => {
-      live = false;
-    };
-  }, [open, threadId]);
-  return commands.threadId === threadId ? commands.list : (threadId === null ? EMPTY_LIST : (cache.get(threadId)?.list ?? EMPTY_LIST));
+  }, [open, key]);
+  return list;
 };
 
 /**

@@ -21,6 +21,8 @@ overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   # One katex for rehype-katex, mermaid and the app (phase 10, S3).
   katex: 0.19.1
+  # Draws pages outside a browser, which Aftermath never does: a native binary less to ship.
+  "pdfjs-dist>@napi-rs/canvas": "-"
 allowBuilds:
   electron: true
   electron-winstaller: false

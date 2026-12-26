@@ -1,4 +1,5 @@
 import type { SideRevealKind } from "@aftermath/contracts";
+import { artifactRevealTarget } from "./artifacts/artifact-reveal";
 import { browserRevealTarget } from "./browser/browser-store";
 import { deviceRevealTarget } from "./device/device-auto-open";
 import type { RevealTarget } from "./side-reveal";
@@ -12,4 +13,5 @@ export const SIDE_REVEAL_TARGETS: ReadonlyMap<SideRevealKind, RevealTarget> = ne
   ["browser", browserRevealTarget],
   ["device", deviceRevealTarget],
   ["terminal", terminalRevealTarget],
+  ["artifacts", artifactRevealTarget],
 ]);

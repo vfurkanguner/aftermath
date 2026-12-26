@@ -57,3 +57,8 @@ describe("sending prefs", () => {
     expect(sanitizePrefs({ autoSendMs: "2000" }).autoSendMs).toBe(3_500);
   });
 });
+
+test("the reply voice is kept as macOS names it; anything else is automatic", () => {
+  expect(sanitizePrefs({ replyVoice: "com.apple.voice.compact.tr-TR.Yelda" }).replyVoice).toBe("com.apple.voice.compact.tr-TR.Yelda");
+  for (const bad of [undefined, 3, "--voice", "a b"]) expect(sanitizePrefs({ replyVoice: bad }).replyVoice).toBe("");
+});

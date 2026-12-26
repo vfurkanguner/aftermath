@@ -118,7 +118,10 @@ export const OPEN_MAIL_APP_CHANNEL = "aftermath:open-mail-app";
  */
 export const DICTATION_PREPARE_CHANNEL = "aftermath:dictation-prepare";
 
-/** Renderer → main, send: `{ id, locale, words }`, a new dictation (one at a time; it replaces any other). */
+/**
+ * Renderer → main, send: `{ id, locale, words, engine }`, a new dictation (one at a time; it replaces
+ * any other). `engine` "whisper" runs it on the Whisper model, or on Apple's recogniser until that is here.
+ */
 export const DICTATION_START_CHANNEL = "aftermath:dictation-start";
 
 /** Renderer → main, send: `{ id, pcm }`, the next chunk of audio (Int16 LE, mono, 16 kHz, a `Uint8Array`). */
@@ -140,17 +143,38 @@ export const DICTATION_OPEN_PRIVACY_CHANNEL = "aftermath:dictation-open-privacy"
 export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
 
 /**
- * Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's own speech (`say`). Renderer →
- * main, invoke: `{ id, text }` (a fresh id per utterance; it replaces any this window speaks).
+ * Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's own speech, on this Mac. Renderer →
+ * main, invoke: `{ id, text, voice }` (`voice` "" picks one of the text's own language; a fresh id per utterance; it replaces any this window speaks).
  * Resolves to a `SpeechOutResult` when the speech ends, is stopped, or cannot run.
  */
 export const SPEECH_OUT_SPEAK_CHANNEL = "aftermath:speech-out-speak";
 /** Renderer → main, send: no payload. Stops what this window speaks; its `speak` resolves `completed: false`. */
 export const SPEECH_OUT_STOP_CHANNEL = "aftermath:speech-out-stop";
 
+/** Renderer → main, invoke: no payload. Resolves to the voices on this Mac (`SpeechVoice[]`; none without the helper). */
+export const SPEECH_OUT_VOICES_CHANNEL = "aftermath:speech-out-voices";
+
 export type SpeechOutResult =
   | { readonly ok: true; readonly completed: boolean }
   | { readonly ok: false; readonly reason: "unsupported-os" | "invalid" | "failed" };
+
+/**
+ * The Whisper model dictation can run on (Settings › Dictation). Renderer → main, invoke: its
+ * `WhisperStatus`. The next three are sends without payload: download (or continue) it, stop the
+ * download, delete it. Main → renderer: every new `WhisperStatus`.
+ */
+export const WHISPER_STATUS_CHANNEL = "aftermath:whisper-status";
+export const WHISPER_DOWNLOAD_CHANNEL = "aftermath:whisper-download";
+export const WHISPER_CANCEL_CHANNEL = "aftermath:whisper-cancel";
+export const WHISPER_REMOVE_CHANNEL = "aftermath:whisper-remove";
+export const WHISPER_EVENT_CHANNEL = "aftermath:whisper-event";
+
+/** `size`: the whole download, in bytes. `preparing`: macOS compiles it for this Mac (a minute or two). */
+export type WhisperStatus =
+  | { readonly state: "absent"; readonly size: number; readonly error?: "network" | "disk" | "check" | "prepare" }
+  | { readonly state: "downloading"; readonly size: number; readonly received: number }
+  | { readonly state: "preparing"; readonly size: number }
+  | { readonly state: "ready"; readonly size: number };
 
 /** Why dictation cannot start; the renderer words each one. */
 export type DictationUnavailable =

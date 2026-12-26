@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "sheet_format",
+      "input": {
+        "sheet": "{{promptLast}}",
+        "range": "C2:D5",
+        "kind": "currency",
+        "symbol": "€"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "sheet_sort",
+      "input": {
+        "sheet": "{{promptLast}}",
+        "by": "A",
+        "range": "A2:D4"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Sorted, with prices in euros."
+    }
+  ]
+}

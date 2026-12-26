@@ -505,7 +505,7 @@ export function StatusBar() {
           data-awake={keepingAwake === undefined ? undefined : keepingAwake ? "true" : "false"}
         />
       )}
-      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={openKeyboardShortcuts} />
+      <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={() => openKeyboardShortcuts()} />
       <KeyboardShortcutsDialog open={shortcutsOpen} onClose={closeKeyboardShortcuts} />
       {remote ? null : <ResourcesItem className={BUTTON} tick={tick} connectedAt={connectedAt} />}
       {terminals === null ? null : (

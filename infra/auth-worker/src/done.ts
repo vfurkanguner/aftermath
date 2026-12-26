@@ -41,10 +41,10 @@ export const DONE_COPY: Record<DoneResult, DoneCopy> = {
   linked: { title: "Account connected", lead: "This Mac's account now signs in with your Aftermath account too. You can close this tab.", icon: "mark" },
   "pair-verified": { title: "Your Aftermath account confirmed you", lead: "You can close this tab and go back to Aftermath to finish pairing.", icon: "mark" },
   refused: {
-    title: "This Mac belongs to another account",
-    lead: "Only the account that first signed in on this Mac can sign in here.",
+    title: "This Mac can't use that account yet",
+    lead: "Another account is signed in on this Mac, or it signs in with a passkey.",
     icon: "alert",
-    next: "Go back to Aftermath and choose Sign in with the account that owns this Mac.",
+    next: "Go back to Aftermath and sign out in Settings, or sign in with the passkey and connect this account there.",
   },
   cancelled: { title: "This sign-in didn't finish", lead: "The sign-in was cancelled before it reached Aftermath.", icon: "alert", next: BACK_TO_APP },
   failed: { title: "This sign-in didn't finish", lead: "Aftermath could not finish the sign-in on this Mac.", icon: "alert", next: BACK_TO_APP },

@@ -1,4 +1,4 @@
-import { type EditorTarget, editorTargetKey } from "@aftermath/contracts";
+import { EDITOR_VIEWED, EDITOR_VIEWED_MAX_BYTES, type EditorTarget, editorTargetKey } from "@aftermath/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -13,6 +13,7 @@ import { CodeView } from "./code-view";
 import { CompareDialog } from "./compare-dialog";
 import { activate, clearNotice, type EditorDoc, type EditorTabState, isAtHome, keepMine, reloadFile, reveal, saveFile, setShowTree, setSplit, splitDocOf } from "./editor-store";
 import { languageNameOf } from "./languages";
+import { ViewedFile } from "./viewed-file";
 
 /*
  * The Editor's right side: the open files as tabs, then one file (two when split) with its path
@@ -231,6 +232,9 @@ export function DocPane({ tabId, doc, s, className }: { tabId: string; doc: Edit
         <div className="p-4 text-ui-sm text-status-danger" role="alert">
           {doc.error}
         </div>
+      ) : s.target !== null && EDITOR_VIEWED.test(doc.path) && doc.size <= EDITOR_VIEWED_MAX_BYTES ? (
+        // Some PDFs are all text to look at: never edited as such.
+        <ViewedFile key={doc.path} projectId={s.projectId} target={s.target} path={doc.path} at={`${doc.etag} ${doc.size}`} />
       ) : doc.kind === "text" ? (
         <TextFile key={doc.path} tabId={tabId} doc={doc} target={s.target} s={s} />
       ) : (

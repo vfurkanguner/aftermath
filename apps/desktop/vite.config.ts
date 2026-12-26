@@ -40,6 +40,7 @@ export default defineConfig({
     },
   },
   // `electron dist/main.js` runs from the build output: contracts is TypeScript source and
-  // effect must resolve without node_modules, so both are bundled into main.
-  ssr: { noExternal: ["effect", "@aftermath/contracts"] },
+  // effect must resolve without node_modules, so both are bundled into main,
+  // with what contracts itself imports (fflate).
+  ssr: { noExternal: ["effect", "@aftermath/contracts", "fflate"] },
 });

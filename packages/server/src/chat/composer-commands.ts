@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { codexPromptCommands, codexPromptsDir } from "@aftermath/agent-codex";
 import { type Actor, type CommandSource, type CommandsSignal, type ComposerCommand, fillInOf, mergeAnnounced, type NotFound } from "@aftermath/contracts";
 import { Effect as Eff, type Effect } from "effect";
-import { parseSkillFrontmatter } from "../skills/service.js";
+import { enabledPluginsFor, parseSkillFrontmatter } from "../skills/service.js";
 
 /**
  * AFT-587: each chat's command catalog as its agent last announced it (Claude's init frame and
@@ -145,6 +145,17 @@ const claudeSkillsIn = async (dir: string): Promise<ComposerCommand[]> => {
   return out;
 };
 
+/** The commands and skills of the plugins a chat in `cwd` loads, named `plugin:name`. */
+const claudePluginsIn = async (claudeDir: string, cwd: string): Promise<ComposerCommand[]> => {
+  const out: ComposerCommand[] = [];
+  for (const { name, commandDirs, skillDirs } of await enabledPluginsFor(claudeDir, cwd)) {
+    const named = (c: ComposerCommand) => ({ ...c, name: `${name}:${c.name}` });
+    for (const dir of commandDirs) out.push(...(await claudeCommandsIn(dir, "plugin")).map(named));
+    for (const dir of skillDirs) out.push(...(await claudeSkillsIn(dir)).map(named));
+  }
+  return out;
+};
+
 export interface DiskCommandsInput {
   readonly agent: string;
   /** The chat's folder (its project, or its worktree). */
@@ -158,7 +169,7 @@ export interface DiskCommandsInput {
 
 /**
  * What the agent would load before its session says so: Claude's project and personal commands
- * and skills; Codex's prompts. An ACP agent announces its own when its session opens: none here.
+ * and skills, and its enabled plugins' (`plugin:name`); Codex's prompts. An ACP agent announces its own when its session opens: none here.
  */
 export const diskCommands = async (input: DiskCommandsInput): Promise<ReadonlyArray<ComposerCommand>> => {
   if (input.agent === "claude") {
@@ -167,6 +178,7 @@ export const diskCommands = async (input: DiskCommandsInput): Promise<ReadonlyAr
       ...(await claudeCommandsIn(join(input.claudeDir, "commands"), "personal")),
       ...(await claudeSkillsIn(join(input.cwd, ".claude", "skills"))),
       ...(await claudeSkillsIn(join(input.claudeDir, "skills"))),
+      ...(await claudePluginsIn(input.claudeDir, input.cwd)),
     ];
   }
   if (input.agent === "codex") return codexPromptCommands(codexPromptsDir(input.codexHome, input.home));

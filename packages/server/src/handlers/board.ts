@@ -49,6 +49,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
+import { readAllowedHosts, writeAllowedHosts } from "../sandbox/allowed-hosts.js";
 import { readAgentDenyRules, writeAgentDenyRules } from "../kanban/agent-deny.js";
 import { claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "../kanban/board-plugins.js";
 import { boardRunCatalog } from "../skills/service.js";
@@ -73,6 +74,7 @@ import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import { RemoteAccessRegistry } from "../remote/registry.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
@@ -106,6 +108,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const setupAgent = yield* BoardSetupAgent;
     // Card keys: a new project key reaches every window through the workspace (its projects).
     const chat = yield* Effect.serviceOption(ChatService);
+    const registry = yield* Effect.serviceOption(RemoteAccessRegistry);
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -129,6 +132,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         Effect.provideContext(db),
         Effect.flatMap((p) => (Option.isNone(p) ? Effect.fail(new NotFound({ what: "project", id: projectId })) : Effect.void)),
       );
+    const allowedHostsOf = (projectId: string) =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(projectId);
+        if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+        return yield* readAllowedHosts(projectId, project.value.path);
+      }).pipe(Effect.provideContext(db));
     /** C3: the project's merge settings as the queue reads them. */
     const mergeSettingsOf = (projectId: string) =>
       Effect.gen(function* () {
@@ -259,7 +268,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             actor !== undefined && nonOwner ? { kind: "person", name: actor.name } : { kind: "owner" };
           const written = yield* engine.withProject(
             row.value.projectId,
-            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null }),
+            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null, nonOwner }),
           );
           if ("refused" in written) return yield* Effect.fail(new CardInvalid({ reason: "comment" }));
           yield* engine.changed(row.value.projectId);
@@ -582,7 +591,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const wasArchived = project.archivedAt !== undefined;
           // Archived first, so the dispatcher starts none of its cards meanwhile; undone when refused.
           yield* Projects.setArchived(projectId, true).pipe(Effect.provideContext(db));
-          return yield* removeProject({ projectId, keepThreads, board, engine, chat: chat.value }).pipe(
+          const service = chat.value;
+          return yield* removeProject({
+            projectId,
+            keepThreads,
+            board,
+            engine,
+            chat: {
+              deleteThread: service.deleteThread,
+              isIdle: service.isIdle,
+              // As `MoveThreadToProject`: private again, so what others have open of it ends.
+              moveToProject: (id, to) => service.moveToProject(id, to).pipe(Effect.tap(() => (Option.isSome(registry) ? registry.value.endThread(id) : Effect.void))),
+            },
+          }).pipe(
             Effect.provideContext(db),
             Effect.tapError(() => (wasArchived ? Effect.void : Projects.setArchived(projectId, false).pipe(Effect.provideContext(db)))),
             Effect.ensuring(chat.value.workspaceChanged),
@@ -769,6 +790,14 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      GetAllowedHosts: ({ projectId }) =>
+        allowedHostsOf(projectId).pipe(dbBoundary("GetAllowedHosts")),
+      SetAllowedHosts: ({ projectId, on, value, add }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeAllowedHosts(projectId, { on, value, add }).pipe(Effect.provideContext(db))),
+          Effect.andThen(allowedHostsOf(projectId)),
+          dbBoundary("SetAllowedHosts"),
         ),
       // AFT-611: the project's own deny rules on top of the built-in ones (owner-only by access class).
       GetAgentDenyRules: ({ projectId }) =>

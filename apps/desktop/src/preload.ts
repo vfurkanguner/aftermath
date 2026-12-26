@@ -48,6 +48,13 @@ import {
   REMOTE_NOTIFY_CLICK_CHANNEL,
   SPEECH_OUT_SPEAK_CHANNEL,
   SPEECH_OUT_STOP_CHANNEL,
+  SPEECH_OUT_VOICES_CHANNEL,
+  WHISPER_CANCEL_CHANNEL,
+  WHISPER_DOWNLOAD_CHANNEL,
+  WHISPER_EVENT_CHANNEL,
+  WHISPER_REMOVE_CHANNEL,
+  WHISPER_STATUS_CHANNEL,
+  type WhisperStatus,
   type SpeechOutResult,
   OPEN_PRIVACY_PANE_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
@@ -55,6 +62,7 @@ import {
   WINDOW_SHOWN_CHANNEL,
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
+import type { SpeechVoice } from "./speech-out-wire.js";
 
 /** A link event as the main sends it, re-checked (only the known kinds; a join's token a short plain string). */
 const checkedAppLink = (event: unknown): AppLinkEvent | null => {
@@ -255,8 +263,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
     /** `{ microphone: false }`: the recogniser only, no microphone prompt (Settings' language list). */
     prepare: (options?: { microphone?: boolean }): Promise<DictationReadiness> =>
       ipcRenderer.invoke(DICTATION_PREPARE_CHANNEL, { microphone: options?.microphone !== false }),
-    start: (id: string, locale: string, words: readonly string[]): void =>
-      ipcRenderer.send(DICTATION_START_CHANNEL, { id, locale, words: [...words] }),
+    start: (id: string, locale: string, words: readonly string[], engine: "apple" | "whisper"): void =>
+      ipcRenderer.send(DICTATION_START_CHANNEL, { id, locale, words: [...words], engine }),
     audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
     stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
     cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
@@ -270,12 +278,28 @@ contextBridge.exposeInMainWorld("aftermathShell", {
       };
     },
   },
+  /** The Whisper model dictation can run on: its state, and downloading or deleting it. */
+  whisper: {
+    status: (): Promise<WhisperStatus | null> => ipcRenderer.invoke(WHISPER_STATUS_CHANNEL),
+    download: (): void => ipcRenderer.send(WHISPER_DOWNLOAD_CHANNEL),
+    cancel: (): void => ipcRenderer.send(WHISPER_CANCEL_CHANNEL),
+    remove: (): void => ipcRenderer.send(WHISPER_REMOVE_CHANNEL),
+    onStatus: (listener: (status: WhisperStatus) => void): (() => void) => {
+      const handler = (_event: unknown, status: WhisperStatus): void => listener(status);
+      ipcRenderer.on(WHISPER_EVENT_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(WHISPER_EVENT_CHANNEL, handler);
+      };
+    },
+  },
   /**
    * Voice mode (UI v3 P8d): a reply read aloud by macOS's own speech. `speak` resolves when the
    * speech ends (`completed`), is stopped, or cannot run; a new one stops the last.
    */
   speechOut: {
-    speak: (id: string, text: string): Promise<SpeechOutResult> => ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text }),
+    speak: (id: string, text: string, voice: string): Promise<SpeechOutResult> =>
+      ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text, voice }),
+    voices: (): Promise<SpeechVoice[]> => ipcRenderer.invoke(SPEECH_OUT_VOICES_CHANNEL),
     stop: (): void => ipcRenderer.send(SPEECH_OUT_STOP_CHANNEL),
   },
 });

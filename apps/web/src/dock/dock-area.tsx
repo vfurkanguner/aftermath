@@ -30,6 +30,7 @@ import {
   PULL_REQUESTS_COMPONENT,
   SKILLS_COMPONENT,
   PLUGINS_COMPONENT,
+  ARTIFACTS_COMPONENT,
   activeProjectId,
   boardShortcut,
   closeActivePanel,
@@ -57,7 +58,7 @@ import { TerminalTab } from "./terminal-tab";
 import { setDockReady } from "./dock-ready";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
-import { DocsTab, FromTerminalTab, PluginsTab, PullRequestsTab, ScheduledTab, SkillsTab } from "./global-list-tabs";
+import { ArtifactsGalleryTab, DocsTab, FromTerminalTab, PluginsTab, PullRequestsTab, ScheduledTab, SkillsTab } from "./global-list-tabs";
 import { startPresence } from "@/shell/presence";
 import { AccountTerminalTab } from "./account-terminal-tab";
 import { SettingsTab } from "./settings-tab";
@@ -71,6 +72,7 @@ const DocsPanel = lazyComponent(() => import("@/docs/docs-panel").then((m) => m.
 const PullRequestsPanel = lazyComponent(() => import("@/shell/pull-requests").then((m) => m.PullRequestsPanel));
 const SkillsPanel = lazyComponent(() => import("@/skills/skills-panel").then((m) => m.SkillsPanel));
 const PluginsPanel = lazyComponent(() => import("@/skills/plugins-panel").then((m) => m.PluginsPanel));
+const ArtifactsGallery = lazyComponent(() => import("@/artifacts/artifacts-gallery").then((m) => m.ArtifactsGallery));
 const AccountTerminalPanel = lazyComponent(() => import("./account-terminal-panel").then((m) => m.AccountTerminalPanel));
 
 /** A retired panel kind: renders nothing until the restore drops it. */
@@ -103,6 +105,7 @@ const PANELS = {
   [PULL_REQUESTS_COMPONENT]: PullRequestsPanel,
   [SKILLS_COMPONENT]: SkillsPanel,
   [PLUGINS_COMPONENT]: PluginsPanel,
+  [ARTIFACTS_COMPONENT]: ArtifactsGallery,
   [BOARD_COMPONENT]: BoardPanel,
   [SCM_COMPONENT]: ScmPanel,
   // Settings is a modal now: an older layout's Settings panel restores empty and is dropped.
@@ -122,6 +125,7 @@ const TAB_COMPONENTS = {
   [PULL_REQUESTS_COMPONENT]: PullRequestsTab,
   [SKILLS_COMPONENT]: SkillsTab,
   [PLUGINS_COMPONENT]: PluginsTab,
+  [ARTIFACTS_COMPONENT]: ArtifactsGalleryTab,
   [BOARD_COMPONENT]: BoardTab,
   [SCM_COMPONENT]: ScmTab,
   [SETTINGS_COMPONENT]: SettingsTab,

@@ -1450,6 +1450,7 @@ export interface CreateOptions {
   readonly parentId?: string;
   /** AFT-599: the new card's brief (a "Set up e2e" card made from a Test card's drawer). */
   readonly description?: string;
+  readonly agent?: { readonly id: BoardCard["agent"]; readonly model: string };
 }
 
 /**
@@ -1472,6 +1473,7 @@ export const createCard = async (
       ...(opts.kind === undefined ? {} : { kind: opts.kind }),
       ...(opts.parentId === undefined ? {} : { parentId: opts.parentId }),
       ...(opts.description === undefined ? {} : { description: opts.description }),
+      ...(opts.agent === undefined ? {} : { agent: opts.agent.id, model: opts.agent.model }),
     }),
   );
   if (!r.ok) {

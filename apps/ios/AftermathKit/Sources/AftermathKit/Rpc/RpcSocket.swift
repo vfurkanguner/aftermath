@@ -7,6 +7,12 @@ public protocol TextSocket: AnyObject, Sendable {
     /// The next text frame; throws once the socket is closed.
     func receive() async throws -> String
     func close()
+    /// When bytes last came, also in the middle of a frame; nil when the socket can't tell.
+    var lastBytes: ContinuousClock.Instant? { get }
+}
+
+public extension TextSocket {
+    var lastBytes: ContinuousClock.Instant? { nil }
 }
 
 public enum SocketError: Error, Equatable, Sendable {

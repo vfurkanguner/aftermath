@@ -1765,6 +1765,62 @@ test("agent-env-allow-setting", async () => {
   });
 });
 
+// A project's allowed hosts, set in Board › Agents (contracts `allowed-hosts.ts`).
+// How it can fail:
+// - it is on before the owner turns it on, or a list that cannot be read shows as off;
+// - a URL, a port or a bare `*` is stored, or its refusal overwrites the stored list;
+// - turning it off forgets the hosts, or one project's list reaches another.
+test("allowed-hosts-setting", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const t = "allowed-hosts-setting";
+  const dialog = e.page.getByTestId("board-agent-settings");
+  const toggle = dialog.getByTestId("allowed-hosts");
+  const field = dialog.getByTestId("allowed-hosts-list");
+  const error = dialog.getByTestId("allowed-hosts-error");
+  const stored = async () => {
+    const r = await rpcDetailed(e.page, "GetAllowedHosts", { projectId: e.projectId });
+    return r.ok ? (r.value as { on: boolean; hosts: string[]; builtIn: string[] }) : null;
+  };
+  const open = async () => {
+    await openBoardSettings(e.page, "advanced", { more: "agent-settings-more" });
+    await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  };
+
+  await open();
+  await expect(toggle).not.toBeChecked();
+  await expect(field).toHaveCount(0);
+  await toggle.click();
+  await expect(field).toBeVisible({ timeout: UI_MS });
+  await expect(dialog.getByTestId("allowed-hosts-always")).toContainText("registry.npmjs.org");
+
+  await field.fill("https://api.example.com");
+  await field.blur();
+  await expect(error).toContainText('"https://api.example.com" is not a host name', { timeout: UI_MS });
+  expect(await stored()).toMatchObject({ on: true, hosts: [] });
+
+  await field.fill("API.example.com *.example.org, api.example.com");
+  await field.blur();
+  await expect(field).toHaveValue("api.example.com, *.example.org", { timeout: UI_MS });
+  await expect(error).toHaveCount(0);
+  await toggle.scrollIntoViewIfNeeded();
+  await screenshot(e.page, t, "saved");
+
+  await toggle.click();
+  await expect(field).toHaveCount(0);
+  await closeBoardSettings(e.page);
+  await open();
+  await expect(toggle).not.toBeChecked();
+  expect(await stored()).toMatchObject({ on: false, hosts: ["api.example.com", "*.example.org"] });
+
+  const wildcard = await rpcDetailed(e.page, "SetAllowedHosts", { projectId: e.projectId, value: "*" });
+  expect(wildcard.ok ? null : wildcard.error?.reason).toBe("allowed-hosts");
+  const unknown = await rpcDetailed(e.page, "GetAllowedHosts", { projectId: "no-such-project" });
+  expect(unknown.ok).toBe(false);
+  evidence(t, { offByDefault: true, urlRefused: true, keptWhileOff: ["api.example.com", "*.example.org"] });
+});
+
 // ------------------------------------------------------------ C0 §3: rule-file and secret gates
 
 const SECRET_AT = "src/config.ts:2 (GitHub token, ghp_…)";

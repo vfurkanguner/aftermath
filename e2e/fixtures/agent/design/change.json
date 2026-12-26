@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_edit",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Cart",
+        "old_text": "Your cart",
+        "new_text": "Cart",
+        "note": "Shorter title"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The title is shorter."
+    }
+  ]
+}

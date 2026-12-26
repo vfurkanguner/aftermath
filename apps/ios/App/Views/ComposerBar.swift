@@ -2,31 +2,32 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// The bottom of a thread (spec §7.3; Calm 4, 4b, 4c): messages waiting in the queue, then the
-/// glass composer: the field, then one mode chip, the mic (dictation), Stop while a turn runs, and
-/// Send (the queue glyph while a turn runs; the voice button while idle and empty). While Claude
-/// asks a question the composer gives way to a wait bar: the question card is the place to answer.
-///
-/// No + attach: a thread's send carries text only (`Composer.send`).
+/// The bottom of a thread: what waits or runs, then the composer. While the agent asks a question the
+/// composer gives way: the question card is the place to answer.
 struct ComposerBar: View {
     let host: HostModel
     let model: ThreadModel
     let options: NewChatOptions?
     let projectName: String?
-    /// Voice mode is open (ThreadScreen keeps following the thread while it is).
-    @Binding var voiceOpen: Bool
+    /// Voice mode or the camera covers the thread (it stays followed meanwhile).
+    @Binding var covered: Bool
     @FocusState private var focused: Bool
-    @State private var showMode = false
+    @State private var sheet: Sheet?
+    @State private var voice = false
     /// The mode just picked, shown until the host's thread reports it.
     @State private var pickedMode: ChatMode?
     /// Mode calls on their way, and the latest one's number: only its failure undoes the pick.
     @State private var modeCalls = 0
     @State private var latestModeCall = 0
-    @State private var dictationTask: Task<Void, Never>?
-    @State private var dictation: SpeechListener?
-    /// The draft when dictation started: heard words go after it.
-    @State private var dictationBase = ""
+    @State private var dictation = Dictation()
+    @State private var jobsOpen = false
     @Environment(\.showToast) private var showToast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum Sheet: Identifiable {
+        case mode, model
+        var id: Self { self }
+    }
 
     var summary: ThreadSummary? { host.thread(model.threadId) }
 
@@ -36,54 +37,57 @@ struct ComposerBar: View {
     /// the input is empty; the owner's first keystroke hides it. Reads scalar `ThreadModel` fields
     /// instead of `model.view` so 30 Hz text deltas never invalidate `ComposerBar`.
     var suggestion: String? {
-        guard model.draft.isEmpty, host.suggestNext else { return nil }
+        guard empty, host.suggestNext else { return nil }
         if model.turnRunning || summary?.status == .running { return nil }
         return model.suggestedPrompt
     }
 
-    /// A question from Claude waits for its answer in the last turn.
-    var questionOpen: Bool { model.questionOpen }
-
-    var empty: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var empty: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.tray.items.isEmpty }
 
     var body: some View {
         @Bindable var model = model
-        let queues = model.queues(summary)
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
-            if !host.isConnected {
-                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
-                    .frame(maxWidth: .infinity)
+            if host.reach != .ready {
+                HStack(spacing: Theme.Space.s3) {
+                    StateShape(.working)
+                    Text("Connecting to \(host.name)")
+                }
+                .messageFont(.worked, weight: .semibold)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, Theme.Space.s2)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composer-connecting")
+            } else if host.updateNeeded != nil || host.state == .unpaired {
+                InlineNotice(text: host.stateText)
             }
             if let error = model.actionError {
-                InlineNotice(text: error) { model.clearActionError() }
+                InlineNotice(text: error, tone: .danger) { model.clearActionError() }
                     .accessibilityIdentifier("composer-error")
             }
-            QueueList(host: host, model: model)
-            if questionOpen {
-                WaitBar(stopping: model.stopping || !host.isConnected) { model.stopTurn(on: host.connection) }
-            } else {
-                if model.lastQueued {
-                    HStack(spacing: Theme.Space.s1) {
-                        Icon(.clock, size: .sm)
-                        Text("Queued")
-                    }
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("composer-queued")
+            if let error = model.tray.error { InlineNotice(text: error) { model.tray.clearError() } }
+            if let notice = model.tray.secretNotice { InlineNotice(text: notice) }
+            if !model.questionOpen, let suggestion, !dictation.on {
+                SuggestionChip(text: suggestion) {
+                    model.draft = suggestion
+                    focused = true
                 }
-                if let suggestion {
-                    SuggestionChip(text: suggestion) {
-                        model.draft = suggestion
-                        focused = true
-                    }
+            }
+            if dictation.denied {
+                MicOffCard { dictation.denied = false }
+            } else if let listener = dictation.listener {
+                DictationCard(text: model.draft, level: listener.level, startedAt: dictation.startedAt) {
+                    model.draft = dictation.cancel()
+                } done: {
+                    dictation.done()
+                    focused = true
                 }
-                composer(queues: queues, draft: $model.draft)
+            } else if !model.writingInCard {
+                composer(draft: $model.draft)
             }
         }
         .padding(.horizontal, Theme.Size.composerSide)
-        .padding(.vertical, Theme.Space.s2)
+        .padding(.top, Theme.Space.s2)
+        .padding(.bottom, Theme.Space.s2)
         .background(alignment: .top) {
             VStack(spacing: 0) {
                 LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
@@ -92,134 +96,191 @@ struct ComposerBar: View {
             }
             .ignoresSafeArea(edges: .bottom)
         }
-        .sheet(isPresented: $showMode) {
-            ModeSheet(agent: agent) { setMode($0) }
+        .themeAnimation(Theme.Motion.spring, value: dictation.on)
+        .sheet(item: $sheet) { which in
+            switch which {
+            case .mode: ModeSheet(agent: agent) { setMode($0) }
+            case .model: ModelSheet(options: options, agent: summary?.agent, model: summary?.model, effort: summary?.effort) { change in setModel(change) }
+            }
         }
-        .fullScreenCover(isPresented: $voiceOpen) {
-            VoiceView(host: host, model: model, agentName: agent.name, projectName: projectName)
+        .fullScreenCover(isPresented: $voice, onDismiss: { covered = false }) {
+            VoiceView(host: host, model: model, agentName: agent.name)
         }
         .onChange(of: summary?.permissionMode) {
             // The host's mode arrived: it is the truth once it is the one picked, or nothing is pending.
             if summary?.permissionMode == pickedMode || modeCalls == 0 { pickedMode = nil }
         }
-        .onChange(of: dictation?.text) {
-            guard let heard = dictation?.text, !heard.isEmpty else { return }
-            model.draft = dictationBase.isEmpty ? heard : dictationBase + " " + heard
+        .onChange(of: dictation.draft) {
+            if let heard = dictation.draft { model.draft = heard }
         }
         .onChange(of: ComposerCommands.query(model.draft) != nil) { _, open in
             if open { model.loadCommands(on: host.connection) }
         }
-        .onDisappear { stopDictation() }
+        .onChange(of: dictation.on) { _, on in model.dictating = on }
+        // The question takes the composer's place, and a picker open over it goes with it.
+        .onChange(of: model.questionOpen) { _, open in
+            if open, !voice { covered = false }
+        }
+        .onDisappear { dictation.done() }
     }
 
+    // MARK: what waits and runs
+
+    private var jobs: [BackgroundJob] { summary?.backgroundJobs.filter(\.isRunning) ?? [] }
+    private var queue: [QueuedMessage] { summary?.queue ?? [] }
+
+    @ViewBuilder private var rim: some View {
+        if !jobs.isEmpty { jobsRim }
+        if !queue.isEmpty { QueueList(queue: queue, paused: summary?.queuePaused, host: host, model: model) }
+    }
+
+    @ViewBuilder private var jobsRim: some View {
+        Button {
+            withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { jobsOpen.toggle() }
+        } label: {
+            HStack(spacing: Theme.Space.s3) {
+                StateShape(.working)
+                Text(jobs.count == 1 ? "1 running in the background" : "\(jobs.count) running in the background")
+                    .messageFont(.sub, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textTertiary).rotationEffect(.degrees(jobsOpen ? 0 : 180))
+            }
+            .padding(.horizontal, Theme.Space.s5)
+            .frame(minHeight: Theme.Size.touch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(jobsOpen ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("background-jobs")
+        if jobsOpen {
+            ForEach(jobs) { job in
+                HStack(spacing: Theme.Space.s3) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(job.name).messageFont(.sub, weight: .semibold).foregroundStyle(Theme.text)
+                        if let note = job.note, !note.isEmpty { Text(note).messageFont(.meta).foregroundStyle(Theme.textTertiary) }
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("Stop") {
+                        model.stopJob(job.id, on: host.connection)
+                    }
+                    .font(Theme.Typeface.md.weight(.semibold))
+                    .foregroundStyle(Theme.status(.danger).fg)
+                    .buttonStyle(.plain)
+                    .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
+                    .contentShape(Rectangle())
+                    .disabled(!host.isConnected)
+                    .accessibilityLabel("Stop \(job.name)")
+                    .accessibilityIdentifier("job-stop-\(job.id)")
+                }
+                .padding(.leading, Theme.Space.s5 + Theme.Size.state + Theme.Space.s3)
+                .padding(.trailing, Theme.Space.s4)
+            }
+        }
+    }
+
+    // MARK: the box
+
     /// AFT-587: the "/" menu's rows while the draft is a "/" and a command name.
-    var commandMatches: [ComposerCommand] {
+    private var commandMatches: [ComposerCommand] {
         guard let q = ComposerCommands.query(model.draft) else { return [] }
         return ComposerCommands.filter(model.commands, query: q)
     }
 
-    private func composer(queues: Bool, draft: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s2) {
-            if !commandMatches.isEmpty {
-                CommandMenu(items: commandMatches) { picked in
-                    draft.wrappedValue = ComposerCommands.complete(picked)
-                    focused = true
-                }
-            }
-            TextField(queues ? "Queue a message" : "Message", text: draft, axis: .vertical)
-                .font(Theme.Typeface.callout)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1 ... 6)
-                .focused($focused)
-                .padding(.horizontal, Theme.Space.s1)
-                .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("composer-input")
-            HStack(spacing: Theme.Space.s2) {
-                ModeChip(agent: agent) { showMode = true }
-                    .disabled(!host.isConnected)
-                Spacer(minLength: 0)
-                if VoiceSupport.available {
-                    micButton
-                }
-                if model.turnRunning {
-                    Button { model.stopTurn(on: host.connection) } label: {
-                        Icon(.stop, weight: .fill)
-                            .foregroundStyle(Theme.status(.danger).fg)
-                            .frame(width: Theme.Size.action, height: Theme.Size.action)
-                            .background(Circle().fill(Theme.hover))
-                            .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
-                            .contentShape(Circle())
+    private func composer(draft: Binding<String>) -> some View {
+        let queues = model.queues(summary)
+        let agent = agent
+        return ComposerCard(rimmed: !jobs.isEmpty || !queue.isEmpty) {
+            rim
+        } content: {
+            if model.questionOpen {
+                WaitRow(stopping: model.stopping || !host.isConnected) { model.stopTurn(on: host.connection) }
+            } else {
+                if !commandMatches.isEmpty {
+                    CommandMenu(items: commandMatches) { picked in
+                        draft.wrappedValue = ComposerCommands.complete(picked)
+                        focused = true
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Stop")
-                    .disabled(model.stopping || !host.isConnected)
-                    .accessibilityIdentifier("composer-stop")
                 }
-                sendButton(queues: queues)
+                if !model.tray.items.isEmpty {
+                    AttachmentStrip(items: model.tray.items, failures: model.tray.failures, locked: model.sending) { model.tray.remove($0, on: host.connection) }
+                        .padding(.horizontal, Theme.Space.s4)
+                        .padding(.vertical, Theme.Space.s2)
+                }
+                MessageField(placeholder: queues ? "Queue a message" : "Message \(agent.shortName)", text: draft, focused: $focused)
+                HStack(spacing: Theme.Space.s1) {
+                    AttachMenu(to: model.tray, covered: $covered)
+                    if let mode = agent.mode {
+                        ModeButton(mode: mode, open: agent.canChange && host.isConnected ? { sheet = .mode } : nil)
+                    }
+                    Spacer(minLength: Theme.Space.s1)
+                    if let name = agent.model {
+                        let open: (() -> Void)? = host.paired.owner && host.isConnected && options != nil ? { sheet = .model } : nil
+                        ModelButton(agent: summary?.agent, model: name, effort: agent.effort, open: open)
+                    }
+                    if VoiceSupport.available, model.draft.isEmpty {
+                        MicButton {
+                            focused = false
+                            dictation.start(model.draft) { showToast($0) }
+                        }
+                    }
+                    mainButton(queues: queues)
+                }
+                .padding(.leading, Theme.Space.s1_5)
+                .padding(.trailing, Theme.Space.s1_5)
             }
         }
-        .padding(.top, Theme.Space.s3)
-        .padding(.leading, Theme.Space.s4)
-        .padding(.trailing, Theme.Space.s2)
-        .padding(.bottom, Theme.Space.s2)
-        .calmGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous))
     }
 
-    @ViewBuilder private func sendButton(queues: Bool) -> some View {
-        if empty, !queues, !model.sending, host.isConnected, VoiceSupport.available {
-            // Idle and empty: Send becomes the voice button (Calm 4c).
-            ComposerSendCircle(icon: .waveform, label: "Voice") {
-                stopDictation()
-                voiceOpen = true
+    /// One round button: Stop while a turn runs and nothing is written, Send or Queue once something
+    /// is, and voice mode when the thread is idle and the field empty.
+    @ViewBuilder private func mainButton(queues: Bool) -> some View {
+        if model.turnRunning, empty {
+            RoundAction(icon: .stop, label: "Stop", destructive: true) { model.stopTurn(on: host.connection) }
+                .disabled(model.stopping || !host.isConnected)
+                .accessibilityIdentifier("composer-stop")
+        } else if empty, !queues, !model.sending, host.isConnected, VoiceSupport.available {
+            RoundAction(icon: .waveform, label: "Voice") {
+                covered = true
+                voice = true
             }
             .accessibilityIdentifier("composer-voice")
         } else {
-            ComposerSendCircle(icon: queues ? .queue : .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) {
-                stopDictation()
-                model.send(on: host.connection, summary: summary)
-            }
-            .disabled(empty || model.sending || !host.isConnected)
-            .accessibilityIdentifier("composer-send")
+            RoundAction(icon: .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) { send() }
+                .disabled(empty || model.sending || model.tray.preparing > 0 || !canSend)
+                .accessibilityIdentifier("composer-send")
         }
     }
 
-    private var micButton: some View {
-        let on = dictation?.listening == true
-        return Button { on ? stopDictation() : startDictation() } label: {
-            Icon(.mic, weight: on ? .fill : .regular)
-                .foregroundStyle(on ? Theme.text : Theme.textSecondary)
-                .frame(width: Theme.Size.action, height: Theme.Size.action)
-                .background(Circle().fill(on ? Theme.hover : Color.clear))
-                .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(on ? "Stop dictation" : "Dictate")
-        .accessibilityIdentifier("composer-mic")
+    /// Away, words still go: they wait for the Mac. Files need it.
+    private var canSend: Bool {
+        host.isConnected || (host.reach != .ready || host.updateNeeded == nil && host.state != .unpaired) && model.tray.items.isEmpty
     }
 
-    private func startDictation() {
-        dictationTask?.cancel()
-        dictationTask = Task {
-            let allowed = await VoiceSupport.authorize()
-            guard !Task.isCancelled else { return }
-            guard allowed else {
-                showToast(VoiceSupport.deniedText)
-                return
-            }
-            let listener = dictation ?? SpeechListener()
-            dictationBase = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            dictation = listener
-            listener.start()
-            if let failure = listener.failure { showToast(failure) }
+    private func send() {
+        if host.isConnected {
+            model.send(on: host.connection, summary: summary)
+        } else {
+            host.outbox.add(model.draft.trimmingCharacters(in: .whitespacesAndNewlines), threadId: model.threadId)
+            model.draft = ""
         }
     }
 
-    private func stopDictation() {
-        dictationTask?.cancel()
-        dictationTask = nil
-        dictation?.stop()
+    // MARK: who and how
+
+    private func setModel(_ change: ModelSheet.Change) {
+        let connection = host.connection
+        let id = model.threadId
+        let effortBefore = summary?.effort
+        let same = change.agent == summary?.agent && change.model == summary?.model
+        Task {
+            do {
+                if !same { try await connection.perform(.setAgent(threadId: id, agent: change.agent, model: change.model)) }
+                if change.effort != effortBefore || !same { try await connection.perform(.setEffort(threadId: id, effort: change.effort)) }
+            } catch { showToast(ThreadModel.words(error)) }
+        }
     }
 
     private func setMode(_ mode: ChatMode) {
@@ -245,160 +306,106 @@ struct ComposerBar: View {
     }
 }
 
-/// The composer's send circle (Calm 4b): white with the primary's sheen and a dark glyph; the
-/// `hover` circle with a muted glyph while disabled; a spinner while busy.
-private struct ComposerSendCircle: View {
-    let icon: IconName
-    let label: String
-    var busy = false
-    let action: () -> Void
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                if isEnabled {
-                    SheenFill(shape: Circle())
-                } else {
-                    Circle().fill(Theme.hover)
-                }
-                if busy {
-                    ProgressView().controlSize(.small).tint(isEnabled ? Theme.onTint : Theme.iconMuted)
-                } else {
-                    Icon(icon).foregroundStyle(isEnabled ? Theme.onTint : Theme.iconMuted)
-                }
-            }
-            .frame(width: Theme.Size.touch, height: Theme.Size.touch)
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-}
-
-/// While a question waits (Calm 4): the glass bar with a spinner, "Waiting for you" and Stop.
-private struct WaitBar: View {
+/// While a question waits: a star, "Waiting for you" and Stop.
+private struct WaitRow: View {
     let stopping: Bool
     let stop: () -> Void
 
     var body: some View {
         HStack(spacing: Theme.Space.s3) {
-            Spinner(tone: .neutral)
+            StateShape(.needsYou)
             Text("Waiting for you")
-                .font(Theme.Typeface.callout)
+                .messageFont(.step, weight: .medium)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: Theme.Space.s2)
-            Button(action: stop) {
-                HStack(spacing: Theme.Space.s1_5) {
-                    Icon(.stop, size: .sm)
-                    Text("Stop")
-                }
-                .font(Theme.Typeface.callout.weight(.medium))
-                .foregroundStyle(Theme.status(.danger).fg)
-                .padding(.horizontal, Theme.Space.s4)
-                .frame(minHeight: Theme.Size.touch)
-                .background(Capsule().fill(Theme.hover))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(stopping)
-            .accessibilityIdentifier("composer-stop")
+            RoundAction(icon: .stop, label: "Stop", destructive: true, action: stop)
+                .disabled(stopping)
+                .accessibilityIdentifier("composer-stop")
         }
-        .padding(.leading, Theme.Space.s4)
+        .padding(.leading, Theme.Space.s5)
         .padding(.trailing, Theme.Space.s1_5)
-        .padding(.vertical, Theme.Space.s1_5)
-        .calmGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-wait")
     }
 }
 
-/// The suggested next message (AFT-539) as a tappable chip over the input: the AI glyph and the
-/// words, at most two lines. A tap fills the input; nothing is sent.
+/// The suggested next message over the composer. A tap puts it in the field; nothing is sent.
 struct SuggestionChip: View {
     let text: String
     let fill: () -> Void
 
     var body: some View {
         Button(action: fill) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
-                Icon(.ai, size: .sm).foregroundStyle(Theme.textSecondary)
-                Text(text)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+            HStack(spacing: Theme.Space.s2) {
+                Icon(.suggestion, size: .sm).foregroundStyle(Theme.textTertiary)
+                Text(text).lineLimit(2).multilineTextAlignment(.leading)
             }
-            .font(Theme.Typeface.base.weight(.medium))
+            .messageFont(.sub, weight: .semibold)
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, Theme.Space.s3)
+            .padding(.horizontal, Theme.Space.s4)
             .padding(.vertical, Theme.Space.s2)
             .frame(minHeight: Theme.Size.touch)
-            .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Size.touch / 2, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.leading, Theme.Space.s2)
         .accessibilityLabel("Suggested: \(text)")
         .accessibilityHint("Puts it in the message field")
         .accessibilityIdentifier("composer-suggestion")
     }
 }
 
-/// The thread's queue (`Thread.queue`, Calm Queue): when it waits for Send now, one line ("Stopped
-/// · 1 message waiting") and "Send it"; each message an outlined bubble with its remove button.
-struct QueueList: View {
+/// The thread's queue on the composer's rim: "Next" and the words, each with its ×. When it waits
+/// after a stop, one line says so and sends it.
+private struct QueueList: View {
+    let queue: [QueuedMessage]
+    let paused: String?
     let host: HostModel
     let model: ThreadModel
 
     var body: some View {
-        if let summary = host.thread(model.threadId), !summary.queue.isEmpty {
-            VStack(alignment: .trailing, spacing: Theme.Space.s1_5) {
-                if let paused = summary.queuePaused {
-                    HStack(spacing: Theme.Space.s2) {
-                        HStack(spacing: Theme.Space.s1_5) {
-                            Icon(.pause, size: .sm)
-                            Text(statusText(paused, count: summary.queue.count))
-                        }
-                        .font(Theme.Typeface.base)
-                        .foregroundStyle(Theme.textTertiary)
-                        .accessibilityElement(children: .combine)
-                        Spacer(minLength: Theme.Space.s2)
-                        Button("Send it") { model.sendQueuedNow(on: host.connection) }
-                            .buttonStyle(.text)
-                            .frame(minHeight: Theme.Size.touch)
-                            .accessibilityIdentifier("queue-send-now")
-                    }
-                    .padding(.horizontal, Theme.Space.s2)
+        VStack(spacing: 0) {
+            if let paused {
+                HStack(spacing: Theme.Space.s2) {
+                    Text(why(paused)).messageFont(.sub).foregroundStyle(Theme.textTertiary)
+                    Spacer(minLength: Theme.Space.s2)
+                    Button("Send now") { model.sendQueuedNow(on: host.connection) }
+                        .font(Theme.Typeface.md.weight(.bold))
+                        .foregroundStyle(Theme.text)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: Theme.Size.touch)
+                        .contentShape(Rectangle())
+                        .disabled(!host.isConnected)
+                        .accessibilityIdentifier("queue-send-now")
                 }
-                ForEach(summary.queue) { q in
-                    HStack(spacing: Theme.Space.s1) {
-                        // An outlined bubble (Calm `.qmsg`): the user bubble's shape, no fill.
-                        TrailingFraction {
-                            Text(q.text).lineLimit(3)
-                                .font(Theme.Typeface.body)
-                                .foregroundStyle(Theme.text)
-                                .padding(.horizontal, Theme.Space.s4)
-                                .padding(.vertical, Theme.Space.s2)
-                                .overlay(BubbleShape().stroke(Theme.hairlineStrong, lineWidth: Theme.hairline))
-                        }
-                        IconButton(.close, label: "Remove queued message", size: .sm) { model.removeQueued(q.id, on: host.connection) }
-                            .accessibilityIdentifier("queue-remove-\(q.id)")
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Queued: \(q.text)")
-                    .accessibilityIdentifier("queued-\(q.id)")
+                .padding(.horizontal, Theme.Space.s5)
+            }
+            ForEach(Array(queue.enumerated()), id: \.element.id) { i, q in
+                HStack(spacing: Theme.Space.s2) {
+                    if i == 0 { Text("Next").messageFont(.sub).foregroundStyle(Theme.textTertiary) }
+                    Text(q.text).messageFont(.sub, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
+                    Spacer(minLength: 0)
+                    IconButton(.close, label: "Remove queued message", size: .sm) { model.removeQueued(q.id, on: host.connection) }
+                        .disabled(!host.isConnected)
+                        .accessibilityIdentifier("queue-remove-\(q.id)")
                 }
+                .padding(.leading, Theme.Space.s5)
+                .padding(.trailing, Theme.Space.s1)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Queued: \(q.text)")
+                .accessibilityIdentifier("queued-\(q.id)")
             }
         }
     }
 
-    func statusText(_ reason: String, count: Int) -> String {
-        let why: String
+    private func why(_ reason: String) -> String {
         switch reason {
-        case "failed": why = "Failed"
-        case "interrupted": why = "Stopped"
-        default: why = "Not sent"
+        case "failed": return "Waiting, the last turn failed"
+        case "interrupted": return "Waiting since you stopped"
+        default: return "Not sent yet"
         }
-        return "\(why) · \(count == 1 ? "1 message" : "\(count) messages") waiting"
     }
 }
 
@@ -416,12 +423,11 @@ private struct CommandMenu: View {
                         Text(ComposerCommands.label(of: c.source))
                             .font(Theme.Typeface.base)
                             .foregroundStyle(Theme.textTertiary)
-                            .padding(.horizontal, Theme.Space.s2)
                             .padding(.top, Theme.Space.s2)
                             .accessibilityAddTraits(.isHeader)
                     }
                     Button { onPick(c) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
                             HStack(spacing: Theme.Space.s1) {
                                 Text("/\(c.name)").font(Theme.Typeface.callout.monospaced()).foregroundStyle(Theme.text)
                                 if !c.argumentHint.isEmpty {
@@ -433,15 +439,15 @@ private struct CommandMenu: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-                        .padding(.horizontal, Theme.Space.s2)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("command-option-\(c.name)")
                 }
             }
+            .padding(.horizontal, Theme.Space.s5)
         }
-        .frame(maxHeight: 240)
+        .frame(maxHeight: Theme.Size.menuBox)
         .accessibilityIdentifier("command-menu")
     }
 }

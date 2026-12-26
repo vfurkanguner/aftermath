@@ -50,6 +50,8 @@ export const PULL_REQUESTS_COMPONENT = "prs";
 /** UI v2: the Skills and Plugins panels, singletons like Docs. */
 export const SKILLS_COMPONENT = "skills";
 export const PLUGINS_COMPONENT = "plugins";
+/** The Artifacts gallery, a singleton like Docs. */
+export const ARTIFACTS_COMPONENT = "artifacts";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
 /**
@@ -160,7 +162,7 @@ export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams 
  */
 type ProjectlessParams = Extract<
   DockPanelParams,
-  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "settings" | "account-terminal" }
+  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "artifacts" | "settings" | "account-terminal" }
 >;
 export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "usage" ||
@@ -170,6 +172,7 @@ export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "prs" ||
   p.kind === "skills" ||
   p.kind === "plugins" ||
+  p.kind === "artifacts" ||
   p.kind === "settings" ||
   p.kind === "account-terminal";
 
@@ -196,12 +199,11 @@ const computeState = (api: DockviewApi | null): DockState => {
   };
 };
 
-/** The project-scoped chat `panel` shows, `null` for non-chats and project-free daily chats. */
+/** The chat `panel` shows, a project-free daily one too; `null` for non-chats and a draft with no project picked. */
 const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
   const p = panelParams(panel);
   if (panel === undefined || p === null) return null;
   if (p.kind === "thread") {
-    if (isGeneralProjectId(p.projectId)) return null;
     return {
       key: p.threadId,
       projectId: p.projectId,
@@ -210,7 +212,7 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
     };
   }
   if (p.kind === "draft") {
-    if (p.projectId === null || isGeneralProjectId(p.projectId)) return null;
+    if (p.projectId === null) return null;
     return {
       key: draftKey(panel.id),
       projectId: p.projectId,
@@ -334,6 +336,7 @@ const dropClosedDraft = (panel: IDockviewPanel): void => {
 /** Drops a chat that is gone for good (a closed draft, a deleted thread): its column tabs and recency. */
 const forgetChat = (key: string): void => {
   dropSideTabs(key);
+  chatsByKey.delete(key);
   recentChats = recentChats.filter((c) => c.key !== key);
   // The column falls back to the most recent chat that is still open, else nothing.
   if (activeChat?.key === key) {
@@ -1130,7 +1133,7 @@ export const openUsage = (): void => {
 };
 
 /** The sidebar's Scheduled / From terminal: activates the singleton panel, or adds it (as Usage). */
-const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins"): void => {
+const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "artifacts"): void => {
   const api = dockApi;
   if (api === null) return;
   const existing = api.getPanel(kind);
@@ -1144,6 +1147,8 @@ export const openScheduled = (): void => openSingleton(SCHEDULED_COMPONENT);
 export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONENT);
 /** The sidebar's Docs: activates the singleton Docs panel, or adds it. */
 export const openDocs = (): void => openSingleton(DOCS_COMPONENT);
+/** The sidebar's Artifacts: every project's artifacts in one singleton panel. */
+export const openArtifacts = (): void => openSingleton(ARTIFACTS_COMPONENT);
 /** The sidebar's Pull requests (UI v2): every project's pull requests in one singleton panel. */
 export const openPullRequests = (): void => openSingleton(PULL_REQUESTS_COMPONENT);
 /**
@@ -1308,7 +1313,46 @@ export const dockDiagnostics = (): {
 export const useActiveChat = (): ActiveChat | null =>
   useSyncExternalStore(subscribe, () => activeChat);
 
+const chatsByKey = new Map<string, ActiveChat>();
+
+/**
+ * The chat a side-panel tab belongs to, by its key, open in the dock or not; null while it is not
+ * known (a restored tab before the workspace is read). The same object while nothing changed.
+ */
+export const chatOfKey = (key: string): ActiveChat | null => {
+  if (activeChat?.key === key) return activeChat;
+  const projectId = getThreadMeta(key)?.projectId;
+  const found = key.startsWith(DRAFT_KEY_PREFIX)
+    ? chatOf(dockApi?.getPanel(key.slice(DRAFT_KEY_PREFIX.length)))
+    : projectId === undefined
+      ? (recentChats.find((c) => c.key === key) ?? null)
+      : { key, projectId, threadId: key, worktreePending: false };
+  if (found === null) {
+    chatsByKey.delete(key);
+    return null;
+  }
+  const known = chatsByKey.get(key) ?? null;
+  if (known !== null && sameChat(known, found)) return known;
+  chatsByKey.set(key, found);
+  return found;
+};
+
+const subscribeChats = (cb: () => void): (() => void) => {
+  const offDock = subscribe(cb);
+  const offWorkspace = onWorkspace(cb);
+  return () => {
+    offDock();
+    offWorkspace();
+  };
+};
+
+export const useChatOfKey = (key: string | null): ActiveChat | null =>
+  useSyncExternalStore(subscribeChats, () => (key === null ? null : chatOfKey(key)));
+
 export const useDockState = (): DockState => useSyncExternalStore(subscribe, () => snapshot);
+
+/** Runs `listener` when the dock changes (outside React: read `getActiveChat` there). */
+export const onDockChange = subscribe;
 
 /** The non-hook read of `useActiveChat` (the shortcut layer). */
 export const getActiveChat = (): ActiveChat | null => activeChat;

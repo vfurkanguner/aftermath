@@ -34,6 +34,8 @@ final class ComposerCommandsTests: XCTestCase {
         XCTAssertEqual(ComposerCommands.filter(catalog, query: "rev").map(\.name), ["review", "gh:review-pr", "preview", "deploy"])
         XCTAssertEqual(ComposerCommands.filter(catalog, query: "").count, 4)
         XCTAssertEqual(ComposerCommands.filter(catalog, query: "zzz"), [])
+        let pdf = ComposerCommand(name: "pdf", description: "", argumentHint: "", source: "skill")
+        XCTAssertEqual(ComposerCommands.filter(catalog + [pdf], query: "skills").map(\.name), ["pdf"])
         XCTAssertEqual(ComposerCommands.complete(catalog[0]), "/review ")
     }
 }

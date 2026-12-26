@@ -110,14 +110,14 @@ public enum Hello {
     }
 }
 
-/// Redial delays: 0.5 s doubling to 30 s, each with ±20% jitter (spec §7.2).
+/// Redial delays: 0.5 s doubling to 10 s (the owner is looking at the screen), each with ±20% jitter (spec §7.2).
 public struct Backoff: Sendable {
     public let base: Double
     public let cap: Double
     public private(set) var attempt = 0
     let jitter: @Sendable () -> Double
 
-    public init(base: Double = 0.5, cap: Double = 30, jitter: @escaping @Sendable () -> Double = { Double.random(in: 0.8 ... 1.2) }) {
+    public init(base: Double = 0.5, cap: Double = 10, jitter: @escaping @Sendable () -> Double = { Double.random(in: 0.8 ... 1.2) }) {
         self.base = base
         self.cap = cap
         self.jitter = jitter
@@ -137,7 +137,7 @@ public enum ConnectionState: Equatable, Sendable {
     case connected(route: String)
     /// Retrying; the last failure's words.
     case unreachable(String)
-    /// Not dialed again until the app or the host updates (spec §3).
+    /// Asked again now and then, and on "Try again": the host may have been updated meanwhile.
     case updateNeeded(ContractCheck)
     case unpaired
     case stopped
@@ -156,10 +156,11 @@ public func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ op: @escaping @S
     }
 }
 
-/// One paired host's connection (spec §7.2): dials its routes in order (last good, LAN, tailnet),
+/// One paired host's connection (spec §7.2): dials its routes side by side (`dialAny`),
 /// checks `/hello` against the pinned key and the contract major, upgrades `/rpc` signed, then
-/// re-checks with `GetHostInfo`. Redials with backoff; `reconnectNow()` (app active, network
-/// change) skips the wait and treats a live socket as dead.
+/// re-checks with `GetHostInfo`. A connection that goes quiet, or could go a better way, is replaced
+/// only once the next one is open (`beside`). Redials with backoff; `checkNow()` (app active, network change)
+/// skips the wait and keeps a live socket that still answers; `reconnectNow()` always redials.
 ///
 /// With `noise` (the app), every connection is a Noise session (Noise spec, iPhone follow-up): the
 /// first dial registers this pairing's static (`POST /noise-key`, the only signed plaintext
@@ -173,11 +174,32 @@ public actor HostConnection {
     let transport: HostTransport
     let noise: NoiseSetup?
     let pingInterval: Duration?
+    /// Seconds between two looks at a host that needs an update.
+    let updateWait: Double
     var backoff: Backoff
     var runTask: Task<Void, Never>?
     var wake: CheckedContinuation<Void, Never>?
     var sleepCount = 0
+    /// The dial in progress, and whether `restartDial` ended it to begin again at once.
+    var dialTask: Task<(RpcClient, String), Error>?
+    var dialRestarted = false
+    var dialBegan = ContinuousClock.now
+    /// The last connection went through the relay: its turn comes sooner next time.
+    var lastWasRelay = false
     var client: RpcClient?
+    typealias Live = (route: String, signer: RequestSigner, transport: HostTransport)
+    /// A connection opened beside the current one, to go on with when that closes.
+    var replacement: (client: RpcClient, route: String, live: Live?)?
+    /// The dial beside the current connection, and its number (only the latest one's end counts).
+    var spare: Task<Void, Never>?
+    var spareCount = 0
+    var spareBegan = ContinuousClock.now
+    /// It also looks for a better way than a relay connection that works.
+    var spareBetter = false
+    /// When the iPhone last changed networks.
+    var movedAt: ContinuousClock.Instant?
+    /// Only mobile data: the relay is kept (carriers drop the direct path's UDP).
+    var cellular = false
     /// The live connection's route, signer (its clock offset) and transport, for signed `/files` requests.
     var live: (route: String, signer: RequestSigner, transport: HostTransport)?
     var dialed: [String: (signer: RequestSigner, transport: HostTransport)] = [:]
@@ -186,13 +208,14 @@ public actor HostConnection {
     public private(set) var state: ConnectionState = .stopped
     var onHostChange: (@Sendable (PairedHost) -> Void)?
 
-    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup? = nil, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5)) {
+    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup? = nil, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5), updateWait: Double = 30) {
         self.host = host
         self.key = key
         self.transport = transport
         self.noise = noise
         self.backoff = backoff
         self.pingInterval = pingInterval
+        self.updateWait = updateWait
     }
 
     /// Called when what we know of the host changes (last good route, learned routes, name).
@@ -206,23 +229,155 @@ public actor HostConnection {
     public func stop() async {
         runTask?.cancel()
         runTask = nil
+        dialTask?.cancel()
+        spare?.cancel()
         wake?.resume()
         wake = nil
         await client?.close()
         client = nil
+        await dropReplacement()
         set(.stopped)
     }
 
-    /// Dial now: skips the backoff wait, and a live socket is treated as dead (it may be after the
-    /// app was in the background).
+    /// Dial now (the owner asked): skips the backoff wait, replaces a live socket, and starts a dial
+    /// in progress over.
     public func reconnectNow() async {
         backoff.reset()
-        if let wake {
-            self.wake = nil
-            wake.resume()
-        } else if let client {
-            await client.close()
+        if wakeUp() { return }
+        spare?.cancel()
+        if let client { await client.close() } else { restartDial() }
+    }
+
+    /// The app came back or the network changed: skips the backoff wait. A live connection stays while
+    /// the host answers on it; one that does not within `limit` stays too until another is open.
+    /// Away from mobile data a relay connection also looks for a direct way: the Mac may be nearby now.
+    public func checkNow(networkChanged: Bool = false, cellular: Bool? = nil, within limit: Duration = .milliseconds(700)) async {
+        if let cellular { self.cellular = cellular }
+        backoff.reset()
+        if networkChanged {
+            movedAt = .now
+            lastWasRelay = true
+            noise?.relayPaths?.forget(host.hostId)
         }
+        if wakeUp() { return }
+        // The dial `run()` waits for began on the network before.
+        if client == nil, let spare, networkChanged || ContinuousClock.now - spareBegan > .seconds(1) { spare.cancel() }
+        guard let client else {
+            // One begun a moment ago already runs on this network.
+            if ContinuousClock.now - dialBegan > .seconds(1) { restartDial() }
+            return
+        }
+        // Several changes come at once; a dial begun a moment ago already runs on this network.
+        if spare != nil, spareBetter || !networkChanged, ContinuousClock.now - spareBegan < .seconds(1) { return }
+        beside(client, quietFor: limit, better: networkChanged)
+    }
+
+    /// What this network is, before anything changes on it.
+    public func network(cellular: Bool) { self.cellular = cellular }
+
+    /// Dials beside `old`: when it does not answer within `quietFor` (nil: it was just seen silent), or
+    /// `better`, when it goes through the relay and a direct way may exist. The connection changes
+    /// hands only when the next one is open, so nothing stops meanwhile.
+    func beside(_ old: RpcClient, quietFor: Duration?, better: Bool) {
+        spare?.cancel()
+        spareCount += 1
+        spareBegan = .now
+        spareBetter = better
+        let count = spareCount
+        spare = Task {
+            var wait = quietFor
+            // No way out just now: the old one may still come back, so both are tried until it ends.
+            while await self.dialBeside(old, quietFor: wait, better: better) {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { break }
+                wait = .seconds(1)
+            }
+            if self.spareCount == count { self.spare = nil }
+        }
+    }
+
+    /// The relay answered first: once things are calm, a direct way is tried beside it.
+    private func lookForBetter(than relayed: RpcClient) {
+        Task { [weak self, weak relayed] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, let relayed else { return }
+            await self.tryBetter(than: relayed)
+        }
+    }
+
+    private func tryBetter(than relayed: RpcClient) {
+        guard client === relayed, spare == nil, !cellular else { return }
+        beside(relayed, quietFor: .seconds(2), better: true)
+    }
+
+    private func dialBeside(_ old: RpcClient, quietFor: Duration?, better: Bool) async -> Bool {
+        let asked = ContinuousClock.now
+        var answers = false
+        if let quietFor { answers = await old.answers(within: quietFor) }
+        if Task.isCancelled || client !== old { return false }
+        let upgrade = answers && better && !cellular && onRelay
+        if answers, !upgrade { return false }
+        noise?.relayPaths?.hold(host.hostId, !upgrade)
+        let opened: (RpcClient, String)
+        do { opened = try await dialAny() } catch {
+            noise?.relayPaths?.hold(host.hostId, true)
+            if Task.isCancelled || upgrade || client !== old { return false }
+            return await !old.heard(since: asked)
+        }
+        noise?.relayPaths?.hold(host.hostId, true)
+        let (next, route) = opened
+        let direct = !RelayRoute.isRelay(route) || (upgrade && noise?.relayPaths?.wentDirect(host.hostId) == true)
+        // Asked again: it may have died, or come back, during the dial.
+        let swapAt = ContinuousClock.now
+        let alive = await old.answers(within: .seconds(1))
+        // The old one closing leaves this one to go on with; otherwise it must be worth the change.
+        let gone = await old.closed
+        guard !Task.isCancelled, state != .stopped, replacement == nil, client === old || client == nil, gone || !alive || (upgrade && direct) else {
+            await next.close()
+            return false
+        }
+        let live = dialed[route].map { (route: route, signer: $0.signer, transport: $0.transport) }
+        replacement = (next, route, live)
+        // It goes once nothing sent on it waits for its answer: a long upload over a slow network is
+        // silent too. After a change of network that is unlikely, so it waits less.
+        let moved = movedAt.map { ContinuousClock.now - $0 < .seconds(15) } ?? false
+        let patience: Duration = alive ? .seconds(10) : moved ? .seconds(3) : .seconds(12)
+        while !Task.isCancelled, ContinuousClock.now - swapAt < patience {
+            if await old.closeIfIdle(for: alive ? .seconds(1) : .zero, silent: !alive) { return false }
+            if !alive, await old.heard(since: swapAt) { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if !alive, !Task.isCancelled, await !old.heard(since: swapAt) {
+            await old.close(silent: true)
+            return false
+        }
+        if client === old, replacement?.client === next { await dropReplacement() }
+        return false
+    }
+
+    /// The current connection goes through the relay room itself, not the direct path found there.
+    private var onRelay: Bool {
+        guard case let .connected(route) = state else { return false }
+        return RelayRoute.isRelay(route)
+    }
+
+    private func dropReplacement() async {
+        guard let next = replacement else { return }
+        replacement = nil
+        await next.client.close()
+    }
+
+    func wakeUp() -> Bool {
+        guard let wake else { return false }
+        self.wake = nil
+        wake.resume()
+        return true
+    }
+
+    func restartDial() {
+        guard let dialTask else { return }
+        dialRestarted = true
+        dialTask.cancel()
     }
 
     /// Each connected client, as it comes (the current one first, if any). For streams that must
@@ -265,36 +420,79 @@ public actor HostConnection {
 
     func run() async {
         while !Task.isCancelled {
-            if case .unreachable = state {} else { set(.connecting) }
+            // These words stay while it tries again; going on with an open connection says nothing.
+            switch state {
+            case .unreachable, .updateNeeded: break
+            case _ where replacement != nil: break
+            default: set(.connecting)
+            }
             do {
-                let (connected, route) = try await dialAny()
+                dialBegan = .now
+                dialRestarted = false
+                let connected: RpcClient, route: String
+                if let next = replacement {
+                    (connected, route, live) = next
+                    replacement = nil
+                } else {
+                    // A quick way first; a better one is looked for beside it.
+                    noise?.relayPaths?.hold(host.hostId, true)
+                    let dialing = Task { try await self.dialAny() }
+                    dialTask = dialing
+                    defer { dialTask = nil }
+                    (connected, route) = try await dialing.value
+                    live = dialed[route].map { (route, $0.signer, $0.transport) }
+                }
                 if Task.isCancelled { await connected.close(); return }
+                lastWasRelay = RelayRoute.isRelay(route)
                 client = connected
-                live = dialed[route].map { (route, $0.signer, $0.transport) }
                 dialed = [:]
                 // AFT-551: a relay dial that went direct through the NATs shows as Direct.
                 let shown = RelayRoute.isRelay(route) && noise?.relayPaths?.wentDirect(host.hostId) == true ? RelayRoute.directRoute : route
                 set(.connected(route: shown))
                 let began = ContinuousClock.now
                 for c in subscribers.values { c.yield(connected) }
+                await connected.onQuiet { [weak self, weak connected] in
+                    guard let self, let connected else { return }
+                    await self.wentQuiet(connected)
+                }
+                if shown == RelayRoute.route, noise?.relayPaths != nil { lookForBetter(than: connected) }
                 await connected.waitClosed()
-                client = nil
-                live = nil
-                if Task.isCancelled { return }
+                let lived = ContinuousClock.now - began
+                // A direct path that went silent on the same network: the relay, for a while.
+                if shown == RelayRoute.directRoute, lived < .seconds(120), movedAt.map({ $0 < began }) ?? true, await connected.endedSilent { noise?.relayPaths?.punched(host.hostId, ok: false) }
+                if replacement == nil {
+                    client = nil
+                    live = nil
+                    if Task.isCancelled { return }
+                    // One on its way already is quicker than another dial.
+                    if spare != nil { set(.connecting) }
+                    while replacement == nil, let spare, !Task.isCancelled { await spare.value }
+                }
+                if Task.isCancelled { await dropReplacement(); return }
+                if replacement != nil { continue }
                 set(.connecting)
                 // A link that dropped at once is not dialed again at once.
-                if ContinuousClock.now - began < .seconds(2) { await sleep(backoff.next()) } else { backoff.reset() }
+                if lived < .seconds(2) { await sleep(backoff.next()) } else { backoff.reset() }
             } catch let HostError.contract(check) {
+                if Task.isCancelled { return }
+                if dialRestarted { continue }
                 set(.updateNeeded(check))
-                return
+                await sleep(updateWait)
             } catch HostError.unpaired {
                 set(.unpaired)
                 return
             } catch {
+                if Task.isCancelled { return }
+                if dialRestarted { continue }
                 set(.unreachable((error as? HostError)?.message ?? "Can't reach \(host.hostName)"))
                 await sleep(backoff.next())
             }
         }
+    }
+
+    func wentQuiet(_ quiet: RpcClient) {
+        guard client === quiet, replacement == nil, spare == nil || ContinuousClock.now - spareBegan > .seconds(10) else { return }
+        beside(quiet, quietFor: nil, better: false)
     }
 
     func sleep(_ seconds: Double) async {
@@ -317,31 +515,134 @@ public actor HostConnection {
         c.resume()
     }
 
-    /// Tries each route in order; the first that proves and upgrades wins. A contract or
-    /// unpaired answer ends the attempt at once (another route would say the same).
+    /// When each route gets its turn: an address of a network this iPhone left answers nothing at all,
+    /// so the next one starts beside it instead of after its timeout.
+    enum DialPace {
+        static let next: Duration = .milliseconds(250)
+        /// The relay, after the direct routes; sooner when the last connection needed it.
+        static let relay: Duration = .milliseconds(1200)
+        static let relayAgain: Duration = .milliseconds(300)
+        /// A relay that answered first waits this long for a direct route still being dialed.
+        static let directGrace: Duration = .milliseconds(500)
+    }
+
+    enum DialEvent: Sendable {
+        case next, relayTurn, graceOver, cancelled
+        case open(RpcClient, String)
+        case failed(Error)
+    }
+
+    /// Dials the routes side by side, each a moment after the one before (last good first), the
+    /// host's relay room last (AFT-546); the first that proves and upgrades wins, and the others are
+    /// closed. A contract or unpaired answer ends the attempt at once (another route would say the same).
     func dialAny() async throws -> (RpcClient, String) {
+        let direct = host.dialOrder.filter { !RelayRoute.isRelay($0) }
+        let relay = noise?.relay == true && host.hostNoisePub != nil ? RelayRoute.route : nil
+        // The first connection registers this iPhone's key: one route at a time.
+        let oneByOne = noise != nil && host.hostNoisePub == nil && !host.viaAccount
+        let (client, route) = try await race(direct, relay: relay, oneByOne: oneByOne)
+        if host.lastGoodRoute != route, !RelayRoute.isRelay(route) {
+            host.lastGoodRoute = route
+            onHostChange?(host)
+        }
+        return (client, route)
+    }
+
+    func race(_ direct: [String], relay: String?, oneByOne: Bool) async throws -> (RpcClient, String) {
+        let (events, feed) = AsyncStream.makeStream(of: DialEvent.self)
+        var tasks: [Task<Void, Never>] = []
+        defer {
+            for t in tasks { t.cancel() }
+            feed.finish()
+            // One that opened after the choice was made.
+            Task { for await case let .open(late, _) in events { await late.close() } }
+        }
+        func after(_ wait: Duration, _ event: DialEvent) {
+            tasks.append(Task {
+                try? await Task.sleep(for: wait)
+                if !Task.isCancelled { feed.yield(event) }
+            })
+        }
+        func launch(_ route: String) {
+            tasks.append(Task {
+                do {
+                    let client = try await self.dial(route)
+                    if case .enqueued = feed.yield(.open(client, route)) {} else { await client.close() }
+                } catch {
+                    feed.yield(.failed(error))
+                }
+            })
+        }
+        var waiting = direct[...]
+        var waitingRelay = relay
+        var inFlight = 0
+        var held: (RpcClient, String)?
         var last: Error = HostError.unreachable("No address for \(host.hostName)")
-        // AFT-546: the host's relay room after every route of its own (LAN and Tailscale first).
-        let relay = noise?.relay == true && host.hostNoisePub != nil ? [RelayRoute.route] : []
-        for route in host.dialOrder.filter({ !RelayRoute.isRelay($0) }) + relay {
-            if Task.isCancelled { throw CancellationError() }
-            do {
-                let client = try await dial(route)
-                if host.lastGoodRoute != route, !RelayRoute.isRelay(route) {
-                    host.lastGoodRoute = route
-                    onHostChange?(host)
-                }
-                return (client, route)
-            } catch let e as HostError {
-                switch e {
-                case .contract, .unpaired: throw e
-                default: last = e
-                }
-            } catch {
-                last = error
+
+        func launchNext() {
+            if let route = waiting.popFirst() {
+                inFlight += 1
+                launch(route)
+                if !waiting.isEmpty, !oneByOne { after(DialPace.next, .next) }
             }
         }
-        throw last
+        func launchRelay() {
+            guard let route = waitingRelay else { return }
+            waitingRelay = nil
+            inFlight += 1
+            launch(route)
+        }
+        launchNext()
+        if inFlight == 0 { launchRelay() } else if waitingRelay != nil { after(lastWasRelay ? DialPace.relayAgain : DialPace.relay, .relayTurn) }
+        if inFlight == 0 { throw last }
+
+        return try await withTaskCancellationHandler {
+            for await event in events {
+                switch event {
+                case .next:
+                    launchNext()
+                case .relayTurn:
+                    launchRelay()
+                case let .open(client, route):
+                    inFlight -= 1
+                    if RelayRoute.isRelay(route), inFlight > 0 || !waiting.isEmpty {
+                        held = (client, route)
+                        after(DialPace.directGrace, .graceOver)
+                    } else {
+                        if let held { await held.0.close() }
+                        return (client, route)
+                    }
+                case .graceOver:
+                    if let held { return held }
+                case .cancelled:
+                    if let held { await held.0.close() }
+                    throw CancellationError()
+                case let .failed(error):
+                    inFlight -= 1
+                    if let e = error as? HostError {
+                        switch e {
+                        case .contract, .unpaired:
+                            if let held { await held.0.close() }
+                            throw e
+                        default: break
+                        }
+                    }
+                    last = error
+                    if !waiting.isEmpty {
+                        launchNext()
+                    } else if inFlight == 0 {
+                        if let held { return held }
+                        if waitingRelay == nil { throw last }
+                        launchRelay()
+                    }
+                }
+            }
+            // Cancelled: the stream may end before it says so.
+            if let held { await held.0.close() }
+            throw CancellationError()
+        } onCancel: {
+            feed.yield(.cancelled)
+        }
     }
 
     func dial(_ route: String) async throws -> RpcClient {
@@ -456,7 +757,10 @@ public actor HostConnection {
         await client.start()
         // The signed re-check (spec §3). A host without `GetHostInfo` (contract 1.0) keeps the hint.
         do {
-            let info = try await withTimeout(8) { try await client.call(RpcTag.getHostInfo, as: HostInfo.self) }
+            let info = try await withTimeout(8) {
+                // A call does not hear a cancel by itself; closing its connection ends it.
+                try await withTaskCancellationHandler { try await client.call(RpcTag.getHostInfo, as: HostInfo.self) } onCancel: { Task { await client.close() } }
+            }
             noteContract(info.contract)
             let check = ContractCheck(contract: info.contract)
             if check != .ok {

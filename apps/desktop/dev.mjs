@@ -54,7 +54,7 @@ const sh = (cmd) =>
   });
 
 await sh(
-  `${vp} run --filter @aftermath/server build && ${vp} run --filter @aftermath/desktop build`,
+  `${vp} run --filter @aftermath/server build && ${vp} run --filter @aftermath/desktop build && ${vp} run --filter @aftermath/web build:guest`,
 );
 const web = run(vp, ["run", "--filter", "@aftermath/web", "dev"]);
 web.on("exit", (code) => {

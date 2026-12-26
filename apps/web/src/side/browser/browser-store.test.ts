@@ -24,7 +24,9 @@ const workspaceOf = (...threadIds: string[]): void => {
  * tab strip, a draft's tabs move with it, and the open tabs persist across launches.
  */
 
-const STORE = "aftermath.side.browserTabs";
+const STORE = "aftermath.side.panelBrowserTabs";
+/** Where builds before the shared strip kept every chat's own tabs. */
+const PER_CHAT_STORE = "aftermath.side.browserTabs";
 
 const makeBridge = () => {
   const listeners: ((e: BrowserEvent) => void)[] = [];
@@ -296,6 +298,15 @@ test("past the saved-chats cap, the threads changed longest ago are the ones dro
   expect(out).not.toContain("c1");
   expect(out.at(-1)).toBe("c0");
   stop();
+});
+
+test("tabs an earlier build kept per chat: only the latest chat's come into the shared strip", async () => {
+  const chat = (id: string) => ({ tabs: [{ id, url: "http://a.test/", title: "" }], selected: id });
+  storage.data.set(PER_CHAT_STORE, JSON.stringify({ old: chat("st-old"), last: chat("st-last") }));
+  const first = await boot(makeBridge());
+  expect(first.tabs.panelTabs().tabs.map((t) => t.id)).toEqual(["st-last"]);
+  expect(first.tabs.panelTabs().activeId).toBe("st-last");
+  first.stop();
 });
 
 test("a page's download shows on its tab (saved, then done) until dismissed or the tab closes", async () => {

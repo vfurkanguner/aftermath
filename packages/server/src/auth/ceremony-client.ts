@@ -77,6 +77,7 @@ if (root !== null && go !== null) {
     event.preventDefault();
     if (form !== null && !form.reportValidity()) return;
     go.disabled = true;
+    go.setAttribute("aria-busy", "true");
     say(data.working ?? "");
     run(mode, data).catch(() => failed(data.done ?? "/auth/done"));
   };

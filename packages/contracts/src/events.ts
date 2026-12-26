@@ -411,6 +411,15 @@ export interface HeartbeatSignal {
 }
 
 /**
+ * Hosts the agent's sandbox refused because they are not on the project's allowed hosts. NOT an
+ * `EventBody`: the server writes them on the thread's card and drops it from the thread.
+ */
+export interface NetworkBlockedSignal {
+  readonly type: "network-blocked";
+  readonly hosts: ReadonlyArray<string>;
+}
+
+/**
  * MCP servers (Settings, per project): the MCP servers the agent's CLI started for the turn and
  * their status (Claude's `system/init` frame). NOT an `EventBody`: the server keeps the latest per
  * project in memory for Settings and drops it from the thread.
@@ -425,7 +434,7 @@ export interface McpStatusSignal {
  * `turn-started`, `approval-*` and `turn-interrupted`. An adapter's `notice` is a note the owner
  * must see in the chat (Codex: its own MCP servers run without the gate asking).
  */
-export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpStatusSignal | CommandsSignal | McpAppViewSignal | McpAppResultSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | NetworkBlockedSignal | McpStatusSignal | CommandsSignal | McpAppViewSignal | McpAppResultSignal | Extract<
   EventBody,
   {
     readonly type:

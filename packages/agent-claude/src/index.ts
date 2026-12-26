@@ -117,6 +117,7 @@ export {
   SANDBOX_UNAVAILABLE_MESSAGE,
   insideWriteRoot,
   policyIsSound,
+  blockedHostsOf,
   sandboxOption,
   sandboxPathShapeIssue,
 } from "./sandbox-option.js";
@@ -1783,6 +1784,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     planUsage,
     interrupt,
     accountRecipe: claudeAccountRecipe,
+    limitsHosts: true,
     onBackground: (listener) => {
       background = listener;
     },

@@ -375,7 +375,7 @@ test("secrets-data-key-transient-keychain-keeps-key", async () => {
 // browser (`AFTERMATH_TEST_OPEN_EXTERNAL=capture`: `openAuthUrl` records the URL, the test follows it).
 //
 // How this can fail (written before the code):
-// - the callback signs a stranger in on a Mac that already has an owner (no owner rule), or makes
+// - the callback signs another account in while one is signed in (no owner rule), or makes
 //   a session row for them;
 // - a session is made without a live attempt (a replayed URL, an expired or cancelled attempt, a
 //   ceremony that finishes after the renderer gave up) and the app reads it as signed in;
@@ -397,7 +397,7 @@ const COPY_DIDNT_FINISH = "Sign-in didn't finish";
 const COPY_NOT_SIGNED_IN = "Not signed in";
 /** The ceremony pages (`packages/server/src/auth/ceremony-page.ts`). */
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-const PAGE_REFUSED = "This Mac belongs to another account";
+const PAGE_REFUSED = "This Mac can't use that account yet";
 const PAGE_DIDNT_FINISH = "This sign-in didn't finish";
 /** A short attempt TTL for the expiry case (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`). */
 const SHORT_ATTEMPT_TTL_MS = 3_000;
@@ -570,8 +570,8 @@ test("signin-account-owner", async () => {
   evidence(t, { instances: results, sessionTokensSeen: tokens.length, idTokensIssued: idTokens.length, refreshTokensIssued: refreshTokens.length, secretHits: hits });
 });
 
-test("signin-stranger-refused", async () => {
-  const t = "signin-stranger-refused";
+test("signin-another-account-after-sign-out", async () => {
+  const t = "signin-another-account-after-sign-out";
   await startAuthRig();
   const a = track(await launchInstance("A", { env: authEnv() }));
   const section = await readySignIn(a);
@@ -585,22 +585,16 @@ test("signin-stranger-refused", async () => {
   const url = await startAccount(a, section, 2);
   issuer!.setNextLogin("stranger");
   const page = await browser!.follow(url);
-  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_REFUSED, { timeout: UI_MS });
-  await screenshot(page, t, "browser-refused");
-  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
-  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
-  await expect(section.getByTestId("sign-in-aftermath")).toBeVisible();
-  await screenshot(a.page, t, "app-still-signed-out");
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toContainText(FAKE_ACCOUNTS.stranger.email);
+  await screenshot(a.page, t, "other-account-signed-in");
   const rows = authRows(a);
-  expect(rows.sessions).toBe(0);
-  expect(rows.users).toEqual([{ name: FAKE_ACCOUNTS.owner.name, email: FAKE_ACCOUNTS.owner.email }]);
-  expect(rows.accounts.map((r) => r.accountId)).toEqual([FAKE_ACCOUNTS.owner.sub]);
-  // The renderer still says signed out after a while (no late bind).
-  await a.page.waitForTimeout(UI_MS / 10);
-  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  expect(rows.sessions).toBe(1);
+  expect(rows.accounts.map((r) => r.accountId).sort()).toEqual([FAKE_ACCOUNTS.owner.sub, FAKE_ACCOUNTS.stranger.sub].sort());
 
   const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...workerTokensSoFar(), ...(await capturedUrls(a)).map(attemptOf)]);
-  evidence(t, { users: rows.users.length, sessions: rows.sessions, strangerUser: false, pageShowed: PAGE_REFUSED, secretHits: hits });
+  evidence(t, { users: rows.users.length, sessions: rows.sessions, strangerUser: true, pageShowed: PAGE_SIGNED_IN, secretHits: hits });
 });
 
 test("signin-local-use-unlocked", async () => {

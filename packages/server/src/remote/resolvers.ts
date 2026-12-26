@@ -1,7 +1,7 @@
 import { NotFound, type ProjectPermission, projectPermissionFor, type ResolverId } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
-import { attachmentOwner, projectExists, projectOfCard, projectOfThreadFor, projectOfWorktreeFor } from "../db/remote-grants.js";
+import { attachmentOwner, projectExists, projectOfCard, projectOfDesignFor, projectOfThreadFor, projectOfWorktreeFor } from "../db/remote-grants.js";
 import type { RemoteCaller } from "./signing.js";
 
 /*
@@ -153,6 +153,10 @@ export const resolveProject = (
       });
     case "attachment":
       return attachment(field(payload, "attachmentId"));
+    case "design": {
+      const id = field(payload, "id");
+      return withSql(projectOfDesignFor(caller.accountId, id)).pipe(Effect.flatMap((found) => at("artifact", id, found?.projectId, found?.threadId)));
+    }
     case "chat-key":
       return chat(field(payload, "chatKey"));
     case "device-session": {

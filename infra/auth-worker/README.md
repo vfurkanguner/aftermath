@@ -5,8 +5,8 @@ with Google, Sign in with Apple or an email link, gives the apps their own token
 account's list of Macs. Provider secrets live only here, as Worker secrets, never in an app.
 
 It is not cloud hosting: projects, chats, code and phone↔Mac traffic never reach it. It stores
-accounts, identities, refresh tokens (hashed), email links (hashed) and the Mac directory, nothing
-else. Observability is off and the code never logs.
+accounts, identities, refresh tokens (hashed), email links (hashed), the Mac directory and the
+artifacts an account shares by link, nothing else. Observability is off and the code never logs.
 
 ## Endpoints
 
@@ -27,6 +27,7 @@ else. Observability is off and the code never logs.
 | `POST /relay/ticket` | `{ "hostId", "role": "host" \| "client" }`: a one-minute relay ticket and the relay `url`. `host`: the desktop app of the account that owns the Mac's row. `client`: that account, or one the Mac lists in its row's `relayAccess`. Anyone else: 403. |
 | `GET /relay/<hostId>` | The Mac's relay room (WebSocket): `?ticket=`, or the Mac's data socket `?sid=&key=`. A bad or missing ticket is refused here (401) before the Durable Object is touched. See "Relay". |
 | `GET /relay/<hostId>/stats` | The room's counters (relayed messages, bytes, admitted, refused) and presence (Mac online, devices paired and waiting). The Mac's owner only. |
+| `POST /shares`, `PUT`/`DELETE /shares/<id>` | Desktop app token only. Shares an artifact by link, replaces what the link shows, ends it. The body is one line of JSON (kind, title, screens, files with their sizes) and then the files' bytes; at most 32 MB. See "Sharing". |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
@@ -48,6 +49,20 @@ own account's, and that row stays unconfirmed (the code goes to the phone, not t
 push nothing.
 Owner mode stays in the app: a headless server not signed in uses a key pasted in its Settings.
 
+### Sharing
+
+An artifact the owner shares is copied to R2 (one object per share, `aftermath-shares`); artifacts
+that are not shared never leave the Mac. `https://share.getaftermath.co/<id>` shows it to anyone who
+has the link and signs in to an Aftermath account. That host is this Worker too, but answers nothing
+else, and the sign-in's host never shows a share: what people share must not sit at the address where
+Aftermath asks for a sign-in. The files run in sandboxed frames that reach no network. Ending a share
+deletes its files; open pages lose them at once.
+
+Set up once, **before the first deploy that has the binding** (a deploy fails without the bucket):
+`npx wrangler r2 bucket create aftermath-shares`. The deploy makes `share.getaftermath.co` itself. The
+workflow's `CLOUDFLARE_API_TOKEN` needs *Workers R2 Storage: Edit*. Without `SHARES` or `SHARE_URL`
+the routes answer 503 and the rest works.
+
 ### Clients
 
 Public clients only: no client secret, PKCE S256 required, `state` required.
@@ -55,6 +70,9 @@ Public clients only: no client secret, PKCE S256 required, `state` required.
 - `aftermath-desktop`: redirect `http://127.0.0.1:<port>/<path>` or `http://localhost:<port>/<path>`
   (RFC 8252 loopback, any port, explicit port, no fragment).
 - `aftermath-ios`: redirect exactly `aftermath://auth/callback`.
+
+- `aftermath-share`: a browser opening a shared artifact; redirect exactly `<SHARE_URL>/callback`. It gets
+  a code that only the share host reads, and `/token` refuses it.
 
 Any other client or redirect is refused on a page, never redirected to.
 

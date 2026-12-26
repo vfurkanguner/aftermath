@@ -1,3 +1,4 @@
+import { withoutNoteMarker } from "@aftermath/contracts";
 import type { TurnView } from "@/data/thread-view";
 
 /* The chat details' usage list (UI v3 P8d), pure. */
@@ -8,7 +9,7 @@ const PROMPT_LABEL_MAX = 48;
 
 /** A turn's label in the usage list: its message's first words. */
 export const turnLabel = (turn: Pick<TurnView, "userText">, index: number): string => {
-  const words = turn.userText.replace(/\s+/g, " ").trim();
+  const words = withoutNoteMarker(turn.userText).replace(/\s+/g, " ").trim();
   if (words === "") return `Turn ${index + 1}`;
   return words.length > PROMPT_LABEL_MAX ? `${words.slice(0, PROMPT_LABEL_MAX - 1)}…` : words;
 };

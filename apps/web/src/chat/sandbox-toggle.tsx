@@ -23,31 +23,16 @@ const MENU_CLASS =
 const ITEM_CLASS =
   "flex cursor-default items-center rounded-sm px-2 py-1.5 outline-hidden select-none focus:bg-surface data-[disabled]:opacity-50";
 
-/** Chips and menus ask the chat's header to open the confirm (a failed turn's button). */
+/** Buttons elsewhere ask the chat's header to open the confirm (a failed turn's button). */
 const openers = new Set<(threadId: string) => void>();
 export const requestSandboxToggle = (threadId: string): void => {
   for (const open of openers) open(threadId);
 };
 
-/** The red header chip: only a thread whose stored sandbox is `off`. Reads the server's record. */
-export function SandboxChip({ threadId }: { threadId: string }) {
-  const off = useThreadMeta(threadId)?.sandbox === "off";
-  if (!off) return null;
-  return (
-    <span
-      data-testid="sandbox-chip"
-      title="Shell commands in this thread are not sandboxed"
-      className="min-w-0 shrink truncate rounded bg-danger/15 px-1.5 py-0.5 text-[11px] text-danger @max-[420px]/panel:max-w-[5.5rem]"
-    >
-      Unsandboxed
-    </span>
-  );
-}
-
 /**
  * The header's menu (`sandbox-toggle` inside): turning the sandbox off asks first, turning it on
- * applies at once. Nothing is assumed: the chip and the item follow the stored thread record,
- * so a refused change leaves both as they were.
+ * applies at once. Nothing is assumed: the item follows the stored thread record,
+ * so a refused change leaves it as it was.
  */
 export function SandboxControl({ threadId }: { threadId: string }) {
   const off = useThreadMeta(threadId)?.sandbox === "off";

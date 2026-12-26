@@ -786,3 +786,26 @@ describe("ticket import through the board tools", () => {
     );
   });
 });
+
+test("a goal with a card someone else renamed plans sandboxed, and its plan's cards stay sandboxed", async () => {
+  for (const renamed of [false, true]) {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const goal = yield* makeGoal(h);
+        const { agent, model, permissionMode, accountId } = goal;
+        yield* Cards.insert({ id: "kid", projectId: h.projectId, column: "backlog", rank: "a9", title: "kid", description: "", agent, model, permissionMode, accountId, parentId: goal.id });
+        const off = "goal-thread";
+        yield* Threads.insert({ id: off, projectId: h.projectId, title: "g", agent, model, permissionMode, accountId, sandbox: "off" });
+        yield* Cards.setThread(goal.id, off);
+        if (renamed) yield* Cards.setNonOwnerAuthor("kid", "acc");
+        const started = yield* h.planner.start(goal.id, OWNER);
+        expect(started.threadId).toBe(off);
+        expect(Option.getOrThrow(yield* Threads.get(off)).sandbox).toBe(renamed ? "on" : "off");
+        yield* call(h.tools({ threadId: off, turnId: h.sent.at(-1)!.turnId, cardTurn: true, origin: "board" }), "board_propose_plan", { cards: [card("1", "New one")], reasons: "r" });
+        yield* h.planner.approve(goal.id);
+        const made = (yield* childrenOf(h.projectId, goal.id)).find((c) => c.title === "New one")!;
+        expect(yield* Cards.mustSandbox(made.id)).toBe(renamed);
+      }),
+    );
+  }
+});

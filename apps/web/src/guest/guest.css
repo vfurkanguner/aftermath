@@ -1,0 +1,6 @@
+/* A list item's second line starts under its words, not under its marker (Streamdown draws them inside). */
+[data-streamdown="unordered-list"],
+[data-streamdown="ordered-list"] {
+  list-style-position: outside;
+  padding-inline-start: 1.375rem;
+}

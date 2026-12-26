@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-artifacts", "tool": "artifact_publish", "input": { "artifact": "{{promptLast}}", "note": "Shorter", "html": "<!doctype html><body style='font:16px system-ui;padding:24px'><h1 id=v>Version two</h1>" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

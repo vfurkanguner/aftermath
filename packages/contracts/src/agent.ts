@@ -45,6 +45,15 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
   // AFT-651: the chat's own history, read-only.
   `mcp__${THREAD_TOOLS_SERVER}__${THREAD_READ_TOOL}`,
+  // The side panel: opening, closing and reading what it shows changes nothing of the owner's.
+  "mcp__aftermath-panel__panel_open",
+  "mcp__aftermath-panel__panel_close",
+  "mcp__aftermath-panel__panel_close_tab",
+  "mcp__aftermath-notes__note_list",
+  "mcp__aftermath-notes__note_read",
+  "mcp__aftermath-artifacts__artifact_list",
+  "mcp__aftermath-artifacts__artifact_read",
+  "mcp__aftermath-artifacts__design_comments",
 ];
 
 /**
@@ -135,6 +144,12 @@ export interface SandboxPolicy {
    * why no more). Absent: none. Adapters whose sandbox cannot filter sockets by path ignore it.
    */
   readonly allowUnixSockets?: ReadonlyArray<string>;
+  /**
+   * The only internet hosts a sandboxed command may reach (the project's allowed hosts are on).
+   * Absent: any (ruling R9-4). Set only for an adapter with `limitsHosts`. The suites and merge
+   * checks Aftermath runs under the same policy ignore it.
+   */
+  readonly allowedHosts?: ReadonlyArray<string>;
 }
 
 /** How an adapter runs on an account (spec §10.6 ruling 14). */
@@ -453,6 +468,18 @@ export interface AgentAdapter {
   readonly startTurn: (ctx: TurnContext) => Stream.Stream<AgentEvent, AgentError>;
   /** Stops the running turn of `threadId`, if any; the stream then ends promptly. */
   readonly interrupt: (threadId: string) => Effect.Effect<void>;
+  /**
+   * True for an agent that runs a turn no owner watches only sandboxed (its own rules come before
+   * the approval gate): the threads the board starts for it always begin sandboxed.
+   */
+  readonly unwatchedNeedsSandbox?: boolean;
+  /**
+   * The agent's sandbox can hold commands to `SandboxPolicy.allowedHosts`, refusing any other host
+   * without an ask, and the adapter reports the refusals it hears of (`NetworkBlockedSignal`; Codex
+   * names the host from 0.150, and stops the whole command). Absent: a
+   * project's allowed hosts do nothing for this agent.
+   */
+  readonly limitsHosts?: boolean;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
   /**

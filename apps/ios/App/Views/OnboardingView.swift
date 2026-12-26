@@ -57,7 +57,17 @@ struct OnboardingView: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        VStack(spacing: 0) {
+            // Choose a Mac has its own title with the pill beside it.
+            if step != .chooseMac {
+                HStack {
+                    Spacer(minLength: 0)
+                    if showsSkip { skipPill }
+                }
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.top, Theme.Space.s2)
+                .frame(minHeight: Theme.Size.touch)
+            }
             Group {
                 switch step {
                 case .welcome:
@@ -65,26 +75,17 @@ struct OnboardingView: View {
                 case .signIn:
                     SignInStep(authenticate: authenticate, signedIn: { step = .chooseMac }, pairWithQR: pairWithQR)
                 case .chooseMac:
-                    ChooseMacStep(connected: connected, noAnswer: { step = .noAnswer($0) }, pairWithQR: pairWithQR)
+                    ChooseMacStep(skip: skipPill, connected: connected, noAnswer: { step = .noAnswer($0) }, pairWithQR: pairWithQR)
                 case let .noAnswer(mac):
                     NoAnswerStep(mac: mac, connected: connected, chooseAnother: { step = .chooseMac }, pairWithQR: pairWithQR)
                 case .notifications:
                     NotificationsStep(done: finish)
                 }
             }
-            .themedScreen()
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if showsSkip {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(skipTitle) { skip() }
-                            .accessibilityIdentifier("onboarding-skip")
-                    }
-                }
-            }
-            .themeAnimation(Theme.Motion.ease(), value: step)
+            .frame(maxHeight: .infinity)
         }
-        .tint(Theme.tint)
+        .themedScreen()
+        .themeAnimation(Theme.Motion.ease(), value: step)
         // The QR pairing from here: its own sheet over the setup.
         .sheet(item: $model.pairing, onDismiss: afterQR) { flow in
             PairView(flow: flow)
@@ -105,6 +106,12 @@ struct OnboardingView: View {
         case .notifications: return false
         default: return true
         }
+    }
+
+    private var skipPill: some View {
+        Button { skip() } label: { RowAction(title: skipTitle).frame(minHeight: Theme.Size.touch).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("onboarding-skip")
     }
 
     private var skipTitle: String {
@@ -144,57 +151,4 @@ struct OnboardingView: View {
 /// "<Mac> didn't let this iPhone in", with what to check.
 func refusedWords(_ name: String) -> String {
     "\(name) didn't let this iPhone in. On the Mac, check Settings → Sign-in shows the same account. If you removed this iPhone there, pair with a QR code."
-}
-
-// MARK: a directory Mac
-
-/// One of the account's Macs on the Macs screen: its name, how it is reached (LAN / Tailscale
-/// chips), and whether it is already on this iPhone. (The setup's Choose a Mac has its own quieter
-/// row: `ChooseMacRow`.)
-struct DirectoryMacCard: View {
-    let entry: MacListEntry
-    var connecting = false
-
-    private var kinds: [RouteKind] {
-        var out: [RouteKind] = []
-        for kind in entry.mac.routes.map(RouteKind.init(route:)) where !out.contains(kind) { out.append(kind) }
-        return out
-    }
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        Card {
-            HStack(spacing: Theme.Space.s3) {
-                Icon(.computer, size: .lg).foregroundStyle(Theme.text)
-                VStack(alignment: .leading, spacing: Theme.Space.s1_5) {
-                    Text(entry.mac.name)
-                        .font(Theme.Typeface.title)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(2)
-                    HStack(spacing: Theme.Space.s1_5) {
-                        ForEach(kinds, id: \.self) { kind in
-                            Chip(text: kind.label, icon: kind == .lan ? .lan : .remote, compact: true)
-                        }
-                    }
-                    // At accessibility sizes the pill goes under the name, so neither clips.
-                    if typeSize.isAccessibilitySize, !connecting, entry.status == .added { addedPill }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if connecting {
-                    Spinner(tone: .running)
-                } else if entry.status == .added {
-                    if !typeSize.isAccessibilitySize { addedPill }
-                } else {
-                    Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(entry.status == .added ? "" : "Connects this iPhone with your account")
-    }
-
-    private var addedPill: some View {
-        StatusBadge(text: "On this iPhone", tone: .success, icon: .success).fixedSize()
-    }
 }

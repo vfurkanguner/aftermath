@@ -18,7 +18,7 @@ import { AuthService, type AuthServiceShape, authServiceLayer } from "./auth-ser
  * revocation and the directory. Covers: no Worker → no account sign-in and no network; sign-in
  * keeps the refresh token only in the token store (the main's Keychain), never on disk; the
  * directory row is written with a rotated token and deleted at sign-out, the token revoked; a
- * second Worker account is refused on an owned Mac and keeps no token.
+ * second Worker account is refused while one is signed in, and owns the Mac once it signed out.
  */
 
 const PORT = 47_123;
@@ -400,24 +400,45 @@ describe("sign-in through the auth Worker", () => {
     expect(await options(rig)).toMatchObject({ accountConnected: false });
   });
 
-  it("refuses another Worker account on an owned Mac, and keeps none of its tokens", async () => {
+  it("after a sign-out another account signs in and the Mac is its own; the first can come back", async () => {
+    rig = await makeRig();
+    const jar = new Jar();
+    const ownerNow = async () => (await Effect.runPromise(rig!.auth.owner)).pipe((o) => (o._tag === "Some" ? o.value.accountSub : undefined));
+    const signIn = async (sub: string) => {
+      rig!.world.next = { sub, email: `${sub}@example.com` };
+      return (await follow(rig!, jar, await startUrl(rig!, "account"))).landed?.searchParams.get("result");
+    };
+    rig.auth.setDirectoryRow(() => ({ hostId: "host-0123456789", name: "Studio", noisePub: Buffer.alloc(32, 7).toString("base64url"), routes: [] }));
+    expect(await signIn("acct-a")).toBe("signed-in");
+    await vi.waitFor(() => expect(rig!.world.macs.get("host-0123456789")?.sub).toBe("acct-a"));
+    const first = rig.tokens.get()!;
+    await Effect.runPromise(rig.auth.signOut);
+    // The Mac stays the account's that used it last until another signs in.
+    expect(await ownerNow()).toBe("acct-a");
+
+    expect(await signIn("acct-b")).toBe("signed-in");
+    expect(await ownerNow()).toBe("acct-b");
+    expect((await Effect.runPromise(rig.auth.connectedAccount))?.sub).toBe("acct-b");
+    expect(rig.world.revoked).toContain(first);
+    await vi.waitFor(() => expect(rig!.world.macs.get("host-0123456789")?.sub).toBe("acct-b"));
+
+    await Effect.runPromise(rig.auth.signOut);
+    expect(await signIn("acct-a")).toBe("signed-in");
+    expect(await ownerNow()).toBe("acct-a");
+  });
+
+  it("while one account is signed in another is refused, and keeps none of its tokens", async () => {
     rig = await makeRig();
     const jar = new Jar();
     await follow(rig, jar, await startUrl(rig, "account"));
-    await Effect.runPromise(rig.auth.signOut);
-    const postedBefore = rig.posted.length;
-
+    const kept = rig.tokens.get();
     rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
-    const refused = await follow(rig, jar, await startUrl(rig, "account"));
-    expect(refused.landed?.searchParams.get("result")).toBe("refused");
-    expect(await signedIn(rig)).toBe(false);
-    expect(rig.tokens.get()).toBeNull();
-    expect(rig.posted.length).toBe(postedBefore);
-
-    // The owner again: signed in, connected again.
+    expect((await follow(rig, jar, await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("refused");
+    expect((await Effect.runPromise(rig.auth.connectedAccount))?.sub).toBe("acct-owner");
+    expect(rig.tokens.get()).toBe(kept);
+    // The same account may sign in again.
     rig.world.next = { sub: "acct-owner", email: "owner@example.com" };
     expect((await follow(rig, jar, await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("signed-in");
-    expect(rig.tokens.get()).toMatch(/^rt-/);
   });
 
   it("a token held while nobody is signed in here writes nothing", async () => {
@@ -452,12 +473,13 @@ describe("an owner made before the auth Worker", () => {
     expect(rig.tokens.get()).toMatch(/^rt-/);
   });
 
-  it("whose email differs is refused (no second account), and so is any other email of a claimed owner", async () => {
+  it("whose email differs is not claimed: that account signs in as itself and the Mac is its own", async () => {
     rig = await makeRig({ seed: legacyOwner() });
-    rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
-    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("refused");
-    expect(await signedIn(rig)).toBe(false);
-    expect(rig.tokens.get()).toBeNull();
+    rig.world.next = { sub: "acct-other", email: "other@example.com" };
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("signed-in");
+    const owner = (await Effect.runPromise(rig.auth.owner)).pipe((o) => (o._tag === "Some" ? o.value : undefined));
+    expect(owner?.accountSub).toBe("acct-other");
+    expect(owner?.userId).not.toBe("u-legacy");
   });
 
   it("with a passkey is not claimed by email: it signs in with its passkey and connects the account itself", async () => {

@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "system_create",
+      "input": {
+        "title": "Trail",
+        "values": "brand: #0a7a55\ncorner-card: 14px",
+        "components": "[{\"name\":\"Button\",\"html\":\"<style>button{background:var(--brand);color:#fff;border:0;border-radius:var(--corner-card);padding:14px 20px}</style><button>Continue</button>\",\"note\":\"One a screen\"}]",
+        "rules": "Calm and roomy."
+      }
+    },
+    { "type": "text", "text": "Made the design system Trail." }
+  ]
+}

@@ -2,10 +2,8 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// The launch (Calm v2, `iOS-Splash.png`): the mark's sun rises once from behind its horizon, the
-/// horizon and its lower lines draw outward with three hairlines carrying it to the screen's edges,
-/// a soft neutral light grows behind the sun; then "Aftermath" and its line fade up, and "Connecting
-/// to <Mac>" sits at the foot while the chosen Mac is actually connecting. Then the splash
+/// The launch: the mark draws itself (its horizon, its sun, its reflections), "Aftermath" under it,
+/// and "Connecting to <Mac>" at the foot while the chosen Mac is actually connecting. Then it
 /// cross-fades into the first screen. Its first frame is the static launch screen (`Theme.bg`), so
 /// there is no flash. Under Reduce Motion it shows the final frame, still, and only fades.
 struct SplashView: View {
@@ -14,13 +12,12 @@ struct SplashView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start = Date()
 
-    /// The words' rise (0.6 s from 0.9 s and 1.05 s) and the foot's fade (0.6 s from 1.4 s), then a
-    /// short hold on the whole before the cross-fade.
+    /// The word's rise and the foot's fade, then a short hold on the whole before the cross-fade.
     private enum Timing {
-        static let word = (delay: 0.9, duration: 0.6)
-        static let tagline = (delay: 1.05, duration: 0.6)
-        static let foot = (delay: 1.4, duration: 0.6)
-        static let hold = 1.9
+        static let mark = 0.9
+        static let word = (delay: 0.5, duration: 0.5)
+        static let foot = (delay: 0.8, duration: 0.4)
+        static let hold = 1.3
     }
 
     var body: some View {
@@ -46,33 +43,22 @@ struct SplashView: View {
     }
 
     private func frame(at time: Double) -> some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            SplashMark(time: time)
+        VStack(spacing: Theme.Space.s8) {
+            AftermathMark(progress: min(max(time / Timing.mark, 0), 1), color: Theme.text)
+                .frame(width: Theme.Size.splashMark, height: Theme.Size.splashMark)
             Text("Aftermath")
-                .font(Theme.Typeface.splashWord)
-                .tracking(Theme.Tracking.splashWord)
+                .font(Theme.Typeface.hero)
                 .foregroundStyle(Theme.text)
-                .padding(.top, Theme.Space.s16)
-                .modifier(Rise(progress: Self.phase(time, Timing.word)))
-            Text("Your Mac's agents, in your pocket")
-                .font(Theme.Typeface.body)
-                .foregroundStyle(Theme.textMuted)
-                .padding(.top, Theme.Space.s2)
-                .modifier(Rise(progress: Self.phase(time, Timing.tagline)))
-            Spacer(minLength: 0)
+                .opacity(Self.phase(time, Timing.word))
         }
-        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
             if let name = connectingTo {
-                HStack(spacing: Theme.Space.s2) {
-                    Spinner()
-                    Text("Connecting to \(name)")
-                        .font(Theme.Typeface.base)
-                        .foregroundStyle(Theme.textMuted)
-                }
-                .padding(.bottom, Theme.Space.s10)
-                .opacity(Self.phase(time, Timing.foot))
+                Text("Connecting to \(name)")
+                    .font(Theme.Typeface.md)
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.bottom, Theme.Space.s10)
+                    .opacity(Self.phase(time, Timing.foot))
             }
         }
     }
@@ -99,39 +85,4 @@ struct SplashView: View {
 
     /// The cross-fade into the first screen.
     static var fade: Animation { Theme.Motion.ease(Theme.Motion.slow) }
-}
-
-/// Text rising into place (Calm `ios-rise`): from 8 pt below, transparent.
-private struct Rise: ViewModifier {
-    let progress: Double
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(progress)
-            .offset(y: Theme.Motion.riseOffset * (1 - progress))
-    }
-}
-
-/// The app icon as a tile (Calm `.mark`): the white mark at 72 % on the icon's near-black gradient,
-/// radius 22 % with continuous corners and a 12 % white inner edge. The same in both schemes: it is
-/// the icon. The sign-in step (96 pt) and a notification preview (38 pt).
-struct MarkTile: View {
-    let side: CGFloat
-    var progress: Double = 1
-
-    static let step: CGFloat = 96
-    static let notification: CGFloat = 38
-    /// The mark's share of the tile, and the tile's corner radius as a share of its side.
-    private static let markShare: CGFloat = 0.72
-    private static let radiusShare: CGFloat = 0.22
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: side * Self.radiusShare, style: .continuous)
-        AftermathMark(progress: progress, color: Theme.Chrome.markInk)
-            .frame(width: side * Self.markShare, height: side * Self.markShare)
-            .frame(width: side, height: side)
-            .background(LinearGradient(colors: [Theme.Chrome.markTileTop, Theme.Chrome.markTileBottom], startPoint: .top, endPoint: .bottom), in: shape)
-            .overlay(shape.strokeBorder(Theme.Chrome.markTileEdge, lineWidth: Theme.hairline))
-            .accessibilityHidden(true)
-    }
 }

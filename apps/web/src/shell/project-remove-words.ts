@@ -31,3 +31,7 @@ export const removeProjectLines = (p: {
     canKeep,
   };
 };
+
+/** The scheduled tasks that go with it; null for none (or not read yet). */
+export const removedTasksLine = (tasks: number): string | null =>
+  tasks === 0 ? null : `Its ${tasks === 1 ? "scheduled task is" : `${tasks} scheduled tasks are`} deleted`;

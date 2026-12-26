@@ -4,6 +4,24 @@
  * entry (`@phosphor-icons/react/<Name>`), so the bundle holds only the glyphs named below.
  */
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
+import { ChalkboardSimpleIcon } from "@phosphor-icons/react/ChalkboardSimple";
+import { DiamondIcon } from "@phosphor-icons/react/Diamond";
+import { PaintBrushIcon } from "@phosphor-icons/react/PaintBrush";
+import { RulerIcon } from "@phosphor-icons/react/Ruler";
+import { SelectionAllIcon } from "@phosphor-icons/react/SelectionAll";
+import { SwatchesIcon } from "@phosphor-icons/react/Swatches";
+import { ColumnsIcon } from "@phosphor-icons/react/Columns";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react/SlidersHorizontal";
+import { EyeSlashIcon } from "@phosphor-icons/react/EyeSlash";
+import { CursorIcon } from "@phosphor-icons/react/Cursor";
+import { LineSegmentIcon } from "@phosphor-icons/react/LineSegment";
+import { FrameCornersIcon } from "@phosphor-icons/react/FrameCorners";
+import { ArrowUpRightIcon } from "@phosphor-icons/react/ArrowUpRight";
+import { TextTIcon } from "@phosphor-icons/react/TextT";
+import { NoteIcon } from "@phosphor-icons/react/Note";
+import { PencilIcon } from "@phosphor-icons/react/Pencil";
+import { TableIcon } from "@phosphor-icons/react/Table";
+import { StackSimpleIcon } from "@phosphor-icons/react/StackSimple";
 import { AlarmIcon } from "@phosphor-icons/react/Alarm";
 import { AppleLogoIcon } from "@phosphor-icons/react/AppleLogo";
 import { ArchiveIcon } from "@phosphor-icons/react/Archive";
@@ -63,7 +81,6 @@ import { CloudArrowUpIcon } from "@phosphor-icons/react/CloudArrowUp";
 import { CloudSlashIcon } from "@phosphor-icons/react/CloudSlash";
 import { CodeIcon } from "@phosphor-icons/react/Code";
 import { CoffeeIcon } from "@phosphor-icons/react/Coffee";
-import { ColumnsIcon } from "@phosphor-icons/react/Columns";
 import { CopyIcon } from "@phosphor-icons/react/Copy";
 import { CpuIcon } from "@phosphor-icons/react/Cpu";
 import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
@@ -137,6 +154,7 @@ import { MonitorIcon } from "@phosphor-icons/react/Monitor";
 import { HardDrivesIcon } from "@phosphor-icons/react/HardDrives";
 import { MoonIcon } from "@phosphor-icons/react/Moon";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
+import { CursorClickIcon } from "@phosphor-icons/react/CursorClick";
 import { PaletteIcon } from "@phosphor-icons/react/Palette";
 import { PaperPlaneRightIcon } from "@phosphor-icons/react/PaperPlaneRight";
 import { PaperPlaneTiltIcon } from "@phosphor-icons/react/PaperPlaneTilt";
@@ -179,6 +197,7 @@ import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import { WarningOctagonIcon } from "@phosphor-icons/react/WarningOctagon";
 import { WrenchIcon } from "@phosphor-icons/react/Wrench";
 import { XIcon } from "@phosphor-icons/react/X";
+import { BrowsersIcon } from "@phosphor-icons/react/Browsers";
 import { XCircleIcon } from "@phosphor-icons/react/XCircle";
 import { cn } from "@/lib/utils";
 import { type IconName } from "./icon-names";
@@ -302,6 +321,32 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   cloud: CloudIcon,
   cloudOff: CloudSlashIcon,
   preview: EyeIcon,
+  // What an agent made to look at (the Artifacts tab, the chat's artifact card).
+  artifact: BrowsersIcon,
+  // A design: an artifact that is a canvas of screens.
+  design: PaletteIcon,
+  select: CursorClickIcon,
+  layers: StackSimpleIcon,
+  tweaks: SlidersHorizontalIcon,
+  properties: PaintBrushIcon,
+  group: SelectionAllIcon,
+  rulers: RulerIcon,
+  columns: ColumnsIcon,
+  system: SwatchesIcon,
+  show: EyeIcon,
+  hide: EyeSlashIcon,
+  cursor: CursorIcon,
+  table: TableIcon,
+  whiteboard: ChalkboardSimpleIcon,
+  shapeBox: SquareIcon,
+  shapeEllipse: CircleIcon,
+  shapeDiamond: DiamondIcon,
+  shapeText: TextTIcon,
+  shapeLine: LineSegmentIcon,
+  shapeArrow: ArrowUpRightIcon,
+  shapeNote: NoteIcon,
+  shapePen: PencilIcon,
+  shapeFrame: FrameCornersIcon,
   bookmark: BookmarkSimpleIcon,
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,

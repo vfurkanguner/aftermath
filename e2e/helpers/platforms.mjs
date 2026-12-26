@@ -37,6 +37,7 @@ export const LINUX_SPECS = {
   "phase-13-dispatcher-reachable.spec.ts": "the dispatcher's reachability, in-process server code",
   "auth-worker.spec.ts": "the auth Worker, in-process (Workers runtime code)",
   "auth-worker-pages.spec.ts": "the auth Worker's pages in the capture browser (Chromium)",
+  "share-pages.spec.ts": "a shared artifact's link on the auth Worker's share host, in the capture browser (Chromium)",
   "cloud-4-teams.spec.ts": "the auth Worker's teams and cloud hosts, in-process",
   "cloud-1-headless.spec.ts": "the headless server and the cloud host (a Linux host's own path)",
   "own-server-cli.spec.ts": "the own-server CLI and install.sh (Linux and macOS)",

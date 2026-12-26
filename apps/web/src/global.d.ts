@@ -31,6 +31,8 @@ declare global {
       dictation?: DictationBridge;
       /** Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's speech (absent in a browser). */
       speechOut?: SpeechOutBridge;
+      /** The Whisper model dictation can run on (absent in a browser or an older desktop shell). */
+      whisper?: WhisperBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */
       browser?: BrowserBridge;
       /** Chrome session import (this Mac's own window only): names and counts, never a cookie value. */
@@ -177,17 +179,44 @@ declare global {
     | { readonly ok: true; readonly completed: boolean }
     | { readonly ok: false; readonly reason: "unsupported-os" | "invalid" | "failed" };
 
+  interface SpeechVoice {
+    readonly id: string;
+    readonly name: string;
+    /** BCP-47 ("tr-TR"). */
+    readonly language: string;
+    /** 1 default, 2 enhanced, 3 premium. */
+    readonly quality: number;
+  }
+
   interface SpeechOutBridge {
     /** Speaks `text` (a fresh `id` each time; it stops any other); resolves when it ends or is stopped. */
-    speak: (id: string, text: string) => Promise<SpeechOutResult>;
+    speak: (id: string, text: string, voice: string) => Promise<SpeechOutResult>;
+    /** The voices on this Mac (absent in an older desktop shell). */
+    voices?: () => Promise<readonly SpeechVoice[]>;
     /** Stops what this window speaks. */
     stop: () => void;
+  }
+
+  /** `size`: the whole download, in bytes. `preparing`: macOS compiles it for this Mac. */
+  type WhisperStatus =
+    | { readonly state: "absent"; readonly size: number; readonly error?: "network" | "disk" | "check" | "prepare" }
+    | { readonly state: "downloading"; readonly size: number; readonly received: number }
+    | { readonly state: "preparing"; readonly size: number }
+    | { readonly state: "ready"; readonly size: number };
+
+  interface WhisperBridge {
+    status: () => Promise<WhisperStatus | null>;
+    /** Downloads the model, or goes on with a stopped download. */
+    download: () => void;
+    cancel: () => void;
+    remove: () => void;
+    onStatus: (listener: (status: WhisperStatus) => void) => () => void;
   }
 
   interface DictationBridge {
     /** `{ microphone: false }`: the recogniser only, no microphone prompt. */
     prepare: (options?: { microphone?: boolean }) => Promise<DictationReadiness>;
-    start: (id: string, locale: string, words: readonly string[]) => void;
+    start: (id: string, locale: string, words: readonly string[], engine: "apple" | "whisper") => void;
     audio: (id: string, pcm: Uint8Array) => void;
     stop: (id: string) => void;
     cancel: (id: string) => void;

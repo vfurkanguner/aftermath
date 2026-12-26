@@ -5,8 +5,8 @@ import UIKit
 
 /// Markdown as blocks (spec §7.4): inline runs through `AttributedString(markdown:)`, code blocks
 /// in SF Mono with Copy, horizontally scrollable, tables as monospaced text.
-/// `prose`: the agent's words in a thread (Calm `.prose`), plain on the canvas at 16/24; otherwise
-/// the body size (a plan inside its card).
+/// Its size is the reader's (`MessageText`). `prose`: the agent's words in a thread, with roomier
+/// lines than text inside a card.
 /// `streaming`: splits completed leading blocks from the live trailing block so deltas only
 /// re-parse the tail and never pollute `MarkdownCache` with transient streaming prefixes.
 struct MarkdownView: View {
@@ -14,88 +14,92 @@ struct MarkdownView: View {
     var prose = false
     var streaming = false
 
+    private var leading: CGFloat { prose ? MessageText.proseLeading : MessageText.bubbleLeading }
+
     var body: some View {
         VStack(alignment: .leading, spacing: prose ? Theme.Space.s3 : Theme.Space.s2) {
             if streaming {
                 let split = Markdown.splitStreaming(text)
-                let stableBlocks = split.stable.isEmpty ? [] : MarkdownCache.blocks(split.stable)
-                let tailBlocks = split.tail.isEmpty ? [] : Markdown.blocks(split.tail)
-                ForEach(Array(stableBlocks.enumerated()), id: \.offset) { _, block in
-                    BlockView(block: block, cached: true).equatable()
-                }
-                ForEach(Array(tailBlocks.enumerated()), id: \.offset) { offset, block in
-                    BlockView(block: block, cached: false)
-                        .equatable()
-                        .id("tail-\(stableBlocks.count + offset)")
+                let stable = split.stable.isEmpty ? [] : MarkdownRun.runs(MarkdownCache.blocks(split.stable), most: 4)
+                let tail = split.tail.isEmpty ? [] : MarkdownRun.runs(Markdown.blocks(split.tail))
+                ForEach(Array(stable.enumerated()), id: \.offset) { _, run in RunView(run: run, prose: prose) }
+                ForEach(Array(tail.enumerated()), id: \.offset) { offset, run in
+                    RunView(run: run, prose: prose, cached: false).id("tail-\(stable.count + offset)")
                 }
             } else {
-                ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
-                    BlockView(block: block, cached: true).equatable()
+                ForEach(Array(MarkdownRun.runs(MarkdownCache.blocks(text)).enumerated()), id: \.offset) { _, run in
+                    RunView(run: run, prose: prose)
                 }
             }
         }
-        .font(prose ? Theme.Typeface.callout : Theme.Typeface.body)
-        .lineSpacing(prose ? Theme.Size.proseLineSpacing : 0)
+        .messageFont(leading: leading)
         .foregroundStyle(Theme.text)
         .tint(Theme.link)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
     }
 }
 
-struct BlockView: View, Equatable {
-    let block: MarkdownBlock
+/// Blocks that read on as one text (headings, paragraphs, lists), or one that stands alone.
+enum MarkdownRun: Equatable {
+    case words([MarkdownBlock])
+    case alone(MarkdownBlock)
+
+    /// `most` blocks in one text: while an answer comes in, each new paragraph lays out only the last few.
+    static func runs(_ blocks: [MarkdownBlock], most: Int = .max) -> [MarkdownRun] {
+        var out: [MarkdownRun] = []
+        for block in blocks {
+            switch block {
+            case .heading, .paragraph, .list:
+                if case let .words(before)? = out.last, before.count < most {
+                    out[out.count - 1] = .words(before + [block])
+                } else {
+                    out.append(.words([block]))
+                }
+            default: out.append(.alone(block))
+            }
+        }
+        return out
+    }
+}
+
+private func startsWithHeading(_ blocks: [MarkdownBlock]) -> Bool {
+    if case .heading? = blocks.first { true } else { false }
+}
+
+private struct RunView: View {
+    let run: MarkdownRun
+    let prose: Bool
+    var color: Color = Theme.text
     var cached = true
 
-    static func == (lhs: BlockView, rhs: BlockView) -> Bool {
-        lhs.block == rhs.block && lhs.cached == rhs.cached
-    }
-
     var body: some View {
-        switch block {
-        case let .heading(level, text):
-            Text(inline(text)).font(level <= 1 ? Theme.Typeface.display : level == 2 ? Theme.Typeface.title : Theme.Typeface.md.weight(.semibold))
-                .padding(.top, Theme.Space.s1)
-        case let .paragraph(text):
-            Text(inline(text))
-        case let .list(ordered, start, items):
-            VStack(alignment: .leading, spacing: Theme.Space.s1) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
-                        Text(marker(ordered: ordered, number: start + i, item: item))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
-                        Text(inline(item.text))
-                    }
-                    .padding(.leading, CGFloat(item.depth) * Theme.Size.indent)
-                }
-            }
-        case let .code(language, text):
+        switch run {
+        case let .words(blocks):
+            SelectableProse(
+                blocks: blocks, leading: prose ? MessageText.proseLeading : MessageText.bubbleLeading,
+                gap: prose ? Theme.Space.s3 : Theme.Space.s2, color: color, cached: cached
+            )
+            .equatable()
+            .padding(.top, startsWithHeading(blocks) ? Theme.Space.s1 : 0)
+        case let .alone(.code(language, text)):
             CodeBlock(text: text, language: language)
-        case let .quote(blocks):
+        case let .alone(.quote(blocks)):
             HStack(spacing: Theme.Space.s2) {
                 Rectangle().fill(Theme.border).frame(width: Theme.Size.quoteBar)
                 VStack(alignment: .leading, spacing: Theme.Space.s1_5) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, cached: cached).equatable() }
+                    ForEach(Array(MarkdownRun.runs(blocks).enumerated()), id: \.offset) { _, run in
+                        RunView(run: run, prose: prose, color: Theme.textMuted, cached: cached)
+                    }
                 }
-                .foregroundStyle(Theme.textMuted)
             }
-        case let .table(text):
+            .fixedSize(horizontal: false, vertical: true)
+        case let .alone(.table(text)):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text).font(Theme.Typeface.monoSmall)
+                SelectableWords(text: text, role: .meta, mono: true, color: color)
             }
-        case .rule:
+        case .alone:
             Hairline()
         }
-    }
-
-    func marker(ordered: Bool, number: Int, item: ListItem) -> String {
-        if let checked = item.checked { return checked ? "☑" : "☐" }
-        return ordered ? "\(number)." : "•"
-    }
-
-    func inline(_ text: String) -> AttributedString {
-        cached ? MarkdownCache.inline(text) : MarkdownCache.inlineUncached(text)
     }
 }
 
@@ -146,45 +150,33 @@ enum MarkdownCache {
     }
 }
 
-/// Code (a fenced block, a tool's output): SF Mono on `surface`, a header with its language and
-/// Copy, scrolling sideways rather than wrapping.
+/// Code (a fenced block): mono on the card grey, scrolling sideways rather than wrapping, with Copy
+/// in its corner.
 struct CodeBlock: View {
     let text: String
     let language: String?
-    var tone: StatusTone?
     @Environment(\.showToast) private var showToast
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.Space.s2) {
-                Icon(.code, size: .sm)
-                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "Output")
-                    .font(Theme.Typeface.sm)
+                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "Code")
+                    .messageFont(.meta)
+                    .foregroundStyle(Theme.textTertiary)
                 Spacer(minLength: 0)
-                Button {
+                IconButton(.copy, label: "Copy code", size: .sm) {
                     UIPasteboard.general.string = text
                     showToast("Copied")
-                } label: {
-                    ButtonLabel("Copy", icon: .copy).font(Theme.Typeface.sm.weight(.medium))
                 }
-                .buttonStyle(.text)
-                .frame(minHeight: Theme.Size.touch)
-                .accessibilityLabel("Copy code")
                 .accessibilityIdentifier("code-copy")
             }
-            .foregroundStyle(Theme.textMuted)
-            .padding(.leading, Theme.Space.s3)
-            .padding(.trailing, Theme.Space.s2)
-            Hairline()
+            .padding(.leading, Theme.Space.s4)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text)
-                    .font(Theme.Typeface.mono)
-                    .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
-                    .textSelection(.enabled)
-                    .padding(Theme.Space.s3)
+                SelectableWords(text: text, role: .meta, mono: true)
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.bottom, Theme.Space.s4)
             }
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
     }
 }

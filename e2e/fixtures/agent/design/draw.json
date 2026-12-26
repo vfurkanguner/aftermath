@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Cart",
+        "note": "First drawing",
+        "html": "<!doctype html><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:10px;font:inherit;width:100%}button{margin-top:auto;padding:18px;border:0;border-radius:12px;background:#1f5c44;color:#fff;font:600 17px system-ui}</style><body><h1 id=v>Your cart</h1><p class=row><span>Trail bottle</span><b>$32</b></p><p class=row><span>Day pack</span><b>$44</b></p><p id=net>waiting</p><button>Continue to payment</button><script>fetch('https://example.com').then(()=>net.textContent='reached',()=>net.textContent='blocked')</script>"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "design_screen",
+      "input": {
+        "design": "{{promptLast}}",
+        "screen": "Payment",
+        "html": "<!doctype html><style>*{box-sizing:border-box}body{margin:0;padding:28px;font:17px system-ui;color:#14171a;background:#fff;height:844px;display:flex;flex-direction:column}h1{font-size:28px}.row{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid #e6e8ea}input{padding:14px;border:1px solid #d5d9dd;border-radius:10px;font:inherit;width:100%}button{margin-top:auto;padding:18px;border:0;border-radius:12px;background:#1f5c44;color:#fff;font:600 17px system-ui}</style><body><h1 id=v>Payment</h1><p>Card number</p><input value='4242 4242 4242 4242'><button>Pay $84</button>"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The cart and payment are drawn."
+    }
+  ]
+}

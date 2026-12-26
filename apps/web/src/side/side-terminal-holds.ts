@@ -3,7 +3,7 @@ import { allSideTerminalIds, subscribeSideTabs } from "./side-tabs-store";
 
 /*
  * A column terminal tab's PTY lives until its tab closes, while its view mounts only when the tab
- * is the active chat's active tab. The server reaps a PTY nobody has attached to for
+ * is the one the column shows. The server reaps a PTY nobody has attached to for
  * `TERMINAL_DETACHED_TTL_MS` (a stale layout, a window closed without quitting), so every column
  * PTY is held (`HoldTerminal`) for as long as its tab exists, whether its view is mounted or not.
  * A hold carries no output (a hidden shell's output goes to the server's scrollback ring only) and

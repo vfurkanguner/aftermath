@@ -8,7 +8,7 @@ import { StatusDot } from "@/components/ui/status";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { agentAuthLine } from "@/settings/agent-account-section";
-import { canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge } from "./machine-words";
+import { canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge } from "./machine-words";
 
 /*
  * One machine in Settings › Machines: what it is, its state in words, what to do with it, and under
@@ -22,6 +22,7 @@ export interface MachineActions {
   readonly pair: () => void;
   readonly refresh: () => void;
   readonly forget: () => void;
+  readonly remove: () => void;
   readonly removeCloud: () => void;
   readonly signIn: (agent: HostAgentSignIn["agent"]) => void;
 }
@@ -158,7 +159,12 @@ export function MachineCard({
                 {MACHINES_COPY.refreshCapabilities}
               </DropdownMenuItem>
             ) : null}
-            {m.connected && !mine ? (
+            {canRemove(m) ? (
+              <DropdownMenuItem data-testid="machine-remove" icon="delete" variant="destructive" onSelect={on.remove}>
+                {MACHINES_COPY.remove}
+              </DropdownMenuItem>
+            ) : null}
+            {m.connected && !mine && !canRemove(m) ? (
               <DropdownMenuItem data-testid="machine-forget" icon="close" variant="destructive" onSelect={on.forget}>
                 {MACHINES_COPY.forget}
               </DropdownMenuItem>

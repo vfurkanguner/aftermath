@@ -5,8 +5,8 @@ import { Rpc, RpcGroup } from "effect/rpc";
  * Notes (owner request 2026-12-10, the side panel's Notes tab): markdown notes kept in Aftermath's
  * database, never in the repo. A note belongs to one project, or to no project ("Global",
  * `projectId: null`). Pinned notes list first; a deleted note is archived (restorable), like a card.
- * Agents cannot edit notes: a note reaches a turn only when the owner mentions it in the composer,
- * as a text attachment. Browser-safe: Schema and RPC definitions only.
+ * An owner chat's agent reads and writes the notes of its project and the Global ones
+ * (`aftermath-notes`, 2026-12-25); the composer's `@` attaches one to a message as text. Browser-safe: Schema and RPC definitions only.
  */
 
 /** Longest note title, in characters (the server trims and cuts a longer one). */

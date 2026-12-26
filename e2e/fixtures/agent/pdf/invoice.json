@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-artifacts",
+      "tool": "pdf_create",
+      "input": {
+        "title": "Invoice 7",
+        "html": "<!doctype html><title>Invoice</title><style>h1{color:#b00}.p{break-before:page}</style><h1>Invoice 7</h1><p>Ada Park owes 120.</p><p class=p>Thank you.</p>",
+        "page_numbers": "true"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

@@ -52,7 +52,7 @@ const COPY_SKIP = "Skip for now";
 const COPY_WAITING = "Finish signing in in your browser";
 const COPY_CANCEL = "Cancel";
 const COPY_DIDNT_FINISH = "Sign-in didn't finish. Try again, or skip it for now";
-const COPY_REFUSED = "Only this Mac's owner can sign in here";
+const COPY_REFUSED = "Sign out first, or sign in with this Mac's passkey";
 const COPY_CHECK_TITLE = "Check your email";
 // The link returns to this Mac's own sign-in address, so it has to be opened here.
 const COPY_CHECK_NOTE = "Open it on this Mac, this window continues by itself";

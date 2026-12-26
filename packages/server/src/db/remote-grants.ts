@@ -152,6 +152,17 @@ export const projectOfThreadFor = (accountId: string, threadId: string) =>
     return one(yield* sql.unsafe<{ projectId: string }>(`SELECT t.project_id AS projectId FROM threads t WHERE t.id = ? AND NOT (${NOT_FOR("t", "?")})`, [threadId, accountId]));
   }).pipe(Effect.orDie);
 
+/** The project of a design another person may see: one made in a chat they read. Any other artifact is undefined. */
+export const projectOfDesignFor = (accountId: string, artifactId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<{ projectId: string; threadId: string }>(
+      `SELECT a.project_id AS projectId, a.thread_id AS threadId FROM artifacts a JOIN threads t ON t.id = a.thread_id WHERE a.id = ? AND a.kind = 'design' AND NOT (${NOT_FOR("t", "?")})`,
+      [artifactId, accountId],
+    );
+    return rows[0];
+  }).pipe(Effect.orDie);
+
 export const projectOfCard = (cardId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

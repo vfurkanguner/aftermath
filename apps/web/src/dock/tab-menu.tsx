@@ -117,6 +117,8 @@ const tabName = (p: DockPanelParams | null): string => {
       return "Skills";
     case "plugins":
       return "Plugins";
+    case "artifacts":
+      return "Artifacts";
     case "account-terminal":
       return "Account";
     default:

@@ -16,6 +16,9 @@ import { DbError, NotFound } from "./errors.js";
 
 /** A file larger than this opens read-only ("Open externally"); a save larger than this is refused. */
 export const EDITOR_MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** Files the Editor shows though they are not text, and the largest it does. */
+export const EDITOR_VIEWED = /\.(pdf|xlsx|xlsm)$/i;
+export const EDITOR_VIEWED_MAX_BYTES = 32 * 1024 * 1024;
 /** At most this many entries per directory listing (`truncated` past it). */
 export const EDITOR_MAX_DIR_ENTRIES = 5_000;
 /** Quick open lists at most this many paths (`truncated` past it). */
@@ -195,6 +198,8 @@ export const EditorRpcs = RpcGroup.make(
     error: Errors,
   }),
   Rpc.make("EditorReadFile", { payload: { ...Base, path: Schema.String }, success: EditorFile, error: Errors }),
+  /** A PDF or a spreadsheet file whole, to look at (`EDITOR_VIEWED`). */
+  Rpc.make("EditorReadBytes", { payload: { ...Base, path: Schema.String }, success: Schema.Struct({ bytes: Schema.Uint8ArrayFromBase64 }), error: Errors }),
   /** Docs: the page's last editor and the cards that mention it (`DocInfo`). */
   Rpc.make("EditorDocInfo", { payload: { ...Base, path: Schema.String }, success: DocInfo, error: Errors }),
   /**

@@ -34,8 +34,8 @@ public enum ApprovalAnswer: Equatable, Sendable {
 
 /// One steering RPC.
 public enum SteerCall: Equatable, Sendable {
-    case send(threadId: String, text: String)
-    case queue(threadId: String, text: String)
+    case send(threadId: String, text: String, attachmentIds: [String] = [])
+    case queue(threadId: String, text: String, attachmentIds: [String] = [])
     case removeQueued(threadId: String, id: String)
     case sendQueuedNow(threadId: String)
     case respond(threadId: String, requestId: String, ApprovalAnswer)
@@ -43,6 +43,19 @@ public enum SteerCall: Equatable, Sendable {
     case stopSubagent(threadId: String, runId: String)
     /// `SetPermissionMode`: the thread's mode, from its next tool decision.
     case setMode(threadId: String, mode: ChatMode)
+    /// nil: the model's default.
+    case setEffort(threadId: String, effort: String?)
+    case pin(threadId: String, pinned: Bool)
+    case rename(threadId: String, title: String)
+    case archive(threadId: String)
+    /// `done`, `later` (until something changes in the thread), or nil to clear the mark.
+    case mark(threadId: String, state: String?)
+    case undoTurn(threadId: String, turnId: String)
+    case stopJob(threadId: String, jobId: String)
+    /// The agent and model from the next turn on; another agent takes the thread over with a summary.
+    case setAgent(threadId: String, agent: String, model: String)
+    /// `text` in the place of the message that began `turnId`: that turn and those after it go.
+    case edit(threadId: String, turnId: String, text: String)
 
     public var tag: String {
         switch self {
@@ -54,13 +67,30 @@ public enum SteerCall: Equatable, Sendable {
         case .interrupt: return RpcTag.interruptTurn
         case .stopSubagent: return RpcTag.stopSubagent
         case .setMode: return RpcTag.setPermissionMode
+        case .setEffort: return RpcTag.setThreadEffort
+        case .pin: return RpcTag.setThreadPinned
+        case .rename: return RpcTag.renameThread
+        case .archive: return RpcTag.setThreadArchived
+        case .mark: return RpcTag.setThreadTriage
+        case .undoTurn: return RpcTag.undoTurn
+        case .stopJob: return RpcTag.stopBackgroundJob
+        case .setAgent: return RpcTag.setThreadAgent
+        case .edit: return RpcTag.editMessage
         }
     }
 
     public var payload: JSONValue {
         switch self {
-        case let .send(threadId, text), let .queue(threadId, text):
-            return .object(["threadId": .string(threadId), "text": .string(text)])
+        case let .send(threadId, text, ids), let .queue(threadId, text, ids):
+            var o: [String: JSONValue] = ["threadId": .string(threadId), "text": .string(text)]
+            if !ids.isEmpty { o["attachmentIds"] = .array(ids.map { .string($0) }) }
+            return .object(o)
+        case let .stopJob(threadId, jobId):
+            return .object(["threadId": .string(threadId), "jobId": .string(jobId)])
+        case let .setAgent(threadId, agent, model):
+            return .object(["threadId": .string(threadId), "agent": .string(agent), "model": .string(model)])
+        case let .edit(threadId, turnId, text):
+            return .object(["threadId": .string(threadId), "turnId": .string(turnId), "text": .string(text)])
         case let .removeQueued(threadId, id):
             return .object(["threadId": .string(threadId), "id": .string(id)])
         case let .sendQueuedNow(threadId), let .interrupt(threadId):
@@ -69,6 +99,18 @@ public enum SteerCall: Equatable, Sendable {
             return .object(["threadId": .string(threadId), "runId": .string(runId)])
         case let .setMode(threadId, mode):
             return .object(["threadId": .string(threadId), "mode": .string(mode.rawValue)])
+        case let .setEffort(threadId, effort):
+            return .object(["threadId": .string(threadId), "effort": effort.map { .string($0) } ?? .null])
+        case let .pin(threadId, pinned):
+            return .object(["threadId": .string(threadId), "pinned": .bool(pinned)])
+        case let .rename(threadId, title):
+            return .object(["threadId": .string(threadId), "title": .string(title)])
+        case let .archive(threadId):
+            return .object(["threadId": .string(threadId), "archived": .bool(true)])
+        case let .mark(threadId, state):
+            return .object(["threadId": .string(threadId), "mark": state.map { .object(["state": .string($0)]) } ?? .null])
+        case let .undoTurn(threadId, turnId):
+            return .object(["threadId": .string(threadId), "turnId": .string(turnId)])
         case let .respond(threadId, requestId, answer):
             var o: [String: JSONValue] = ["threadId": .string(threadId), "requestId": .string(requestId)]
             switch answer {
@@ -119,17 +161,17 @@ public enum Composer {
 
     /// Sends or queues `text`. A `SendMessage` refused with `ThreadBusy` (a turn started between
     /// our look and the send: a card run, the Mac) is queued instead of failing.
-    public static func send(_ text: String, threadId: String, queue: Bool, via client: RpcClient) async throws -> SendOutcome {
+    public static func send(_ text: String, threadId: String, attachmentIds: [String] = [], queue: Bool, via client: RpcClient) async throws -> SendOutcome {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !queue {
             do {
-                let v = try await client.perform(.send(threadId: threadId, text: text))
+                let v = try await client.perform(.send(threadId: threadId, text: text, attachmentIds: attachmentIds))
                 return .sent(turnId: v?["turnId"]?.stringValue ?? "")
             } catch let RpcFailure.fail(tag, _) where tag == "ThreadBusy" {
                 // Falls through to the queue.
             }
         }
-        let v = try await client.perform(.queue(threadId: threadId, text: text))
+        let v = try await client.perform(.queue(threadId: threadId, text: text, attachmentIds: attachmentIds))
         return .queued(id: v?["id"]?.stringValue ?? "")
     }
 }

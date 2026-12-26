@@ -829,8 +829,7 @@ export function Composer({
   const inputAnchor = `--composer-input-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
   /** The chat's project (a draft's chosen one), whose notes the `@` menu lists with the Global ones. */
-  const rawNotesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
-  const notesProjectId = isGeneralProjectId(rawNotesProjectId) ? null : rawNotesProjectId;
+  const notesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
   const projectNotes = useNotesWhen(notesProjectId, mention !== null);
   const globalNotes = useNotesWhen(null, mention !== null);
   const [mentionHits, setMentionHits] = useState(NO_HITS);
@@ -929,9 +928,14 @@ export function Composer({
    * space yet). Its active row and an Escape belong to the text they were set on.
    */
   const commandMenuId = useId();
-  const commandQ = target.kind === "thread" ? commandQuery(text) : null;
+  const commandQ = commandQuery(text);
   const [commandPick, setCommandPick] = useState<{ text: string; active: number; dismissed: boolean } | null>(null);
-  const commandCatalog = useComposerCommands(target.kind === "thread" ? target.threadId : null, commandQ !== null);
+  const commandCatalog = useComposerCommands(
+    target.kind === "thread"
+      ? { threadId: target.threadId }
+      : { projectId: target.projectId, agent: target.draft.agent, accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id ?? null },
+    commandQ !== null,
+  );
   const commandMatches = commandQ === null ? [] : filterCommands(commandCatalog, commandQ);
   const pick = commandPick !== null && commandPick.text === text ? commandPick : { text, active: 0, dismissed: false };
   const commandOpen = commandMatches.length > 0 && !pick.dismissed && mention === null;
@@ -1515,7 +1519,7 @@ export function Composer({
         {mention === null || mention.query === "" ? null : (
           <MentionSearch
             query={mention.query}
-            projectId={notesProjectId}
+            projectId={isGeneralProjectId(notesProjectId) ? null : notesProjectId}
             threadId={target.kind === "thread" ? target.threadId : null}
             worktree={threadMeta?.worktree !== undefined}
             onHits={setMentionHits}

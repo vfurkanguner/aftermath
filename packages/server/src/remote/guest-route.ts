@@ -1,4 +1,7 @@
-import { GUEST_CLAIM_PATH, GUEST_COOKIE, GUEST_COPY, GUEST_PATH_PREFIX, GUEST_RPC_PATH } from "@aftermath/contracts";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GUEST_ASSETS_PATH, GUEST_CLAIM_PATH, GUEST_COOKIE, GUEST_PATH_PREFIX, GUEST_RPC_PATH } from "@aftermath/contracts";
 import { Clock, Effect, type Scope } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -12,7 +15,9 @@ import { bindLink, claimDecision, guestAdmits, linkById, linkByToken, newSecret 
  * it only while the link is alive and bound to that browser, and runs it as a `Guest` caller, whom
  * the access guard refuses every tag but the read + propose pair.
  *
- * - `GET /guest/<token>`: the guest's page (self-contained: no app bundle, nothing else of the host);
+ * - `GET /guest/<token>`: the guest's page, a build of its own (`apps/web/src/guest`): none of the app's
+ *   data layer, nothing else of the host;
+ * - `GET /guest-assets/<file>`: that build's files and the fonts, the same for every link;
  * - `POST /guest-api/claim` `{ token }`: binds the first browser, answers `{ linkId }`;
  * - `POST /guest-api/rpc?link=<linkId>`: the RPC server over HTTP (JSON), guest caller.
  *
@@ -29,7 +34,7 @@ const LINK_PATTERN = /^[0-9a-f-]{36}$/;
 
 /** Whether a path is one of the guest's (they authenticate themselves). */
 export const isGuestPath = (path: string): boolean =>
-  path.startsWith(`${GUEST_PATH_PREFIX}/`) || path === GUEST_CLAIM_PATH || path === GUEST_RPC_PATH;
+  path.startsWith(`${GUEST_PATH_PREFIX}/`) || path.startsWith(`${GUEST_ASSETS_PATH}/`) || path === GUEST_CLAIM_PATH || path === GUEST_RPC_PATH;
 
 export const guestCookieName = (linkId: string): string => `${GUEST_COOKIE}_${linkId.replace(/-/g, "")}`;
 
@@ -38,81 +43,30 @@ const json = (body: unknown, status: number, headers: Record<string, string> = {
 
 const pathOf = (url: string) => new URL(url, "http://guest").pathname;
 
-/** The guest's page: reads the chat every few seconds; proposes messages that wait for the owner. */
-export const guestPage = (): string => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Aftermath guest</title>
-<style>
-:root{color-scheme:light dark;--bg:Canvas;--fg:CanvasText;--muted:GrayText;--gap:12px}
-body{margin:0;font:14px/1.5 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
-main{max-width:720px;margin:0 auto;padding:var(--gap);display:flex;flex-direction:column;gap:var(--gap);min-height:100vh;box-sizing:border-box}
-h1{font-size:16px;margin:0}.muted{color:var(--muted);font-size:12px}
-#lines{display:flex;flex-direction:column;gap:var(--gap);flex:1}
-.line{white-space:pre-wrap;padding:var(--gap);border-radius:8px;border:1px solid color-mix(in srgb,var(--fg) 15%,transparent)}
-.user{align-self:flex-end;max-width:85%}.waiting{opacity:.6;border-style:dashed}
-[hidden]{display:none!important}form{display:flex;gap:var(--gap)}textarea{flex:1;font:inherit;padding:8px;border-radius:8px;min-height:44px}
-button{font:inherit;padding:8px 16px;border-radius:8px}
-</style></head>
-<body><main>
-<h1 id="title" data-testid="guest-title">…</h1>
-<div id="status" class="muted" data-testid="guest-status"></div>
-<div id="lines" data-testid="guest-lines"></div>
-<form id="form"><textarea id="text" data-testid="guest-input" placeholder="Message"></textarea><button data-testid="guest-send">Propose</button></form>
-</main>
-<script>
-(() => {
-  const token = location.pathname.split("/").pop();
-  const $ = (id) => document.getElementById(id);
-  let linkId = null, seq = 0, stopped = false;
-  const stop = (text) => { stopped = true; $("status").textContent = text; $("form").hidden = true; };
-  const call = async (tag, payload) => {
-    const id = String(++seq);
-    const r = await fetch(${JSON.stringify(GUEST_RPC_PATH)} + "?link=" + encodeURIComponent(linkId), {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }),
-    });
-    if (!r.ok) throw new Error("ended");
-    const messages = await r.json();
-    const exit = (Array.isArray(messages) ? messages : [messages]).find((m) => m && m._tag === "Exit");
-    if (!exit || exit.exit._tag !== "Success") throw new Error(JSON.stringify(exit ? exit.exit : messages));
-    return exit.exit.value;
-  };
-  const line = (cls, text) => { const d = document.createElement("div"); d.className = "line " + cls; d.textContent = text; return d; };
-  const render = (chat) => {
-    $("title").textContent = chat.title;
-    $("status").textContent = "Guest view · expires " + new Date(chat.expiresAt).toLocaleString();
-    const box = $("lines"); box.replaceChildren();
-    for (const l of chat.lines) box.append(line(l.role, l.text));
-    for (const w of chat.waiting) { const d = line("user waiting", w.text); d.dataset.testid = "guest-waiting"; d.title = ${JSON.stringify(GUEST_COPY.waiting)}; box.append(d); }
-  };
-  const refresh = async () => {
-    if (stopped) return;
-    try { render(await call("GuestReadChat", {})); }
-    catch { stop(${JSON.stringify(GUEST_COPY.expired)}); }
-  };
-  $("form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const text = $("text").value;
-    if (text.trim() === "") return;
-    try { await call("GuestProposeMessage", { text }); $("text").value = ""; $("status").textContent = ${JSON.stringify(GUEST_COPY.waiting)}; await refresh(); }
-    catch (err) { $("status").textContent = String(err.message); }
-  });
-  (async () => {
-    const r = await fetch(${JSON.stringify(GUEST_CLAIM_PATH)}, { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ token }) });
-    if (r.status === ${HTTP_CONFLICT}) return stop(${JSON.stringify(GUEST_COPY.otherBrowser)});
-    if (!r.ok) return stop(${JSON.stringify(GUEST_COPY.expired)});
-    linkId = (await r.json()).linkId;
-    await refresh();
-    setInterval(refresh, 3000);
-  })();
-})();
-</script></body></html>`;
+/** Where the guest's page is built (`apps/web/vite.guest.config.ts`): beside this server's bundle, in the repo and in the packaged app. */
+export const GUEST_WEB_DIR = fileURLToPath(new URL("../../../apps/web/dist/guest", import.meta.url));
+const GUEST_PAGE = "guest.html";
+const FONTS = "fonts/";
+/** A file of the page: plain names only, so no path leaves the folder. */
+const ASSET_PATTERN = /^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+const ASSET_TYPES: Readonly<Record<string, string>> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+};
+/** The page's own files only: its scripts, no inline ones; no picture, frame or address but this host's. */
+const PAGE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const readFileOf = (path: string) => Effect.tryPromise(() => readFile(path)).pipe(Effect.orElseSucceed(() => undefined));
 
 /**
  * The guest routes, for the loopback app and the LAN app. `rpc` is the guest RPC server's HTTP
  * effect (the served group, the same handlers and guard as `/rpc`).
  */
-export const guestRoutes = (rpc: Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest | Scope.Scope>) =>
+export const guestRoutes = (rpc: Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest | Scope.Scope>, webDir: string = GUEST_WEB_DIR) =>
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -125,14 +79,37 @@ export const guestRoutes = (rpc: Effect.Effect<HttpServerResponse.HttpServerResp
           const request = yield* HttpServerRequest.HttpServerRequest;
           const token = pathOf(request.url).slice(GUEST_PATH_PREFIX.length + 1);
           if (!TOKEN_PATTERN.test(token)) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
-          return HttpServerResponse.text(guestPage(), {
+          const page = yield* readFileOf(join(webDir, GUEST_PAGE));
+          // A host that ships no page (a server install): no guest can reach one there either.
+          if (page === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+          return HttpServerResponse.text(page.toString("utf8"), {
             status: HTTP_OK,
             contentType: "text/html; charset=utf-8",
             headers: {
               ...NO_STORE,
-              "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+              "content-security-policy": PAGE_CSP,
               "x-frame-options": "DENY",
+              "x-content-type-options": "nosniff",
             },
+          });
+        }),
+      );
+
+      yield* router.add(
+        "GET",
+        `${GUEST_ASSETS_PATH}/*`,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const path = pathOf(request.url).slice(GUEST_ASSETS_PATH.length + 1);
+          const type = ASSET_TYPES[extname(path)];
+          // The fonts are the app's own copies, beside the page's folder.
+          const file = !ASSET_PATTERN.test(path) || type === undefined ? undefined : yield* readFileOf(join(path.startsWith(FONTS) ? dirname(webDir) : webDir, path));
+          if (file === undefined || type === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+          return HttpServerResponse.uint8Array(file, {
+            status: HTTP_OK,
+            contentType: type,
+            // A built file's name carries its hash; a font's does not.
+            headers: { "cache-control": path.startsWith(FONTS) ? "public, max-age=86400" : "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" },
           });
         }),
       );

@@ -20,6 +20,10 @@ final class StreamReader: @unchecked Sendable {
     let stream: ByteStream
     var buffer: Data
     var offset: Int = 0
+    private let clock = NSLock()
+    private var heard: ContinuousClock.Instant?
+    /// When the last bytes came (read from other threads).
+    var lastBytes: ContinuousClock.Instant? { clock.withLock { heard } }
 
     private static let compactThreshold = 64 * 1024
 
@@ -48,6 +52,7 @@ final class StreamReader: @unchecked Sendable {
     func fill() async throws -> Bool {
         let chunk = try await stream.receive()
         if chunk.isEmpty { return false }
+        clock.withLock { heard = .now }
         buffer.append(chunk)
         return true
     }
@@ -195,6 +200,9 @@ public final class StreamWebSocket: TextSocket, @unchecked Sendable {
     let lock = NSLock()
     var closedLocally = false
     var live: ByteStream?
+    private var liveReader: StreamReader?
+
+    public var lastBytes: ContinuousClock.Instant? { lock.withLock { liveReader }?.lastBytes }
 
     public init(url: URL, headers: [String: String], timeout: TimeInterval, open: @escaping @Sendable () async throws -> ByteStream) {
         connecting = Task {
@@ -239,6 +247,7 @@ public final class StreamWebSocket: TextSocket, @unchecked Sendable {
         let closed = lock.withLock { () -> Bool in
             if closedLocally { return true }
             live = reader.stream
+            liveReader = reader
             return false
         }
         if closed {

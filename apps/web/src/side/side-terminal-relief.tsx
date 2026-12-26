@@ -3,11 +3,11 @@ import { Button } from "@/components/ui/button";
 import { call } from "@/data/connection";
 import { chatHasPanel, closeDockTerminalsOf, useDockState } from "@/dock/dock-store";
 import { closeTerminal } from "@/terminal/terminal-client";
-import { closeTab, sideTerminalTabs, subscribeSideTabs } from "./side-tabs-store";
+import { closeTab, panelTabs, sideTerminalTabs, subscribeSideTabs } from "./side-tabs-store";
 
 /*
- * Column PTYs are held for as long as their tab exists, out of sight once their chat's dock tab
- * is closed, yet they count toward the server's terminal limit and keep a worktree from being
+ * Column PTYs are held for as long as their tab exists, even once their chat's dock tab
+ * is closed, and they count toward the server's terminal limit and keep a worktree from being
  * removed (final review I3). These make them reachable: a chat's terminals end on request (a
  * refused worktree removal offers it), and at the limit the column terminals of chats with no
  * dock tab are the first offered to close.
@@ -32,8 +32,8 @@ const closedOnServer = async (ids: Iterable<string>): Promise<void> => {
   await Promise.all([...ids].map((terminalId) => call((c) => c.CloseTerminal({ terminalId }))));
 };
 
-/** Column terminal tabs whose chat has no dock panel now. */
-const closedChatTerminals = () => sideTerminalTabs().filter((t) => !chatHasPanel(t.key));
+/** Column terminal tabs whose chat has no dock panel now, less the one the column shows. */
+const closedChatTerminals = () => sideTerminalTabs().filter((t) => !chatHasPanel(t.key) && t.tabId !== panelTabs().activeId);
 
 /** Closes the column terminals of chats with no dock tab; resolves once the server let go of them. */
 export const closeClosedChatTerminals = async (): Promise<number> => {

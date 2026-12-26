@@ -19,6 +19,8 @@ export interface StartRequest {
   readonly id: string;
   readonly locale: string;
   readonly words: readonly string[];
+  /** The recogniser asked for; anything but "whisper" is Apple's. */
+  readonly engine: "apple" | "whisper";
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -39,7 +41,7 @@ export const parseStart = (payload: unknown): StartRequest | null => {
     .map((w) => w.trim())
     .filter((w) => w !== "" && w.length <= MAX_WORD_LENGTH)
     .slice(0, MAX_WORDS);
-  return { id, locale, words };
+  return { id, locale, words, engine: o.engine === "whisper" ? "whisper" : "apple" };
 };
 
 /** `{ id }` (stop, cancel). */
@@ -112,9 +114,9 @@ export const parseHelperLine = (line: string): HelperMessage | null => {
   }
 };
 
-/** The helper's command lines. */
-export const startLine = (r: StartRequest): string =>
-  `${JSON.stringify({ type: "start", id: r.id, locale: r.locale, words: r.words })}\n`;
+/** The helper's command lines. `whisper`: the folder of the Whisper model that reads the dictation. */
+export const startLine = (r: StartRequest, whisper: string | null = null): string =>
+  `${JSON.stringify({ type: "start", id: r.id, locale: r.locale, words: r.words, ...(whisper === null ? {} : { whisper }) })}\n`;
 export const audioLine = (id: string, pcm: Uint8Array): string =>
   `${JSON.stringify({ type: "audio", id, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString("base64") })}\n`;
 export const stopLine = (id: string): string => `${JSON.stringify({ type: "stop", id })}\n`;

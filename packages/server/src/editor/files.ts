@@ -6,6 +6,8 @@ import {
   EDITOR_MAX_DIR_ENTRIES,
   EDITOR_MAX_FILE_BYTES,
   EDITOR_MAX_FILES,
+  EDITOR_VIEWED,
+  EDITOR_VIEWED_MAX_BYTES,
   type EditorDirEntry,
   type EditorFile,
   EditorRefused,
@@ -121,6 +123,16 @@ export const readEditorFile = async (co: Checkout, rel: string): Promise<EditorF
   const etag = etagOf(bytes);
   const text = decodeText(bytes);
   return text === null ? { kind: "binary", etag, size: bytes.length } : { kind: "text", content: text, etag, size: bytes.length };
+};
+
+/** A file the Editor shows as what it is (a PDF, a spreadsheet), whole. */
+export const readEditorBytes = async (co: Checkout, rel: string): Promise<Uint8Array> => {
+  const abs = must(resolveIn(co, rel));
+  if (!EDITOR_VIEWED.test(abs)) throw refused("io", "Opening the file: it is not one the editor shows");
+  const st = await stat(abs).catch(io("Opening the file"));
+  if (!st.isFile()) throw refused("io", "Opening the file: that is not a file");
+  if (st.size > EDITOR_VIEWED_MAX_BYTES) throw refused("too-large", "The file is too large to show here");
+  return readFile(abs).catch(io("Opening the file"));
 };
 
 /** The etag of the file now, or null when it is gone (or no longer a file). */

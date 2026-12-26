@@ -138,6 +138,8 @@ export interface BoardJobs {
     readonly threadId: string;
     readonly cwd: string;
     readonly sandbox: SuiteSandbox | undefined;
+    /** The sandbox reaches only this computer (the project's allowed hosts are on): said to the agent. */
+    readonly localOnly?: boolean;
     readonly env: Readonly<Record<string, string | undefined>>;
   }) => TurnToolServer;
   /** The server is closing: every job's group goes (the next boot sweeps what is left). */
@@ -375,7 +377,10 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
           "restarted) does not end it. Use it instead of a background Bash command for such work. It returns at once with the job's " +
           "id and its log file (under this chat's folder, in .aftermath/jobs: Read it to follow the output). When the job ends, its exit code and the tail of its log are posted to " +
           "this chat, and your next turn is told. The owner sees it running in the chat and can stop it. A sandboxed chat's job runs " +
-          "in the same sandbox.",
+          "in the same sandbox." +
+          (turn.localOnly === true
+            ? " This project allows only listed internet hosts, so here a job reaches this computer alone: download or install with Bash first."
+            : ""),
         params: [
           { name: "command", description: "The shell command (run with /bin/sh -c).", required: true },
           { name: "title", description: "What the job is, for the owner, in two to four plain words: \"Checkout test\", \"Web app\". No command, no path.", required: false },

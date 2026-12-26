@@ -17,8 +17,9 @@ const FILL: Record<StatusTone, string> = {
 const percent = (value: number, max: number): number => (max <= 0 ? 0 : Math.min(100, Math.max(0, (value / max) * 100)));
 
 /**
- * How far a task has come (`role="progressbar"`). `value` null: under way, amount unknown (the
- * bar shows no fill, and says so to assistive tech). Needs an accessible name (`aria-label`).
+ * How far a task has come (`role="progressbar"`). `value` null: under way, amount unknown (a short
+ * fill travels along the bar; under Reduce Motion the whole bar is faintly filled, and assistive
+ * tech is told no amount). Needs an accessible name (`aria-label`).
  */
 function Progress({
   value,
@@ -41,8 +42,12 @@ function Progress({
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
-        className={cn("h-full rounded-full transition-transform duration-(--motion-base) ease-(--motion-easing)", FILL[tone])}
-        style={{ transform: `translateX(-${100 - percent(value ?? 0, max)}%)` }}
+        className={cn(
+          "h-full rounded-full",
+          value === null ? "am-progress-unknown" : "transition-transform duration-(--motion-base) ease-(--motion-easing)",
+          FILL[tone],
+        )}
+        style={value === null ? undefined : { transform: `translateX(-${100 - percent(value, max)}%)` }}
       />
     </ProgressPrimitive.Root>
   );

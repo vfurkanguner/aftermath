@@ -3,6 +3,7 @@ import {
   AGENT_BUILTINS,
   buildCatalog,
   fillInOf,
+  promptFillInOf,
   commandQuery,
   completeCommand,
   type ComposerCommand,
@@ -107,6 +108,11 @@ describe("the composer's text", () => {
     expect(filterCommands(all, "")).toBe(all);
   });
 
+  it("/skills lists every skill, a plugin's too, after the matches", () => {
+    const all = [cmd("deploy", "project"), cmd("gh:review-pr", "plugin"), cmd("pdf", "skill"), cmd("gh:triage", "skill"), cmd("find-skills", "skill")];
+    expect(filterCommands(all, "skills").map((c) => c.name)).toEqual(["find-skills", "pdf", "gh:triage"]);
+  });
+
   it("completes a pick to the command and a space, and parses what is sent", () => {
     expect(completeCommand(cmd("review", "builtin"))).toBe("/review ");
     expect(parseCommand("/review  src/a.ts now ")).toEqual({ name: "review", args: "src/a.ts now" });
@@ -114,4 +120,12 @@ describe("the composer's text", () => {
     expect(parseCommand("not /a command")).toBeNull();
     expect(parseCommand("/")).toBeNull();
   });
+});
+
+it("/design is a prompt of Aftermath's for an agent without its own", () => {
+  expect(promptFillInOf("/design Checkout in\nthree steps", [])).toContain("Checkout in\nthree steps");
+  expect(promptFillInOf("/design", [])).toContain("Ask them");
+  expect(promptFillInOf("/design x", [cmd("design", "skill")])).toBeNull();
+  expect(promptFillInOf("/loop 5m x", [])).toBeNull();
+  expect(promptFillInOf("a /design", [])).toBeNull();
 });

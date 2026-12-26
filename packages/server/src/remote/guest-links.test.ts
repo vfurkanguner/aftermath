@@ -156,6 +156,14 @@ describe("what a guest reads", () => {
       { role: "assistant", text: "On it." },
     ]);
   });
+
+  test("what the agent says after a step is a paragraph of its own", () => {
+    const delta = (partId: string, text: string, turn_id = "a") => ({ type: "text-delta", turn_id, body: JSON.stringify({ type: "text-delta", partId, text }) });
+    expect(guestLines([delta("p1", "Looking "), delta("p1", "now."), delta("p2", "**Whisper:** yes"), delta("p1", "Next.", "b")])).toEqual([
+      { role: "assistant", text: "Looking now.\n\n**Whisper:** yes" },
+      { role: "assistant", text: "Next." },
+    ]);
+  });
 });
 
 const dirs: string[] = [];

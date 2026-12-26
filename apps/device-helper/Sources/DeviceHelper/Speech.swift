@@ -18,8 +18,12 @@ import Speech
 // Audio is base64 PCM, signed 16-bit little-endian, mono, 16 kHz.
 //
 // In:
-//   {type:"start", id, locale, words}   locale: BCP-47, "" for the system's; words: names the
-//                                       recogniser should expect (contextual strings), may be []
+//   {type:"start", id, locale, words, whisper?}
+//                                       locale: BCP-47, "" for the system's; words: names the
+//                                       recogniser should expect (contextual strings), may be [];
+//                                       whisper: the folder of the Whisper model that reads this
+//                                       dictation (Whisper.swift; its "" locale is told from the
+//                                       speech), left out for Apple's recognisers
 //   {type:"audio", id, pcm}             the next chunk of that session's audio
 //   {type:"stop", id}                   end of speech: what is left is finalised, then `done`
 //   {type:"cancel", id}                 drop the session: `done` with cancelled true
@@ -36,8 +40,8 @@ import Speech
 //                                       language) | "locale-unavailable" (this Mac isn't offered
 //                                       its model) | "assets" (the model's download failed) |
 //                                       "speech-denied" (speech recognition not allowed; the
-//                                       legacy recogniser needs it) | "analyzer";
-//                                       the session's `done` follows
+//                                       legacy recogniser needs it) | "analyzer" |
+//                                       "whisper-failed" (its model didn't load or read); the session's `done` follows
 //   {type:"done", id, text, cancelled}  the last message of every session
 // Unreadable lines and commands for another session are skipped (stderr). End of stdin ends the
 // process, exit 0.
@@ -45,7 +49,7 @@ import Speech
 /// Everything the reader thread hands to the session loop (parsed there, so only Sendable values
 /// cross threads).
 enum SpeechCommand: Sendable {
-    case start(id: String, locale: String, words: [String])
+    case start(id: String, locale: String, words: [String], whisper: String?)
     case audio(id: String, pcm: Data)
     case stop(id: String)
     case cancel(id: String)
@@ -64,7 +68,7 @@ enum SpeechCommand: Sendable {
         case "start":
             let locale = object["locale"] as? String ?? ""
             let words = (object["words"] as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
-            return .start(id: id, locale: locale, words: Array(words.prefix(maxWords)))
+            return .start(id: id, locale: locale, words: Array(words.prefix(maxWords)), whisper: object["whisper"] as? String)
         case "audio":
             guard let base64 = object["pcm"] as? String, let pcm = Data(base64Encoded: base64) else { return nil }
             return .audio(id: id, pcm: pcm)
@@ -551,9 +555,18 @@ final class LegacyRecognition: @unchecked Sendable {
     }
 }
 
-/// One dictation: from `start` to its `done`.
+/// One dictation, whichever recogniser runs it: from `start` to its `done`.
+protocol SpeechSession: Actor {
+    nonisolated var id: String { get }
+    func run(locale: String, words: [String]) async
+    func append(_ pcm: Data) async
+    func stop() async
+    func cancel() async
+}
+
+/// One dictation on Apple's recognisers.
 @available(macOS 26.0, *)
-actor DictationSession {
+actor DictationSession: SpeechSession {
     nonisolated let id: String
     private var analyzer: SpeechAnalyzer?
     /// Set instead of `analyzer`/`input` when the legacy recogniser runs the dictation.
@@ -758,13 +771,13 @@ actor DictationSession {
 /// Routes commands to the one current session; a new `start` cancels the one before it.
 @available(macOS 26.0, *)
 actor SpeechHub {
-    private var current: DictationSession?
+    private var current: (any SpeechSession)?
 
     func handle(_ command: SpeechCommand) async {
         switch command {
-        case let .start(id, locale, words):
+        case let .start(id, locale, words, whisper):
             if let old = current { await old.cancel() }
-            let session = DictationSession(id: id)
+            let session: any SpeechSession = whisper.map { WhisperSession(id: id, model: $0) } ?? DictationSession(id: id)
             current = session
             Task { await session.run(locale: locale, words: words) }
         case let .audio(id, pcm):

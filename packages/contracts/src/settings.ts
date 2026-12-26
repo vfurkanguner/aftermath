@@ -38,7 +38,7 @@ export const SANDBOX_PATH_MAX = 1024;
 
 /**
  * The sandbox a chat the owner opens starts with (its header menu changes it per chat after). Off
- * by default: the owner turns it on in Settings › Sandbox. Card and review chats keep "on".
+ * by default: the owner turns it on in Settings › Sandbox. The board's threads: `agentThreadSandbox`.
  */
 export const NEW_CHAT_SANDBOX_DEFAULT: SandboxMode = "off";
 
@@ -53,6 +53,11 @@ export const SandboxPrefs = Schema.Struct({
   /** Absent in settings stored before it existed: `NEW_CHAT_SANDBOX_DEFAULT`. */
   newChats: Schema.optionalKey(Schema.Literals(SANDBOX_MODES)),
   /**
+   * The sandbox the threads the board starts (a card's, its review's, a goal's planning) begin
+   * with. Absent: what new threads start with (`agentThreadSandbox`).
+   */
+  agentThreads: Schema.optionalKey(Schema.Literals(SANDBOX_MODES)),
+  /**
    * Approvals (onboarding's Preferences, Settings › Sandbox): the mode a chat the owner opens
    * starts in, `ask` (every edit and command asks) or `auto`. Absent: `NEW_CHAT_MODE_DEFAULT`.
    */
@@ -64,6 +69,15 @@ export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
 
 /** The sandbox a new owner chat starts with under `prefs`. */
 export const newChatSandbox = (prefs: SandboxPrefs): SandboxMode => prefs.newChats ?? NEW_CHAT_SANDBOX_DEFAULT;
+
+/**
+ * The sandbox a thread the board starts begins with: the owner's choice, else what new threads
+ * start with (off as shipped). A team that locks new threads to "on" holds for these too.
+ */
+export const agentThreadSandbox = (prefs: SandboxPrefs, newChatsLocked: boolean): SandboxMode => {
+  const newChats = newChatSandbox(prefs);
+  return newChatsLocked && newChats === "on" ? "on" : (prefs.agentThreads ?? newChats);
+};
 
 /** The permission mode a new owner chat starts in under `prefs`. */
 export const newChatMode = (prefs: SandboxPrefs | null | undefined): NewChatMode => prefs?.newChatMode ?? NEW_CHAT_MODE_DEFAULT;

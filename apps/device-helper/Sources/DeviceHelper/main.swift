@@ -11,6 +11,10 @@ import IOSurface
 //                                           stream that booted simulator over stdio (Protocol.swift);
 //                                           --set names a non-default device set (simctl --set)
 //   aftermath-device-helper --speech        on-device dictation over stdio (Speech.swift)
+//                                           [--whisper <model> [--words a,b]]: with Whisper instead
+//   aftermath-device-helper --whisper-warm <model>   loads the Whisper model once (Whisper.swift)
+//   aftermath-device-helper --speak [--voice <id>]   reads stdin aloud in its own language (Speak.swift)
+//   aftermath-device-helper --voices        one JSON line: the voices on this Mac
 //   aftermath-device-helper --tcc-probe     one JSON line {screenRecording, accessibility}: what THIS process
 //                                           (a plain child of Aftermath, as an agent's Bash is) may do; never asks
 //   aftermath-device-helper --speech-file <path> [--locale <id>]
@@ -251,7 +255,21 @@ if arguments.first == "--speech" {
 if arguments.first == "--speech-file", arguments.count >= 2 {
     let localeIndex = arguments.firstIndex(of: "--locale")
     let locale = localeIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? ""
+    if let at = arguments.firstIndex(of: "--whisper"), at + 1 < arguments.count {
+        let words = arguments.firstIndex(of: "--words").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? ""
+        runWhisperFile(path: arguments[1], model: arguments[at + 1], locale: locale, words: words.split(separator: ",").map(String.init))
+    }
     runSpeechFile(path: arguments[1], locale: locale)
+}
+if arguments.first == "--whisper-warm", arguments.count == 2 {
+    runWhisperWarm(model: arguments[1])
+}
+// Voice mode's replies read aloud (Speak.swift).
+if arguments.first == "--voices" {
+    runVoices()
+}
+if arguments.first == "--speak" {
+    runSpeak(voice: arguments.count >= 3 && arguments[1] == "--voice" ? arguments[2] : "")
 }
 // Task 5b: a device set is required. Aftermath's devices live in its own set; without `--set` the
 // helper would reach the owner's default set, so it refuses instead (defence in depth).
@@ -260,5 +278,5 @@ if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
    !arguments[setIndex + 1].isEmpty, !arguments[setIndex + 1].hasPrefix("--") {
     runStream(udid: arguments[index + 1], deviceSetPath: arguments[setIndex + 1])
 }
-log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>] | --tcc-probe")
+log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>] | --speak [--voice <id>] | --voices | --tcc-probe")
 exit(ExitCode.usage)
