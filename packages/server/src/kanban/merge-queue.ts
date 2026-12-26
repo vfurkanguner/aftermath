@@ -973,6 +973,13 @@ export interface MergeDeps {
       }
     | { readonly resolved: false; readonly reason: string }
   >;
+  /** Board Workflow v2.1: `tier2PreMerge` heavy checks from `aftermath.workflow.json` run inside `mergeOne` (optional). */
+  readonly workflowHeavyChecks?: (p: {
+    readonly projectId: string;
+    readonly treePath: string;
+    readonly changedFiles: ReadonlyArray<string>;
+    readonly risk: RiskLevel;
+  }) => Effect.Effect<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>>;
   /** Board Workflow v2.1 (Phase 5): repo-external hidden holdout verification checks with sanitized output (optional). */
   readonly hiddenChecks?: (p: {
     readonly projectId: string;
@@ -1676,7 +1683,30 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         // the app's life-cycle tests (`--core`), so a merge never lands on an unverified main
         // unchecked on what every user hits.
         const unverified = deps.mainUnverified === undefined ? null : yield* deps.mainUnverified(projectId);
-        const resolved = withCoreSet(runnableChecks(all), unverified);
+        const baseResolved = withCoreSet(runnableChecks(all), unverified);
+        const extraHeavy =
+          deps.workflowHeavyChecks === undefined
+            ? []
+            : yield* deps
+                .workflowHeavyChecks({
+                  projectId,
+                  treePath: path,
+                  changedFiles: paths,
+                  risk: card.risk ?? "normal",
+                })
+                .pipe(Effect.catchCause(() => Effect.succeed([])));
+        const seenCmds = new Set(baseResolved.map((c) => `${c.dir}\0${c.command}`));
+        const resolved = [
+          ...baseResolved,
+          ...extraHeavy
+            .filter((c) => !seenCmds.has(`${c.dir}\0${c.command}`))
+            .map((c): ResolvedCheck & { readonly configured: string } => ({
+              label: c.label,
+              dir: c.dir,
+              command: c.command,
+              configured: c.command,
+            })),
+        ];
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         // AFT-629: where each check runs, chosen before anything is installed (a check no machine
         // may run now waits, like a service that is down: retried on the sync cycle).

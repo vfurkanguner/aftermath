@@ -800,6 +800,36 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
 };
 
 /**
+ * Resolves `tier2PreMerge` heavy checks declared in `aftermath.workflow.json` (e.g. `device-helper-build`)
+ * so `mergeOne` runs them pre-merge whenever `optimisticPostMerge` is false (or on `strict` / deploy paths).
+ */
+export const resolvePreMergeHeavyChecks = (p: {
+  readonly repoRoot: string;
+  readonly treePath: string;
+  readonly changedFiles: ReadonlyArray<string>;
+  readonly risk: RiskLevel;
+}): Effect.Effect<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>> =>
+  Effect.gen(function* () {
+    const realRoot = realpathOrSelf(p.repoRoot);
+    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) return [];
+    const resolved = yield* resolveCardChecks({
+      trustedRepoRoot: realRoot,
+      worktree: p.treePath,
+      changedFiles: p.changedFiles,
+      risk: p.risk,
+      stage: "merge",
+    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (resolved === null || !resolved.ok) return [];
+    const plan = planVerification({
+      config: resolved.config,
+      risk: p.risk,
+      checks: resolved.checks,
+      changedFiles: p.changedFiles,
+    });
+    return plan.tier2PreMerge.map((c) => ({ label: c.label, dir: c.dir, command: c.command }));
+  });
+
+/**
  * Prepares JS/TS dependencies (cloning root + workspace `node_modules` from the project checkout
  * or running frozen-lockfile install via `prepareDependencies`) inside a freshly reset warm slot.
  * Non-JS repos (no tracked `package.json`) return `{ ok: true, kind: "none" }` immediately.

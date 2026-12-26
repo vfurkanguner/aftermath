@@ -40,6 +40,7 @@ import {
   acquireMergeWarmSlot,
   mergeBatchSizeFor,
   resolveMechanicalConflictDetached,
+  resolvePreMergeHeavyChecks,
   runHiddenHoldoutChecks,
   runPostMergeDeferredChecks,
 } from "./workflow-v2-runtime.js";
@@ -544,6 +545,18 @@ export const startMergeQueue = (
             reason: "conflict fixer failed",
           }),
         ),
+      // Board Workflow v2.1: run `tier2PreMerge` heavy checks from `aftermath.workflow.json` pre-merge.
+      workflowHeavyChecks: ({ projectId, treePath, changedFiles: files, risk }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return [];
+          return yield* resolvePreMergeHeavyChecks({
+            repoRoot: project.path,
+            treePath,
+            changedFiles: files,
+            risk,
+          });
+        }).pipe(orElse<ReadonlyArray<{ readonly label: string; readonly dir: string; readonly command: string }>>([])),
       // Board Workflow v2.1 (Phase 5, B3): Repo-external Hidden Holdout Verification Checks (fail-closed).
       hiddenChecks: ({ projectId, treePath }) =>
         Effect.gen(function* () {

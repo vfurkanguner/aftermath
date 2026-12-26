@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ import {
   formatStewardFixGuidance,
   mergeBatchSizeFor,
   resolveMechanicalConflictDetached,
+  resolvePreMergeHeavyChecks,
   runHiddenHoldoutChecks,
   runParallelTier1Checks,
   runPostMergeDeferredChecks,
@@ -545,6 +546,32 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     );
     expect(hiddenFail.kind).toBe("check-failed");
     expect(sentBackNote).toContain("Hidden invariant failed (sanitized)");
+
+    // Prove mergeOne executes workflowHeavyChecks (e.g. device-helper-build) pre-merge and rejects on failure!
+    const c5 = await makeCard("c5", "f5.ts", "export const e = 5;\n");
+    allCards.push(c5);
+    const ranHeavyCmds: string[] = [];
+    const heavyFail = await Effect.runPromise(
+      mergeOne(
+        {
+          ...deps,
+          workflowHeavyChecks: () =>
+            Effect.succeed([{ label: "Swift device-helper build", dir: "", command: "swift build --heavy" }]),
+          runCheck: (spec) =>
+            Effect.sync(() => {
+              ranHeavyCmds.push(spec.command);
+              // Fail only on c5's merged tree (containing f5.ts); pass on main so mainRedWhy blames the card.
+              if (spec.command === "swift build --heavy" && existsSync(join(spec.cwd, "f5.ts"))) {
+                return { kind: "failed" as const, exitCode: 1, tail: "swift compile error", timedOut: false };
+              }
+              return { kind: "passed" as const };
+            }),
+        },
+        "c5",
+      ),
+    );
+    expect(ranHeavyCmds).toContain("swift build --heavy");
+    expect(heavyFail.kind).toBe("check-failed");
   }, 30_000);
 
   it("auto-resolves mechanical additive & JSON conflicts in-queue via mergeOne and fails closed on semantic/strict conflicts", async () => {
@@ -751,6 +778,28 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     expect(plan.tier0.some((c) => c.def.id === "typecheck")).toBe(true);
     expect(plan.tier1Parallel.some((c) => c.def.id === "unit-tests")).toBe(true);
     expect(plan.needsTestWritingTurn).toBe(false);
+
+    // Pre-merge heavy checks: 0 for non-device-helper changes, device-helper-build when apps/device-helper/** changes on darwin!
+    const heavyUnrelated = await Effect.runPromise(
+      resolvePreMergeHeavyChecks({
+        repoRoot,
+        treePath: repoRoot,
+        changedFiles: ["packages/contracts/src/workflow.ts"],
+        risk: "normal",
+      }),
+    );
+    expect(heavyUnrelated).toEqual([]);
+    if (process.platform === "darwin") {
+      const heavySwift = await Effect.runPromise(
+        resolvePreMergeHeavyChecks({
+          repoRoot,
+          treePath: repoRoot,
+          changedFiles: ["apps/device-helper/Sources/main.swift"],
+          risk: "normal",
+        }),
+      );
+      expect(heavySwift.some((c) => c.label === "Swift device-helper build")).toBe(true);
+    }
 
     // Regression #11: warm slots directory is allowed to bind unix sockets under harnessCwdSockets
     expect(harnessCwdSockets(repoRoot, join(repoRoot, ".aftermath", "slots", "slot-1"), [])).toBe(true);
