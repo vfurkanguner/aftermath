@@ -123,6 +123,8 @@ export interface ThreadMoveConfig {
   readonly now?: () => number;
   /** AFT-645: how this machine runs an agent's login (tests: a stand-in); default the CLI's own in a PTY. */
   readonly spawnLogin?: SpawnLogin;
+  /** An Aftermath Cloud host: an agent CLI that is missing is installed by its sign-in. */
+  readonly managed?: boolean;
 }
 
 const isSignInAgent = (v: unknown): v is SignInAgent => typeof v === "string" && (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(v);
@@ -140,7 +142,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     const now = config.now ?? Date.now;
     const signIn = makeAgentSignIn({
-      spawnLogin: config.spawnLogin ?? ptyLogin(config.accounts),
+      spawnLogin: config.spawnLogin ?? ptyLogin(config.accounts, config.managed),
       // Re-read the agent's default account, so the move's readiness check sees the new login.
       afterDone: (agent) => config.accounts.defaultFor(agent).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
     });

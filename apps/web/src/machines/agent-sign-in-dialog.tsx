@@ -11,8 +11,9 @@ import { fill } from "@/chat/moves";
 /*
  * AFT-645: signs the agent in on another of the owner's machines (a server reached over SSH) with a
  * link, no terminal. The other machine runs the agent's own login (Claude Code `claude auth login`,
- * Codex `codex login --device-auth`); this dialog shows its link to open in the owner's browser,
- * Codex's code to enter there, and a field for the code Claude's page gives back. The credentials
+ * Codex `codex login --device-auth`, Antigravity `agy login --no-browser`); this dialog shows its link
+ * to open in the owner's browser, Codex's code to enter there, and a field for the code the other
+ * pages give back. The credentials
  * stay there. If the login cannot start there, the terminal (`ssh -t <alias> … login`) is the way.
  */
 

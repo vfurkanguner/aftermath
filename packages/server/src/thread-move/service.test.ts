@@ -563,5 +563,6 @@ test("a sign-in started from A runs on B: its link and code, then done", async (
   expect(await Effect.runPromise(A.moves.agentSignIns("host-B"))).toEqual([
     { agent: "claude", signedIn: true },
     { agent: "codex", signedIn: true },
+    { agent: "antigravity", signedIn: true },
   ]);
 });

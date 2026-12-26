@@ -362,7 +362,7 @@ export const MOVE_COPY = {
 } as const;
 
 /** AFT-645: the agents a server sign-in can start (their CLI's own login). */
-export const SIGN_IN_AGENTS = ["claude", "codex"] as const;
+export const SIGN_IN_AGENTS = ["claude", "codex", "antigravity"] as const;
 export type SignInAgent = (typeof SIGN_IN_AGENTS)[number];
 
 /**
@@ -400,7 +400,7 @@ export const HostAgentSignIn = Schema.Struct({ agent: Schema.Literals(SIGN_IN_AG
 export type HostAgentSignIn = typeof HostAgentSignIn.Type;
 
 export const SIGN_IN_COPY = {
-  agentLabel: { claude: "Claude Code", codex: "Codex" } satisfies Record<SignInAgent, string>,
+  agentLabel: { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" } satisfies Record<SignInAgent, string>,
   /** The note's action beside the picker, and the dialog's title. */
   action: "Sign in to {agent} on {machine}",
   title: "Sign in to {agent}",
@@ -437,7 +437,7 @@ export const SIGN_IN_COPY = {
     offline: "{machine} is not reachable.",
     gone: "The sign-in has ended. Start it again.",
   } satisfies Record<RemoteSignInFailure, string>,
-  install: { claude: "npm i -g @anthropic-ai/claude-code", codex: "npm i -g @openai/codex" } satisfies Record<SignInAgent, string>,
+  install: { claude: "npm i -g @anthropic-ai/claude-code", codex: "npm i -g @openai/codex", antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash" } satisfies Record<SignInAgent, string>,
 } as const;
 
 /** Local (`HOST_ONLY`): push a thread to a paired host, watch every move, cancel one. */

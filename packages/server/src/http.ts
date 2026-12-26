@@ -1354,6 +1354,7 @@ export const startServer = (
         attachmentsDir: Context.get(media, AttachmentStore).dir,
         chat: chatService,
         accounts: accountService,
+        managed: controlToken() !== undefined,
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,

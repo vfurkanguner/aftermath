@@ -78,7 +78,9 @@ RUN ln -s /opt/aftermath/claude /usr/local/bin/claude
 
 USER aftermath
 WORKDIR /home/aftermath
+# `~/.local/bin` last: the agents' own CLIs the owner installs by signing in (Codex, Antigravity).
 ENV HOME=/home/aftermath \
+    PATH=$PATH:/home/aftermath/.local/bin \
     AFTERMATH_DATA_DIR=/home/aftermath/.aftermath \
     AFTERMATH_PORT=4780 \
     NODE_ENV=production

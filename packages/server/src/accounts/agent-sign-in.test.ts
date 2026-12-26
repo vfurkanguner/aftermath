@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { type LoginProcess, makeAgentSignIn, readLoginOutput } from "./agent-sign-in.js";
+import { type LoginProcess, makeAgentSignIn, ptyLogin, readLoginOutput } from "./agent-sign-in.js";
 
 /** A login stand-in: the test prints its output and ends it. */
 const fakeLogin = () => {
@@ -46,6 +49,19 @@ describe("agent sign-in (AFT-645)", () => {
     expect((await run(signIn.get(s.id)))?.state).toBe("done");
   });
 
+  it("Antigravity's link alone asks for the code, whatever its prompt says", async () => {
+    const link = `https://accounts.google.com/o/oauth2/v2/auth?scope=${"a".repeat(600)}`;
+    expect(readLoginOutput("antigravity", `Open:\r\n${link}\r\n> `)).toEqual({ url: link, deviceCode: null, asksForCode: true });
+    expect(readLoginOutput("antigravity", "Starting\u2026").asksForCode).toBe(false);
+    const login = fakeLogin();
+    const signIn = makeAgentSignIn({ spawnLogin: () => Effect.succeed(login.proc), firstLinkWaitMs: 1000 });
+    setTimeout(() => login.print(`${link}\n`), 1);
+    const s = await run(signIn.start("antigravity"));
+    expect(s.state).toBe("waiting-for-code");
+    await run(signIn.sendCode(s.id, "4/abc"));
+    expect(login.written).toEqual(["4/abc\r"]);
+  });
+
   it("a login that fails reports failed", async () => {
     const login = fakeLogin();
     const signIn = makeAgentSignIn({ spawnLogin: () => Effect.succeed(login.proc), firstLinkWaitMs: 1000 });
@@ -61,6 +77,39 @@ describe("agent sign-in (AFT-645)", () => {
   it("no CLI to run reports cli-missing", async () => {
     const signIn = makeAgentSignIn({ spawnLogin: () => Effect.succeed(null) });
     expect(await run(signIn.start("codex"))).toMatchObject({ state: "failed", failure: "cli-missing", url: null });
+  });
+
+  it("a login still being installed answers without a link, and one cancelled meanwhile is stopped", async () => {
+    const login = fakeLogin();
+    let ready: (p: LoginProcess) => void = () => undefined;
+    const installing = Effect.promise(() => new Promise<LoginProcess>((r) => (ready = r)));
+    const signIn = makeAgentSignIn({ spawnLogin: () => installing, firstLinkWaitMs: 5, timeoutMs: 20 });
+    const s = await run(signIn.start("antigravity"));
+    expect(s).toMatchObject({ state: "started", url: null });
+    await new Promise((r) => setTimeout(r, 40));
+    let killed = false;
+    ready({ ...login.proc, kill: () => (killed = true) });
+    await tick();
+    expect(killed).toBe(true);
+    expect(await run(signIn.get(s.id))).toMatchObject({ state: "failed", failure: "timed-out" });
+  });
+
+  it("on a cloud host a missing CLI is installed first; elsewhere it is reported missing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "sign-in-"));
+    const env = { HOME: home, PATH: `/usr/bin:/bin:${home}/.local/bin` };
+    const script = `mkdir -p ${home}/.local/bin && printf '#!/bin/sh\\necho "$@ https://accounts.example/x"; read c' > ${home}/.local/bin/agy && chmod +x ${home}/.local/bin/agy`;
+    const accounts = {
+      defaultFor: () => Effect.succeed({ id: "a" }),
+      terminalCommand: (_id: string, action: string) =>
+        Effect.succeed({ command: action === "install" ? { file: "/bin/sh", args: ["-c", script], env } : { file: "agy", args: [action], env } }),
+    } as unknown as Parameters<typeof ptyLogin>[0];
+    expect(await run(ptyLogin(accounts)("antigravity"))).toBeNull();
+    const signIn = makeAgentSignIn({ spawnLogin: ptyLogin(accounts, true), firstLinkWaitMs: 5_000 });
+    expect(await run(signIn.start("antigravity"))).toMatchObject({ state: "waiting-for-code", url: "https://accounts.example/x" });
+    const again = await run(signIn.start("antigravity"));
+    expect(again.state).toBe("waiting-for-code");
+    await run(signIn.sendCode(again.id, "ok"));
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("a login nobody finishes times out; an unknown id is null", async () => {
