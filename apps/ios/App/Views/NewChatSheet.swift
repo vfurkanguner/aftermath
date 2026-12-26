@@ -77,9 +77,7 @@ struct NewChatSheet: View {
         .onChange(of: model.host.id) { pickDefaultProject() }
         .onChange(of: model.host.projects.map(\.id)) { pickDefaultProject() }
         .onChange(of: model.host.workspace == nil) { pickDefaultProject() }
-        .onChange(of: dictation.draft) {
-            if let heard = dictation.draft { model.draft.text = heard }
-        }
+        .onChange(of: model.draft.text) { dictation.edited() }
         // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
         // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
         .onDisappear {
@@ -179,13 +177,6 @@ struct NewChatSheet: View {
             }
             if dictation.denied {
                 MicOffCard { dictation.denied = false }
-            } else if let listener = dictation.listener {
-                DictationCard(text: model.draft.text, level: listener.level, startedAt: dictation.startedAt) {
-                    model.draft.text = dictation.cancel()
-                } done: {
-                    dictation.done()
-                    focused = true
-                }
             } else {
                 composer
             }
@@ -196,40 +187,50 @@ struct NewChatSheet: View {
 
     private var composer: some View {
         @Bindable var model = model
-        return ComposerCard {
+        return ComposerCard(dictating: dictation.on) {
             if !model.draft.attachments.isEmpty {
                 AttachmentStrip(items: model.draft.attachments, failures: model.failures, locked: model.sending) { model.remove($0) }
                     .padding(.horizontal, Theme.Space.s4)
                     .padding(.vertical, Theme.Space.s2)
             }
-            MessageField(placeholder: "Message \(shortName)", text: $model.draft.text, identifier: "new-chat-input", focused: $focused)
-            HStack(spacing: Theme.Space.s1) {
-                AttachMenu(to: model, covered: $covered)
-                if let choice = model.choice {
-                    ModeButton(mode: choice.mode, identifier: "choice-mode") { sheet = .mode }
+            MessageField(placeholder: dictation.on ? "Listening" : "Message \(shortName)", text: $model.draft.text, identifier: "new-chat-input", focused: $focused, finder: dictation.field)
+            if let listener = dictation.listener {
+                DictationRow(listener: listener, startedAt: dictation.startedAt, sendLabel: "Send", canSend: model.canSend) {
+                    dictation.cancel()
+                } done: {
+                    dictation.done()
+                    focused = true
+                } send: {
+                    dictation.done()
+                    Task { await send() }
                 }
-                Spacer(minLength: Theme.Space.s1)
-                if let choice = model.choice {
-                    let option = model.options.options?.agent(choice.agent)?.models.first { $0.id == choice.model }
-                    ModelButton(
-                        agent: choice.agent, model: option?.label ?? choice.model,
-                        effort: ThreadAgent.effortShown(option: option, chosen: choice.effort).map(ThreadAgent.effortLabel),
-                        identifier: "choice-model"
-                    ) { sheet = .model }
-                } else if model.options.error == nil {
-                    Spinner()
-                }
-                if VoiceSupport.available, model.draft.text.isEmpty {
-                    MicButton {
-                        focused = false
-                        dictation.start(model.draft.text) { dictationError = $0 }
+            } else {
+                HStack(spacing: Theme.Space.s1) {
+                    AttachMenu(to: model, covered: $covered)
+                    if let choice = model.choice {
+                        ModeButton(mode: choice.mode, identifier: "choice-mode") { sheet = .mode }
                     }
+                    Spacer(minLength: Theme.Space.s1)
+                    if let choice = model.choice {
+                        let option = model.options.options?.agent(choice.agent)?.models.first { $0.id == choice.model }
+                        ModelButton(
+                            agent: choice.agent, model: option?.label ?? choice.model,
+                            effort: ThreadAgent.effortShown(option: option, chosen: choice.effort).map(ThreadAgent.effortLabel),
+                            identifier: "choice-model"
+                        ) { sheet = .model }
+                    } else if model.options.error == nil {
+                        Spinner()
+                    }
+                    if VoiceSupport.available {
+                        MicButton { dictation.start($model.draft.text) { dictationError = $0 } }
+                            .disabled(model.sending)
+                    }
+                    RoundAction(icon: .arrowUp, label: "Send", busy: model.sending) { Task { await send() } }
+                        .disabled(!model.canSend)
+                        .accessibilityIdentifier("new-chat-send")
                 }
-                RoundAction(icon: .arrowUp, label: "Send", busy: model.sending) { Task { await send() } }
-                    .disabled(!model.canSend)
-                    .accessibilityIdentifier("new-chat-send")
+                .padding(.horizontal, Theme.Space.s1_5)
             }
-            .padding(.horizontal, Theme.Space.s1_5)
         }
     }
 

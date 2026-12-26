@@ -195,7 +195,7 @@ final class ThreadModel {
 
     /// The reader writes in a card of the transcript (what to change in a plan, their own answer).
     var writingInCard = false
-    /// The composer is taking dictation: what it hears replaces the draft.
+    /// The composer is taking dictation: what it hears goes into the draft.
     var dictating = false
     /// The composer's text.
     var draft = ""

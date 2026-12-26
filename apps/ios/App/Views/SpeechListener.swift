@@ -85,6 +85,8 @@ enum SpeechEnd: Equatable {
     case finished
     /// A real error, also in `failure`.
     case failed
+    /// A call, another app or a lost microphone took the audio.
+    case interrupted
 }
 
 /// Live dictation: the words heard so far, the voice's level (0…1) and when the words last
@@ -99,6 +101,8 @@ final class SpeechListener {
     private(set) var failure: String?
     /// Called once when a run ends on its own (an error, a final result, a timeout).
     @ObservationIgnored var onEnd: ((SpeechEnd) -> Void)?
+    /// Called each time `text` changed by what was heard.
+    @ObservationIgnored var onWords: (() -> Void)?
 
     @ObservationIgnored private var tapped = false
     @ObservationIgnored private var engine = AVAudioEngine()
@@ -107,18 +111,22 @@ final class SpeechListener {
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
     /// Bumped by every start and stop, so a cancelled task's late answer can't touch the next one.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var transcript = SpeechTranscript()
+    @ObservationIgnored private var startedAt = Date()
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     /// Speech's "no speech detected" (kAFAssistantErrorDomain 1110) and "retry" (203): a pause,
     /// not a failure.
     private static let quietCodes: Set<Int> = [203, 1110]
 
-    /// Starts hearing; `text` starts empty.
-    func start() {
+    /// Starts hearing; `text` starts empty, or goes on after the words so far when `keeping`.
+    func start(keeping: Bool = false) {
         stop(release: false)
         generation += 1
         let run = generation
         failure = nil
-        text = ""
+        if keeping { transcript.settle() } else { transcript = SpeechTranscript() }
+        text = transcript.text
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: VoiceLanguage.current))
         self.recognizer = recognizer
         guard let recognizer, recognizer.isAvailable else {
@@ -153,11 +161,18 @@ final class SpeechListener {
             try engine.start()
             listening = true
             lastChange = Date()
-            task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] words, done, error in
+            startedAt = Date()
+            watchAudio(run)
+            task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] words, ended, done, error in
                 guard let self, self.generation == run else { return }
-                if let words, words != self.text {
-                    self.text = words
-                    self.lastChange = Date()
+                if let words {
+                    self.transcript.hear(words, ended: ended, gap: Date().timeIntervalSince(self.lastChange))
+                    let all = self.transcript.text
+                    if all != self.text {
+                        self.text = all
+                        self.lastChange = Date()
+                        self.onWords?()
+                    }
                 }
                 guard done else { return }
                 self.generation += 1
@@ -177,7 +192,10 @@ final class SpeechListener {
     }
 
     /// Drops the words heard so far.
-    func forget() { text = "" }
+    func forget() {
+        transcript = SpeechTranscript()
+        text = ""
+    }
 
     /// Stops hearing, keeping the words. `release` gives the audio session back (dictation);
     /// voice mode keeps it between turns and releases it when it closes.
@@ -188,7 +206,37 @@ final class SpeechListener {
         stopAudio(release: release)
     }
 
+    /// Neither a call nor headphones that come or go end the recognition: without this it would
+    /// look as if it still heard.
+    private func watchAudio(_ run: Int) {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == run, began else { return }
+                    self.interrupted()
+                }
+            },
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // The engine stopped for another microphone: hear with that one.
+                    guard let self, self.generation == run, !self.engine.isRunning else { return }
+                    if Date().timeIntervalSince(self.startedAt) > 1 { self.start(keeping: true) }
+                    if !self.listening || !self.engine.isRunning { self.interrupted() }
+                }
+            },
+        ]
+    }
+
+    private func interrupted() {
+        stop()
+        onEnd?(.interrupted)
+    }
+
     private func stopAudio(release: Bool) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         let wasRunning = engine.isRunning || request != nil
         if engine.isRunning { engine.stop() }
         // Only one that heard: asking an unused engine for its input opens the audio hardware for nothing.
@@ -217,12 +265,13 @@ final class SpeechListener {
         }
     }
 
-    private nonisolated static func results(_ apply: @escaping @MainActor (String?, Bool, NSError?) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
+    private nonisolated static func results(_ apply: @escaping @MainActor (String?, Bool, Bool, NSError?) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
         { result, error in
             let words = result?.bestTranscription.formattedString
             let done = error != nil || (result?.isFinal ?? false)
+            let ended = result?.speechRecognitionMetadata != nil
             let failure = error as NSError?
-            Task { @MainActor in apply(words, done, failure) }
+            Task { @MainActor in apply(words, ended, done, failure) }
         }
     }
 
