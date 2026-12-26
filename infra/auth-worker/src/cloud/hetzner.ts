@@ -38,8 +38,11 @@ export const DEFAULT_SERVER_TYPES: Readonly<Record<SizeName, readonly string[]>>
   standard: ["cx33", "cx43", "cpx32", "cpx42"],
   large: ["cx43", "cpx42"],
 };
-/** EU first (the default is the first), then US. */
-export const DEFAULT_LOCATIONS = ["fsn1", "nbg1", "hel1", "ash", "hil"];
+/**
+ * EU only, the default first: Helsinki sells the CPX types about 15% cheaper than Germany (December
+ * 2026). The US (`ash`, `hil`) sells none of the types above, and what it has costs about twice as much.
+ */
+export const DEFAULT_LOCATIONS = ["hel1", "fsn1", "nbg1"];
 /** Ubuntu with Docker preinstalled (a Hetzner app image). */
 export const DEFAULT_OS_IMAGE = "docker-ce";
 /** Errors that mean "this server type is not available here now": try the next type. */
@@ -427,13 +430,14 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         return { machineId: null };
       }),
 
-    update: (host: HostRef, image: string): Promise<Woken> =>
+    update: (host: HostRef, image: string, stopped: () => Promise<unknown>): Promise<Woken> =>
       wrap(async () => {
         // A server's boot script cannot change: a new image is a new server on the same volume.
         await removeServers(host.hostId);
         const [volume] = await find<Volume>("volumes", host.hostId);
         if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
         const ip = await ensureIp(host.hostId, host.region);
+        await stopped();
         try {
           return await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env);
         } catch (error) {

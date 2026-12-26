@@ -160,6 +160,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const wakes: string[] = [];
   let balance: { cents: number } | null = null;
   const checkouts: (number | string)[] = [];
+  let autoMonth: number | null = null;
   const sizes: string[] = [];
   const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
   const lookups: string[] = [];
@@ -375,12 +376,19 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
         prices: { standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: 15000 } },
         diskDayCents: 17,
         topUp: { choices: [2000, 5000, 10_000] },
+        auto: { cents: 2000, monthCents: teamId === null ? autoMonth : null },
       });
     }
     if (req.method === "POST" && path === "/cloud/billing/checkout") {
-      const { cents, teamId } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number; teamId?: string };
+      const { cents, teamId, autoMonthCents } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number; teamId?: string; autoMonthCents?: number };
+      // As once it is paid.
+      if (autoMonthCents !== undefined) autoMonth = autoMonthCents;
       checkouts.push(teamId === undefined ? (cents ?? 0) : `${teamId}:${cents ?? 0}`);
       return json(res, 200, { url: `https://checkout.stripe.test/pay/${checkouts.length}` });
+    }
+    if (req.method === "PUT" && path === "/cloud/billing/auto") {
+      autoMonth = (JSON.parse((await bodyOf(req)) || "{}") as { monthCents: number | null }).monthCents;
+      return json(res, 200, { auto: { cents: 2000, monthCents: autoMonth } });
     }
     if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
     if (req.method === "GET" && path === "/cloud/boards") {

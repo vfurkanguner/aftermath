@@ -95,14 +95,16 @@ export const primaryAction = (m: Machine): "open" | "connect" | "pair" | "wake" 
 };
 
 /** Why a cloud host was not created or removed, or a payment page not opened, in words (the control plane's own when it gave some). */
-export const cloudFailureText = (error: unknown, action: "create" | "remove" | "pay" = "create"): string => {
+export const cloudFailureText = (error: unknown, action: "create" | "remove" | "pay" | "auto" = "create"): string => {
   const e = error as { reason?: keyof typeof MACHINES_COPY.cloudCreate.failures; message?: string } | undefined;
   const refusedOrFailed = e?.reason === undefined || e.reason === "refused" || e.reason === "provider";
   const words =
     action !== "create" && refusedOrFailed
       ? action === "pay"
         ? MACHINES_COPY.balance.failed
-        : MACHINES_COPY.removeCloudFailed
+        : action === "auto"
+          ? MACHINES_COPY.balance.auto.failed
+          : MACHINES_COPY.removeCloudFailed
       : e?.reason === undefined
         ? MACHINES_COPY.cloudCreate.failures.provider
         : MACHINES_COPY.cloudCreate.failures[e.reason];

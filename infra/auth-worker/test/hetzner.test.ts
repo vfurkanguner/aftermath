@@ -170,7 +170,7 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
   it("an update is a new server on the new image (a boot script cannot change)", async () => {
     const t = setup();
     const made = await t.provider.create(t.spec);
-    const updated = await t.provider.update(t.ref(made.machineId, made.volumeId), `${IMAGE}-2`);
+    const updated = await t.provider.update(t.ref(made.machineId, made.volumeId), `${IMAGE}-2`, async () => expect(t.api.servers.size).toBe(0));
     expect(t.api.servers.size).toBe(1);
     expect(updated.machineId).not.toBe(made.machineId);
     expect([...t.api.servers.values()][0]!.user_data).toContain(`docker pull '${IMAGE}-2'`);
@@ -201,7 +201,7 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     const p = providerFromEnv({ HETZNER_TOKEN: "t", HETZNER_LOCATIONS: "nbg1, ash" } as Env, fetchFn)!;
     expect(p.name).toBe("hetzner");
     expect(p.regions).toEqual(["nbg1", "ash"]);
-    expect(providerFromEnv({ HETZNER_TOKEN: "t" } as Env, fetchFn)!.regions).toEqual(["fsn1", "nbg1", "hel1", "ash", "hil"]);
+    expect(providerFromEnv({ HETZNER_TOKEN: "t" } as Env, fetchFn)!.regions).toEqual(["hel1", "fsn1", "nbg1"]);
   });
 });
 

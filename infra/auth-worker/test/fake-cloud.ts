@@ -58,10 +58,11 @@ export const fakeCloud = (o: { billedUnitS?: number } = {}) => {
       calls.push({ op: "stop", id: id ?? "none" });
       return { machineId: null };
     },
-    update: async (host, image) => {
+    update: async (host, image, stopped) => {
       check("update");
       const old = serverOf(host.hostId);
       if (old !== undefined) servers.delete(old);
+      await stopped();
       const id = newServer(host.hostId, image);
       calls.push({ op: "update", id, image });
       return { machineId: id, publicHost: `${host.hostId}.cloud.example.test` };

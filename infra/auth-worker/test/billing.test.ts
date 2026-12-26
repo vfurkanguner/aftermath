@@ -420,3 +420,147 @@ describe("a host runs as long as the balance covers it", () => {
     expect(charges).toMatchObject({ cents: 71, hosts: [{ hostId: id, hours: 1, hourCents: 20, diskCents: 51 }] });
   });
 });
+
+describe("automatic top-up", () => {
+  /** Turned on with a $20 payment and a $`month` limit; `answers` are Stripe's to each charge, the last one repeating. */
+  const on = async (month = 10_000, answers: (() => Response | Promise<Response>)[] = []) => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    const calls: { path: string; key: string | undefined; form: URLSearchParams }[] = [];
+    let charges = 0;
+    t.w.fakes.stripe = async (url, init) => {
+      const path = url.replace("https://api.stripe.com/v1", "");
+      const form = new URLSearchParams(String(init.body ?? ""));
+      calls.push({ path, key: (init.headers as Record<string, string>)["idempotency-key"], form });
+      if (path === "/checkout/sessions") return Response.json({ url: "https://checkout.stripe.com/c/pay/cs_1" });
+      if (path === "/payment_intents/pi_1") return Response.json({ id: "pi_1", payment_method: "pm_1" });
+      if (path !== "/payment_intents") return Response.json({});
+      const answer = answers[Math.min(charges++, answers.length - 1)];
+      if (answer !== undefined) return answer();
+      return Response.json(intent(form, `pi_auto_${charges}`));
+    };
+    const intent = (form: URLSearchParams, id: string) => ({
+      id,
+      status: "succeeded",
+      currency: "usd",
+      amount_received: Number(form.get("amount")),
+      metadata: Object.fromEntries([...form].flatMap(([k, v]) => (k.startsWith("metadata[") ? [[k.slice(9, -1), v]] : []))),
+    });
+    expect((await t.ada.api("/cloud/billing/checkout", "POST", { cents: 2000, autoMonthCents: month })).status).toBe(200);
+    const asked = calls[0]!.form;
+    const first = t.session(t.ada, 2000, "pi_1", { customer: "cus_1", metadata: { aftermath: "cloud_balance", owner_kind: "account", owner_id: t.ada.id, account_id: t.ada.id, auto_month_cents: asked.get("metadata[auto_month_cents]") } });
+    expect((await t.event("checkout.session.completed", first)).status).toBe(200);
+    const tick = () => cloudTick(t.w.env, t.fake.provider, t.w.nowS(), t.w.fakes.stripe as typeof fetch);
+    const spend = (cents: number) => void t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES (?, 'account', ?, 'refund', ?, 0)").run(`spent-${Math.random()}`, t.ada.id, -cents);
+    const auto = async () => ((await t.ada.billing()) as unknown as { auto: { cents: number; monthCents: number | null } | null }).auto;
+    const charged = () => calls.filter((c) => c.path === "/payment_intents");
+    return { ...t, calls, asked, first, intent, tick, spend, auto, charged };
+  };
+
+  it("is turned on by a payment that saves the card, and charges it once the balance is low", async () => {
+    const t = await on();
+    expect(Object.fromEntries(t.asked)).toMatchObject({ customer_creation: "always", "payment_intent_data[setup_future_usage]": "off_session", "payment_method_types[0]": "card" });
+    expect(await t.auto()).toEqual({ cents: 2000, monthCents: 10_000 });
+    t.spend(1950);
+    await t.tick();
+    expect(t.charged()).toHaveLength(0); // No machine: nothing uses the balance.
+    t.spend(-1950);
+    await t.create();
+    await t.beat();
+    await t.tick();
+    expect(t.charged()).toHaveLength(0);
+    t.spend(1900);
+    await t.tick();
+    expect(Object.fromEntries(t.charged()[0]!.form)).toMatchObject({ amount: "2000", customer: "cus_1", payment_method: "pm_1", off_session: "true", confirm: "true", receipt_email: "ada@example.com" });
+    expect((await t.ada.billing()).balanceCents).toBe(2080);
+    // The webhook says the same payment again; the next run finds enough.
+    await t.event("payment_intent.succeeded", t.intent(t.charged()[0]!.form, "pi_auto_1"));
+    await t.tick();
+    expect((await t.ada.billing()).balanceCents).toBe(2080);
+    expect(t.charged()).toHaveLength(1);
+    expect(t.w.mail).toEqual([]);
+    // Refunded like any other payment.
+    await t.event("charge.refunded", { payment_intent: "pi_auto_1", amount_refunded: 2000 });
+    expect((await t.ada.billing()).balanceCents).toBe(80);
+  });
+
+  it("stops at the monthly limit, says the balance is low, and goes on in the next month", async () => {
+    const t = await on(2000);
+    await t.create();
+    await t.beat();
+    t.spend(1930);
+    await t.tick();
+    t.spend(2000);
+    await t.tick();
+    expect(t.charged()).toHaveLength(1);
+    expect(t.w.mail.map((m) => m.subject)).toEqual(["Your Aftermath cloud balance is low"]);
+    expect((await t.ada.api("/cloud/billing/auto", "PUT", { monthCents: 4000 })).status).toBe(200);
+    await t.tick();
+    expect(t.charged()).toHaveLength(2);
+    t.spend(2000);
+    await t.tick();
+    expect(t.charged()).toHaveLength(2);
+    t.w.advance(31 * 86_400);
+    await t.tick();
+    expect(t.charged()).toHaveLength(3);
+  });
+
+  it("a declined card turns it off with one email, and the card is forgotten", async () => {
+    const t = await on(10_000, [() => Response.json({ error: { type: "card_error", code: "card_declined" } }, { status: 402 })]);
+    await t.create();
+    await t.beat();
+    t.spend(1980);
+    await t.tick();
+    await t.tick();
+    expect(t.charged()).toHaveLength(1);
+    expect(t.calls.at(-1)!.path).toBe("/payment_methods/pm_1/detach");
+    expect(await t.auto()).toEqual({ cents: 2000, monthCents: null });
+    expect(t.w.mail.map((m) => m.subject)).toContain("Automatic top-up of your Aftermath cloud balance is off");
+    // Stripe sending the first payment's event again does not turn it back on.
+    await t.event("checkout.session.completed", t.first);
+    expect((await t.auto())!.monthCents).toBeNull();
+  });
+
+  it("an answer that got lost is asked for again with the same key, never charged anew", async () => {
+    const t: Awaited<ReturnType<typeof on>> = await on(10_000, [() => Promise.reject(new Error("cut off")), () => new Response("busy", { status: 503 }), () => Response.json(t.intent(t.charged()[0]!.form, "pi_auto_1"))]);
+    await t.create();
+    await t.beat();
+    t.spend(1950);
+    for (let i = 0; i < 4; i++) await t.tick();
+    expect(t.charged()).toHaveLength(3);
+    expect(new Set(t.charged().map((c) => c.key)).size).toBe(1);
+    expect((await t.ada.billing()).balanceCents).toBe(2030);
+  });
+
+  it("a charge nobody could say the outcome of for a day turns it off instead of charging again", async () => {
+    const t = await on(10_000, [() => new Response("busy", { status: 503 })]);
+    await t.create();
+    await t.beat();
+    t.spend(1950);
+    await t.tick();
+    t.w.advance(24 * 3600);
+    await t.tick();
+    expect(t.charged()).toHaveLength(1);
+    expect((await t.auto())!.monthCents).toBeNull();
+  });
+
+  it("off forgets the card; limits are checked; not offered where Stripe works out tax", async () => {
+    const t = await on();
+    expect((await t.ada.api("/cloud/billing/auto", "PUT", { monthCents: 100 })).status).toBe(400);
+    expect((await t.ada.api("/cloud/billing/auto", "PUT", { monthCents: null })).status).toBe(200);
+    expect(t.calls.at(-1)!.path).toBe("/payment_methods/pm_1/detach");
+    expect((await t.ada.api("/cloud/billing/auto", "PUT", { monthCents: 5000 })).status).toBe(409);
+    t.w.env.STRIPE_TAX = "automatic";
+    expect(await t.auto()).toBeNull();
+    expect((await t.ada.api("/cloud/billing/checkout", "POST", { cents: 2000, autoMonthCents: 5000 })).status).toBe(400);
+  });
+
+  it("whoever may no longer pay for the team is not charged for it", async () => {
+    const t = await on();
+    const team = ((await (await t.ada.api("/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team.teamId;
+    const bob = await t.user("g-bob", "bob@example.com");
+    t.w.sqlite.prepare("UPDATE cloud_auto_topups SET owner_kind = 'team', owner_id = ?, account_id = ?").run(team, bob.id);
+    await t.tick();
+    expect(t.charged()).toHaveLength(0);
+    expect(t.w.sqlite.prepare("SELECT * FROM cloud_auto_topups").all()).toEqual([]);
+  });
+});

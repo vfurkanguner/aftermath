@@ -658,6 +658,35 @@ describe("cloud hosts: what a sleeping host costs", () => {
     expect((await chargesOf(t)).cents).toBe(20);
   });
 
+  it("an update cut off by the runtime is not lost: the new server's report counts, or the cron does it again", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    // Cut off while the new server boots: the old one is gone, so what reports in is the new one.
+    const update = t.fake.provider.update;
+    t.fake.provider.update = (ref, img, stopped) =>
+      update(ref, img, async () => {
+        await stopped();
+        await awake(t);
+        expect((await t.host(host.hostId)).state).toBe("running");
+      });
+    t.w.env.CLOUD_IMAGE = `${IMAGE}-next`;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/update`, "POST");
+    t.fake.provider.update = update;
+    // Cut off before anything was done: the old server's reports don't count, the cron updates it.
+    t.w.env.CLOUD_IMAGE = `${IMAGE}-later`;
+    t.w.deferred.cutOff = true;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/update`, "POST");
+    t.w.deferred.cutOff = false;
+    await awake(t);
+    expect((await t.host(host.hostId)).state).toBe("waking");
+    t.w.advance(3 * 60);
+    await t.tick();
+    expect(t.fake.calls.filter((c) => c.op === "update").map((c) => c.image)).toEqual([`${IMAGE}-next`, `${IMAGE}-later`]);
+    await awake(t);
+    expect((await t.host(host.hostId)).state).toBe("running");
+  });
+
   it("a host costs no more than its cap in a calendar month; the next month counts anew", async () => {
     const t = await world({ prices: "standard=20:50" });
     const { host } = await t.create();

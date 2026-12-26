@@ -15,7 +15,7 @@ import { d1 } from "../../infra/auth-worker/test/harness";
  * account exists here with its verified email. Invite emails are kept in `mail`, not sent.
  */
 
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0010_team_logo_invite_links.sql", "0011_server_started.sql", "0012_cloud_hours.sql", "0013_cloud_balance.sql", "0014_cloud_backups.sql", "0015_cloud_unpaid.sql"].map(
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0010_team_logo_invite_links.sql", "0011_server_started.sql", "0012_cloud_hours.sql", "0013_cloud_balance.sql", "0014_cloud_backups.sql", "0015_cloud_unpaid.sql", "0016_cloud_auto_topups.sql"].map(
   (m) => new URL(`../../infra/auth-worker/migrations/${m}`, import.meta.url),
 );
 

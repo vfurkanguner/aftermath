@@ -258,20 +258,26 @@ both `STRIPE_SECRET_KEY` and a size's price are set; otherwise hosts run free an
   sleeping host is **removed with its files and backups** (`src/cloud/unpaid.ts`,
   `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without both sent, nothing
   is deleted, so a deployment without email never deletes. Any money in the balance ends the count.
-- Only Stripe's signed webhook adds money. A payment counts once; a refund or a dispute takes back
+- Only Stripe adds money: its signed webhook, or its answer to an automatic charge. A payment counts once; a refund or a dispute takes back
   the share it is about, never more than the payment brought, a dispute until it is won. One that
   comes before its payment is kept (`cloud_takebacks`) and counts once the payment is here.
+- **Automatic top-up** (`src/cloud/auto-topup.ts`, `migrations/0016_cloud_auto_topups.sql`), off until the
+  owner turns it on with a payment that saves the card (kept at Stripe, only its ids here). The cron
+  charges it $20 when under 5 hours of what runs, or $2, are left, up to the monthly limit the owner
+  chose. A declined card turns it off, with an email; it is not tried again. Turning it off, or losing
+  `billing` in the team, forgets the card. Not offered with `STRIPE_TAX`: such a charge would carry no tax.
 - Hours and disk days counted before Stripe is set up are never owed (`prepaid = 0`).
 - A schedule the balance does not cover is skipped, with one email until the next payment.
 
 | Path | Who | What |
 | --- | --- | --- |
 | `GET /cloud/billing?teamId=` | view | The balance, prices, top-up amounts, the latest entries and `canPay`. |
-| `POST /cloud/billing/checkout` | billing | `{ teamId?, cents }` ($20 to $500): answers the `url` of a Stripe payment page. |
+| `POST /cloud/billing/checkout` | billing | `{ teamId?, cents, autoMonthCents? }` ($20 to $500): answers the `url` of a Stripe payment page. With `autoMonthCents` paying also turns automatic top-up on. |
+| `PUT /cloud/billing/auto` | billing | `{ teamId?, monthCents }`: another monthly limit; null turns automatic top-up off. |
 | `POST /stripe/webhook` | Stripe | Signed events only. |
 
 Set up: in Stripe, add a webhook endpoint `https://<auth host>/stripe/webhook` for
-`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`,
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `charge.refunded`,
 `charge.dispute.created` and `charge.dispute.closed`; then `npx wrangler secret put STRIPE_SECRET_KEY`
 and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe sells and handles tax, accept its terms and
 use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts it and the company files it),
@@ -395,12 +401,18 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. The project is this deployment's alone. |
 | `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
 | `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing. |
-| `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
+| `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `hel1,fsn1,nbg1` (Helsinki is the cheapest). The US (`ash`, `hil`) sells none of the default server types: to offer it, set `HETZNER_SERVER_TYPES` and `HETZNER_SERVER_TYPES_LARGE` to types it has (`cpx31`, `cpx41`) and check the prices, about twice the EU's. |
 | `HETZNER_SERVER_TYPES` | var | A standard host's types, tried in order. Default `cx33,cx43,cpx32,cpx42` (x86; the CX types are EU only and often sold out). |
 | `HETZNER_SERVER_TYPES_LARGE` | var | A large host's. Default `cx43,cpx42` (8 vCPU / 16 GB). |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker); better the id of a baked snapshot (above). |
 | `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate the apps verify. Default `sslip.io`. A bare IP would get only Caddy's own certificate, which the apps' TLS refuses, so hosts are always named. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
+
+**Tried on the real API** (2026-12-26, `src/cloud/hetzner.ts` in hel1, with a stand-in image): create 48 s,
+sleep 19 s, wake 47 s and update 74 s, with the same address after each, then removal, which left
+nothing behind. `cx43` was refused as `resource_unavailable` and the next type taken; `cx33` was sold although
+`/server_types` said it was not available, so types are tried, never looked up. Not tried: Aftermath's own
+image reporting in from such a server.
 
 **Exercising the real API by hand** (the unit tests use a fake Hetzner API, `test/fake-hetzner.ts`;
 neither they nor the card runs create real resources). Use a separate Hetzner project; each step
@@ -408,7 +420,7 @@ creates billed resources until the last one removes them.
 
 ```sh
 export HCLOUD=https://api.hetzner.cloud/v1 HETZNER_TOKEN=<a token of a throwaway project>
-# 1. Is a 4 vCPU / 8 GB type orderable in fsn1 now?
+# 1. Is a 4 vCPU / 8 GB type orderable in hel1 now?
 curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/server_types?name=cpx32" | jq '.server_types[0].prices[].location'
 # 2. Deploy the Worker with the token and the image, then create a host from a signed-in app
 #    (Settings → Machines) or with an access token:

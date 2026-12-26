@@ -8,6 +8,7 @@ import { decodePermissions, type Permission } from "../../../../packages/contrac
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
 import { backupsOn, deleteBackups } from "./backups.js";
+import { topUpLow } from "./auto-topup.js";
 import { balanceEmpty, balanceOf, countDiskDays, covers, isLow, notifyBalance, startingCents } from "./balance.js";
 import { balanceOn, countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
 import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
@@ -83,6 +84,8 @@ export const IDLE_MINUTES_MAX = 24 * 60;
 export const WAKE_TIMEOUT_S = 10 * 60;
 /** The same while its disk is filled from a backup, which takes as long as there is data. */
 export const RESTORE_TIMEOUT_S = 2 * 60 * 60;
+/** By then the request that began an update has ended or was cut off. */
+const UPDATE_RUN_S = 2 * 60;
 /** A host with a schedule due within this long is not put to sleep. */
 export const SCHEDULE_GRACE_S = 10 * 60;
 /** Heartbeats are about a minute apart; a longer gap counts at most this much host time. */
@@ -248,6 +251,19 @@ const restoreOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, prov
   await ctx.env.DB.prepare("UPDATE cloud_hosts SET control_hash = ?, restoring_at = ? WHERE id = ?").bind(await sha256b64url(controlToken), ctx.nowS, row.id).run();
   return provider.start(ref, img, { secret: { AFTERMATH_CONTROL_TOKEN: controlToken } });
 };
+
+/**
+ * The provider half of an update. It takes over a minute at Hetzner, longer than the runtime lets work
+ * run past an answer (30 s): `updating_at` is cleared as soon as the old server is gone, so the new one's
+ * reports count even when this run is cut off while it boots. Cut off before that, the cron does it again.
+ */
+const updateOn = (db: D1Database, id: string, ref: HostRef, img: string, provider: CloudProvider, nowS: number): Promise<unknown> =>
+  provider
+    .update(ref, img, () => db.prepare("UPDATE cloud_hosts SET updating_at = NULL WHERE id = ?").bind(id).run())
+    .then(
+      (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ? WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
+      (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), nowS, ", updating_at = NULL"),
+    );
 
 /** The provider half of a wake: a server on the host's volume; its id is stored when it exists. */
 const startOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provider: CloudProvider): Promise<void> => {
@@ -430,17 +446,11 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (img === null) return notSetUp();
   const ref = refOf(row);
   if (row.state === "running" && ref !== null && img !== row.image) {
-    // A new server on the new image, after the answer; the host is waking meanwhile (and a run cut
-    // off is caught by the wake timeout, which removes any server and offers a retry).
-    // Until the new server is stored, heartbeats are the old server's (it beats until it is shut
-    // down) and must not mark the host running: `updating_at` holds that.
+    // A new server on the new image, after the answer; the host is waking meanwhile.
+    // Until the old server is gone, heartbeats are its own (it beats until it is shut down) and must
+    // not mark the host running: `updating_at` holds that.
     await setState(db, id, "waking", null, ctx.nowS, ", image = ?, updating_at = ?, server_started_at = ?", [img, ctx.nowS, ctx.nowS]);
-    ctx.defer(() =>
-      provider.update(ref, img).then(
-        (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, updating_at = NULL WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
-        (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), ctx.nowS, ", updating_at = NULL"),
-      ),
-    );
+    ctx.defer(() => updateOn(db, id, ref, img, provider, ctx.nowS));
     return reply(auth.permissions, 202);
   }
   return reply(auth.permissions);
@@ -697,7 +707,7 @@ const paidTimeLeft = (row: HostRow, provider: CloudProvider, nowS: number): numb
  * The tick (cron, every 5 minutes): idle hosts go to sleep, sleeping hosts with a schedule due wake,
  * and a wake that never reported in is marked failed (the apps show a retry).
  */
-export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: number): Promise<void> => {
+export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: number, fetchFn: typeof fetch = (input, init) => fetch(input, init)): Promise<void> => {
   if (provider === null) return;
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
@@ -735,6 +745,16 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     await wakeRow(ctx, row, provider).catch((error: unknown) => console.error(`cloud: ${row.id} was not woken for its schedule`, error));
   }
 
+  // An update cut off before its old server was gone.
+  const { results: updating } = await db
+    .prepare("SELECT * FROM cloud_hosts WHERE state = 'waking' AND updating_at <= ? AND state_at > ?")
+    .bind(nowS - UPDATE_RUN_S, nowS - WAKE_TIMEOUT_S)
+    .all<HostRow>();
+  for (const row of updating) {
+    const ref = refOf(row);
+    if (ref !== null) await updateOn(db, row.id, ref, row.image, provider, nowS);
+  }
+
   // A wake that never reported in: its server (if one was made) is removed, so a host that cannot
   // boot does not run and bill; the volume is kept and the apps offer a retry.
   const { results: stuck } = await db
@@ -764,6 +784,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   for (const row of sleeping) await countAsleep(db, row, nowS);
   await countAllHours(env, nowS);
   await countDiskDays(env, nowS);
+  await topUpLow(env, fetchFn, nowS);
   await sleepUnpaid(ctx, provider);
   await tendUnpaid(env, nowS, (row) => removeRow(env, row, provider, nowS));
 };

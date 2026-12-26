@@ -9,7 +9,7 @@
 # snapshots are left alone (each is billed per GB-month): delete them once no host needs them.
 # A snapshot belongs to one Hetzner project: bake once in each.
 #
-#   BAKE_LOCATION       default fsn1 (the snapshot works in every location)
+#   BAKE_LOCATION       default hel1 (the snapshot works in every location)
 #   BAKE_SERVER_TYPE    default cpx22. Its disk is the smallest a host may have: keep it at 80 GB
 #   REGISTRY_USER, REGISTRY_TOKEN   for a private image (read-only token; not kept in the snapshot)
 #
@@ -19,7 +19,7 @@ set -eu
 IMAGE="${1:?usage: bake-image.sh <image>:<version>}"
 : "${HETZNER_TOKEN:?set HETZNER_TOKEN (a Read & Write token of the Hetzner project)}"
 API="${HETZNER_API:-https://api.hetzner.cloud/v1}"
-LOCATION="${BAKE_LOCATION:-fsn1}"
+LOCATION="${BAKE_LOCATION:-hel1}"
 TYPE="${BAKE_SERVER_TYPE:-cpx22}"
 POLL="${BAKE_POLL_SECONDS:-5}"
 TRIES="${BAKE_TRIES:-180}"

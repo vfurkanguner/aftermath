@@ -2,10 +2,12 @@ import { type CloudBilling, type CloudUsage, MACHINES_COPY } from "@aftermath/co
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
+import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
-import { cloudFailureText, money } from "./machine-words";
+import { cloudFailureText, money, parseLimit } from "./machine-words";
 
 /** While a payment page is open the balance is read again this often, for this long. */
 const PAYING_MS = 4_000;
@@ -46,17 +48,27 @@ export const useCloudBilling = (teamId?: string) => {
     pushNoticeToast(MACHINES_COPY.balance.added.replace("{amount}", money(balance - paying.from)), "done");
     setPaying(null);
   }, [balance, paying]);
-  const pay = (cents: number) => {
+  const pay = (cents: number, autoMonthCents?: number) => {
     setBusy(true);
     setError(null);
-    void call((c) => c.StartCloudTopUp({ cents, teamId })).then((r) => {
+    void call((c) => c.StartCloudTopUp({ cents, teamId, autoMonthCents })).then((r) => {
       setBusy(false);
       if (!r.ok) return setError(cloudFailureText(r.error, "pay"));
       window.open(r.value.url, "_blank", "noopener,noreferrer");
       setPaying({ since: Date.now(), from: billing?.balanceCents ?? 0 });
     });
   };
-  return { billing, paying: paying !== null, busy, error, pay };
+  /** Automatic top-up's monthly limit; null: off. */
+  const setAuto = (monthCents: number | null) => {
+    setBusy(true);
+    setError(null);
+    void call((c) => c.SetCloudAutoTopUp({ monthCents, teamId })).then((r) => {
+      setBusy(false);
+      if (!r.ok) return setError(cloudFailureText(r.error, "auto"));
+      load();
+    });
+  };
+  return { billing, paying: paying !== null, busy, error, pay, setAuto };
 };
 
 /** The amounts to add, and what happens after one is chosen. */
@@ -87,6 +99,76 @@ export function TopUpButtons({ state }: { readonly state: ReturnType<typeof useC
         </span>
       )}
     </div>
+  );
+}
+
+/** Adding by itself when the balance runs low: turned on by a payment that saves the card, off at once. */
+function AutoTopUp({ state }: { readonly state: ReturnType<typeof useCloudBilling> }) {
+  const { billing, busy, pay, setAuto } = state;
+  const [draft, setDraft] = useState<string | null>(null);
+  const auto = billing?.auto;
+  if (billing === null || auto == null || !billing.canPay) return null;
+  const copy = MACHINES_COPY.balance.auto;
+  const on = auto.monthCents !== null;
+  const usd = draft === null ? null : parseLimit(draft);
+  const limit = typeof usd === "number" && usd * 100 >= auto.cents && usd <= 2000 ? Math.round(usd * 100) : null;
+  return (
+    <>
+      <ListItem
+        className={ROW}
+        title={copy.title.replace("{amount}", money(auto.cents))}
+        meta={auto.monthCents === null ? copy.off : copy.on.replace("{limit}", money(auto.monthCents))}
+        trailing={
+          <span className="flex items-center gap-2">
+            {on && draft === null ? (
+              <Button type="button" size="sm" variant="quiet" data-testid="cloud-auto-change" disabled={busy} onClick={() => setDraft(String(auto.monthCents! / 100))}>
+                {copy.change}
+              </Button>
+            ) : null}
+            <Switch
+              data-testid="cloud-auto-switch"
+              aria-label={copy.title.replace("{amount}", money(auto.cents))}
+              checked={on || draft !== null}
+              disabled={busy}
+              onCheckedChange={(next) => {
+                setDraft(next ? "100" : null);
+                if (!next && on) setAuto(null);
+              }}
+            />
+          </span>
+        }
+      />
+      {draft === null ? null : (
+        <form
+          data-testid="cloud-auto-form"
+          className="flex flex-col gap-2.5 px-3.5 py-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (limit === null) return;
+            if (on) setAuto(limit);
+            else pay(auto.cents, limit);
+            setDraft(null);
+          }}
+        >
+          <label className="flex items-center gap-4">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-ui-base text-text">{copy.limit}</span>
+              <span className="text-ui-sm text-text-muted">{copy.range.replace("{amount}", money(auto.cents))}</span>
+            </span>
+            <Input data-testid="cloud-auto-limit" inputMode="decimal" className="w-28 rounded-lg font-mono" aria-invalid={limit === null} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          </label>
+          {on ? null : <span className="text-ui-sm text-text-muted">{copy.explain.replace("{amount}", money(auto.cents))}</span>}
+          <span className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="quiet" onClick={() => setDraft(null)}>
+              {copy.cancel}
+            </Button>
+            <Button type="submit" size="sm" variant="secondary" data-testid="cloud-auto-submit" disabled={busy || limit === null}>
+              {on ? copy.save : copy.pay}
+            </Button>
+          </span>
+        </form>
+      )}
+    </>
   );
 }
 
@@ -132,6 +214,7 @@ export function CloudBalanceSection({ teamId }: { readonly teamId?: string }) {
           }
         />
       )}
+      <AutoTopUp state={state} />
       <div className="px-3.5 py-3">
         <TopUpButtons state={state} />
       </div>

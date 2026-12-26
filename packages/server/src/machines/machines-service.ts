@@ -120,7 +120,8 @@ export interface MachinesDeps {
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
         readonly billing?: (teamId?: string) => Effect.Effect<unknown>;
-        readonly topUp?: (cents: number, teamId?: string) => Effect.Effect<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string } | undefined>;
+        readonly setAutoTopUp?: (monthCents: number | null, teamId?: string) => Effect.Effect<CloudCallResult<void> | undefined>;
+        readonly topUp?: (cents: number, teamId?: string, autoMonthCents?: number) => Effect.Effect<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string } | undefined>;
         readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
         /**
          * Cloud 4d: the team's policy, its signature checked (null: none, or it could not be read
@@ -497,14 +498,24 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     });
 
   /** A payment page that adds to the balance. */
-  const cloudTopUp = (cents: number, teamId?: string) =>
+  const cloudTopUp = (cents: number, teamId?: string, autoMonthCents?: number) =>
     Effect.gen(function* () {
       const start = deps.cloud?.topUp;
       if (start === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
-      const result = yield* start(cents, teamId);
+      const result = yield* start(cents, teamId, autoMonthCents);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       return { url: result.url };
+    });
+
+  /** Automatic top-up's monthly limit; null: off. */
+  const setCloudAutoTopUp = (monthCents: number | null, teamId?: string) =>
+    Effect.gen(function* () {
+      const set = deps.cloud?.setAutoTopUp;
+      if (set === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      const result = yield* set(monthCents, teamId);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
     });
 
   /** Cloud 3: sets or removes one of this account's spend limits. */
@@ -747,7 +758,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, cloudBilling, cloudTopUp, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, cloudBilling, cloudTopUp, setCloudAutoTopUp, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

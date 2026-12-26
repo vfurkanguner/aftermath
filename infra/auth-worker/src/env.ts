@@ -119,7 +119,7 @@ export interface Env {
   HETZNER_SERVER_TYPES?: string;
   /** The same for a large host. */
   HETZNER_SERVER_TYPES_LARGE?: string;
-  /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
+  /** Locations offered, the first the default (comma-separated; default hel1,fsn1,nbg1). */
   HETZNER_LOCATIONS?: string;
   /** The servers' OS image (default `docker-ce`: Ubuntu with Docker; or the id of a snapshot made by `infra/cloud-host/bake-image.sh`); the Aftermath image runs on it in Docker. */
   HETZNER_OS_IMAGE?: string;

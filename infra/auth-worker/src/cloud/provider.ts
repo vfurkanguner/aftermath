@@ -85,8 +85,8 @@ export interface CloudProvider {
   start(host: HostRef, image: string, restore?: { secret: Record<string, string> }): Promise<Woken>;
   /** Puts it to sleep, keeping its volume. The `machineId` it keeps (null: the server is gone). */
   stop(host: HostRef): Promise<{ machineId: string | null }>;
-  /** Restarts a running host on `image` (the volume is kept). Its `machineId` after. */
-  update(host: HostRef, image: string): Promise<Woken>;
+  /** Restarts a running host on `image` (the volume is kept). Its `machineId` after. `stopped` runs once the old server is gone, before a new one is made. */
+  update(host: HostRef, image: string, stopped: () => Promise<unknown>): Promise<Woken>;
   /** A point-in-time copy at the provider. */
   snapshot(host: HostRef): Promise<{ snapshotId: string }>;
   /** Deletes one snapshot (billed per GB-month while kept). Idempotent: one already gone is fine. */

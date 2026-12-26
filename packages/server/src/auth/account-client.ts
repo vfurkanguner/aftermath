@@ -164,7 +164,7 @@ export interface AccountClient {
   /** The prepaid cloud balance and prices (the Worker's answer, decoded by the caller). */
   readonly cloudBilling: (teamId?: string) => Promise<unknown>;
   /** A payment page to add `cents` to the balance, or why there is none. */
-  readonly cloudTopUp: (cents: number, teamId?: string) => Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  readonly cloudTopUp: (cents: number, teamId?: string, autoMonthCents?: number) => Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
    * (checked by the caller), null when the team set none, undefined when it could not be read.
@@ -177,6 +177,8 @@ export interface AccountClient {
    */
   readonly teamsRequest: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: unknown } | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
+  /** Automatic top-up's monthly limit; null: off. */
+  readonly setCloudAutoTopUp: (monthCents: number | null, teamId?: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Push through the Worker (AFT-552): one APNs request for a phone's token, signed by the Worker.
@@ -445,16 +447,28 @@ export const makeAccountClient = (opts: {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}${teamId === undefined ? "" : `?teamId=${encodeURIComponent(teamId)}`}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
       return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
     },
-    cloudTopUp: async (cents, teamId) => {
+    cloudTopUp: async (cents, teamId, autoMonthCents) => {
       const response = await withAccess((token) =>
         call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/checkout`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ cents, ...(teamId === undefined ? {} : { teamId }) }),
+          body: JSON.stringify({ cents, teamId, autoMonthCents }),
         }),
       );
       const body = (await response?.json().catch(() => null)) as { url?: unknown; error_description?: unknown } | null;
       if (response?.ok === true && typeof body?.url === "string" && /^https:\/\//.test(body.url)) return { ok: true as const, url: body.url };
+      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+    },
+    setCloudAutoTopUp: async (monthCents, teamId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/auto`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ monthCents, teamId }),
+        }),
+      );
+      if (response?.ok === true) return { ok: true as const };
+      const body = (await response?.json().catch(() => null)) as { error_description?: unknown } | null;
       return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
     },
     setCloudLimit: async (period, usd) => {

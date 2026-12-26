@@ -563,6 +563,25 @@ test("cloud3-app-balance-price-topup-and-size", async () => {
   await expect(section.getByTestId("cloud-balance-amount")).toHaveText("$50", { timeout: UI_MS });
   await a.page.screenshot({ path: test.info().outputPath("cloud-balance.png") });
 
+  // Automatic top-up: turned on by a payment with a monthly limit, changed, and off at once.
+  const own = section.locator('[data-testid="cloud-balance"]:not([data-team])');
+  await own.getByTestId("cloud-auto-switch").click();
+  await own.getByTestId("cloud-auto-limit").fill("10");
+  await expect(own.getByTestId("cloud-auto-submit")).toBeDisabled();
+  await own.getByTestId("cloud-auto-limit").fill("60");
+  await a.page.screenshot({ path: test.info().outputPath("cloud-auto-form.png") });
+  await own.getByTestId("cloud-auto-submit").click();
+  await expect.poll(opened, { timeout: UI_MS }).toHaveLength(2);
+  issuer.setCloudBalance(7000);
+  await expect(own).toContainText("at most $60 a month", { timeout: 20_000 });
+  await own.getByTestId("cloud-auto-change").click();
+  await own.getByTestId("cloud-auto-limit").fill("80");
+  await own.getByTestId("cloud-auto-submit").click();
+  await expect(own).toContainText("at most $80 a month", { timeout: UI_MS });
+  await a.page.screenshot({ path: test.info().outputPath("cloud-auto-on.png") });
+  await own.getByTestId("cloud-auto-switch").click();
+  await expect(own).toContainText("from a card you save", { timeout: UI_MS });
+
   // A sleeping machine the balance no longer covers says what to do.
   issuer.setCloudBalance(5);
   issuer.setCloudHost("owner", { hostId: "c-e2e0broke001", name: "Team box", state: "asleep", stateDetail: null, limitsReached: [] });
@@ -576,7 +595,7 @@ test("cloud3-app-balance-price-topup-and-size", async () => {
   await expect(team).toContainText("Cloud balance of Lab", { timeout: 40_000 });
   await expect(team.getByTestId("cloud-balance-amount")).toHaveText("$3");
   await team.locator('[data-testid="cloud-topup"][data-cents="2000"]').click();
-  await expect.poll(() => issuer.cloudCheckouts(), { timeout: UI_MS }).toEqual([5000, "team-lab:2000"]);
+  await expect.poll(() => issuer.cloudCheckouts(), { timeout: UI_MS }).toEqual([5000, 2000, "team-lab:2000"]);
   await a.page.screenshot({ path: test.info().outputPath("cloud-team-balance.png") });
 });
 
