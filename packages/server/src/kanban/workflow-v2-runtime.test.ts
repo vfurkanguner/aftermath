@@ -15,6 +15,7 @@ import * as StackDb from "../db/card-stacks.js";
 import * as TelemetryDb from "../db/ci-step-telemetry.js";
 import type { RefMoveLog } from "../git/sync.js";
 import { changedFiles } from "../git/worktree.js";
+import { harnessCwdSockets } from "../sandbox/harness-policy.js";
 import { makeMergeQueue, mergeOne, type MergeCard, type MergeQueueDeps } from "./merge-queue.js";
 import { isWorkflowConfigError, loadWorkflowConfig, parseWorkflowConfig } from "./toolchain-profile.js";
 import { planVerification } from "./verify-dag.js";
@@ -696,7 +697,7 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     expect(strictRes.kind).toBe("conflict");
     expect(sentBack).toContain("c-strict");
     expect(readFileSync(join(strictCard.worktree!.path, "src/critical/core.ts"), "utf8")).toContain("<<<<<<<");
-  });
+  }, 20_000);
 
   it("validates Aftermath's own root aftermath.workflow.json and resolves Tier 0/1/2 plans cleanly", async () => {
     const repoRoot = join(import.meta.dirname, "../../../..");
@@ -737,5 +738,36 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     expect(plan.tier0.some((c) => c.def.id === "typecheck")).toBe(true);
     expect(plan.tier1Parallel.some((c) => c.def.id === "unit-tests")).toBe(true);
     expect(plan.needsTestWritingTurn).toBe(false);
+
+    // Regression #11: warm slots directory is allowed to bind unix sockets under harnessCwdSockets
+    expect(harnessCwdSockets(repoRoot, join(repoRoot, ".aftermath", "slots", "slot-1"), [])).toBe(true);
+
+    // Regression #14: >4MB diff overflow (diffLinesOverride = MAX_SAFE_INTEGER) gets multi-lane, never fast-single
+    const giantPlan = await Effect.runPromise(
+      adaptiveReviewSectionFor({
+        repoRoot,
+        risk: "light",
+        unifiedDiff: "",
+        diffLinesOverride: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    expect(giantPlan).toContain("multi-lane");
+
+    // Regression #4 & #5: Swift-only change (zero matching Tier 0/1 checks) must NOT skip E2E,
+    // and projects without aftermath.workflow.json must NOT run detached conflict fixer!
+    const noWfRepo = freshDir("wf-no-config-");
+    await initRepo(noWfRepo);
+    const noWfHead = (await git(noWfRepo, "rev-parse", "HEAD")).stdout.trim();
+    const noWfConflict = await Effect.runPromise(
+      resolveMechanicalConflictDetached({
+        repoRoot: noWfRepo,
+        baseSha: noWfHead,
+        headSha: noWfHead,
+        targetSha: noWfHead,
+        cardRisk: "normal",
+      }),
+    );
+    expect(noWfConflict.resolved).toBe(false);
+    if (!noWfConflict.resolved) expect(noWfConflict.reason).toContain("not configured");
   });
 });

@@ -59,10 +59,13 @@ describe("board sharing in the renderer", () => {
     subscribeBoardSharing("p", () => undefined, false)();
     await settle();
     expect(reads).toBe(1);
-    answers = [LOCAL];
+    // A thread's badge still on screen never keeps an opened board from reading anew.
+    subscribeBoardSharing("p", () => undefined, false);
+    answers = [OFFER];
     show("p");
     await settle();
     expect(reads).toBe(2);
+    expect(boardSharingNow("p")).toEqual(OFFER);
   });
 
   test("signing out drops the account's offer at once and reads again", async () => {

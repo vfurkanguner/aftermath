@@ -1349,6 +1349,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             agentCredentialEnvOf === null || (account.configDir !== null && account.kind !== "claude")
               ? Effect.succeed({})
               : agentCredentialEnvOf(account.configDir === null ? undefined : account.id),
+          checkBudget: (p) => cloudSpend?.gate(p) ?? null,
+          recordSpend: (p) => cloudSpend?.spent(p),
+          isModelAllowed: (model) => modelAllowed === null || modelAllowed(model),
           agentEnv: E2E_TELEMETRY_ENV,
         },
         {
@@ -3594,21 +3597,28 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               projectRoots: [...(Option.isSome(project) ? [project.value.path] : []), ...(yield* Worktrees.heldPaths(thread.projectId).pipe(withDb))],
             });
             if (!policy.ok) return yield* Effect.fail(new SummaryFailed({ message: SANDBOX_UNAVAILABLE_MESSAGE }));
-            // A summary needs no host but the model's own.
-            const sandboxPolicy: SandboxPolicy = registry.get(thread.agent).limitsHosts === true ? { ...policy.policy, allowedHosts: [] } : policy.policy;
+            const hosts =
+              registry.get(thread.agent).limitsHosts === true && Option.isSome(project)
+                ? yield* turnAllowedHosts(project.value.id, project.value.path).pipe(withDb)
+                : undefined;
+            const sandboxPolicy: SandboxPolicy = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
             const account = (yield* accounts.list()).find((a) => a.id === context.id);
             const res = yield* runEphemeralConsult({
               deps: {
                 getAdapter: (id) => registry.get(id),
                 resolveAccount: () => Effect.succeed(account === undefined ? null : { account, context }),
                 credentialEnvFor: () => Effect.succeed(call.agentCredentialEnv ?? {}),
+                checkBudget: (q) => cloudSpend?.gate(q) ?? null,
+                recordSpend: (q) => cloudSpend?.spent(q),
+                isModelAllowed: (model) => modelAllowed === null || modelAllowed(model),
                 agentEnv: E2E_TELEMETRY_ENV,
               },
+              projectId: thread.projectId,
               agent: thread.agent,
               preferredModel: call.model,
               exactModel: true,
+              anyLoginStatus: true,
               ...(call.projectEnv === undefined ? {} : { projectEnv: call.projectEnv }),
-              ...(call.onCost === undefined ? {} : { onCost: call.onCost }),
               cwd,
               sandboxPolicy,
               systemPromptAppend: SUMMARY_SYSTEM,

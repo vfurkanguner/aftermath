@@ -368,7 +368,8 @@ export const startMergeQueue = (
         }).pipe(orElse<string | null>(null)),
       paused: (projectId) =>
         Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
-      // Board Workflow v2.1: live Pass Reuse, Step/CPU Telemetry, Stack Ordering, and Wake Notices.
+      // Board Workflow v2.1: live Pass Reuse (merge-clean trust tier ONLY — never reuses
+      // agent-writable worktree attestations), Step/CPU Telemetry, Stack Ordering, and Wake Notices.
       attestations: {
         canReuse: ({ projectId, cardId, treePath, baseSha, check }) =>
           Effect.gen(function* () {
@@ -377,7 +378,7 @@ export const startMergeQueue = (
             const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
             const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
             const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
-            const envFingerprint = computeEnvFingerprint();
+            const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
             const reuse = yield* lookupReusablePass({
               projectId,
               cardId,
@@ -397,7 +398,7 @@ export const startMergeQueue = (
             const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
             const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
             const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
-            const envFingerprint = computeEnvFingerprint();
+            const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
             yield* saveCheckAttestation({
               projectId,
               cardId,
@@ -421,7 +422,17 @@ export const startMergeQueue = (
           status: passed ? "passed" : "failed",
         }).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       stacks: (projectId) =>
-        StackDb.listProjectStacks(projectId).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
+        Effect.gen(function* () {
+          const entries = yield* StackDb.listProjectStacks(projectId);
+          if (entries.length === 0) return [];
+          const rows = yield* Cards.listByProject(projectId);
+          const landedOrGone = new Set(
+            rows.filter((r) => r.column === "done" || r.mergeState === "merged").map((r) => r.id),
+          );
+          const rowIds = new Set(rows.map((r) => r.id));
+          // Filter out any stack link whose parent already landed or was deleted so children never stall in queued.
+          return entries.filter((e) => rowIds.has(e.parentCardId) && !landedOrGone.has(e.parentCardId));
+        }).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
       onWakeNotice: (notice) => board.emitWakeNotice(notice).pipe(orElse<void>(undefined)),
       // Board Workflow v2.1 (Phase 1): Fixed-Path Warm Worktree Slot Pool when enabled in aftermath.workflow.json.
       worktreePool: {
@@ -440,9 +451,17 @@ export const startMergeQueue = (
             return {
               slotId: slot.slotId,
               path: slot.path,
+              preserveOnReset: slot.preserveOnReset,
               release: (poisoned: boolean) => slot.release(poisoned).pipe(withDb, orElse<void>(undefined)),
             };
-          }).pipe(orElse<{ readonly slotId: string; readonly path: string; readonly release: (poisoned: boolean) => Effect.Effect<void> } | null>(null)),
+          }).pipe(
+            orElse<{
+              readonly slotId: string;
+              readonly path: string;
+              readonly preserveOnReset?: ReadonlyArray<string>;
+              readonly release: (poisoned: boolean) => Effect.Effect<void>;
+            } | null>(null),
+          ),
       },
       // Board Workflow v2.1 (Phase 4, B5/B6): Detached-index C0-safe deterministic in-queue conflict fixer.
       resolveConflict: ({ projectId, baseSha, headSha, targetSha, cardRisk }) =>

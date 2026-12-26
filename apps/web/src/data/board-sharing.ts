@@ -18,6 +18,8 @@ interface Entry {
   state: BoardSharing | undefined;
   load: "idle" | "loading" | "done";
   readonly listeners: Set<() => void>;
+  /** How many of them are boards, which read again when shown anew. */
+  boards: number;
 }
 
 const entries = new Map<string, Entry>();
@@ -25,7 +27,7 @@ const entries = new Map<string, Entry>();
 const entryOf = (projectId: string): Entry => {
   let entry = entries.get(projectId);
   if (entry === undefined) {
-    entry = { state: undefined, load: "idle", listeners: new Set() };
+    entry = { state: undefined, load: "idle", listeners: new Set(), boards: 0 };
     entries.set(projectId, entry);
   }
   return entry;
@@ -93,12 +95,17 @@ const watchAccount = (): void => {
 export const subscribeBoardSharing = (projectId: string, listener: () => void, reread = true): (() => void) => {
   const entry = entryOf(projectId);
   // A board showing the project anew reads it again (an organization may have shared one since).
-  const fresh = entry.listeners.size === 0;
+  // A badge does not count: a thread kept open would hide what changed from the board.
+  const fresh = reread && entry.boards === 0;
+  if (reread) entry.boards += 1;
+  let on = true;
   entry.listeners.add(listener);
   watchAccount();
-  if ((fresh && reread) || entry.load === "idle") load(projectId);
+  if (fresh || entry.load === "idle") load(projectId);
   return () => {
     entry.listeners.delete(listener);
+    if (on && reread) entry.boards -= 1;
+    on = false;
   };
 };
 

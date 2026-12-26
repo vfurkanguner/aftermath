@@ -127,6 +127,12 @@ export interface PeerConsultDeps {
   readonly credentialEnvFor?: (account: AccountContext) => Effect.Effect<Readonly<Record<string, string>>>;
   /** Optional non-secret env vars passed to every child (e.g. telemetry opt-out). */
   readonly agentEnv?: Readonly<Record<string, string>>;
+  /** Optional team spend gate (returns refusal reason when over budget, null when allowed). */
+  readonly checkBudget?: (p: { readonly projectId: string; readonly accountId: string }) => string | null;
+  /** Optional team spend reporter called on adapter `usage` events with positive `costUsd`. */
+  readonly recordSpend?: (p: { readonly projectId: string; readonly accountId: string; readonly model: string; readonly usd: number }) => void;
+  /** Optional team allowed-model predicate. */
+  readonly isModelAllowed?: (model: string) => boolean;
   /** Optional timeout override (ms), mainly for deterministic unit tests. */
   readonly timeoutMs?: number;
 }
@@ -147,13 +153,18 @@ const isAccountReady = (status: Account["status"]): boolean => status !== "needs
 
 const defaultModelOf = (info: AgentInfo): string => info.models[0]?.id ?? "default";
 
-/** Builds a strictly read-only sandbox derived from the caller's policy (never widens permissions). */
+/**
+ * Builds a strictly read-only sandbox derived from the caller's policy (never widens permissions).
+ * Omits `allowUnixSockets` when `allowWrite` is empty so `@aftermath/agent-claude`'s `policyIsSound`
+ * invariant (`allowUnixSockets` must sit inside `allowWrite`) passes on macOS.
+ */
 export const readOnlySandboxOf = (callerSandbox: SandboxPolicy | null, extraReadDir?: string): SandboxPolicy | null => {
   if (callerSandbox === null) return null;
   const extra =
     extraReadDir !== undefined && !callerSandbox.allowRead.includes(extraReadDir) ? [extraReadDir] : [];
+  const { allowUnixSockets: _droppedSockets, ...rest } = callerSandbox;
   return {
-    ...callerSandbox,
+    ...rest,
     allowWrite: [],
     allowRead: [...callerSandbox.allowRead, ...extra],
   };
@@ -201,18 +212,43 @@ export const approveConsultToolCall = (
   return "allow";
 };
 
+/** Parses `files` tool input whether supplied as a string array, JSON array string, or comma/newline-separated string. */
+export const parseConsultFilesInput = (rawFiles: unknown): ReadonlyArray<string> => {
+  if (Array.isArray(rawFiles)) {
+    return rawFiles.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean);
+  }
+  if (typeof rawFiles === "string") {
+    const trimmed = rawFiles.trim();
+    if (trimmed === "") return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean);
+        }
+      } catch {
+        // Fall through to delimiter split.
+      }
+    }
+    return trimmed
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+};
+
 /** Reads a small, safe excerpt of caller-requested files strictly confined within `cwd`. */
 const readConfinedFiles = (cwd: string, rawFiles: unknown): { readonly excerpts: string; readonly skipped: ReadonlyArray<string> } => {
-  if (!Array.isArray(rawFiles) || rawFiles.length === 0) return { excerpts: "", skipped: [] };
+  const fileList = parseConsultFilesInput(rawFiles);
+  if (fileList.length === 0) return { excerpts: "", skipped: [] };
   const root = physicalPath(cwd);
   const excluded = consultExcludedDirs(cwd);
   const parts: string[] = [];
   const skipped: string[] = [];
   let bytesUsed = 0;
 
-  for (const item of rawFiles.slice(0, CONSULT_FILES_MAX)) {
-    if (typeof item !== "string" || item.trim() === "") continue;
-    const rel = item.trim();
+  for (const rel of fileList.slice(0, CONSULT_FILES_MAX)) {
     const normSegments = rel.replace(/\\/g, "/").split("/");
     if (normSegments.includes(".git")) {
       skipped.push(rel);
@@ -250,9 +286,19 @@ const readConfinedFiles = (cwd: string, rawFiles: unknown): { readonly excerpts:
 const readOnlyGitSummary = async (cwd: string): Promise<string | null> => {
   if (!existsSync(cwd)) return null;
   try {
+    const safeGitArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
     const [status, diffStat] = await Promise.all([
-      execFileAsync("git", ["-C", cwd, "status", "--short"], { timeout: 5_000, maxBuffer: 64 * 1024 }),
-      execFileAsync("git", ["-C", cwd, "diff", "--stat"], { timeout: 5_000, maxBuffer: 64 * 1024 }),
+      execFileAsync("git", ["-C", cwd, ...safeGitArgs, "status", "--short", "--ignore-submodules=dirty"], {
+        env,
+        timeout: 5_000,
+        maxBuffer: 64 * 1024,
+      }),
+      execFileAsync("git", ["-C", cwd, ...safeGitArgs, "diff", "--no-ext-diff", "--stat"], {
+        env,
+        timeout: 5_000,
+        maxBuffer: 64 * 1024,
+      }),
     ]);
     const lines = [status.stdout.trim(), diffStat.stdout.trim()].filter(Boolean);
     if (lines.length === 0) return null;
@@ -281,13 +327,18 @@ const latestTurnPreview = (events: ReadonlyArray<{ readonly turnId: string; read
  * and always stops/cleans up its ephemeral session on completion, failure, or timeout.
  */
 export const runEphemeralConsult = (p: {
-  readonly deps: Pick<PeerConsultDeps, "getAdapter" | "resolveAccount" | "credentialEnvFor" | "agentEnv" | "timeoutMs">;
+  readonly deps: Pick<
+    PeerConsultDeps,
+    "getAdapter" | "resolveAccount" | "credentialEnvFor" | "agentEnv" | "checkBudget" | "recordSpend" | "isModelAllowed" | "timeoutMs"
+  >;
+  readonly projectId: string;
   readonly agent: AgentId;
   readonly preferredModel?: string;
   /** `preferredModel` as it is, even when the agent does not list it (yet): never its default instead. */
   readonly exactModel?: boolean;
+  /** Runs whatever the last login check said, as a turn does (a stored key can stand in for a login). */
+  readonly anyLoginStatus?: boolean;
   readonly projectEnv?: Readonly<Record<string, string>>;
-  readonly onCost?: (usd: number) => void;
   readonly cwd: string;
   readonly sandboxPolicy: SandboxPolicy | null;
   readonly systemPromptAppend: string;
@@ -301,17 +352,34 @@ export const runEphemeralConsult = (p: {
     if (resolved === null) {
       return { ok: false as const, error: `Provider "${p.agent}" has no configured account.` };
     }
-    if (!isAccountReady(resolved.account.status)) {
+    if (p.anyLoginStatus !== true && !isAccountReady(resolved.account.status)) {
       return { ok: false as const, error: `Provider "${p.agent}" is not ready (${resolved.account.status}).` };
     }
 
+    const budgetDenied = p.deps.checkBudget?.({ projectId: p.projectId, accountId: resolved.account.id }) ?? null;
+    if (budgetDenied !== null) {
+      return { ok: false as const, error: budgetDenied };
+    }
+
     const adapter = p.deps.getAdapter(p.agent);
-    const model =
+    const modelPermitted = p.deps.isModelAllowed ?? (() => true);
+    const allowedModels = adapter.info.models.filter((m) => modelPermitted(m.id));
+    let model: string;
+    if (
       p.preferredModel !== undefined &&
       p.preferredModel !== "" &&
-      (p.exactModel === true || p.preferredModel === "default" || adapter.info.models.some((m) => m.id === p.preferredModel))
-        ? p.preferredModel
-        : defaultModelOf(adapter.info);
+      (p.exactModel === true ? modelPermitted(p.preferredModel) : p.preferredModel === "default" ? allowedModels.length > 0 : allowedModels.some((m) => m.id === p.preferredModel))
+    ) {
+      model = p.exactModel !== true && p.preferredModel === "default" ? (allowedModels[0]?.id ?? defaultModelOf(adapter.info)) : p.preferredModel;
+    } else if (p.exactModel === true) {
+      return { ok: false as const, error: `Provider "${p.agent}" may not run this model by team policy.` };
+    } else if (allowedModels.length > 0) {
+      model = allowedModels[0]!.id;
+    } else if (adapter.info.models.length === 0 && modelPermitted("default")) {
+      model = "default";
+    } else {
+      return { ok: false as const, error: `Provider "${p.agent}" has no models permitted by team policy.` };
+    }
 
     const credEnv =
       p.deps.credentialEnvFor === undefined
@@ -354,8 +422,13 @@ export const runEphemeralConsult = (p: {
         Effect.sync(() => {
           if (event.type === "text-delta" && event.parentToolCallId === undefined) {
             if (answer.length < CONSULT_RESPONSE_MAX_CHARS + 512) answer += event.text;
-          } else if (event.type === "usage") {
-            if (event.costUsd !== null && event.costUsd > 0) p.onCost?.(event.costUsd);
+          } else if (event.type === "usage" && event.costUsd !== null && event.costUsd > 0) {
+            p.deps.recordSpend?.({
+              projectId: p.projectId,
+              accountId: resolved.account.id,
+              model: event.model ?? model,
+              usd: event.costUsd,
+            });
           } else if (event.type === "turn-failed") {
             failureMsg = event.message;
           }
@@ -562,6 +635,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
 
             const res = yield* runEphemeralConsult({
               deps,
+              projectId: turn.projectId,
               agent: consultAgent,
               preferredModel,
               cwd: existsSync(target.cwd) ? target.cwd : turn.cwd,
@@ -602,7 +676,8 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
           { name: "question", description: "Concrete question, bug symptom, or design tradeoff to get a second opinion on.", required: true },
           {
             name: "files",
-            description: "Optional array of relative file paths (inside this workspace) to include as read-only context (max 6 files).",
+            description:
+              "Optional comma-separated relative file paths (or JSON array string) inside this workspace to include as read-only context (max 6 files).",
             required: false,
           },
           {
@@ -660,6 +735,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
 
             const res = yield* runEphemeralConsult({
               deps,
+              projectId: turn.projectId,
               agent: targetAgent,
               cwd: turn.cwd,
               sandboxPolicy: turn.sandboxPolicy,

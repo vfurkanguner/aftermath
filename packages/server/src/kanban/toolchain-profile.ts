@@ -364,9 +364,8 @@ const detectPython = async (root: string, platform: NodeJS.Platform): Promise<Re
     id: "python:pytest",
     label: "pytest",
     tier: "fast",
-    scope: "affected-unit",
+    scope: "repo",
     command: pytestCmd,
-    affectedCommand: `${pytestCmd} {dirs}`,
     inputs: ["**/*.py", "pyproject.toml", "pytest.ini"],
     requires: [reqBin],
     ecosystem: "python",
@@ -867,7 +866,12 @@ export const resolveWorkflowChecks = async (p: {
     }
 
     let command = def.command;
-    if (def.affectedCommand !== undefined && matchingFiles.length > 0) {
+    const touchesManifest = matchingFiles.some((f) =>
+      /(?:^|\/)(?:go\.mod|go\.sum|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|yarn\.lock|Cargo\.toml|Cargo\.lock|pyproject\.toml|uv\.lock|poetry\.lock|tsconfig(?:\.[^/]+)?\.json)$/.test(
+        f.replace(/\\/g, "/"),
+      ),
+    );
+    if (def.affectedCommand !== undefined && matchingFiles.length > 0 && !touchesManifest) {
       const targets = affectedTargetsForFiles(matchingFiles, p.knownUnitDirs);
       const existingFiles: string[] = [];
       for (const f of targets.files) {

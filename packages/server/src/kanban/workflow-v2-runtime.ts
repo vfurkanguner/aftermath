@@ -138,14 +138,20 @@ export const adaptiveReviewSectionFor = (p: {
   readonly repoRoot: string;
   readonly risk: RiskLevel;
   readonly unifiedDiff: string;
+  /** Optional precomputed diff line count (used when unifiedDiff was truncated/overflowed > 4MB so review fails closed to multi-lane). */
+  readonly diffLinesOverride?: number;
 }): Effect.Effect<string | null> =>
   Effect.gen(function* () {
     const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (cfg === null || isWorkflowConfigError(cfg)) return null;
     let diffLines = 0;
-    for (const line of p.unifiedDiff.split("\n")) {
-      if ((line.startsWith("+") && !line.startsWith("+++")) || (line.startsWith("-") && !line.startsWith("---"))) {
-        diffLines += 1;
+    if (p.diffLinesOverride !== undefined) {
+      diffLines = p.diffLinesOverride;
+    } else {
+      for (const line of p.unifiedDiff.split("\n")) {
+        if ((line.startsWith("+") && !line.startsWith("+++")) || (line.startsWith("-") && !line.startsWith("---"))) {
+          diffLines += 1;
+        }
       }
     }
     const plan = planAdaptiveReview({ risk: p.risk, diffLines, config: cfg.review });
@@ -317,6 +323,7 @@ export const runParallelTier1Checks = (p: {
   readonly changedFiles: ReadonlyArray<string>;
   readonly risk: RiskLevel;
   readonly sandbox: SandboxPolicy;
+  readonly env?: Readonly<Record<string, string>>;
   readonly execCheck?: typeof runCheck;
 }): Effect.Effect<void, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
@@ -376,6 +383,7 @@ export const runParallelTier1Checks = (p: {
         cwd: check.dir === "" ? p.worktreePath : join(p.worktreePath, check.dir),
         command: check.command,
         sandbox: p.sandbox,
+        ...(p.env === undefined ? {} : { env: p.env }),
         ...(check.def.timeoutMs === undefined ? {} : { timeoutMs: check.def.timeoutMs }),
       }).pipe(
         Effect.catchCause((cause) =>
@@ -457,39 +465,39 @@ export const shouldSkipE2eViaTestingTrophy = (p: {
       checks: resolved.checks,
       changedFiles: p.changedFiles,
     });
-    if (plan.needsTestWritingTurn || plan.tier2PreMerge.length > 0) return { skip: false as const };
-
-    const requiredChecks = [...plan.tier0, ...plan.tier1Parallel];
-    if (requiredChecks.length > 0) {
-      const treeSha = yield* Effect.promise(() => readGitTreeSha(p.worktreePath, "HEAD"));
-      const blobs = yield* Effect.promise(() => readGitTreeBlobs(p.worktreePath, treeSha));
-      const envFingerprint = computeEnvFingerprint();
-      for (const check of requiredChecks) {
-        const inputsHash = computeInputsHash({
-          command: check.command,
-          dir: check.dir,
-          inputs: check.def.inputs,
-          blobs,
-        });
-        const hit = yield* lookupReusablePass({
-          projectId: p.projectId,
-          cardId: p.cardId,
-          targetTreeSha: treeSha,
-          check: { id: check.def.id, inputs: check.def.inputs },
-          inputsHash,
-          envFingerprint,
-          worktreeClean: true,
-          mainHeadSha: p.baseSha,
-        }).pipe(Effect.catchCause(() => Effect.succeed({ reuse: false as const })));
-        if (!hit.reuse) return { skip: false as const };
-      }
+    if (plan.needsTestWritingTurn || plan.tier2PreMerge.length > 0 || plan.tier2DeferredPostMerge.length > 0) {
+      return { skip: false as const };
     }
 
-    const deferred = plan.tier2DeferredPostMerge.length;
-    const suffix = deferred > 0 ? ` (${deferred} heavy check${deferred === 1 ? "" : "s"} deferred post-merge)` : "";
+    const requiredChecks = [...plan.tier0, ...plan.tier1Parallel];
+    // Never claim "verified via Tier 0/1" when zero Tier 0/1 checks matched the changed files (e.g. Swift-only edits).
+    if (requiredChecks.length === 0) return { skip: false as const };
+    const treeSha = yield* Effect.promise(() => readGitTreeSha(p.worktreePath, "HEAD"));
+    const blobs = yield* Effect.promise(() => readGitTreeBlobs(p.worktreePath, treeSha));
+    const envFingerprint = computeEnvFingerprint();
+    for (const check of requiredChecks) {
+      const inputsHash = computeInputsHash({
+        command: check.command,
+        dir: check.dir,
+        inputs: check.def.inputs,
+        blobs,
+      });
+      const hit = yield* lookupReusablePass({
+        projectId: p.projectId,
+        cardId: p.cardId,
+        targetTreeSha: treeSha,
+        check: { id: check.def.id, inputs: check.def.inputs },
+        inputsHash,
+        envFingerprint,
+        worktreeClean: true,
+        mainHeadSha: p.baseSha,
+      }).pipe(Effect.catchCause(() => Effect.succeed({ reuse: false as const })));
+      if (!hit.reuse) return { skip: false as const };
+    }
+
     return {
       skip: true as const,
-      line: `Workflow v2.1 Testing Trophy: verified via attested Tier 0/1 passes${suffix}; skipped per-card E2E turn.`,
+      line: "Workflow v2.1 Testing Trophy: verified via attested Tier 0/1 passes; skipped per-card E2E turn.",
     };
   });
 
@@ -566,6 +574,70 @@ export const syncStackedChildrenForParent = (p: {
       }
     }
     return { synced, conflicts };
+  });
+
+/**
+ * Syncs a stacked child card with its parent's newest committed HEAD (used both right after child
+ * worktree creation so turn 1 starts with parent code, and when a child finishes a turn after a
+ * previously deferred sync).
+ */
+export const syncStackedParentIntoChild = (p: {
+  readonly projectId: string;
+  readonly childCardId: string;
+  readonly childWorktreePath: string;
+  readonly parentWorktreeOf: (parentCardId: string) => Effect.Effect<string | null>;
+  readonly childHasLiveRun: boolean;
+  readonly childTitle: string;
+}): Effect.Effect<
+  { readonly synced: boolean; readonly conflict: WorkflowWakeNotice | null },
+  never,
+  SqlClient.SqlClient
+> =>
+  Effect.gen(function* () {
+    const entry = yield* StackDb.getStackEntry(p.childCardId).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (entry === null) return { synced: false, conflict: null };
+    const parentWt = yield* p.parentWorktreeOf(entry.parentCardId);
+    if (parentWt === null || !existsSync(parentWt)) return { synced: false, conflict: null };
+    const parentSha = yield* Effect.promise(async () => {
+      try {
+        const { stdout } = await safeGit(parentWt, ["rev-parse", "HEAD"], { timeout: 5_000 });
+        return stdout.trim();
+      } catch {
+        return "";
+      }
+    });
+    if (parentSha === "" || entry.parentSyncedSha === parentSha) return { synced: false, conflict: null };
+    const nowIso = new Date().toISOString();
+    const res = yield* Effect.promise(() =>
+      syncParentIntoChildAtBoundary({
+        childWorktree: p.childWorktreePath,
+        parentSha,
+        childHasLiveRun: p.childHasLiveRun,
+      }),
+    );
+    if (res.kind === "merged" || res.kind === "up-to-date") {
+      yield* StackDb.upsertStackEntry({
+        ...entry,
+        parentSyncedSha: parentSha,
+        updatedAt: nowIso,
+      }).pipe(Effect.catchCause(() => Effect.void));
+      return { synced: res.kind === "merged", conflict: null };
+    }
+    if (res.kind === "conflict") {
+      return {
+        synced: false,
+        conflict: {
+          kind: "stack-conflict",
+          projectId: p.projectId,
+          cardId: p.childCardId,
+          goalId: null,
+          title: p.childTitle,
+          summary: `Stack sync with parent ${entry.parentCardId} conflicted in: ${res.conflictedFiles.slice(0, 4).join(", ")}`,
+          at: nowIso,
+        },
+      };
+    }
+    return { synced: false, conflict: null };
   });
 
 /**
@@ -665,6 +737,7 @@ export const acquireMergeWarmSlot = (p: {
   {
     readonly slotId: string;
     readonly path: string;
+    readonly preserveOnReset: ReadonlyArray<string>;
     readonly release: (poisoned: boolean) => Effect.Effect<void, never, SqlClient.SqlClient>;
   } | null,
   never,
@@ -691,6 +764,7 @@ export const acquireMergeWarmSlot = (p: {
     return {
       slotId: slot.slotId,
       path: slot.path,
+      preserveOnReset: cfg.preserveOnReset,
       release: (poisoned: boolean) =>
         releaseWorktreeSlot({
           slot,
@@ -828,6 +902,10 @@ export const resolveMechanicalConflictDetached = (p: {
 }): Effect.Effect<DetachedConflictResolution> =>
   Effect.gen(function* () {
     const realRoot = realpathOrSelf(p.repoRoot);
+    // Opt-in only: never activate in-queue conflict resolution unless the project declares aftermath.workflow.json.
+    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) {
+      return { resolved: false as const, reason: "aftermath.workflow.json not configured" };
+    }
     const cfg = yield* loadWorkflowConfig(realRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (cfg === null || isWorkflowConfigError(cfg)) {
       return { resolved: false as const, reason: "workflow config unavailable" };

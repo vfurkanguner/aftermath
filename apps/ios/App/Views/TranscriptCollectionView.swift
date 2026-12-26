@@ -378,18 +378,49 @@ extension TranscriptCollectionView {
             }
         }
 
-        /// In-place update for streaming deltas: mutates only the affected visible cell (never
-        /// destroys or flashes cells) and invalidates layout only inside a disabled CATransaction.
+        private func cellMatchesEntry(_ cell: UICollectionViewCell, entry: TranscriptEntry) -> Bool {
+            if case let .item(item) = entry {
+                switch item.kind {
+                case .prose:
+                    return cell is ProseCollectionCell
+                case let .userBubble(text, attachments, actor) where !text.isEmpty && attachments.isEmpty && actor == nil:
+                    return cell is UserBubbleCollectionCell
+                default:
+                    return cell is HostedTranscriptCell
+                }
+            }
+            return cell is HostedTranscriptCell
+        }
+
+        /// In-place update for streaming deltas: mutates matching visible cells without flashing,
+        /// and reloads items whose cell class changed (e.g. streaming `.prose` turning into `.code`
+        /// or `.table`) so `UICollectionView` dequeues the right cell type.
         private func updateChangedVisibleCells(_ ids: [String], in collectionView: UICollectionView) {
             var needsLayout = false
+            var reloadIds: [String] = []
             for id in ids {
                 guard let entry = entriesById[id] else { continue }
                 if let indexPath = dataSource.indexPath(for: id),
                    let cell = collectionView.cellForItem(at: indexPath) {
-                    applyEntry(entry, to: cell)
-                    needsLayout = true
+                    if cellMatchesEntry(cell, entry: entry) {
+                        applyEntry(entry, to: cell)
+                        needsLayout = true
+                    } else {
+                        reloadIds.append(id)
+                    }
                 } else {
                     needsLayout = true
+                }
+            }
+            if !reloadIds.isEmpty {
+                var snapshot = dataSource.snapshot()
+                let valid = reloadIds.filter { snapshot.indexOfItem($0) != nil }
+                if !valid.isEmpty {
+                    snapshot.reloadItems(valid)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    dataSource.apply(snapshot, animatingDifferences: false)
+                    CATransaction.commit()
                 }
             }
             guard needsLayout else { return }
@@ -530,6 +561,7 @@ extension TranscriptCollectionView {
             }()
 
             cell.entryId = id
+            cell.resetMeasurement()
             cell.onMeasuredHeight = { [weak self] measuredId, height in
                 self?.recordHostedHeight(id: measuredId, height: height)
             }
@@ -544,12 +576,26 @@ extension TranscriptCollectionView {
                     .environment(\.showToast, toast)
             }
             .margins(.all, 0)
+            // Schedule measurement after UIHostingConfiguration finishes async SwiftUI layout so
+            // hosted cells never stay stuck at their initial estimated height.
+            DispatchQueue.main.async { [weak cell] in
+                cell?.measureAndReport()
+            }
         }
 
         private func refreshHostedCellHeight(id: String, in collectionView: UICollectionView) {
-            guard let indexPath = dataSource.indexPath(for: id),
+            guard let entry = entriesById[id],
+                  let indexPath = dataSource.indexPath(for: id),
                   let cell = collectionView.cellForItem(at: indexPath) as? HostedTranscriptCell
             else { return }
+            // Re-apply UIHostingConfiguration so SwiftUI re-renders `WorkFold` with the updated
+            // `expandedWorkFolds` state before measuring its new height.
+            configureHostedCell(cell, entry: entry)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView.layoutIfNeeded()
+            CATransaction.commit()
             cell.measureAndReport()
         }
 
@@ -773,6 +819,8 @@ extension TranscriptCollectionView {
         }
 
         func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            scrollState.userEndedScrolling(distanceFromBottom: Double(distanceFromBottom(of: scrollView)))
+            publishAtBottomIfChanged()
             chromeState.didEndScrolling()
             publishChromeHiddenIfChanged()
         }
@@ -1017,6 +1065,10 @@ private final class HostedTranscriptCell: UICollectionViewCell {
         lastReportedHeight = 0
     }
 
+    func resetMeasurement() {
+        lastReportedHeight = 0
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         measureAndReport()
@@ -1031,7 +1083,7 @@ private final class HostedTranscriptCell: UICollectionViewCell {
             withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel
         ).height)
-        guard fitted > 0, abs(fitted - lastReportedHeight) >= 1.0, abs(fitted - bounds.height) >= 1.0 else { return }
+        guard fitted > 0, abs(fitted - lastReportedHeight) >= 1.0 else { return }
         lastReportedHeight = fitted
         let id = entryId
         let report = onMeasuredHeight

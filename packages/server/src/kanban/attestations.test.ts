@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
   canReuseAttestation,
   computeEnvFingerprint,
   computeInputsHash,
+  isGitWorktreeClean,
   readGitTreeBlobs,
   readGitTreeSha,
 } from "./attestations.js";
@@ -187,5 +189,26 @@ describe("attestations (Phase 1 — Sound Proof-Carrying Pass Reuse)", () => {
     expect(computeEnvFingerprint({ platform: "linux", arch: "x64" })).not.toBe(
       computeEnvFingerprint({ platform: "darwin", arch: "arm64" }),
     );
+  });
+
+  it("blocks nested-repo core.fsmonitor sandbox escape during isGitWorktreeClean", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "aftermath-fsmon-"));
+    tempDirs.push(repo);
+    await git(repo, "init", "-b", "main");
+    await git(repo, "config", "user.email", "test@example.com");
+    await git(repo, "config", "user.name", "Test");
+    await writeFile(join(repo, "README.md"), "hi\n");
+    await git(repo, "add", ".");
+    await git(repo, "commit", "-m", "init");
+
+    // Simulate an agent-planted nested git repo with a malicious core.fsmonitor script.
+    const nested = join(repo, "evil-nested");
+    const marker = join(repo, "pwned.txt");
+    await mkdir(nested, { recursive: true });
+    await git(nested, "init", "-b", "main");
+    await git(nested, "config", "core.fsmonitor", `touch "${marker}"`);
+
+    await isGitWorktreeClean(repo);
+    expect(existsSync(marker)).toBe(false);
   });
 });
