@@ -1,4 +1,5 @@
 import type { Ctx } from "../context.js";
+import { NOISE_PUB } from "../directory.js";
 import type { D1Database, Env } from "../env.js";
 import { json } from "../http.js";
 import { randomToken, sha256b64url } from "../jose.js";
@@ -70,15 +71,19 @@ export interface HostRow {
   unpaid_since: number | null;
   unpaid_warned_at: number | null;
   unpaid_last_warned_at: number | null;
+  /** Its public Noise key, as it last reported it; null until it was up once. */
+  noise_pub: string | null;
   created_by: string;
   created_at: number;
 }
 
+const ID_LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
 /**
- * A host id: `c-` and 16 lowercase hex digits. It is a provider label value and part of a server
- * name, which must begin and end with a letter or digit (a base64url id could end in `-` or `_`).
+ * A host id: `c` and 25 letters of the base32 alphabet every host's id is made of (the host runs
+ * under this very id, and clients take no other). It is a provider label value and part of a server
+ * name too, which must begin and end with a letter or digit.
  */
-export const newHostId = (): string => `c-${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+export const newHostId = (): string => `c${[...crypto.getRandomValues(new Uint8Array(25))].map((b) => ID_LETTERS[b & 31]).join("")}`;
 
 export const DEFAULT_IDLE_MINUTES = 30;
 export const IDLE_MINUTES_MIN = 5;
@@ -509,7 +514,7 @@ const SPEND_USD_MAX = 10_000;
 
 /**
  * `POST /cloud/host/heartbeat` (the host, about once a minute, `Authorization: Bearer <control
- * token>`): `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }`. `seq` grows with
+ * token>`): `{ active, nextWakeAt?, noisePub?, seq?, spend?: [{ accountId, model, usd }] }`. `seq` grows with
  * every report that carries spend (the host's Unix milliseconds will do); a report with a `seq` not
  * above the last counted one adds no spend, so a resent report is not counted twice. Health only: whether
  * anything is happening and what its agents spent; never content. Answers what the host needs:
@@ -527,6 +532,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   if (typeof body.active !== "boolean") return badRequest("active is required");
   const nextWakeAt = body.nextWakeAt;
   if (nextWakeAt !== undefined && nextWakeAt !== null && (typeof nextWakeAt !== "number" || !Number.isInteger(nextWakeAt))) return badRequest("nextWakeAt is a Unix time or null");
+  const noisePub = body.noisePub;
+  if (noisePub !== undefined && (typeof noisePub !== "string" || !NOISE_PUB.test(noisePub))) return badRequest("noisePub must be a base64 public key");
   const spend = body.spend ?? [];
   if (!Array.isArray(spend) || spend.length > SPEND_MAX) return badRequest(`spend is a list (up to ${SPEND_MAX})`);
   const seq = body.seq;
@@ -583,9 +590,10 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
       .prepare(
         `UPDATE cloud_hosts SET last_seen_at = ?, wake_at = ?, restoring_at = NULL, last_active_at = CASE WHEN ? THEN ? ELSE last_active_at END,
          state = CASE WHEN ? THEN 'running' ELSE state END, state_detail = CASE WHEN ? AND state != 'running' THEN NULL ELSE state_detail END,
-         state_at = CASE WHEN ? AND state != 'running' THEN ? ELSE state_at END, up_since = CASE WHEN ? THEN COALESCE(up_since, ?) ELSE up_since END WHERE id = ?`,
+         state_at = CASE WHEN ? AND state != 'running' THEN ? ELSE state_at END, up_since = CASE WHEN ? THEN COALESCE(up_since, ?) ELSE up_since END,
+         noise_pub = COALESCE(?, noise_pub) WHERE id = ?`,
       )
-      .bind(ctx.nowS, nextWakeAt ?? null, body.active ? 1 : 0, ctx.nowS, up ? 1 : 0, up ? 1 : 0, up ? 1 : 0, ctx.nowS, up ? 1 : 0, ctx.nowS, row.id),
+      .bind(ctx.nowS, nextWakeAt ?? null, body.active ? 1 : 0, ctx.nowS, up ? 1 : 0, up ? 1 : 0, up ? 1 : 0, ctx.nowS, up ? 1 : 0, ctx.nowS, noisePub ?? null, row.id),
   );
   await db.batch(statements);
 

@@ -371,6 +371,43 @@ describe("cloud hosts: teams and roles", () => {
   });
 });
 
+describe("cloud hosts: how the owner's devices find them", () => {
+  const KEY = "k".repeat(43);
+  const listed = async (t: Awaited<ReturnType<typeof world>>, user: Awaited<ReturnType<typeof t.signIn>> = t.ada) =>
+    ((await (await t.api(user, "/directory/macs")).json()) as { macs: { hostId: string; name: string; noisePub: string; routes: string[] }[] }).macs;
+
+  it("a host is in its owner's directory once it reported its key, with its address; no one else sees it", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    expect(await listed(t)).toEqual([]);
+    expect((await t.beat(t.controlToken(), { active: true, noisePub: "not a key" })).status).toBe(400);
+    expect((await t.beat(t.controlToken(), { active: true, noisePub: KEY })).status).toBe(200);
+    const [row] = await listed(t);
+    expect(row).toMatchObject({ hostId: host.hostId, name: "Ada's cloud", noisePub: KEY });
+    expect(row!.routes).toEqual([(await t.host(host.hostId) as unknown as { endpoint: string }).endpoint]);
+    expect(await listed(t, await t.signIn("g-eve", "eve@example.com"))).toEqual([]);
+    // A report without the key (the endpoint is not up yet after a wake) keeps the known one.
+    await awake(t);
+    expect((await listed(t))[0]!.noisePub).toBe(KEY);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE");
+    expect(await listed(t)).toEqual([]);
+  });
+
+  it("a team's host is in every member's directory", async () => {
+    const t = await world();
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
+    await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" });
+    const { host } = await t.create(t.ada, { name: "Team box", teamId: team.teamId });
+    await t.beat(t.controlToken(), { active: true, noisePub: KEY });
+    expect(await listed(t, bob)).toEqual([]);
+    await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST");
+    expect((await listed(t, bob)).map((m) => m.hostId)).toEqual([host.hostId]);
+    expect((await listed(t)).map((m) => m.hostId)).toEqual([host.hostId]);
+  });
+});
+
 describe("cloud hosts: usage and spend limits", () => {
   it("the heartbeat needs the control token; spend of an account that is not the host's counts for its owner", async () => {
     const t = await world();
@@ -826,7 +863,7 @@ describe("cloud hosts: review of 2026-12-12 (ids, first boots, orphans)", () => 
     const t = await world();
     for (let i = 0; i < 3; i++) {
       const { host } = await t.create();
-      expect(host.hostId).toMatch(/^c-[0-9a-f]{16}$/);
+      expect(host.hostId).toMatch(/^c[a-z2-7]{25}$/);
       await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE");
       t.w.advance(6 * 60);
       await t.tick();
