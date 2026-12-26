@@ -88,14 +88,7 @@ struct ComposerBar: View {
         .padding(.horizontal, Theme.Size.composerSide)
         .padding(.top, Theme.Space.s2)
         .padding(.bottom, Theme.Space.s2)
-        .background(alignment: .top) {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Theme.Size.composerFade)
-                Theme.bg
-            }
-            .ignoresSafeArea(edges: .bottom)
-        }
+        .background(Theme.bg.ignoresSafeArea(edges: .bottom))
         .themeAnimation(Theme.Motion.spring, value: dictation.on)
         .sheet(item: $sheet) { which in
             switch which {

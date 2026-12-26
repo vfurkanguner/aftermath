@@ -50,31 +50,41 @@ struct ThreadScreen: View {
     private var summary: ThreadSummary? { host.thread(threadId) }
 
     var body: some View {
-        transcript
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    header
-                    if finding {
-                        FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
-                            go(step)
-                        } close: {
-                            finding = false
-                            query = ""
-                        }
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                header
+                if finding {
+                    FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
+                        go(step)
+                    } close: {
+                        finding = false
+                        query = ""
                     }
                 }
-                .background(Theme.bg)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
-                    .overlay(alignment: .top) {
-                        if !atBottom, model.loaded { toBottom }
+            .background(Theme.bg)
+
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Theme.Size.composerFade)
+                        .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottom) {
+                    if !atBottom, model.loaded {
+                        toBottom
+                            .padding(.bottom, Theme.Space.s2)
                     }
-            }
-            .onChange(of: query) {
-                match = max(matches.count - 1, 0)
-                showMatch()
-            }
+                }
+
+            ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
+        }
+        .onChange(of: query) {
+            match = max(matches.count - 1, 0)
+            showMatch()
+        }
         .themedScreen()
         .ownHeader()
         .toast($toast)
@@ -272,7 +282,6 @@ struct ThreadScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(new > 0 ? "Go to the end, \(new) new" : "Go to the end")
         .accessibilityIdentifier("thread-to-bottom")
-        .offset(y: -Theme.Size.touch - Theme.Space.s2)
         .transition(.opacity)
     }
 

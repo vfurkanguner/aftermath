@@ -55,7 +55,7 @@ struct TranscriptCollectionView: UIViewRepresentable {
         cv.showsVerticalScrollIndicator = false
         cv.showsHorizontalScrollIndicator = false
         cv.keyboardDismissMode = .interactive
-        cv.contentInsetAdjustmentBehavior = .automatic
+        cv.contentInsetAdjustmentBehavior = .never
         cv.accessibilityIdentifier = "thread-screen"
         cv.delegate = context.coordinator
 
@@ -65,6 +65,12 @@ struct TranscriptCollectionView: UIViewRepresentable {
 
         context.coordinator.attach(to: cv)
         return cv
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TranscriptUICollectionView, context: Context) -> CGSize? {
+        let w = proposal.width ?? uiView.bounds.width
+        let h = proposal.height ?? uiView.bounds.height
+        return CGSize(width: w, height: h)
     }
 
     func updateUIView(_ uiView: TranscriptUICollectionView, context: Context) {
@@ -127,27 +133,16 @@ private enum TranscriptEntry: Equatable {
 final class TranscriptUICollectionView: UICollectionView {
     var onGeometryChanged: ((_ widthChanged: Bool) -> Void)?
     private var lastBoundsSize: CGSize = .zero
-    private var lastBottomInset: CGFloat = 0
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let size = bounds.size
-        let bottomInset = adjustedContentInset.bottom
+        guard size.width > 0, size.height > 0 else { return }
         let widthChanged = abs(size.width - lastBoundsSize.width) > 0.5
-        let heightOrInsetChanged = abs(size.height - lastBoundsSize.height) > 0.5 || abs(bottomInset - lastBottomInset) > 0.5
-        if widthChanged || heightOrInsetChanged {
+        let heightChanged = abs(size.height - lastBoundsSize.height) > 0.5
+        if widthChanged || heightChanged {
             lastBoundsSize = size
-            lastBottomInset = bottomInset
             onGeometryChanged?(widthChanged)
-        }
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        let bottomInset = adjustedContentInset.bottom
-        if abs(bottomInset - lastBottomInset) > 0.5 {
-            lastBottomInset = bottomInset
-            onGeometryChanged?(false)
         }
     }
 }
@@ -665,14 +660,21 @@ extension TranscriptCollectionView {
             guard let cv = collectionView else { return }
             if widthChanged {
                 measuredHostedHeights.removeAll(keepingCapacity: true)
+                DispatchQueue.main.async { [weak self, weak cv] in
+                    guard let self, let cv else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    cv.collectionViewLayout.invalidateLayout()
+                    cv.layoutIfNeeded()
+                    if self.scrollState.shouldAutoFollow { self.applyBottomOffset(in: cv) }
+                    CATransaction.commit()
+                }
+            } else if scrollState.shouldAutoFollow {
+                // Directly adjust offset without re-entering `layoutIfNeeded()` inside `layoutSubviews()`.
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                cv.collectionViewLayout.invalidateLayout()
-                cv.layoutIfNeeded()
-                if scrollState.shouldAutoFollow { applyBottomOffset(in: cv) }
+                applyBottomOffset(in: cv)
                 CATransaction.commit()
-            } else if scrollState.shouldAutoFollow {
-                pinOffsetToBottomImmediately(in: cv)
             }
         }
 
