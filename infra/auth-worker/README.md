@@ -220,7 +220,7 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | `POST /cloud/hosts/<id>/snapshot` | owner/admin | A snapshot at the provider (Hetzner: an image of the running server's system disk; Hetzner has no volume snapshots). |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
 | `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Spend of an account that is no longer one of the host's (removed from the team before the report) counts for the host's owner. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
-| `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
+| `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, `charges` (what the hosts' time costs their owner, in cents), and every limit with what was spent in its period. |
 | `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
 | `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>`; `POST /cloud/teams/<id>/join` | members / owner, admin / the invited account | Teams and roles (owner, admin, member, viewer). `PUT` on an account that is not a member only invites it (202); it joins by accepting (`/join`). Until then the team's hosts do not admit it and its email is not shown (`GET` lists it under `invited`, and the invited account sees it under `invites`). `DELETE` removes a member or withdraws an invite. A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
 | `GET`, `PUT /cloud/teams/<id>/policy` | members / `members.manage` | Cloud 4d: the team policy `{ locked, allowedModels, minAppVersion }` (`packages/contracts/src/team-policy.ts`). Answers `{ policy, token }`: `token` is the policy signed with `SIGNING_KEY` (ES256, `typ` `team-policy+jwt`, `aud` `aftermath-team-policy`, `sub` the team, 7 days). `PUT` replaces it whole and bumps `version`. A team's hosts get the same token as `policy` in every heartbeat answer and check it against `/jwks` before acting on it. |
@@ -239,6 +239,11 @@ of an hour it already paid for (`server_started_at`, `CloudProvider.billedUnitS`
 costs the same, and whoever comes back meanwhile finds it awake. Putting it to sleep by hand is
 at once.
 
+Price (`src/cloud/hours.ts`, table `cloud_hours`): each started hour a host is up, at its size's price
+(`CLOUD_PRICES`), up to a cap per host and calendar month. It counts from the host's own first
+report, so a wake that finds no server costs nothing; asleep costs nothing; an image update goes on
+with the same hours. One row per hour keeps the price it was sold at. Nothing is collected yet.
+
 In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
 at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
 it wakes it.") with **Wake**, Waking…, Didn't wake (with the reason) with **Try again**, and a
@@ -251,7 +256,8 @@ Agent credentials are the user's or team's own API key, stored sealed on their h
 is what that key spent, as the host reports it. Aftermath does not resell usage.
 
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
-`CLOUD_IDLE_MINUTES` (default for new hosts, 30). Without a provider token the cloud routes answer
+`CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PRICES` (US cents an hour and the monthly cap
+per size, `standard=20:7500,large=40:15000`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 

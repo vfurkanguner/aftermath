@@ -3,6 +3,7 @@ import type { D1Database } from "../env.js";
 import { json } from "../http.js";
 import { bearer, unauthorized } from "../oidc.js";
 import { allows, badRequest, forbidden, ownerFor, permissionsIn, readBody, type Owner } from "./access.js";
+import { chargesSince } from "./hours.js";
 import { dayOf, microToUsd, periodOf, PERIODS, type Period } from "./periods.js";
 
 /*
@@ -118,6 +119,8 @@ export const usage = async (ctx: Ctx): Promise<Response> => {
       models: [...new Set(rows.map((r) => r.model))].map((model) => ({ model, usd: sum(rows.filter((r) => r.model === model)) })),
     })),
     models: [...byModel].map(([model, rows]) => ({ model, usd: sum(rows) })),
+    // What the hosts' time costs their owner: started hours, at the price of each.
+    charges: await chargesSince(db, owner, from),
     limits: await limitStates(db, owner, ctx.nowS),
   });
 };

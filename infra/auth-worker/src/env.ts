@@ -83,6 +83,8 @@ export interface Env {
   CLOUD_IMAGE?: string;
   /** Minutes without activity before a new cloud host sleeps (default 30). */
   CLOUD_IDLE_MINUTES?: string;
+  /** What a started hour costs per size, and the cap per host and month, in US cents: `standard=20:7500,large=40:15000`. Unset: free. */
+  CLOUD_PRICES?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
   HETZNER_TOKEN?: string;
   /** A standard host's server types to try in order (comma-separated; a sold-out one falls to the next). */

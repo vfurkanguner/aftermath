@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { cloudTick } from "../src/cloud/hosts.js";
 import { dayOf, periodOf } from "../src/cloud/periods.js";
+import { pricesFrom } from "../src/cloud/hours.js";
+import type { Env } from "../src/env.js";
 import { SIZES } from "../src/cloud/provider.js";
 import { fakeCloud } from "./fake-cloud.js";
 import { claims, setup } from "./harness.js";
@@ -19,8 +21,8 @@ type Host = {
 
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 
-const world = async (cloud: { billedUnitS?: number } = {}) => {
-  const w = await setup({ CLOUD_IMAGE: IMAGE });
+const world = async (cloud: { billedUnitS?: number; prices?: string } = {}) => {
+  const w = await setup({ CLOUD_IMAGE: IMAGE, ...(cloud.prices === undefined ? {} : { CLOUD_PRICES: cloud.prices }) });
   const fake = fakeCloud(cloud);
   w.cloud.provider = fake.provider;
   /** A signed-in account; its access token is renewed when the test clock has moved past it. */
@@ -590,6 +592,110 @@ describe("cloud hosts: what a sleeping host costs", () => {
     t.w.advance(5 * 60);
     await t.tick();
     expect(((await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 86400)}`)).json()) as Usage).total.asleepHours).toBe(2);
+  });
+
+  type Charges = { cents: number; hosts: { hostId: string; hours: number; cents: number }[] };
+  const chargesOf = async (t: Awaited<ReturnType<typeof world>>) =>
+    ((await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 60 * 86400)}`)).json()) as { charges: Charges }).charges;
+
+  it("sells started hours from the host's first report; asleep, or waking in vain, costs nothing; a removed host's hours stay", async () => {
+    const t = await world({ prices: "standard=20:7500,large=40" });
+    const listed = (await (await t.api(t.ada, "/cloud/hosts")).json()) as { cloud: { prices: unknown } };
+    expect(listed.cloud.prices).toEqual({ standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: null } });
+    const { host } = await t.create();
+    await t.tick();
+    expect((await chargesOf(t)).cents).toBe(0);
+    await awake(t);
+    await t.tick();
+    expect((await chargesOf(t)).cents).toBe(20);
+    // An hour to the second is one hour; a second more starts the next. Counting again adds nothing.
+    t.w.advance(3600);
+    await awake(t);
+    await t.tick();
+    expect((await chargesOf(t)).cents).toBe(20);
+    t.w.advance(1);
+    await t.tick();
+    await t.tick();
+    expect(await chargesOf(t)).toEqual({ cents: 40, hosts: [{ hostId: host.hostId, name: "Ada's cloud", hours: 2, cents: 40 }] });
+
+    // Asleep for a day: nothing. A wake the provider refuses: nothing.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    t.w.advance(86400);
+    await t.tick();
+    t.fake.failing.add("start");
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    await t.tick();
+    expect((await chargesOf(t)).cents).toBe(40);
+    t.fake.failing.clear();
+
+    // Up again without any tick in between, then removed: that hour is counted, and kept.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    await awake(t);
+    t.w.advance(60);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+    expect(t.fake.volumes.size).toBe(0);
+    expect((await chargesOf(t)).cents).toBe(60);
+  });
+
+  it("an image update goes on counting the same hours; one whose server never comes up stops them when it began", async () => {
+    const t = await world({ prices: "standard=20" });
+    const { host } = await t.create();
+    await awake(t);
+    t.w.advance(10 * 60);
+    t.w.env.CLOUD_IMAGE = `${IMAGE}-next`;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/update`, "POST");
+    await awake(t);
+    t.w.advance(40 * 60);
+    await awake(t);
+    await t.tick();
+    expect((await chargesOf(t)).cents).toBe(20);
+
+    t.w.env.CLOUD_IMAGE = `${IMAGE}-broken`;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/update`, "POST");
+    t.w.advance(3 * 3600);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("wake_failed");
+    expect((await chargesOf(t)).cents).toBe(20);
+  });
+
+  it("a host costs no more than its cap in a calendar month; the next month counts anew", async () => {
+    const t = await world({ prices: "standard=20:50" });
+    const { host } = await t.create();
+    await awake(t);
+    const monthEnd = periodOf("monthly", t.w.nowS()).resetsAt;
+    t.w.advance(4 * 3600);
+    await awake(t);
+    await t.tick();
+    // 20 + 20 + 10, then nothing.
+    expect(await chargesOf(t)).toMatchObject({ cents: 50, hosts: [{ hours: 4 }] });
+    t.w.advance(monthEnd - t.w.nowS() + 3600);
+    await awake(t);
+    await t.tick();
+    const months = t.w.sqlite.prepare("SELECT month, SUM(cents) AS cents FROM cloud_hours WHERE host_id = ? GROUP BY month ORDER BY month").all(host.hostId);
+    expect(months).toHaveLength(2);
+    expect(months[0]!.cents).toBe(50);
+    expect([20, 40]).toContain(months[1]!.cents);
+  });
+
+  it("a price that turns malformed never keeps a server up; its hours are counted once it is mended", async () => {
+    const t = await world({ prices: "standard=20" });
+    const { host } = await t.create();
+    await awake(t);
+    t.w.env.CLOUD_PRICES = "standard=0.20";
+    t.w.advance(90 * 60);
+    await t.tick().catch(() => undefined);
+    expect(t.fake.servers.size).toBe(0);
+    t.w.advance(86400);
+    t.w.env.CLOUD_PRICES = "standard=20";
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    expect((await chargesOf(t)).cents).toBe(40);
+  });
+
+  it("a malformed price is an error, never a free machine", () => {
+    expect(() => pricesFrom({ CLOUD_PRICES: "standard=0.20" } as Env)).toThrow("CLOUD_PRICES is malformed");
+    expect(() => pricesFrom({ CLOUD_PRICES: "huge=5" } as Env)).toThrow("CLOUD_PRICES is malformed");
+    expect(pricesFrom({} as Env)).toEqual({});
   });
 
   it("a wake that never reports in has its server removed (no billing for a host that cannot boot)", async () => {

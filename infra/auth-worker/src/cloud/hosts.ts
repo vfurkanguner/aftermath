@@ -7,6 +7,7 @@ import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf
 import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
+import { countAllHours, countHours, pricesFrom } from "./hours.js";
 import { DEFAULT_SIZE, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
@@ -52,6 +53,8 @@ export interface HostRow {
   updating_at: number | null;
   /** When its current server was asked for (its billed hours count from about then). */
   server_started_at: number | null;
+  /** Since when it has been up, for its price (`hours.ts`). */
+  up_since: number | null;
   created_by: string;
   created_at: number;
 }
@@ -134,7 +137,7 @@ export const listHosts = async (ctx: Ctx): Promise<Response> => {
   const hosts = await Promise.all(
     results.map(async (row) => ({ ...view(row, ctx.env, row.member_permissions === null ? ALL : decodePermissions(row.member_permissions)), limitsReached: await reachedLimits(ctx.env.DB, { kind: row.owner_kind, id: row.owner_id }, ctx.nowS) })),
   );
-  return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [] } });
+  return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [], prices: pricesFrom(ctx.env) } });
 };
 
 /** `POST /cloud/hosts` `{ name, teamId?, region?, size? }`: creates a host for the caller or their team. */
@@ -155,6 +158,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   if (typeof region !== "string" || !provider.regions.includes(region)) return badRequest(`region is one of: ${provider.regions.join(", ")}`);
   const size = body.size === undefined ? DEFAULT_SIZE : body.size;
   if (!isSizeName(size)) return badRequest(`size is one of: ${Object.keys(SIZES).join(", ")}`);
+  pricesFrom(ctx.env); // Malformed: nothing is made that could not be charged for.
   const count = await db.prepare("SELECT COUNT(*) AS n FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ?").bind(owner.kind, owner.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= HOSTS_PER_OWNER) return json(409, { error: "too_many_hosts", error_description: `At most ${HOSTS_PER_OWNER} cloud hosts.` });
 
@@ -211,6 +215,8 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   const ref = refOf(row);
   if (ref === null) return;
   const img = image(ctx.env) ?? row.image;
+  // Its last stretch up, if a cut-off run left it uncounted: before `state_at` moves.
+  await countHours(ctx.env, row.id, row.state_at, true);
   await countAsleep(db, row, ctx.nowS);
   await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, server_started_at = ?, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS, ctx.nowS]);
   await later(() => startOn(ctx, row, ref, img, provider));
@@ -227,6 +233,13 @@ const startOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provid
   }
 };
 
+/**
+ * The hours of a host that just went down. A server that stopped must never wait on a price: when they
+ * cannot be counted (a malformed `CLOUD_PRICES`) the host keeps `up_since`, and a later tick counts them.
+ */
+const stoppedHours = (env: Env, hostId: string, untilS: number): Promise<void> =>
+  countHours(env, hostId, untilS, true).catch((error: unknown) => console.error(`cloud: the hours of ${hostId} are not counted yet`, error));
+
 const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promise<boolean> => {
   const ref = refOf(row);
   if (ref === null) return false;
@@ -238,6 +251,7 @@ const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promis
     return false;
   }
   await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?, sleep_requested_at = NULL", [kept, ctx.nowS]);
+  await stoppedHours(ctx.env, row.id, ctx.nowS);
   return true;
 };
 
@@ -246,9 +260,12 @@ const anyRef = (row: HostRow): HostRef =>
   refOf(row) ?? { hostId: row.id, region: row.region, size: sizeOf(row.size), machineId: row.machine_id, volumeId: "", env: {} };
 
 /** Removes a host at the provider (everything it has there, found by its id), then its row. */
-const removeRow = async (db: D1Database, row: HostRow, provider: CloudProvider, nowS: number): Promise<void> => {
+const removeRow = async (env: Env, row: HostRow, provider: CloudProvider, nowS: number): Promise<void> => {
+  const db = env.DB;
   try {
     await provider.destroy(anyRef(row));
+    // Before its row goes: the row knows since when it was up.
+    await countHours(env, row.id, row.state === "removing" && row.state_at < nowS ? row.state_at : nowS, true);
   } catch (error) {
     await setState(db, row.id, "removing", `Not removed yet: ${providerMessage(error)} It is tried again in a few minutes.`, nowS);
     return;
@@ -318,7 +335,7 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     if (provider === null) return notSetUp();
     await setState(db, id, "removing", null, ctx.nowS);
     // The removal goes on after the answer; one cut off (or refused) is retried by the cron.
-    ctx.defer(() => removeRow(db, { ...auth.row, state: "removing" }, provider, ctx.nowS));
+    ctx.defer(() => removeRow(ctx.env, { ...auth.row, state: "removing" }, provider, ctx.nowS));
     return reply(auth.permissions, 202);
   }
   if (verb === undefined || method !== "POST") return null;
@@ -475,9 +492,9 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
       .prepare(
         `UPDATE cloud_hosts SET last_seen_at = ?, wake_at = ?, last_active_at = CASE WHEN ? THEN ? ELSE last_active_at END,
          state = CASE WHEN ? THEN 'running' ELSE state END, state_detail = CASE WHEN ? AND state != 'running' THEN NULL ELSE state_detail END,
-         state_at = CASE WHEN ? AND state != 'running' THEN ? ELSE state_at END WHERE id = ?`,
+         state_at = CASE WHEN ? AND state != 'running' THEN ? ELSE state_at END, up_since = CASE WHEN ? THEN COALESCE(up_since, ?) ELSE up_since END WHERE id = ?`,
       )
-      .bind(ctx.nowS, nextWakeAt ?? null, body.active ? 1 : 0, ctx.nowS, up ? 1 : 0, up ? 1 : 0, up ? 1 : 0, ctx.nowS, row.id),
+      .bind(ctx.nowS, nextWakeAt ?? null, body.active ? 1 : 0, ctx.nowS, up ? 1 : 0, up ? 1 : 0, up ? 1 : 0, ctx.nowS, up ? 1 : 0, ctx.nowS, row.id),
   );
   await db.batch(statements);
 
@@ -532,9 +549,10 @@ export const CREATE_GRACE_S = 5 * 60;
  * whatever was half made is deleted and the host is marked not created. A volume without a server
  * is never adopted: no later wake could give a server the token, so the host could never report in.
  */
-const reconcile = async (db: D1Database, provider: CloudProvider, nowS: number): Promise<void> => {
+const reconcile = async (env: Env, provider: CloudProvider, nowS: number): Promise<void> => {
+  const db = env.DB;
   const { results: removing } = await db.prepare("SELECT * FROM cloud_hosts WHERE state = 'removing'").all<HostRow>();
-  for (const row of removing) await removeRow(db, row, provider, nowS);
+  for (const row of removing) await removeRow(env, row, provider, nowS);
 
   const { results: orphaned } = await db
     .prepare("SELECT * FROM cloud_hosts WHERE volume_id IS NULL AND state IN ('waking', 'running') AND (state = 'running' OR state_at <= ?)")
@@ -609,7 +627,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   if (provider === null) return;
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
-  await reconcile(db, provider, nowS);
+  await reconcile(env, provider, nowS);
   await sweepOrphans(db, provider, nowS);
   // Only a schedule still ahead (within the grace) keeps an idle host up. One already past is no
   // reason: a host running it reports itself active, and one that went silent or cannot run it
@@ -634,7 +652,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .prepare("SELECT * FROM cloud_hosts WHERE state = 'asleep' AND wake_at IS NOT NULL AND wake_at > state_at AND wake_at <= ?")
     .bind(nowS)
     .all<HostRow>();
-  for (const row of due) await wakeRow(ctx, row, provider);
+  for (const row of due) await wakeRow(ctx, row, provider).catch((error: unknown) => console.error(`cloud: ${row.id} was not woken for its schedule`, error));
 
   // A wake that never reported in: its server (if one was made) is removed, so a host that cannot
   // boot does not run and bill; the volume is kept and the apps offer a retry.
@@ -643,6 +661,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .bind(nowS - WAKE_TIMEOUT_S)
     .all<HostRow>();
   for (const row of stuck) {
+    // An update whose new server never came up: the host was up until the update began.
+    await stoppedHours(env, row.id, row.state_at);
     // Asked whatever the stored server id: a wake cut off after the provider made a server never
     // stored its id, and the provider finds servers by the host's id.
     const ref = refOf(row);
@@ -661,4 +681,5 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   // Storage while asleep (or after a failed wake): only the volume is kept, and billed.
   const { results: sleeping } = await db.prepare("SELECT * FROM cloud_hosts WHERE state IN ('asleep', 'wake_failed')").all<HostRow>();
   for (const row of sleeping) await countAsleep(db, row, nowS);
+  await countAllHours(env, nowS);
 };
