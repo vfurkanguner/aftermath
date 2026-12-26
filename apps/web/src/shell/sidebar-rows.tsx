@@ -55,6 +55,7 @@ import {
   type ThreadPlace,
   useThreadDrag,
 } from "./sidebar-pin-drag";
+import { OrderMotion } from "./sidebar-move-motion";
 import {
   childDeletable,
   childState,
@@ -68,7 +69,8 @@ import {
   treeKeyAction,
   type VisibleItem,
 } from "./sidebar-tree";
-import { clockText, laterChoices, laterText, orderNodes, setThreadsView, type SortBy } from "./sidebar-view";
+import { clockText, laterChoices, laterText, orderNodes, setThreadsView, type SortBy, useThreadsView } from "./sidebar-view";
+import { currentWorkspaceOf, useWorkspaceState } from "./workspace-store";
 import { SubagentLines } from "./subagent-lines";
 
 /*
@@ -990,6 +992,9 @@ export function ThreadTree({
   onMove?: (thread: Thread, before: string | null) => void;
 }) {
   const choices = useExpandedChoices();
+  const workspaceId = currentWorkspaceOf(useWorkspaceState()).id;
+  /** What the owner picked this list by: another pick is another list, not rows that moved. */
+  const chosen = `${workspaceId} ${JSON.stringify(useThreadsView())}`;
   const [focusId, setFocusId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const drag = useThreadDrag();
@@ -1048,6 +1053,7 @@ export function ThreadTree({
   });
   return (
     <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" data-part={part} className="relative flex flex-col gap-0.5">
+      {part === undefined ? null : <OrderMotion order={shownOrder.join("\n")} by={chosen} />}
       {shownOrder.map((id) => {
         const node = byId.get(id);
         // From the other part: its row comes with the drop.
