@@ -112,6 +112,10 @@ export const WorkflowConfig = Schema.Struct({
   checks: Schema.Array(WorkflowCheckDef),
   merge: WorkflowMergeConfig,
   review: WorkflowReviewConfig,
+  /** Optional directory OUTSIDE the repo & dataDir containing hidden holdout checks (`checks.json`). */
+  hiddenChecksDir: Schema.optionalKey(Schema.String),
+  /** Optional warm worktree slot pool cap (0 disables warm slots; default 4 when workflow file exists). */
+  maxWarmSlots: Schema.optionalKey(Schema.Number),
 });
 export type WorkflowConfig = typeof WorkflowConfig.Type;
 

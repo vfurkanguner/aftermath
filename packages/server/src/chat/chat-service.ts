@@ -102,6 +102,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
+import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, type PeerThreadSnapshot } from "./peer-consult.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -614,6 +615,8 @@ export type TurnToolsProvider = (turn: {
   /** The thread runs sandboxed (`sandbox` not `off`). */
   readonly sandboxed: boolean;
   readonly caller: TurnCaller;
+  /** The calling thread's agent provider (optional for test stubs). */
+  readonly agent?: AgentId | undefined;
   /** Remote final wave M1: the remote account that started the turn (undefined: this Mac). */
   readonly starterAccountId: string | undefined;
   /** C1 §7: the thread is a card's (its implement thread, or a review or test run's: `Threads.isCardThread`). */
@@ -1284,7 +1287,77 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
       ];
     });
-    const turnPromptProviders: TurnPromptProvider[] = [];
+    // Non-invasive cross-provider consultation & peer-thread queries (`aftermath-consult`):
+    // allows any agent to consult another provider or query another thread in the same project
+    // read-only without interrupting or modifying the other thread's active workflow.
+    turnToolsProviders.push((t) =>
+      makePeerConsultTools(
+        {
+          listProjectThreads: (projectId) =>
+            Effect.gen(function* () {
+              const [projectOpt, rows, wts] = yield* Effect.all([
+                Projects.get(projectId).pipe(withDb),
+                Threads.listByProject(projectId).pipe(withDb),
+                Worktrees.listNotRemoved(projectId).pipe(withDb),
+              ]);
+              const projectPath = Option.isSome(projectOpt) ? projectOpt.value.path : "";
+              const wtByThread = new Map<string, (typeof wts)[number]>();
+              for (const w of wts) {
+                if (w.threadId !== null && w.state === "active") wtByThread.set(w.threadId, w);
+              }
+              return rows
+                .filter((r) => r.archivedAt === null && r.hidden !== true)
+                .sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0))
+                .map((r): PeerThreadSnapshot => {
+                  const wt = wtByThread.get(r.id);
+                  return {
+                    id: r.id,
+                    projectId: r.projectId,
+                    title: r.title,
+                    agent: r.agent,
+                    model: r.model,
+                    cwd: wt?.path ?? projectPath,
+                    branch: wt?.branch ?? null,
+                    running: turns.has(r.id),
+                    isCard: wt?.cardId !== null && wt?.cardId !== undefined,
+                    updatedAt: r.updatedAt,
+                  };
+                });
+            }),
+          readThreadEvents: (id) => allEvents(id),
+          listProviders: () => registry.list(),
+          getAdapter: (id) => registry.get(id),
+          listAccounts: () => accounts.list(),
+          resolveAccount: (agentId) =>
+            accounts.defaultFor(agentId).pipe(
+              Effect.flatMap((account) =>
+                accounts.contextFor(account.id).pipe(Effect.map((context) => ({ account, context }))),
+              ),
+              Effect.catchCause(() => Effect.succeed(null)),
+            ),
+          credentialEnvFor: (account) =>
+            agentCredentialEnvOf === null || (account.configDir !== null && account.kind !== "claude")
+              ? Effect.succeed({})
+              : agentCredentialEnvOf(account.configDir === null ? undefined : account.id),
+          agentEnv: E2E_TELEMETRY_ENV,
+        },
+        {
+          threadId: t.threadId,
+          turnId: t.turnId,
+          projectId: t.projectId,
+          cwd: t.cwd,
+          agent: t.agent ?? "claude",
+          sandboxed: t.sandboxed,
+          sandboxPolicy: turnSandboxes.get(t.threadId)?.policy ?? null,
+          caller: t.caller,
+          cardTurn: t.cardTurn,
+          unattended: t.unattended,
+        },
+      ),
+    );
+    const turnPromptProviders: TurnPromptProvider[] = [
+      () => Effect.succeed({ systemPromptAppend: PEER_CONSULT_GUIDANCE }),
+    ];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
@@ -2020,6 +2093,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               roots: toolRoots,
               sandboxed: sandboxOn,
               caller: turn.caller,
+              agent: thread.agent,
               starterAccountId: turn.accountId,
               cardTurn: cardThread,
               unattended: unattendedChat,

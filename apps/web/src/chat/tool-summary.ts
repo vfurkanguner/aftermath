@@ -1,4 +1,13 @@
-import { ARTIFACT_PUBLISH_TOOL, ARTIFACTS_SERVER_NAME, NOTES_SERVER_NAME, PANEL_SERVER_NAME } from "@aftermath/contracts";
+import {
+  AGENT_CONSULT_TOOL,
+  ARTIFACT_PUBLISH_TOOL,
+  ARTIFACTS_SERVER_NAME,
+  CONSULT_SERVER_NAME,
+  NOTES_SERVER_NAME,
+  PANEL_SERVER_NAME,
+  PEER_ASK_TOOL,
+  PEER_LIST_TOOL,
+} from "@aftermath/contracts";
 import { doneCount, parseTodos, TASK_UPDATE_TOOL, TODO_WRITE_TOOL } from "@/data/task-list";
 
 const field = (input: unknown, key: string): string | null => {
@@ -75,6 +84,7 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${PANEL_SERVER_NAME}__panel_close`]: ["Close the side panel", "Closed the side panel"],
   [`mcp__${PANEL_SERVER_NAME}__panel_close_tab`]: ["Close a side panel tab", "Closed a side panel tab"],
   [`mcp__${PANEL_SERVER_NAME}__panel_editor`]: ["Save or close a file in the Editor", "Saved or closed a file in the Editor"],
+  [`mcp__${CONSULT_SERVER_NAME}__${PEER_LIST_TOOL}`]: ["Check other threads & agents", "Checked other threads & agents"],
 };
 
 /**
@@ -103,6 +113,14 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
   }
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__whiteboard_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__sheet_create` || name === `mcp__${ARTIFACTS_SERVER_NAME}__system_create`) return `${completed ? "Started" : "Start"} ${field(input, "title") ?? "an artifact"}`;
   if (name === `mcp__${ARTIFACTS_SERVER_NAME}__design_screen`) return `${completed ? "Drew" : "Draw"} ${field(input, "screen") ?? "a screen"}`;
+  if (name === `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`) {
+    const who = field(input, "agent");
+    const label = who === null || who === "other" ? "another agent" : who;
+    return `${completed ? "Consulted" : "Consult"} ${label}`;
+  }
+  if (name === `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`) {
+    return completed ? "Asked another thread" : "Ask another thread";
+  }
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];
   const verbs = VERBS[name];

@@ -73,6 +73,8 @@ import { profileChecks, shWord, unitTestCheck, unitTestPackage, VP_TYPECHECK, wo
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
 import { orderStacksBottomUp } from "./stack-sync.js";
+import { canAutoResolveConflict, verifyConflictResolution, type ConflictResolutionStats } from "./conflict-fixer.js";
+import { executeMergeTrainBatch, planMergeBatch } from "./merge-train.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
 
 /**
@@ -936,6 +938,45 @@ export interface MergeDeps {
     readonly title: string;
     readonly summary: string;
   }) => Effect.Effect<void>;
+  /** Board Workflow v2.1 (Phase 1): fixed-path warm worktree slot pool for merge checks (optional). */
+  readonly worktreePool?: {
+    readonly acquire: (p: {
+      readonly projectId: string;
+      readonly cardId: string;
+      readonly commitSha: string;
+      readonly mainRef: string;
+    }) => Effect.Effect<{
+      readonly slotId: string;
+      readonly path: string;
+      readonly release: (poisoned: boolean) => Effect.Effect<void>;
+    } | null>;
+  };
+  /** Board Workflow v2.1 (Phase 4): bounded in-queue mechanical conflict fixer with C0 verification (optional). */
+  readonly resolveConflict?: (p: {
+    readonly projectId: string;
+    readonly cardId: string;
+    readonly worktreePath: string;
+    readonly conflictedFiles: ReadonlyArray<string>;
+    readonly baseSha: string;
+    readonly targetSha: string;
+  }) => Effect.Effect<
+    | { readonly resolved: true; readonly newHeadSha: string; readonly stats: ConflictResolutionStats; readonly maxLines?: number }
+    | { readonly resolved: false; readonly reason: string }
+  >;
+  /** Board Workflow v2.1 (Phase 5): repo-external hidden holdout verification checks with sanitized output (optional). */
+  readonly hiddenChecks?: (p: {
+    readonly projectId: string;
+    readonly cardId: string;
+    readonly treePath: string;
+  }) => Effect.Effect<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }>;
+  /** Board Workflow v2.1 (Phase 4): Merge Train adaptive batching + binary-search bisect (optional). */
+  readonly mergeTrain?: {
+    readonly batchSize: (projectId: string) => Effect.Effect<number>;
+    readonly verifyBatch: (p: {
+      readonly projectId: string;
+      readonly cards: ReadonlyArray<MergeCard>;
+    }) => Effect.Effect<{ readonly passed: boolean; readonly reason?: string }>;
+  };
   readonly mainUnverified?: (projectId: string) => Effect.Effect<string | null>;
   readonly mergedTestResults?: (
     projectId: string,
@@ -1445,7 +1486,8 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       yield* deps.merged(cardId);
       return { kind: "already-merged", sha: pinned.sha, base: pinned.base } as const;
     }
-    const { card, worktree, head } = pinned;
+    const { card, worktree } = pinned;
+    let head = pinned.head;
     const waiting = (reason: string) => mark("waiting", reason).pipe(Effect.as({ kind: "waiting", reason } as MergeResult));
     const gitFailed = (step: string) => waiting(`git failed (${step})`);
     /** The card is still in Merge, merging, on `head`. Read under `withProject`. */
@@ -1504,6 +1546,36 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               return { kind: "waiting", reason } as MergeResult;
             }
             const files = into.files;
+            // Board Workflow v2.1 (Phase 4): bounded in-queue mechanical conflict fixer with C0 guards.
+            if (deps.resolveConflict !== undefined) {
+              const eligibility = canAutoResolveConflict({
+                risk: "normal",
+                config: { optimisticPostMerge: false, autoRevertOnMainRed: false, maxBatchSize: 1, allowStackedDeps: true, conflictFixerMaxLines: 80 },
+                conflictedFiles: files,
+              });
+              if (eligibility.eligible) {
+                const attemptFix = yield* deps
+                  .resolveConflict({
+                    projectId,
+                    cardId,
+                    worktreePath: worktree.path,
+                    conflictedFiles: files,
+                    baseSha: worktree.baseSha,
+                    targetSha,
+                  })
+                  .pipe(Effect.catchCause(() => Effect.succeed({ resolved: false as const, reason: "conflict fixer failed" })));
+                if (attemptFix.resolved) {
+                  const verified = verifyConflictResolution({
+                    stats: attemptFix.stats,
+                    maxLines: attemptFix.maxLines ?? 80,
+                  });
+                  if (verified.accepted) {
+                    return { kind: "conflict-fixed", newHeadSha: attemptFix.newHeadSha } as const;
+                  }
+                  yield* log(`merge ${cardId}: conflict fixer rejected (${verified.reason})`);
+                }
+              }
+            }
             const sentBack = yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
             if (!sentBack) {
               // Not sent back (a run of the card is live): the half-done merge leaves the card's
@@ -1515,6 +1587,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             return { kind: "conflict", files } as MergeResult;
           }),
         );
+        if (sent !== null && sent.kind === "conflict-fixed") {
+          head = sent.newHeadSha;
+          yield* log(`merge ${cardId}: mechanical conflict resolved in-queue at ${head.slice(0, 7)}`);
+          continue;
+        }
         yield* deps.changed(projectId);
         return sent ?? ({ kind: "skipped", reason: "the card changed during the merge" } as const);
       }
@@ -1541,8 +1618,24 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const down = yield* (deps.servicesDown ?? servicesDown)(env.services);
           if (down.length > 0) return yield* waiting(servicesDownReason(down));
         }
-        const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
-        if (path === null) return yield* gitFailed("merge worktree");
+        // Board Workflow v2.1 (Phase 1): prefer a fixed-path warm worktree slot when enabled,
+        // releasing it cleanly via `Effect.ensuring` (purging caches on poisoning/failure).
+        const warmSlot =
+          deps.worktreePool === undefined
+            ? null
+            : yield* deps.worktreePool
+                .acquire({ projectId, cardId, commitSha: merged, mainRef: targetRef })
+                .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        let slotPoisoned = false;
+        const path =
+          warmSlot !== null
+            ? warmSlot.path
+            : Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
+        if (path === null) {
+          if (warmSlot !== null) yield* warmSlot.release(true);
+          return yield* gitFailed("merge worktree");
+        }
+        const checkPhaseOutcome = yield* Effect.gen(function* () {
         // AFT-596: the gitignored files the project declared, from its checkout (the merge tree is
         // cleaned of every ignored file each time, so they are copied each time).
         const files = env === null ? [] : parseWorktreeFiles(env.files);
@@ -1886,6 +1979,16 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               e2eResults = [...names.passed.map((name) => ({ name, failed: false })), ...names.failed.map((name) => ({ name, failed: true }))];
           }
         }
+        // Board Workflow v2.1 (Phase 5): run repo-external hidden holdout verification checks if configured.
+        if (deps.hiddenChecks !== undefined) {
+          const hidden = yield* deps
+            .hiddenChecks({ projectId, cardId, treePath: path })
+            .pipe(Effect.catchCause(() => Effect.succeed({ passed: false, label: "hidden-checks", sanitizedNote: "Hidden check runner failed." })));
+          if (!hidden.passed) {
+            slotPoisoned = true;
+            return yield* failCheck(hidden.label ?? "hidden-checks", hidden.sanitizedNote ?? "Hidden verification check failed.");
+          }
+        }
         // AFT-613: every check main's health runs (the whole-tree typecheck and lint) passed on
         // this exact tree: once it is main, main is green there without checking it again.
         const ranChecks = new Set(resolved.map((c) => `${c.dir}\0${c.command}`));
@@ -1904,6 +2007,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           );
           if (!still) return { kind: "skipped", reason: "left Merge" } as const;
         }
+        return null;
+        }).pipe(
+          Effect.ensuring(warmSlot === null ? Effect.void : warmSlot.release(slotPoisoned)),
+        );
+        if (checkPhaseOutcome !== null) return checkPhaseOutcome;
       }
       if (deps.beforeMove !== undefined) yield* deps.beforeMove(cardId);
 
@@ -2378,14 +2486,71 @@ export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): Merge
         const parentOf = new Map(projectStacks.map((s) => [s.cardId, s.parentCardId]));
         const mergedIds = new Set(allCards.filter((c) => c.mergeState === "merged").map((c) => c.id));
         const queue = projectStacks.length > 0 ? orderStacksBottomUp(rawQueue, projectStacks) : rawQueue;
-        const next = queue.find((c) => {
+        const eligible = queue.filter((c) => {
           if (tried.has(c.id)) return false;
           if (!(c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting"))) return false;
           const parentId = parentOf.get(c.id);
           if (parentId !== undefined && !mergedIds.has(parentId)) return false;
           return true;
         });
-        if (next === undefined) return;
+        if (eligible.length === 0) return;
+
+        // Board Workflow v2.1 (Phase 4): Merge Train batching + binary-search bisect when batchSize > 1.
+        const trainBatchSize =
+          deps.mergeTrain === undefined ? 1 : yield* deps.mergeTrain.batchSize(projectId).pipe(Effect.catchCause(() => Effect.succeed(1)));
+        if (deps.mergeTrain !== undefined && trainBatchSize > 1 && eligible.length >= 2) {
+          const byId = new Map(eligible.map((c) => [c.id, c]));
+          const activeStacks = projectStacks.filter((s) => !mergedIds.has(s.parentCardId));
+          const selection = planMergeBatch({
+            queued: eligible.map((c) => ({ id: c.id, branchSha: c.worktree?.baseSha ?? "", touchedFiles: [] })),
+            stacks: activeStacks,
+            config: { maxBatchSize: trainBatchSize },
+          });
+          if (selection.batch.length >= 2) {
+            const verifyBatchFn = deps.mergeTrain.verifyBatch;
+            const trainOutcome = yield* executeMergeTrainBatch({
+              batch: selection.batch,
+              stacks: projectStacks,
+              executor: {
+                verifyBatch: (slice) => {
+                  const cardsInSlice = slice.map((c) => byId.get(c.id)).filter((c): c is NonNullable<typeof c> => c !== undefined);
+                  return verifyBatchFn({ projectId, cards: cardsInSlice }).pipe(
+                    Effect.map((r) =>
+                      r.passed
+                        ? ({ kind: "passed" as const, mergedSha: "batch" })
+                        : ({ kind: "failed" as const, detail: r.reason ?? "batch verification failed" }),
+                    ),
+                    Effect.catchCause(() => Effect.succeed({ kind: "failed" as const, detail: "batch verification error" })),
+                  );
+                },
+                landBatch: () => Effect.void,
+              },
+            });
+            for (const f of trainOutcome.failed) {
+              tried.add(f.cardId);
+            }
+            for (const passedId of trainOutcome.landed) {
+              tried.add(passedId);
+              const card = byId.get(passedId);
+              if (card === undefined) continue;
+              const result = yield* withWorktree(projectId, mergeOne(deps, passedId));
+              yield* log(`merge train: ${passedId} -> ${result.kind}`);
+              if (deps.onWakeNotice !== undefined && (result.kind === "merged" || result.kind === "waiting")) {
+                yield* deps.onWakeNotice({
+                  kind: result.kind === "merged" ? "card-merged" : "card-merge-held",
+                  projectId,
+                  cardId: passedId,
+                  title: card.title,
+                  summary: result.kind === "merged" ? `Merged into main (${result.sha.slice(0, 9)})` : result.reason,
+                });
+              }
+              if (yield* deps.paused(projectId)) return;
+            }
+            continue;
+          }
+        }
+
+        const next = eligible[0]!;
         tried.add(next.id);
         const result = yield* withWorktree(projectId, mergeOne(deps, next.id));
         yield* log(`merge queue: ${result.kind}`);

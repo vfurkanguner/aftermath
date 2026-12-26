@@ -1,0 +1,375 @@
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  AGENT_CONSULT_TOOL,
+  CONSULT_SERVER_NAME,
+  PEER_ASK_TOOL,
+  PEER_LIST_TOOL,
+  READ_ONLY_TOOLS,
+  type Account,
+  type AccountContext,
+  type AgentAdapter,
+  type AgentId,
+  type AgentInfo,
+  type SandboxPolicy,
+  type TurnContext,
+} from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import { decide } from "./approval-gate.js";
+import {
+  approveConsultToolCall,
+  CONSULT_DISALLOWED_TOOLS,
+  CONSULT_MAX_CALLS_PER_TURN,
+  CONSULT_UNTRUSTED_NOTE,
+  makePeerConsultTools,
+  offersPeerConsult,
+  readOnlySandboxOf,
+  type PeerConsultDeps,
+  type PeerConsultTurnInfo,
+  type PeerThreadSnapshot,
+} from "./peer-consult.js";
+
+const dirs: string[] = [];
+const freshDir = (prefix: string) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const mkInfo = (id: AgentId, label: string, model: string): AgentInfo => ({
+  id,
+  label,
+  models: [{ id: model, label: model }],
+  scripted: true,
+});
+
+const mkAccount = (id: string, kind: AgentId, status: Account["status"] = "ok"): Account => ({
+  id,
+  kind,
+  name: `${kind} account`,
+  configDir: null,
+  managed: false,
+  shareSetup: false,
+  status,
+  statusAt: "2026-12-26T00:00:00.000Z",
+  credentialWarning: false,
+  links: [],
+  identity: null,
+  mcpShare: null,
+  isDefault: true,
+  createdAt: "2026-12-26T00:00:00.000Z",
+});
+
+const mkAccountCtx = (a: Account): AccountContext => ({
+  id: a.id,
+  kind: a.kind,
+  configDir: a.configDir,
+});
+
+interface FakeAdapterLog {
+  readonly turns: TurnContext[];
+  readonly stopped: string[];
+  readonly ended: string[];
+}
+
+const makeFakeAdapter = (
+  info: AgentInfo,
+  replyFor: (ctx: TurnContext) => Effect.Effect<string>,
+  log: FakeAdapterLog,
+): AgentAdapter => ({
+  info,
+  accountRecipe: {
+    homeEnvVar: "HOME",
+    defaultHomeDir: () => tmpdir(),
+    authFiles: [],
+    sharedDirs: [],
+    loginCommand: { file: "echo", args: ["login"] },
+    checkLogin: () => Effect.succeed({ status: "ok", identity: null }),
+  } as unknown as AgentAdapter["accountRecipe"],
+  startTurn: (ctx) => {
+    log.turns.push(ctx);
+    return Stream.unwrap(
+      replyFor(ctx).pipe(
+        Effect.map((text) =>
+          Stream.fromIterable([
+            { type: "text-delta" as const, partId: "p1", text },
+            { type: "turn-completed" as const },
+          ]),
+        ),
+      ),
+    );
+  },
+  interrupt: (threadId) =>
+    Effect.sync(() => {
+      log.stopped.push(threadId);
+    }),
+  closeThread: (threadId) => {
+    log.ended.push(threadId);
+  },
+});
+
+describe("aftermath-consult (non-invasive cross-provider consultation & peer queries)", () => {
+  it("enforces eligibility (owner + card runs only) and exact auto/ask permission rules", () => {
+    expect(offersPeerConsult({ caller: "local", unattended: false })).toBe(true);
+    expect(offersPeerConsult({ caller: "remote-owner", unattended: false })).toBe(true);
+    expect(offersPeerConsult({ caller: "remote-non-owner", unattended: false })).toBe(false);
+    expect(offersPeerConsult({ caller: "local", unattended: true })).toBe(false);
+
+    // peer_list is pure metadata (READ_ONLY_TOOLS → never asks even in ask mode).
+    expect(READ_ONLY_TOOLS).toContain(`mcp__${CONSULT_SERVER_NAME}__${PEER_LIST_TOOL}`);
+    // peer_ask and agent_consult spend tokens → auto-allowed in auto mode, ask in ask mode.
+    expect(READ_ONLY_TOOLS).not.toContain(`mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`);
+    expect(READ_ONLY_TOOLS).not.toContain(`mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`);
+
+    const cwd = freshDir("consult-perm-");
+    expect(
+      decide({ mode: "ask", toolName: `mcp__${CONSULT_SERVER_NAME}__${PEER_LIST_TOOL}`, input: {}, cwd, excluded: [], alwaysAllowed: [] }).kind,
+    ).toBe("allow");
+    expect(
+      decide({ mode: "auto", toolName: `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`, input: {}, cwd, excluded: [], alwaysAllowed: [] }).kind,
+    ).toBe("allow");
+    expect(
+      decide({ mode: "ask", toolName: `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`, input: {}, cwd, excluded: [], alwaysAllowed: [] }).kind,
+    ).toBe("ask");
+    expect(
+      decide({ mode: "ask", toolName: `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`, input: {}, cwd, excluded: [], alwaysAllowed: [] }).kind,
+    ).toBe("ask");
+  });
+
+  it("peer_list discovers same-project threads & ready providers, and peer_ask queries a running peer WITHOUT disrupting its workflow", async () => {
+    const repo = freshDir("consult-repo-");
+    const wt = join(repo, "wt-backend");
+    mkdirSync(wt, { recursive: true });
+    writeFileSync(join(wt, "schema.ts"), "export interface Workflow { id: string; notes: string | null; }\n");
+
+    const claudeInfo = mkInfo("claude", "Claude", "claude-sonnet");
+    const codexInfo = mkInfo("codex", "Codex", "gpt-5-codex");
+    const claudeAcc = mkAccount("acc-claude", "claude", "ok");
+    const codexAcc = mkAccount("acc-codex", "codex", "ok");
+
+    const claudeLog: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+    const codexLog: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+
+    const claudeAdapter = makeFakeAdapter(claudeInfo, () => Effect.succeed("claude reply"), claudeLog);
+    const codexAdapter = makeFakeAdapter(
+      codexInfo,
+      (ctx) => Effect.succeed(`On branch backend-v2, notes is nullable (asked in ${ctx.cwd}).`),
+      codexLog,
+    );
+
+    const peerBackend: PeerThreadSnapshot = {
+      id: "t-backend",
+      projectId: "proj-1",
+      title: "Backend workflow API",
+      agent: "codex",
+      model: "gpt-5-codex",
+      cwd: wt,
+      branch: "aftermath/backend-v2",
+      running: true, // Actively running a workflow right now!
+      isCard: true,
+      updatedAt: "2026-12-26T10:00:00.000Z",
+    };
+
+    const callerSandbox: SandboxPolicy = {
+      allowWrite: [repo],
+      denyWrite: [],
+      allowRead: [repo],
+      denyRead: [],
+      allowedHosts: ["api.openai.com"],
+    };
+
+    const deps: PeerConsultDeps = {
+      listProjectThreads: (pid) => Effect.succeed(pid === "proj-1" ? [peerBackend] : []),
+      readThreadEvents: (id) =>
+        Effect.succeed(
+          id === "t-backend"
+            ? [
+                { turnId: "bt1", body: { type: "user-message", text: "Add nullable notes field to Workflow" } },
+                { turnId: "bt1", body: { type: "text-delta", partId: "p1", text: "Done: Workflow.notes is string | null." } },
+              ]
+            : [],
+        ),
+      listProviders: () => [claudeInfo, codexInfo],
+      getAdapter: (id) => (id === "codex" ? codexAdapter : claudeAdapter),
+      listAccounts: () => Effect.succeed([claudeAcc, codexAcc]),
+      resolveAccount: (id) => {
+        const a = id === "codex" ? codexAcc : claudeAcc;
+        return Effect.succeed({ account: a, context: mkAccountCtx(a) });
+      },
+    };
+
+    const turn: PeerConsultTurnInfo = {
+      threadId: "t-ios",
+      turnId: "turn-1",
+      projectId: "proj-1",
+      cwd: repo,
+      agent: "claude",
+      sandboxed: true,
+      sandboxPolicy: callerSandbox,
+      caller: "local",
+      cardTurn: false,
+      unattended: false,
+    };
+
+    const servers = makePeerConsultTools(deps, turn);
+    expect(servers).toHaveLength(1);
+    const server = servers[0]!;
+    const tool = (name: string) => server.tools.find((t) => t.name === name)!;
+
+    // 1. peer_list returns peer threads + available providers
+    const listRes = await Effect.runPromise(tool(PEER_LIST_TOOL).call({}));
+    expect(listRes.isError).toBe(false);
+    const listed = JSON.parse(listRes.text);
+    expect(listed.peerThreads).toHaveLength(1);
+    expect(listed.peerThreads[0]).toMatchObject({
+      threadId: "t-backend",
+      agent: "codex",
+      status: "running",
+      branch: "aftermath/backend-v2",
+    });
+    expect(listed.availableProviders.find((p: { agent: string }) => p.agent === "codex")?.ready).toBe(true);
+
+    // 2. peer_ask queries the running Codex thread WITHOUT interrupting or touching t-backend's live session!
+    const askRes = await Effect.runPromise(
+      tool(PEER_ASK_TOOL).call({ threadId: "t-backend", question: "Is Workflow.notes nullable?" }),
+    );
+    expect(askRes.isError).toBe(false);
+    const asked = JSON.parse(askRes.text);
+    expect(asked.note).toBe(CONSULT_UNTRUSTED_NOTE);
+    expect(asked.provider).toBe("codex");
+    expect(asked.targetStatus).toBe("running");
+    expect(asked.workflowUntouched).toBe(true);
+    expect(asked.answer).toContain("notes is nullable");
+
+    // Verify the side-query ran on an EPHEMERAL thread ID (never t-backend!), with ZERO write tools,
+    // ZERO MCP servers (depth=1), read-only sandbox (allowWrite: []), and cleaned up afterward!
+    expect(codexLog.turns).toHaveLength(1);
+    const consultCtx = codexLog.turns[0]!;
+    expect(consultCtx.threadId).toMatch(/^consult:/);
+    expect(consultCtx.threadId).not.toBe("t-backend");
+    expect(consultCtx.resumeSessionId).toBeNull();
+    expect(consultCtx.turnToolServers).toBeUndefined();
+    expect(consultCtx.disallowedTools).toEqual(CONSULT_DISALLOWED_TOOLS);
+    expect(consultCtx.sandbox?.allowWrite).toEqual([]);
+    expect(consultCtx.sandbox?.allowedHosts).toEqual(["api.openai.com"]);
+    expect(consultCtx.input.text).toContain("Workflow.notes is string | null");
+    expect(codexLog.ended).toEqual([consultCtx.threadId]);
+    // Target thread's live session was NEVER stopped or touched!
+    expect(codexLog.stopped).not.toContain("t-backend");
+    expect(codexLog.ended).not.toContain("t-backend");
+
+    // 3. Rejects cross-project / unknown peer thread and self-query
+    const badRes = await Effect.runPromise(tool(PEER_ASK_TOOL).call({ threadId: "t-other-project", question: "hi" }));
+    expect(badRes.isError).toBe(true);
+    const selfRes = await Effect.runPromise(tool(PEER_ASK_TOOL).call({ threadId: "t-ios", question: "hi" }));
+    expect(selfRes.isError).toBe(true);
+  });
+
+  it("agent_consult supports 'other' cross-provider routing, confines file excerpts, enforces budget, and cleans up on timeout", async () => {
+    const repo = freshDir("consult-files-");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, "app.ts"), "export const answer = 42;\n");
+    writeFileSync(join(repo, ".git", "config"), "secret-token=xyz\n");
+
+    const claudeInfo = mkInfo("claude", "Claude", "claude-sonnet");
+    const codexInfo = mkInfo("codex", "Codex", "gpt-5-codex");
+    const claudeAcc = mkAccount("acc-claude", "claude", "ok");
+    const codexAcc = mkAccount("acc-codex", "codex", "ok");
+    const codexLog: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+    const claudeLog: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+
+    let slowMode = false;
+    const codexAdapter = makeFakeAdapter(
+      codexInfo,
+      (ctx) =>
+        slowMode
+          ? Effect.sleep("5 seconds").pipe(Effect.as("too late"))
+          : Effect.succeed(`Second opinion received (${ctx.input.text.includes("answer = 42") ? "saw app.ts" : "no file"})`),
+      codexLog,
+    );
+    const claudeAdapter = makeFakeAdapter(claudeInfo, () => Effect.succeed("claude"), claudeLog);
+
+    const deps: PeerConsultDeps = {
+      listProjectThreads: () => Effect.succeed([]),
+      readThreadEvents: () => Effect.succeed([]),
+      listProviders: () => [claudeInfo, codexInfo],
+      getAdapter: (id) => (id === "codex" ? codexAdapter : claudeAdapter),
+      listAccounts: () => Effect.succeed([claudeAcc, codexAcc]),
+      resolveAccount: (id) => {
+        const a = id === "codex" ? codexAcc : claudeAcc;
+        return Effect.succeed({ account: a, context: mkAccountCtx(a) });
+      },
+      timeoutMs: 120,
+    };
+
+    const server = makePeerConsultTools(deps, {
+      threadId: "t1",
+      turnId: "turn-1",
+      projectId: "proj-1",
+      cwd: repo,
+      agent: "claude",
+      sandboxed: false,
+      sandboxPolicy: null,
+      caller: "local",
+      cardTurn: true,
+      unattended: false,
+    })[0]!;
+    const consult = server.tools.find((t) => t.name === AGENT_CONSULT_TOOL)!;
+
+    // Call 1: "other" picks Codex, includes app.ts, skips .git/config and ../escape!
+    const r1 = await Effect.runPromise(
+      consult.call({ agent: "other", question: "Why is answer 42?", files: ["app.ts", ".git/config", "../outside.txt"] }),
+    );
+    expect(r1.isError).toBe(false);
+    const parsed = JSON.parse(r1.text);
+    expect(parsed.provider).toBe("codex");
+    expect(parsed.answer).toContain("saw app.ts");
+    expect(codexLog.turns[0]!.input.text).not.toContain("secret-token=xyz");
+    expect(codexLog.turns[0]!.input.text).toContain("skipped unreadable or out-of-workspace files");
+
+    // Call 2: timeout aborts cleanly and still invokes stopTurn + endSession!
+    slowMode = true;
+    const r2 = await Effect.runPromise(consult.call({ agent: "codex", question: "Hang please" }));
+    expect(r2.isError).toBe(true);
+    expect(r2.text).toContain("timed out");
+    expect(codexLog.stopped).toHaveLength(2);
+    expect(codexLog.ended).toHaveLength(2);
+
+    // Call 3 succeeds, then Call 4 hits per-turn budget cap!
+    slowMode = false;
+    const r3 = await Effect.runPromise(consult.call({ agent: "codex", question: "Third question" }));
+    expect(r3.isError).toBe(false);
+    const r4 = await Effect.runPromise(consult.call({ agent: "codex", question: "Fourth question" }));
+    expect(r4.isError).toBe(true);
+    expect(r4.text).toContain(`${CONSULT_MAX_CALLS_PER_TURN} calls per turn`);
+  });
+
+  it("strictly confines read-only tool approvals and sandbox policy inside consult turns", () => {
+    const repo = freshDir("consult-guard-");
+    const excluded = [join(repo, ".aftermath")];
+
+    expect(approveConsultToolCall({ toolName: "Read", input: { file_path: join(repo, "src/a.ts") } }, repo, excluded)).toBe("allow");
+    expect(approveConsultToolCall({ toolName: "Grep", input: { path: repo, pattern: "foo" } }, repo, excluded)).toBe("allow");
+    // Writes, Bash, outside-cwd reads, and .aftermath reads are strictly denied!
+    expect(approveConsultToolCall({ toolName: "Edit", input: { file_path: join(repo, "src/a.ts") } }, repo, excluded)).not.toBe("allow");
+    expect(approveConsultToolCall({ toolName: "Bash", input: { command: "rm -rf ." } }, repo, excluded)).not.toBe("allow");
+    expect(approveConsultToolCall({ toolName: "Read", input: { file_path: "/etc/passwd" } }, repo, excluded)).not.toBe("allow");
+    expect(approveConsultToolCall({ toolName: "Read", input: { file_path: join(repo, ".aftermath/state.db") } }, repo, excluded)).not.toBe("allow");
+
+    // Sandbox inheritance strips all write paths while preserving network/read restrictions
+    const ro = readOnlySandboxOf(
+      { allowWrite: [repo], denyWrite: [], allowRead: [repo], denyRead: ["/secret"], allowedHosts: ["api.anthropic.com"] },
+      join(repo, "wt-peer"),
+    );
+    expect(ro?.allowWrite).toEqual([]);
+    expect(ro?.allowRead).toContain(join(repo, "wt-peer"));
+    expect(ro?.denyRead).toEqual(["/secret"]);
+    expect(ro?.allowedHosts).toEqual(["api.anthropic.com"]);
+  });
+});
