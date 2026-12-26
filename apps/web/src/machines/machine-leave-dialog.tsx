@@ -34,7 +34,7 @@ export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: Lea
     }[leaving.how];
     void work().then((r) => {
       setBusy(false);
-      if (!r.ok) return setError(cloud ? cloudFailureText(r.error, "remove") : named((leaving.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog).failed));
+      if (!r.ok) return setError(cloud ? MACHINES_COPY.removeCloudFailed.replace("{message}", cloudFailureText(r.error)) : named((leaving.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog).failed));
       pushNoticeToast(named(copy.done), "done");
       onClose();
     });

@@ -1,4 +1,5 @@
-import { type CloudBilling, type CloudSize, type CloudUsage, type HostHealth, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import { type CloudBilling, type CloudOffer, type CloudPackage, type HostHealth, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import type { IconName } from "@/components/ui/icon";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -29,10 +30,9 @@ export const machineSubtitle = (m: Machine, now: number = Date.now()): string =>
   const kind = MACHINES_COPY.kinds[m.kind];
   if (m.kind === "this-mac") return kind;
   // A cloud host's lifecycle first: whether it is up matters before whether this Mac connected.
-  if (m.cloud?.state === "wake_failed" || m.cloud?.state === "failed")
-    return `${kind} · ${m.cloud.state === "failed" ? MACHINES_COPY.cloud.states.failed : MACHINES_COPY.cloud.wakeFailed.replace("{detail}", m.cloud.detail ?? "no reason given")}`;
-  if (m.cloud?.state === "waking" || m.cloud?.state === "removing") return `${kind} · ${MACHINES_COPY.cloud.states[m.cloud.state]}`;
-  if (m.cloud?.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
+  if (m.cloud?.state === "wake_failed" || m.cloud?.state === "failed" || m.cloud?.state === "removing") return kind;
+  if (m.cloud?.state === "waking") return `${kind} · ${MACHINES_COPY.cloud.ready}`;
+  if (m.cloud?.state === "asleep") return `${kind} · ${m.cloud.held == null ? MACHINES_COPY.cloud.opens : MACHINES_COPY.cloud.states.asleep}`;
   if (!m.connected) return `${kind} · ${MACHINES_COPY.notConnectedYet}`;
   if (m.problem !== null) return `${kind} · ${MACHINES_COPY.problems[m.problem]}`;
   if (m.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
@@ -55,29 +55,57 @@ export const ago = (iso: string, now: number = Date.now()): string => {
   return ms < 2 * DAY ? "yesterday" : of(Math.floor(ms / DAY), "day");
 };
 
+export interface StateBadge {
+  readonly text: string;
+  readonly tone: StatusTone;
+  readonly icon: IconName;
+  /** How the icon moves while something is under way. */
+  readonly motion?: "spin" | "rise";
+}
+
+const STATE_ICON: Readonly<Record<MachineState, IconName>> = { working: "running", waiting: "ask", done: "success", asleep: "asleep", offline: "failed", unknown: "info" };
+
 /**
- * The state badge: a cloud host's own lifecycle when it is between states (waking, didn't wake,
- * not created, being removed), else the machine's honest state.
+ * The state badge: a cloud host's own lifecycle when it is between states (starting, waking, didn't
+ * wake, not created, being removed) or held (no hours left, no package, runs paused), else the
+ * machine's honest state. The icon says it before the words do.
  */
-export const stateBadge = (m: Machine): { readonly text: string; readonly tone: StatusTone } => {
-  const c = m.cloud?.state;
-  if (c === "waking" || c === "removing") return { text: MACHINES_COPY.cloud.states[c], tone: "running" };
-  if (c === "wake_failed" || c === "failed") return { text: MACHINES_COPY.cloud.states[c], tone: "danger" };
-  return { text: MACHINES_COPY.states[m.state], tone: stateTone(m.state) };
+export const stateBadge = (m: Machine): StateBadge => {
+  const c = m.cloud;
+  const words = MACHINES_COPY.cloud.states;
+  switch (c?.state) {
+    case "waking":
+      // Never reached yet: this is its first start.
+      return m.lastSeenAt === null ? { text: words.starting, tone: "info", icon: "spinner", motion: "spin" } : { text: words.waking, tone: "info", icon: "wake", motion: "rise" };
+    case "wake_failed":
+      return { text: words.wake_failed, tone: "danger", icon: "error" };
+    case "failed":
+      return { text: words.failed, tone: "danger", icon: "failed" };
+    case "removing":
+      return { text: words.removing, tone: "neutral", icon: "delete" };
+  }
+  if (c?.held === "hours") return { text: words.hours, tone: "warning", icon: "hoursOut" };
+  if (c?.held === "package") return { text: words.package, tone: "warning", icon: "hoursOut" };
+  if (c?.limitsReached.some((l) => l.accountId === null)) return { text: words.paused, tone: "warning", icon: "runsPaused" };
+  return { text: MACHINES_COPY.states[m.state], tone: stateTone(m.state), icon: STATE_ICON[m.state], ...(m.state === "working" ? { motion: "spin" as const } : {}) };
 };
 
-const dateOf = (unixS: number): string =>
-  new Date(unixS * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+/** "January 14"; from epoch seconds. */
+export const dayOf = (unixS: number): string => new Date(unixS * 1000).toLocaleDateString("en-US", { month: "long", day: "numeric" });
 
-/** A cloud host's spend-limit notices: new runs wait until the period resets. */
+/** The whole-account model spend limit some cloud host reached; null: none. */
+export const reachedLimit = (machines: readonly Machine[]): { readonly title: string; readonly note: string } | null => {
+  const l = machines.flatMap((m) => (m.cloud?.teamId == null ? (m.cloud?.limitsReached ?? []) : [])).find((x) => x.accountId === null);
+  if (l === undefined) return null;
+  return {
+    title: MACHINES_COPY.spend.reached.replace("{spent}", money(l.spentUsd * 100)).replace("{limit}", money(l.limitUsd * 100)),
+    note: MACHINES_COPY.spend.reachedNote.replace("{date}", dayOf(l.resetsAt)),
+  };
+};
+
+/** A cloud host's member limits: that member's new runs wait. */
 export const limitNotices = (m: Machine): string[] =>
-  (m.cloud?.limitsReached ?? []).map((l) =>
-    (l.accountId === null ? MACHINES_COPY.cloud.limitAll : MACHINES_COPY.cloud.limitMember)
-      .replace("{period}", MACHINES_COPY.cloud.periods[l.period])
-      .replace("{spent}", l.spentUsd.toFixed(2))
-      .replace("{limit}", l.limitUsd.toFixed(2))
-      .replace("{resets}", dateOf(l.resetsAt)),
-  );
+  (m.cloud?.limitsReached ?? []).filter((l) => l.accountId !== null).map((l) => MACHINES_COPY.cloud.limitMember.replace("{date}", dayOf(l.resetsAt)));
 
 /**
  * What a machine row offers: open its window, connect to it, pair with it (a Mac), wake a sleeping
@@ -87,28 +115,18 @@ export const limitNotices = (m: Machine): string[] =>
 export const primaryAction = (m: Machine): "open" | "connect" | "pair" | "wake" | "retry" | null => {
   if (m.kind === "this-mac") return null;
   const c = m.cloud?.state;
-  if (c === "asleep") return "wake";
+  // Nothing wakes one without hours or a package: its notice says what does.
+  if (c === "asleep") return m.cloud?.held == null ? "wake" : null;
   if (c === "wake_failed") return "retry";
   if (c === "waking" || c === "failed" || c === "removing") return null;
   if (m.connected) return "open";
   return m.kind === "mac" ? "pair" : "connect";
 };
 
-/** Why a cloud host was not created or removed, or a payment page not opened, in words (the control plane's own when it gave some). */
-export const cloudFailureText = (error: unknown, action: "create" | "remove" | "pay" | "auto" = "create"): string => {
-  const e = error as { reason?: keyof typeof MACHINES_COPY.cloudCreate.failures; message?: string } | undefined;
-  const refusedOrFailed = e?.reason === undefined || e.reason === "refused" || e.reason === "provider";
-  const words =
-    action !== "create" && refusedOrFailed
-      ? action === "pay"
-        ? MACHINES_COPY.balance.failed
-        : action === "auto"
-          ? MACHINES_COPY.balance.auto.failed
-          : MACHINES_COPY.removeCloudFailed
-      : e?.reason === undefined
-        ? MACHINES_COPY.cloudCreate.failures.provider
-        : MACHINES_COPY.cloudCreate.failures[e.reason];
-  return words.replace("{message}", e?.message?.trim() || "the account server did not say why");
+/** Why something about a cloud host did not work, in words (the control plane's own when it gave some). */
+export const cloudFailureText = (error: unknown): string => {
+  const e = error as { reason?: keyof typeof MACHINES_COPY.cloudFailures; message?: string } | undefined;
+  return MACHINES_COPY.cloudFailures[e?.reason ?? "provider"].replace("{message}", e?.message?.trim() || "the account server did not say why");
 };
 
 /** A machine used from here before that does not answer now: its card checks why by itself. Never a cloud host: a check would keep it awake. */
@@ -124,24 +142,6 @@ export const canRemove = (m: Machine): boolean => m.kind !== "this-mac" && m.clo
 /** Cloud hosts can be removed from their row (the control plane checks who may). */
 export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
 
-const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(n < 10 ? 2 : 1));
-const usd = (n: number): string => `$${n.toFixed(2)}`;
-
-/** The usage view's four totals, in words. */
-export const usageTotals = (u: CloudUsage): { readonly label: string; readonly value: string }[] => {
-  const c = MACHINES_COPY.usage;
-  return [
-    { label: c.running, value: c.hours.replace("{n}", fmt(u.total.hours)) },
-    { label: c.asleep, value: c.hours.replace("{n}", fmt(u.total.asleepHours)) },
-    { label: c.storage, value: c.gbHours.replace("{n}", fmt(u.total.storageGbHours)) },
-    { label: c.spend, value: usd(u.total.usd) },
-  ];
-};
-
-/** A whole-account limit's state, in words ("$2.50 of $10.00", "Reached"). */
-export const limitText = (l: CloudUsage["limits"][number]): string =>
-  `${MACHINES_COPY.usage.spentOf.replace("{spent}", l.spentUsd.toFixed(2)).replace("{limit}", l.limitUsd.toFixed(2))}${l.reached ? ` · ${MACHINES_COPY.usage.reached}` : ""}`;
-
 /** A typed limit: a positive amount, empty for none (`null`), or `undefined` when it is not a number. */
 export const parseLimit = (text: string): number | null | undefined => {
   const t = text.trim().replace(/^\$/, "");
@@ -153,20 +153,29 @@ export const parseLimit = (text: string): number | null | undefined => {
 /** US cents as money: "$20", "$0.17", "-$1.20". */
 export const money = (cents: number): string => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 
-/** What a machine of `size` costs, in a sentence's parts; empty when nothing is charged here. */
-export const priceText = (b: CloudBilling, size: CloudSize): string => {
-  const c = MACHINES_COPY.cloudCreate;
-  const price = b.prices[size];
-  if (!b.on || price === undefined) return "";
-  return [
-    c.price.replace("{hour}", money(price.hourCents)),
-    ...(price.monthCents === null ? [] : [c.priceCap.replace("{month}", money(price.monthCents))]),
-    ...(b.diskDayCents === 0 ? [] : [c.priceDisk.replace("{day}", money(b.diskDayCents))]),
-  ].join(" · ");
+/** A package's line under its title: "Standard package, $20 a month. Renews January 14." */
+export const packageLine = (b: CloudBilling, p: CloudPackage): string => {
+  const c = MACHINES_COPY.package;
+  const day = dayOf(p.renewsAt);
+  const offer = b.offers[p.size];
+  const when = !p.active ? c.ended : p.cancels ? c.ends : p.nextSize !== null ? c.becomes.replace("{size}", c.sizes[p.nextSize]) : c.renews;
+  return c.line
+    .replace("{size}", c.sizes[p.size])
+    .replace("{price}", money(offer?.monthCents ?? 0))
+    .replace("{who}", b.teamName == null ? "" : c.paidBy.replace("{team}", b.teamName))
+    .replace("{when}", when.replace("{date}", day));
 };
 
-/** Whether the balance covers an hour of a machine of `size` (always, where nothing is charged). */
-export const coversHour = (b: CloudBilling, size: CloudSize): boolean => !b.on || (b.balanceCents > 0 && b.balanceCents >= (b.prices[size]?.hourCents ?? 0));
+/** The adding of hours in a sentence: "50 hours for $5. Never more than $55 a month in all." */
+export const autoAddLine = (template: string, o: CloudOffer): string =>
+  template.replace("{hours}", String(o.addHours)).replace("{price}", money(o.addCents)).replace("{max}", money(o.maxCents));
+
+/** "112 hours left"; a started hour counts as one. */
+export const hoursLeftText = (n: number): string => (Math.ceil(n) === 1 ? MACHINES_COPY.package.leftOne : MACHINES_COPY.package.left.replace("{n}", String(Math.max(0, Math.ceil(n)))));
+
+/** How many hours a day a month's package is, and how many more days added hours are at that pace. */
+export const hoursADay = (o: CloudOffer): number => Math.max(1, Math.round(o.hours / 30));
+export const daysFor = (hours: number, o: CloudOffer): number => Math.round(hours / hoursADay(o));
 
 /** The short line on a card: "10 cores · 24 GB · macOS 26.5 · Xcode 26.5". */
 export const specsLine = (c: MachineCapabilities): string =>

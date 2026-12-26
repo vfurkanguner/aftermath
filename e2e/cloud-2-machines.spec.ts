@@ -62,13 +62,19 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(section.getByTestId("machines-empty")).toContainText("Your own server");
   await page.screenshot({ path: join(SHOTS, "list.png") });
 
-  // Cloud host alone: only that, no server link.
-  await section.getByTestId("machines-add-cloud").click();
-  await expect(page.getByTestId("add-device-dialog").getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("add-device-dialog").getByTestId("add-server-link")).toHaveCount(0);
+  // Aftermath Cloud: its own window, the same everywhere. This Mac is not signed in, so it says
+  // there is nothing to get here and offers nothing to press.
+  await section.getByTestId("cloud-add").click();
+  const cloud = page.getByTestId("cloud-window");
+  await expect(cloud).toHaveAttribute("data-step", "pick", { timeout: UI_MS });
+  await expect(cloud.getByTestId("cloud-buy-problem")).toContainText("Aftermath Cloud isn’t available right now.", { timeout: UI_MS });
+  await expect(cloud.getByTestId("cloud-buy")).toBeDisabled();
   await page.screenshot({ path: join(SHOTS, "add-cloud.png") });
+  await page.keyboard.press("Escape");
+  await expect(cloud).toHaveCount(0, { timeout: UI_MS });
 
-  // Back: the one "Add a device" flow (UI 14), three choices.
+  // The one "Add a device" flow (UI 14), three choices.
+  await section.getByTestId("machines-add-mac").click();
   await page.getByTestId("add-device-dialog").getByTestId("add-device-back").click();
   const dialog = page.getByTestId("add-device-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
@@ -77,24 +83,18 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
   await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Server or cloud: an own server's pair link, with a way to a cloud host (Cloud 3: a name and
-  // Create). This Mac is not signed in: the cloud host says so, and nothing is added (a cloud host
-  // belongs to an account; the control plane is never asked).
+  // Server or cloud: an own server's pair link, with a way to Aftermath Cloud's window.
   await dialog.getByTestId("add-device-server").click();
   await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
   await expect(dialog).toContainText("Add your own server");
   await page.screenshot({ path: join(SHOTS, "add-server.png") });
   await dialog.getByTestId("add-device-use-cloud").click();
-  await expect(dialog).toHaveAttribute("data-path", "cloud", { timeout: UI_MS });
-  await expect(dialog.getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
-  await expect(dialog).toContainText("wakes when you open it, in about a minute");
-  await dialog.getByTestId("add-cloud-name").fill("Team box");
-  await dialog.getByTestId("add-cloud-create").click();
-  await expect(dialog.getByTestId("add-cloud-error")).toHaveText("Sign in on this Mac first: cloud hosts belong to your account.", { timeout: UI_MS });
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await expect(cloud).toHaveAttribute("data-step", "pick", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
-  await expect(section.getByTestId("cloud-usage")).toHaveCount(0);
-  await dialog.getByTestId("add-device-back").click();
-  await dialog.getByTestId("add-device-server").click();
+  await expect(section.getByTestId("cloud-package")).toHaveCount(0);
+  await section.getByTestId("machines-add-server").click();
   const link = dialog.getByTestId("add-server-link");
   await expect(link).toBeVisible();
   await expect(dialog.getByTestId("add-server-go")).toBeDisabled();

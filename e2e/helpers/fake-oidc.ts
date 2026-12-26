@@ -68,9 +68,38 @@ export type FakeCloudHost = {
   state: "waking" | "running" | "asleep" | "wake_failed" | "failed" | "removing";
   stateDetail: string | null;
   limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
+  /** Asleep with no hours left, or without a package. */
+  held?: "hours" | "package";
   /** Cloud 4d: who owns it (a team's host names its team); absent: the account's own. */
   owner?: { kind: "account" | "team"; id: string };
 };
+
+/** A cloud package as the Worker shows it (`GET /cloud/billing`, `infra/auth-worker/src/cloud/payments.ts`). */
+export type FakeCloudPackage = {
+  id: string;
+  size: "standard" | "large";
+  purchase: string;
+  hostId: string | null;
+  active: boolean;
+  pastDue: boolean;
+  renewsAt: number;
+  cancels: boolean;
+  nextSize: "standard" | "large" | null;
+  hoursLeft: number;
+  free: boolean;
+  adds: { hours: number; cents: number }[];
+  autoAdd: boolean | null;
+  cardLast4: string | null;
+  cardRefused: boolean;
+  paying: { kind: "hours" | "auto" | "change"; hours: number; cents: number; url: string | null } | null;
+  /** A team's package. */
+  teamId?: string;
+};
+const OFFERS = {
+  standard: { monthCents: 2000, hours: 150, agents: 4, addHours: 50, addCents: 500, maxCents: 5500 },
+  large: { monthCents: 3500, hours: 150, agents: 8, addHours: 50, addCents: 1000, maxCents: 10_500 },
+};
+const addsOf = (size: "standard" | "large") => [1, 2, 4].map((n) => ({ hours: n * OFFERS[size].addHours, cents: n * OFFERS[size].addCents }));
 
 /** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
 export type FakeSharedBoard = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
@@ -108,10 +137,16 @@ export type FakeIssuer = {
   cloudHosts(): FakeCloudHost[];
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
-  /** Turns the prepaid balance on, at `cents` (off until called: cloud hosts are free). */
-  setCloudBalance(cents: number): void;
-  /** The amounts the app asked a payment page for (`<team>:<amount>` for a team), and the sizes it created hosts with. */
-  cloudCheckouts(): (number | string)[];
+  /** Sells the cloud packages (off until called: cloud hosts are free). */
+  sellCloud(): void;
+  /** Pays the last package the app asked a payment page for, as Stripe says it: its host starts. */
+  payCloud(): FakeCloudHost;
+  /** Adds a package, or changes the one with this host. */
+  setCloudPackage(hostId: string, change: Partial<FakeCloudPackage>): void;
+  /** What the app sent to `/cloud/billing/<path>`, in order. */
+  cloudBillingCalls(): { path: string; body: Record<string, unknown> }[];
+  /** The next charge is refused by the bank, or has to be finished in the browser. */
+  nextCloudCharge(outcome: "declined" | "action"): void;
   cloudSizes(): string[];
   /**
    * Settings › Organization and Share board: the real Worker's teams and boards routes
@@ -158,9 +193,31 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const macs = new Map<string, FakeMac>();
   const cloud = new Map<string, FakeCloudHost & { sub: string }>();
   const wakes: string[] = [];
-  let balance: { cents: number } | null = null;
-  const checkouts: (number | string)[] = [];
-  let autoMonth: number | null = null;
+  let sold = false;
+  const packages: FakeCloudPackage[] = [];
+  const limits: { period: string; limitUsd: number }[] = [];
+  const billingCalls: { path: string; body: Record<string, unknown> }[] = [];
+  let nextCharge: "paid" | "declined" | "action" = "paid";
+  /** January 14, 2027 at noon UTC: that day in most places. */
+  const RENEWS_AT = Date.UTC(2027, 0, 14, 12) / 1000;
+  const packageOn = (hostId: string | null, size: "standard" | "large", purchase: string): FakeCloudPackage => ({
+    id: `sub_${purchase}`,
+    size,
+    purchase,
+    hostId,
+    active: true,
+    pastDue: false,
+    renewsAt: RENEWS_AT,
+    cancels: false,
+    nextSize: null,
+    hoursLeft: 150,
+    free: false,
+    adds: addsOf(size),
+    autoAdd: true,
+    cardLast4: "4242",
+    cardRefused: false,
+    paying: null,
+  });
   const sizes: string[] = [];
   const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
   const lookups: string[] = [];
@@ -348,7 +405,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     if (req.method === "GET" && path === "/cloud/hosts") return json(res, 200, { hosts: mine().map(view), cloud: { setUp: true, regions: ["fsn1"] } });
     if (req.method === "POST" && path === "/cloud/hosts") {
       const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string; size?: string };
-      if (balance !== null && balance.cents < 20) return json(res, 402, { error: "balance_empty", error_description: "Your cloud balance doesn't cover an hour of this machine. Add to it, then try again." });
+      if (sold) return json(res, 402, { error: "package_needed", error_description: "Pick a package first." });
       made += 1;
       sizes.push(body.size ?? "");
       const host = { hostId: `c-e2e${String(made).padStart(8, "0")}`, name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub };
@@ -363,34 +420,63 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
         hosts: mine().map((h) => ({ hostId: h.hostId, name: h.name, hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 })),
         members: [],
         models: [],
-        limits: [],
+        limits: limits.map((l) => ({ accountId: null, ...l, spentUsd: 2.5, resetsAt: Date.UTC(2027, 0, 1, 12) / 1000, reached: false })),
       });
     }
     if (req.method === "GET" && path === "/cloud/billing") {
       const teamId = new URL(req.url ?? "", issuer).searchParams.get("teamId");
       return json(res, 200, {
-        on: balance !== null,
-        canPay: true,
         teamName: teamId === null ? null : "Lab",
-        balanceCents: teamId === null ? (balance?.cents ?? 0) : 300,
-        prices: { standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: 15000 } },
-        diskDayCents: 17,
-        topUp: { choices: [2000, 5000, 10_000] },
-        auto: { cents: 2000, monthCents: teamId === null ? autoMonth : null },
+        on: sold,
+        canPay: teamId === null,
+        hostsMax: 3,
+        hosts: mine().length,
+        offers: OFFERS,
+        autoAdd: true,
+        packages: packages.filter((p) => (p.teamId ?? null) === teamId),
       });
     }
-    if (req.method === "POST" && path === "/cloud/billing/checkout") {
-      const { cents, teamId, autoMonthCents } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number; teamId?: string; autoMonthCents?: number };
-      // As once it is paid.
-      if (autoMonthCents !== undefined) autoMonth = autoMonthCents;
-      checkouts.push(teamId === undefined ? (cents ?? 0) : `${teamId}:${cents ?? 0}`);
-      return json(res, 200, { url: `https://checkout.stripe.test/pay/${checkouts.length}` });
+    if (path.startsWith("/cloud/billing/")) {
+      const what = path.slice("/cloud/billing/".length);
+      const body = JSON.parse((await bodyOf(req)) || "{}") as Record<string, unknown>;
+      billingCalls.push({ path: what, body });
+      if (what === "buy") return json(res, 200, { url: `https://checkout.stripe.test/pay/${billingCalls.length}`, purchase: `buy-${billingCalls.length}` });
+      const p = packages.find((x) => x.id === body.packageId);
+      if (p === undefined) return json(res, 404, { error: "not_found" });
+      if (what === "card") return json(res, 200, { url: "https://checkout.stripe.test/card" });
+      if (what === "auto") p.autoAdd = body.on === true;
+      if (what === "cancel") p.cancels = body.cancel === true;
+      const size = body.size as "standard" | "large";
+      const smaller = what === "change" && OFFERS[size].monthCents <= OFFERS[p.size].monthCents;
+      if (smaller) p.nextSize = size === p.size ? null : size;
+      if (what === "hours" || (what === "change" && !smaller)) {
+        const outcome = nextCharge;
+        nextCharge = "paid";
+        if (outcome === "declined") {
+          p.cardRefused = true;
+          return json(res, 200, { outcome, url: null, package: p });
+        }
+        const add = p.adds.find((a) => a.hours === body.hours);
+        const cents = what === "hours" ? (add?.cents ?? 0) : OFFERS[size].monthCents - OFFERS[p.size].monthCents;
+        if (outcome === "action") {
+          p.paying = { kind: what, hours: add?.hours ?? 0, cents, url: "https://checkout.stripe.test/bank" };
+          return json(res, 200, { outcome, url: p.paying.url, package: p });
+        }
+        if (what === "hours") p.hoursLeft += add?.hours ?? 0;
+        else Object.assign(p, { size, adds: addsOf(size) });
+        const host = p.hostId === null ? undefined : cloud.get(p.hostId);
+        if (host !== undefined) delete host.held;
+        return json(res, 200, { outcome, url: null, package: p });
+      }
+      return json(res, 200, { package: p });
     }
-    if (req.method === "PUT" && path === "/cloud/billing/auto") {
-      autoMonth = (JSON.parse((await bodyOf(req)) || "{}") as { monthCents: number | null }).monthCents;
-      return json(res, 200, { auto: { cents: 2000, monthCents: autoMonth } });
+    if (req.method === "PUT" && path === "/cloud/limits") {
+      const { period, usd } = JSON.parse((await bodyOf(req)) || "{}") as { period: string; usd: number | null };
+      const at = limits.findIndex((l) => l.period === period);
+      if (at >= 0) limits.splice(at, 1);
+      if (usd !== null) limits.push({ period, limitUsd: usd });
+      return json(res, 200, { limits });
     }
-    if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
     if (req.method === "GET" && path === "/cloud/boards") {
       const remote = new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "";
       lookups.push(remote);
@@ -402,7 +488,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
     if (req.method === "POST" && match![2] === "/wake") {
       wakes.push(host.hostId);
-      if (balance !== null && balance.cents < 20) return json(res, 402, { error: "balance_empty" });
+      if (host.held !== undefined) return json(res, 402, { error: host.held === "hours" ? "hours_empty" : "package_needed" });
       if (host.state === "asleep" || host.state === "wake_failed") Object.assign(host, { state: "waking", stateDetail: null });
       return json(res, 200, { host: view(host) });
     }
@@ -539,10 +625,33 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
     cloudWakes: () => [...wakes],
-    setCloudBalance: (cents) => {
-      balance = { cents };
+    sellCloud: () => {
+      sold = true;
     },
-    cloudCheckouts: () => [...checkouts],
+    payCloud: () => {
+      const n = billingCalls.findLastIndex((c) => c.path === "buy");
+      const body = billingCalls[n]!.body as { size: "standard" | "large"; name?: string; hostId?: string; autoAdd?: boolean };
+      const purchase = `buy-${n + 1}`;
+      const had = body.hostId === undefined ? undefined : cloud.get(body.hostId);
+      const host = had ?? { hostId: `c-e2e${String((made += 1)).padStart(8, "0")}`, name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub: FAKE_ACCOUNTS.owner.sub };
+      delete host.held;
+      cloud.set(host.hostId, host);
+      const old = packages.findIndex((p) => p.hostId === host.hostId);
+      if (old >= 0) packages.splice(old, 1);
+      packages.push({ ...packageOn(host.hostId, body.size, purchase), autoAdd: body.autoAdd ?? true });
+      sizes.push(body.size);
+      const { sub: _owner, ...view } = host;
+      return view;
+    },
+    setCloudPackage: (hostId, change) => {
+      const p = packages.find((x) => x.hostId === hostId);
+      if (p !== undefined) Object.assign(p, change);
+      else packages.push({ ...packageOn(hostId, change.size ?? "standard", `had-${hostId}`), ...change });
+    },
+    cloudBillingCalls: () => [...billingCalls],
+    nextCloudCharge: (outcome) => {
+      nextCharge = outcome;
+    },
     cloudSizes: () => [...sizes],
     teams,
     setSharedBoard: (account, remote, board) => {

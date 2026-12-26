@@ -217,17 +217,15 @@ test("onboarding-first-launch", async () => {
   await shot(page, "first-launch-agents");
   await page.getByTestId("onboarding-skip").click();
 
-  // Machines: one card of rows: this Mac ready; no other Macs; Aftermath Cloud needs an account
-  // (none in this run), so its switch is off and can't be turned on, and there is no limit card.
+  // Machines: one card of rows: this Mac ready; no other Macs; Aftermath Cloud
+  // is offered with its own button.
   await atStep(page, "machines");
   await expect(dialog(page).getByRole("heading").first()).toHaveText("Where agents run");
   await expect(page.getByTestId("onboarding-progress")).toHaveText("Step 3 of 6");
   await expect(page.getByTestId("onboarding-machine-this-mac")).toContainText("Ready", { timeout: UI_MS });
   await expect(page.getByTestId("onboarding-machines-none")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("onboarding-cloud-unavailable")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("onboarding-cloud-switch")).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTestId("onboarding-cloud-switch")).toBeDisabled();
-  await expect(page.getByTestId("onboarding-cloud-limit")).toHaveCount(0);
+  await expect(page.getByTestId("cloud-promo")).toContainText("Close your Mac. Your agents keep working", { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-cloud")).toHaveCount(0);
   await shot(page, "first-launch-machines");
   await page.getByTestId("onboarding-skip").click();
 
@@ -575,19 +573,20 @@ test("onboarding-sign-in-fake-worker", async () => {
     await page.getByTestId("onboarding-continue").click();
     await atStep(page, step);
     if (step !== "machines") continue;
-    // A cloud machine is sold by the hour: its price is said first, and an empty balance can't create one.
-    issuer.setCloudBalance(0);
+    // Aftermath Cloud is bought from here, and setup goes on while it starts.
+    issuer.sellCloud();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await page.getByTestId("onboarding-cloud-switch").click({ timeout: UI_MS });
-    await expect(page.getByTestId("onboarding-cloud-price")).toContainText("$0.20 an hour", { timeout: UI_MS });
-    await page.getByTestId("onboarding-cloud-limit-input").fill("50");
-    await expect(page.getByTestId("onboarding-cloud-needs-balance")).toContainText("Your cloud balance is $0.");
-    await expect(page.getByTestId("onboarding-cloud-turn-on")).toBeDisabled();
-    await shot(page, "sign-in-cloud-needs-balance");
-    issuer.setCloudBalance(5000);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByTestId("onboarding-cloud-turn-on")).toBeEnabled({ timeout: UI_MS });
-    await page.getByTestId("onboarding-cloud-cancel").click();
+    await expect(page.getByTestId("cloud-from")).toHaveText("From $20 a month", { timeout: UI_MS });
+    await page.getByTestId("cloud-add").click();
+    const cloud = page.getByTestId("cloud-window");
+    await cloud.getByTestId("cloud-buy").click({ timeout: UI_MS });
+    await expect(cloud).toHaveAttribute("data-step", "pay", { timeout: UI_MS });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("onboarding-cloud")).toContainText("Finish paying in your browser", { timeout: UI_MS });
+    issuer.payCloud();
+    await expect(page.getByTestId("onboarding-cloud")).toContainText("Ready in about a minute. You can continue.", { timeout: 45_000 });
+    await expect(page.getByTestId("onboarding-cloud").getByTestId("machine-state")).toHaveText("Starting");
+    await shot(page, "sign-in-cloud-starting");
   }
 
   // Phone: the same account (remote access is on), and the QR code.

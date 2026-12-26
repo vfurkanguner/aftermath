@@ -17,7 +17,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { call, onConnected } from "@/data/connection";
-import { CreateCloudHost } from "@/machines/create-cloud-host";
+import { openCloudWindow } from "@/machines/cloud-setup";
 import { MachineTile } from "@/machines/machine-card";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
@@ -34,7 +34,7 @@ import { PairingScreen } from "./pairing-screen";
  * `StartPairing`, a server is admitted from its pair link (`AddServer`).
  */
 
-const PATH_ICON: Readonly<Record<DevicePath, IconName>> = { phone: "phone", mac: "computer", server: "server", cloud: "cloud" };
+const PATH_ICON: Readonly<Record<DevicePath, IconName>> = { phone: "phone", mac: "computer", server: "server" };
 
 /** One step's words, with what it needs under them. */
 function StepPanel({ title, body, testId, children }: { readonly title: string; readonly body?: ReactNode; readonly testId: string; readonly children?: ReactNode }) {
@@ -378,7 +378,7 @@ function MacFlow({ onStep, onPaired, onDone }: { readonly onStep: (s: StepState)
   );
 }
 
-// ---------------------------------------------------------------- Server or cloud
+// ---------------------------------------------------------------- Server
 
 const serverFailure = (error: unknown): string => {
   const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
@@ -388,23 +388,20 @@ const serverFailure = (error: unknown): string => {
 /** The pair link's form: its button is in the dialog's footer. */
 const SERVER_FORM = "add-server-form";
 
-/** An own server's pair link; `cloudOnly`: a cloud host instead. `onReady` says when there is a link to add. */
+/** An own server's pair link. `onReady` says when there is a link to add. */
 function ServerFlow({
   onStep,
   onDone,
   onReady,
-  cloudOnly,
 }: {
   readonly onStep: (s: StepState) => void;
   readonly onDone: () => void;
   readonly onReady: (ready: boolean) => void;
-  readonly cloudOnly: boolean;
 }) {
   const [link, setLink] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [state, setState] = useState<"link" | "connect" | "done" | "cloud-done">("link");
-  const step = state === "cloud-done" ? "done" : state;
-  useEffect(() => onStep(step === "done" ? { current: "done", done: ["link", "connect", "done"] } : stepAt("server", step)), [step, onStep]);
+  const [state, setState] = useState<"link" | "connect" | "done">("link");
+  useEffect(() => onStep(state === "done" ? { current: "done", done: ["link", "connect", "done"] } : stepAt("server", state)), [state, onStep]);
   const copy = ADD_DEVICE_COPY.server;
   const addServer = () => {
     setState("connect");
@@ -418,15 +415,7 @@ function ServerFlow({
     });
   };
   if (state === "done") return <DonePanel title={copy.doneTitle} body={copy.doneBody} onDone={onDone} />;
-  if (state === "cloud-done") return <DonePanel title={copy.cloudDoneTitle} body={copy.cloudDoneBody} onDone={onDone} />;
   if (state === "connect") return <StepPanel testId="add-device-step-connect" title={copy.connecting} />;
-  if (cloudOnly) {
-    return (
-      <div data-testid="add-device-cloud">
-        <CreateCloudHost onCreated={() => setState("cloud-done")} />
-      </div>
-    );
-  }
   return (
     <form
       id={SERVER_FORM}
@@ -491,8 +480,8 @@ export function AddDeviceDialog({
   };
   const close = () => (announcePairedHostsChanged(), onClose());
   const done = step?.current === "done";
-  const title = path === null ? ADD_DEVICE_COPY.title : path === "cloud" ? ADD_DEVICE_COPY.add.replace("{what}", ADD_DEVICE_COPY.choices.cloud.inTitle) : ADD_DEVICE_COPY[path].title;
-  const body = path === null ? ADD_DEVICE_COPY.chooseNote : path === "cloud" ? ADD_DEVICE_COPY.choices.cloud.note : path === "phone" ? ADD_DEVICE_COPY.choices.phone.note : ADD_DEVICE_COPY[path].body;
+  const title = path === null ? ADD_DEVICE_COPY.title : ADD_DEVICE_COPY[path].title;
+  const body = path === null ? ADD_DEVICE_COPY.chooseNote : path === "phone" ? ADD_DEVICE_COPY.choices.phone.note : ADD_DEVICE_COPY[path].body;
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? undefined : close())}>
       <DialogContent
@@ -518,11 +507,11 @@ export function AddDeviceDialog({
         {path === null ? <ChoosePath onPick={pick} /> : null}
         {path === "phone" ? <PhoneFlow onStep={setStep} onDone={close} /> : null}
         {path === "mac" ? <MacFlow onStep={setStep} onPaired={onPaired} onDone={close} /> : null}
-        {path === "server" || path === "cloud" ? <ServerFlow key={path} onStep={setStep} onDone={close} onReady={setLinkReady} cloudOnly={path === "cloud"} /> : null}
+        {path === "server" ? <ServerFlow onStep={setStep} onDone={close} onReady={setLinkReady} /> : null}
         {done ? null : (
           <DialogFooter>
             {path === "server" && step?.current === "link" ? (
-              <Button type="button" variant="quiet" size="sm" data-testid="add-device-use-cloud" className="-ml-2 sm:mr-auto" onClick={() => pick("cloud")}>
+              <Button type="button" variant="quiet" size="sm" data-testid="add-device-use-cloud" className="-ml-2 sm:mr-auto" onClick={() => (close(), openCloudWindow())}>
                 <Icon name="cloud" size="sm" />
                 {ADD_DEVICE_COPY.server.orCloud}
               </Button>

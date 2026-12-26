@@ -140,6 +140,7 @@ import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeC
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
+import { makePlaces, placeNotice } from "../cloud-host/places.js";
 import { ApprovalGate, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
@@ -939,7 +940,7 @@ export interface ChatServiceShape {
    * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
    * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
    */
-  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener }) => void;
+  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener; readonly agentsAtOnce?: () => number | undefined }) => void;
   /**
    * Internal (Cloud 4d, a team's host): which models the team allows (`null`: any). A model outside
    * it is not offered (`getAgents`), cannot start a new chat, and holds back a turn of an older chat.
@@ -1287,7 +1288,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
-    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
+    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener; readonly agentsAtOnce?: () => number | undefined } | null = null;
+    /** A cloud host runs as many agents at once as its package says. */
+    const places = makePlaces({ limit: () => cloudSpend?.agentsAtOnce?.(), resting: (threadId) => gate.waiting(threadId) !== undefined });
     let modelAllowed: ((model: string) => boolean) | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
@@ -1960,6 +1963,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               yield* log(`turn ${turnId} held back: ${held.startsWith("Your team") ? "model not allowed" : "spend limit reached"}`);
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(held) as TerminalBody | undefined, refused: true };
             }
+            const placed = yield* places.enter({
+              turnId,
+              threadId,
+              told: (limit) => hub.append(threadId, turnId, { type: "notice", text: placeNotice(limit) }),
+              // The board's watchdog never counts the wait as the turn's idle or running time.
+              waited: (ms) => {
+                turn.startedAtMs += ms;
+                turn.lastActivityAtMs = Date.now();
+              },
+              stopped: () => turn.interrupted,
+            });
+            if (!placed) return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: undefined as TerminalBody | undefined, refused: false };
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
@@ -2582,7 +2597,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   attachments: turnAttachments,
                 },
                 turn,
-              ),
+              ).pipe(Effect.ensuring(Effect.sync(() => places.leave(turn.turnId)))),
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);

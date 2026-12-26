@@ -76,6 +76,7 @@ import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { ClipboardTextIcon } from "@phosphor-icons/react/ClipboardText";
 import { ClockIcon } from "@phosphor-icons/react/Clock";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/ClockCounterClockwise";
+import { ClockCountdownIcon } from "@phosphor-icons/react/ClockCountdown";
 import { CloudIcon } from "@phosphor-icons/react/Cloud";
 import { CloudArrowUpIcon } from "@phosphor-icons/react/CloudArrowUp";
 import { CloudSlashIcon } from "@phosphor-icons/react/CloudSlash";
@@ -153,6 +154,7 @@ import { MinusCircleIcon } from "@phosphor-icons/react/MinusCircle";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
 import { HardDrivesIcon } from "@phosphor-icons/react/HardDrives";
 import { MoonIcon } from "@phosphor-icons/react/Moon";
+import { MoonStarsIcon } from "@phosphor-icons/react/MoonStars";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { CursorClickIcon } from "@phosphor-icons/react/CursorClick";
 import { PaletteIcon } from "@phosphor-icons/react/Palette";
@@ -160,6 +162,7 @@ import { PaperPlaneRightIcon } from "@phosphor-icons/react/PaperPlaneRight";
 import { PaperPlaneTiltIcon } from "@phosphor-icons/react/PaperPlaneTilt";
 import { PaperclipIcon } from "@phosphor-icons/react/Paperclip";
 import { PauseIcon } from "@phosphor-icons/react/Pause";
+import { PauseCircleIcon } from "@phosphor-icons/react/PauseCircle";
 import { PencilLineIcon } from "@phosphor-icons/react/PencilLine";
 import { PencilSimpleIcon } from "@phosphor-icons/react/PencilSimple";
 import { PencilSimpleLineIcon } from "@phosphor-icons/react/PencilSimpleLine";
@@ -184,6 +187,7 @@ import { SquareIcon } from "@phosphor-icons/react/Square";
 import { SquareHalfIcon } from "@phosphor-icons/react/SquareHalf";
 import { SquareHalfBottomIcon } from "@phosphor-icons/react/SquareHalfBottom";
 import { StackIcon } from "@phosphor-icons/react/Stack";
+import { SunHorizonIcon } from "@phosphor-icons/react/SunHorizon";
 import { StopIcon } from "@phosphor-icons/react/Stop";
 import { TagIcon } from "@phosphor-icons/react/Tag";
 import { TerminalIcon } from "@phosphor-icons/react/Terminal";
@@ -351,6 +355,10 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,
   sleep: MoonIcon,
+  asleep: MoonStarsIcon,
+  wake: SunHorizonIcon,
+  hoursOut: ClockCountdownIcon,
+  runsPaused: PauseCircleIcon,
   runs: ListChecksIcon,
   important: ChatCenteredTextIcon,
   theme: PaletteIcon,

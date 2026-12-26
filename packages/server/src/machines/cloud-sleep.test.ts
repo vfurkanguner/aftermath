@@ -183,10 +183,20 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
       auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]), removeDirectoryMachine: () => Effect.succeed(undefined) },
       cloud: {
         gate,
-        wake: () => Effect.succeed("balance-empty" as const),
-        billing: (teamId) => Effect.succeed({ on: true, canPay: true, teamName: teamId === undefined ? null : "Lab", balanceCents: teamId === undefined ? 1250 : 300, prices: { standard: { hourCents: 20, monthCents: 7500 } }, diskDayCents: 17, topUp: { choices: [2000] }, entries: [] }),
-        setAutoTopUp: (monthCents, teamId) => Effect.succeed(teamId === undefined ? { ok: true as const, value: undefined } : { ok: false as const, status: 409, message: `off (${monthCents})` }),
-        topUp: (cents, teamId) => Effect.succeed(cents === 2000 ? { ok: true as const, url: `https://pay.example.test/${teamId ?? "me"}` } : { ok: false as const, status: 502, message: "The payment page could not be opened." }),
+        wake: () => Effect.succeed("no-hours" as const),
+        billing: (teamId) =>
+          Effect.succeed({
+            on: true, canPay: true, teamName: teamId === undefined ? null : "Lab", hosts: 1, hostsMax: 3, autoAdd: true, packages: [],
+            offers: { standard: { monthCents: 2000, hours: 150, agents: 4, addHours: 50, addCents: 500, maxCents: 5500 } },
+          }),
+        billingRequest: (method, path, body) =>
+          Effect.sync(() => {
+            asked.push(`${method} ${path} ${JSON.stringify(body)}`);
+            if (refuse !== undefined) return { ok: false as const, ...refuse };
+            if (path === "buy") return { ok: true as const, body: { url: "https://pay.example.test/1", purchase: "p-1" } };
+            if (path === "card") return { ok: true as const, body: { url: "javascript:alert(1)" } };
+            return { ok: true as const, body: path === "hours" ? { outcome: "action", package: { paying: { url: "https://pay.example.test/2" } } } : { package: {} } };
+          }),
         create: (name, size) =>
           Effect.sync(() => {
             asked.push(`create ${name}${size === undefined ? "" : ` (${size})`}`);
@@ -224,18 +234,27 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     expect(t.asked).toEqual(["create x", "create x"]);
   });
 
-  test("the size goes along; the balance is read; a payment page's address or the reason comes back; a wake without balance says so", async () => {
+  test("the size goes along; packages are read, bought and changed; a wake without hours says so", async () => {
     const t = await make();
     const { machineId } = await Effect.runPromise(t.service.createCloud("Big box", "large"));
-    expect(t.asked).toEqual(["create Big box (large)"]);
-    expect(await Effect.runPromise(t.service.cloudBilling())).toMatchObject({ on: true, balanceCents: 1250 });
-    expect(await Effect.runPromise(t.service.cloudBilling("team-1"))).toMatchObject({ teamName: "Lab", balanceCents: 300 });
-    expect(await Effect.runPromise(t.service.cloudTopUp(2000, "team-1"))).toEqual({ url: "https://pay.example.test/team-1" });
-    expect(await Effect.runPromise(t.service.cloudTopUp(2000))).toEqual({ url: "https://pay.example.test/me" });
-    await Effect.runPromise(t.service.setCloudAutoTopUp(5000));
-    expect(await Effect.runPromise(Effect.flip(t.service.setCloudAutoTopUp(null, "team-1")))).toMatchObject({ message: "off (null)" });
-    expect(await Effect.runPromise(Effect.flip(t.service.cloudTopUp(1)))).toMatchObject({ reason: "provider", message: "The payment page could not be opened." });
-    expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "balance-empty" });
+    expect(t.asked.splice(0)).toEqual(["create Big box (large)"]);
+    expect(await Effect.runPromise(t.service.cloudBilling("team-1"))).toMatchObject({ on: true, teamName: "Lab", offers: { standard: { agents: 4 } } });
+    expect(await Effect.runPromise(t.service.buyCloudPackage({ size: "large", autoAdd: true, name: "Box" }))).toEqual({ url: "https://pay.example.test/1", purchase: "p-1" });
+    expect(await Effect.runPromise(t.service.changeCloudPackage("sub_1", { kind: "hours", hours: 50 }))).toEqual({ outcome: "action", url: "https://pay.example.test/2" });
+    expect(await Effect.runPromise(t.service.changeCloudPackage("sub_1", { kind: "size", size: "large" }))).toEqual({ outcome: "paid", url: null });
+    expect(await Effect.runPromise(t.service.changeCloudPackage("sub_1", { kind: "auto", on: false }))).toEqual({ outcome: "paid", url: null });
+    // Only a web address is ever opened.
+    expect(await Effect.runPromise(t.service.changeCloudPackage("sub_1", { kind: "card" }))).toEqual({ outcome: "action", url: null });
+    expect(t.asked.splice(0)).toEqual([
+      'POST buy {"size":"large","autoAdd":true,"name":"Box"}',
+      'POST hours {"packageId":"sub_1","hours":50}',
+      'POST change {"packageId":"sub_1","size":"large"}',
+      'PUT auto {"packageId":"sub_1","on":false}',
+      'POST card {"packageId":"sub_1"}',
+    ]);
+    t.setRefuse({ status: 502, message: "The payment page did not open. You haven't paid anything. Try again in a minute." });
+    expect(await Effect.runPromise(Effect.flip(t.service.buyCloudPackage({ size: "standard", autoAdd: true })))).toMatchObject({ reason: "provider", message: expect.stringContaining("You haven't paid anything") });
+    expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "no-hours" });
   });
 
   test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {

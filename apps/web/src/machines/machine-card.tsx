@@ -1,14 +1,17 @@
+import "./cloud-window.css";
 import { type Diagnosis, type HostAgentSignIn, type HostHealth, type Machine, MACHINES_COPY, SIGN_IN_COPY } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Progress } from "@/components/ui/progress";
-import { StatusDot } from "@/components/ui/status";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { agentAuthLine } from "@/settings/agent-account-section";
-import { canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge } from "./machine-words";
+import { packageOf, useCloudBilling } from "./cloud-billing";
+import { CloudNotice } from "./cloud-notice";
+import { AddHoursDialog } from "./cloud-package";
+import { autoAddLine, canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, dayOf } from "./machine-words";
 
 /*
  * One machine in Settings › Machines: what it is, its state in words, what to do with it, and under
@@ -24,6 +27,8 @@ export interface MachineActions {
   readonly forget: () => void;
   readonly remove: () => void;
   readonly removeCloud: () => void;
+  /** Buys a package for a cloud host whose package ended. */
+  readonly buy: () => void;
   readonly signIn: (agent: HostAgentSignIn["agent"]) => void;
 }
 
@@ -115,7 +120,7 @@ export function MachineCard({
             </span>
           )}
           {/* AFT-645: each agent's sign-in there, with a link sign-in for one signed out. */}
-          {m.kind === "server" && m.connected ? <MachineAgentSignIns machine={m} refreshKey={signedInAt} onSignIn={on.signIn} /> : null}
+          {(m.kind === "server" || (m.kind === "cloud" && m.cloud?.state === "running")) && m.connected ? <MachineAgentSignIns machine={m} refreshKey={signedInAt} onSignIn={on.signIn} /> : null}
           {notices.map((n) => (
             <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-status-danger" : "text-status-warning"}>
               {n.text}
@@ -135,13 +140,10 @@ export function MachineCard({
         <span className="flex shrink-0 items-center gap-1">
           {action === "open" ? act("machine-open", MACHINES_COPY.open, on.open) : null}
           {action === "connect" ? act("machine-connect", busy ? MACHINES_COPY.connecting : MACHINES_COPY.connect, on.connect) : null}
-          {action === "wake" || action === "retry" ? act("machine-wake", action === "wake" ? MACHINES_COPY.cloud.wake : MACHINES_COPY.cloud.retry, on.wake) : null}
+          {action === "wake" ? act("machine-wake", MACHINES_COPY.cloud.wake, on.wake) : null}
           {action === "pair" ? act("machine-pair", MACHINES_COPY.connect, on.pair) : null}
         </span>
-        <span className="flex shrink-0 items-center gap-2 text-ui-sm text-text">
-          <StatusDot tone={badge.tone} className="size-1.5" />
-          <span data-testid="machine-state">{badge.text}</span>
-        </span>
+        <MachineStateMark badge={badge} />
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button data-testid="machine-more" aria-label={`More for ${m.name}`} variant="quiet" size="icon-compact">
@@ -177,9 +179,66 @@ export function MachineCard({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {m.kind === "cloud" ? <CloudStrip machine={m} busy={busy} on={on} /> : null}
       {meters.length > 0 ? <Meters meters={meters} /> : null}
       {checking ? <MachineChecks machine={m} onForget={on.forget} {...(asked ? { onClose: () => setAsked(false) } : {})} /> : null}
     </div>
+  );
+}
+
+const TONE_TEXT: Readonly<Record<StateBadge["tone"], string>> = {
+  running: "text-text-muted",
+  success: "text-status-success",
+  warning: "text-status-warning",
+  danger: "text-status-danger",
+  neutral: "text-text-muted",
+  info: "text-status-info",
+  waiting: "text-status-waiting",
+};
+
+/** A machine's state: its icon in the state's colour, then the word. */
+export function MachineStateMark({ badge }: { readonly badge: StateBadge }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-ui-sm text-text">
+      <Icon name={badge.icon} size="sm" className={cn(TONE_TEXT[badge.tone], badge.motion === "spin" && "motion-safe:animate-spin", badge.motion === "rise" && "cloud-rise")} />
+      <span data-testid="machine-state" data-tone={badge.tone}>
+        {badge.text}
+      </span>
+    </span>
+  );
+}
+
+/** What a cloud host needs from its owner, with the button that does it; or that it is on its way. */
+function CloudStrip({ machine: m, busy, on }: { readonly machine: Machine; readonly busy: boolean; readonly on: MachineActions }) {
+  const [adding, setAdding] = useState(false);
+  const cloud = m.cloud;
+  const teamId = cloud?.teamId ?? undefined;
+  const billing = useCloudBilling(teamId);
+  const pack = packageOf(billing, m.id);
+  const offer = pack === null ? undefined : billing?.offers[pack.size];
+  const copy = MACHINES_COPY.cloud;
+  if (cloud == null) return null;
+  const strip = (id: string, tone: "warning" | "danger", title: string, note: string | undefined, action: { readonly label: string; readonly run: () => void } | null) => (
+    <CloudNotice data-testid="machine-strip" key={id} tone={tone} title={title} note={note} className="mx-2.5 mb-2.5">
+      {action === null ? null : (
+        <Button data-testid={id} variant="secondary" size="compact" disabled={busy} onClick={action.run}>
+          {action.label}
+        </Button>
+      )}
+    </CloudNotice>
+  );
+  if (cloud.state === "waking") return <Progress value={null} tone="neutral" aria-label={copy.ready} className="mx-3.5 mb-3 h-0.75 w-auto" />;
+  if (cloud.state === "wake_failed") return strip("machine-wake", "danger", copy.wakeFailed, cloud.detail ?? undefined, { label: copy.retry, run: on.wake });
+  if (cloud.state === "failed") return strip("machine-remove-failed", "danger", copy.createFailed, copy.createFailedNote, { label: copy.remove, run: on.removeCloud });
+  if (cloud.held === "package") return strip("machine-buy", "warning", copy.noPackage, copy.noPackageNote, billing?.canPay === true ? { label: MACHINES_COPY.package.buyAgain, run: on.buy } : null);
+  if (cloud.held !== "hours") return null;
+  const canAdd = billing?.canPay === true && pack !== null && offer !== undefined && pack.adds.length > 0;
+  const date = pack === null ? "" : dayOf(pack.renewsAt);
+  return (
+    <>
+      {strip("machine-add-hours", "warning", copy.noHours, pack === null || offer === undefined ? undefined : autoAddLine(canAdd ? copy.noHoursAdd : copy.noHoursAsk, offer).replace("{date}", date), canAdd ? { label: MACHINES_COPY.package.add, run: () => setAdding(true) } : null)}
+      {canAdd ? <AddHoursDialog open={adding} pack={pack} offer={offer} teamId={teamId} onClose={() => setAdding(false)} /> : null}
+    </>
   );
 }
 

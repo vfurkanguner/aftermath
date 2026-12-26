@@ -60,6 +60,8 @@ export interface ControlAnswer {
    * `true` is off.
    */
   readonly subscriptionSignIn: boolean;
+  /** How many agents the host's package runs at once (undefined: no limit). */
+  readonly agentsAtOnce?: number | undefined;
   /**
    * Cloud 4: the control plane sent a roster (every member carries `permissions` and `projects`,
    * possibly empty). False for an older control plane: the host then leaves its access table alone.
@@ -132,7 +134,7 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const owner = b.owner as Record<string, unknown> | null | undefined;
   const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
   const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
-  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true };
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true, agentsAtOnce: typeof b.agentsAtOnce === "number" && b.agentsAtOnce >= 1 ? b.agentsAtOnce : undefined };
 };
 
 export const makeControlClient = (opts: {
@@ -279,4 +281,5 @@ export const spendHooks = (control: ControlClient) => ({
   },
   spent: (s: { readonly accountId: string | undefined; readonly model: string; readonly usd: number }): void =>
     control.addSpend({ accountId: s.accountId ?? null, model: s.model, usd: s.usd }),
+  agentsAtOnce: (): number | undefined => control.last()?.agentsAtOnce,
 });

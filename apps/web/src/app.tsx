@@ -8,6 +8,7 @@ import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { UpdateToast } from "@/shell/update-toast";
+import { CloudWindowHost } from "@/machines/cloud-window";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { StatusBar } from "@/shell/status-bar";
@@ -149,6 +150,8 @@ export function App() {
           <SpotlightHost />
           <PairingPrompt />
           <AddMacHost />
+          {/* Aftermath Cloud: follows a purchase, and its one window over whatever asked for it. */}
+          <CloudWindowHost />
           <ChromeImportHost />
           <SettingsDialog />
           {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}

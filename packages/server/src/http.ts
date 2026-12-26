@@ -1257,8 +1257,7 @@ export const startServer = (
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
         billing: (teamId) => Context.get(auth, AuthService).cloudBilling(teamId),
-        topUp: (cents, teamId, autoMonthCents) => Context.get(auth, AuthService).cloudTopUp(cents, teamId, autoMonthCents),
-        setAutoTopUp: (monthCents, teamId) => Context.get(auth, AuthService).setCloudAutoTopUp(monthCents, teamId),
+        billingRequest: (...args) => Context.get(auth, AuthService).cloudBillingRequest(...args),
         // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
         teamPolicy: (teamId) =>
           Context.get(auth, AuthService)

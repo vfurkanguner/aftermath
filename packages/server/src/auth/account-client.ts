@@ -57,6 +57,8 @@ export interface CloudHostRow {
   readonly state: CloudHostState;
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
+  /** Asleep, and its package has no hours left or ended. */
+  readonly held?: "hours" | "package";
   /** Cloud 4d: the team that owns it (null: a personal host, or an older control plane). */
   readonly teamId?: string | null;
 }
@@ -97,6 +99,7 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
     teamId: teamOf(r.owner),
     state: r.state as CloudHostState,
     detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
+    ...(r.held === "hours" || r.held === "package" ? { held: r.held } : {}),
     limitsReached: limits.flatMap((l): CloudLimitReached[] => {
       const v = l as Record<string, unknown> | null;
       if (v === null || typeof v !== "object" || !(PERIODS as readonly unknown[]).includes(v.period)) return [];
@@ -152,7 +155,7 @@ export interface AccountClient {
    */
   readonly sharedBoards: (remote: string) => Promise<readonly SharedBoard[] | undefined>;
   /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
-  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | "balance-empty" | undefined>;
+  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | "no-hours" | "no-package" | undefined>;
   /**
    * Cloud 3: creates a cloud host on the control plane, or says why not (`status` 0: no answer or
    * not signed in; `message`: the control plane's words).
@@ -162,10 +165,14 @@ export interface AccountClient {
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
   readonly cloudUsage: () => Promise<unknown>;
-  /** The prepaid cloud balance and prices (the Worker's answer, decoded by the caller). */
+  /** The cloud packages and what is sold (the Worker's answer, decoded by the caller). */
   readonly cloudBilling: (teamId?: string) => Promise<unknown>;
-  /** A payment page to add `cents` to the balance, or why there is none. */
-  readonly cloudTopUp: (cents: number, teamId?: string, autoMonthCents?: number) => Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Buys or changes a package (`/cloud/billing/<path>`): the Worker's answer, or why not. */
+  readonly cloudBillingRequest: (
+    method: "POST" | "PUT",
+    path: "buy" | "hours" | "change" | "cancel" | "card" | "auto",
+    body: Record<string, unknown>,
+  ) => Promise<{ readonly ok: true; readonly body: Record<string, unknown> } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
    * (checked by the caller), null when the team set none, undefined when it could not be read.
@@ -178,8 +185,6 @@ export interface AccountClient {
    */
   readonly teamsRequest: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: unknown } | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
-  /** Automatic top-up's monthly limit; null: off. */
-  readonly setCloudAutoTopUp: (monthCents: number | null, teamId?: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Push through the Worker (AFT-552): one APNs request for a phone's token, signed by the Worker.
@@ -404,7 +409,9 @@ export const makeAccountClient = (opts: {
       );
       if (response?.ok !== true) {
         opts.log(`[account] a cloud host was not woken (${response?.status ?? "no answer"})`);
-        return response?.status === HTTP_PAYMENT_REQUIRED ? "balance-empty" : undefined;
+        if (response?.status !== HTTP_PAYMENT_REQUIRED) return undefined;
+        const why = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        return why?.error === "package_needed" ? "no-package" : "no-hours";
       }
       const body = (await response.json().catch(() => null)) as { host?: unknown } | null;
       return cloudHostOf(body?.host);
@@ -475,29 +482,17 @@ export const makeAccountClient = (opts: {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}${teamId === undefined ? "" : `?teamId=${encodeURIComponent(teamId)}`}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
       return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
     },
-    cloudTopUp: async (cents, teamId, autoMonthCents) => {
+    cloudBillingRequest: async (method, path, body) => {
       const response = await withAccess((token) =>
-        call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/checkout`, {
-          method: "POST",
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/${path}`, {
+          method,
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ cents, teamId, autoMonthCents }),
+          body: JSON.stringify(body),
         }),
       );
-      const body = (await response?.json().catch(() => null)) as { url?: unknown; error_description?: unknown } | null;
-      if (response?.ok === true && typeof body?.url === "string" && /^https:\/\//.test(body.url)) return { ok: true as const, url: body.url };
-      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
-    },
-    setCloudAutoTopUp: async (monthCents, teamId) => {
-      const response = await withAccess((token) =>
-        call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/auto`, {
-          method: "PUT",
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ monthCents, teamId }),
-        }),
-      );
-      if (response?.ok === true) return { ok: true as const };
-      const body = (await response?.json().catch(() => null)) as { error_description?: unknown } | null;
-      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+      const answer = (await response?.json().catch(() => null)) as Record<string, unknown> | null;
+      if (response?.ok === true && answer !== null) return { ok: true as const, body: answer };
+      return { ok: false as const, status: response?.status ?? 0, message: typeof answer?.error_description === "string" ? answer.error_description : "" };
     },
     setCloudLimit: async (period, usd) => {
       const response = await withAccess((token) =>
