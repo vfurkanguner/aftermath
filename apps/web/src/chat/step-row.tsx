@@ -1,6 +1,8 @@
 import type { ComponentProps, ReactNode } from "react";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
+import type { IconName } from "@/components/ui/icon-names";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { cn } from "@/lib/utils";
 
 /*
@@ -19,20 +21,19 @@ const MARK_LABEL: Readonly<Record<StepMarkState, string>> = {
   pending: "Not started",
 };
 
+const MARK_ICON: Readonly<Record<StepMarkState, { readonly name: IconName; readonly className: string }>> = {
+  running: { name: "spinner", className: "text-text motion-safe:animate-spin" },
+  done: { name: "check", className: "text-ok" },
+  error: { name: "close", className: "text-danger" },
+  stopped: { name: "minus", className: "text-text-muted" },
+  pending: { name: "todo", className: "text-text-muted" },
+};
+
+/** Its mark changes in place as the step ends (`SwapIcon`). */
 export function StepGlyph({ state }: { state: StepMarkState }) {
   return (
     <span data-slot="step-glyph" data-state={state} className="flex size-4 shrink-0 items-center justify-center">
-      {state === "running" ? (
-        <Icon name="spinner" size="sm" aria-hidden className="text-text motion-safe:animate-spin" />
-      ) : state === "done" ? (
-        <Icon name="check" size="sm" aria-hidden className="text-ok" />
-      ) : state === "error" ? (
-        <Icon name="close" size="sm" aria-hidden className="text-danger" />
-      ) : state === "stopped" ? (
-        <Icon name="minus" size="sm" aria-hidden className="text-text-muted" />
-      ) : (
-        <Icon name="todo" size="sm" aria-hidden className="text-text-muted" />
-      )}
+      <SwapIcon {...MARK_ICON[state]} size="sm" aria-hidden />
       <span className="sr-only">{MARK_LABEL[state]}</span>
     </span>
   );

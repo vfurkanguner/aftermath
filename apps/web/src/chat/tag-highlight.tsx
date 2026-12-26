@@ -11,7 +11,7 @@ import { mirrorSegments, tagKindOf } from "./attachment-tags";
  */
 
 /** Every computed property that decides where a glyph of the textarea lands. */
-const METRICS = [
+export const TEXT_METRICS = [
   "fontFamily",
   "fontSize",
   "fontWeight",
@@ -96,7 +96,7 @@ export const useInputMirror = (
     const input = getInput();
     if (mirror === null || input === null) return;
     const cs = getComputedStyle(input);
-    for (const prop of METRICS) mirror.style[prop] = cs[prop];
+    for (const prop of TEXT_METRICS) mirror.style[prop] = cs[prop];
     syncGeometry(mirror, input);
     syncScroll(mirror, input);
   };

@@ -18,7 +18,7 @@ import {
   type ShikiTransformer,
 } from "shiki/bundle/web";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
@@ -193,7 +193,7 @@ export const CodeBlockCopyButton = ({
       variant="ghost"
       {...props}
     >
-      {children ?? <Icon name={glyph} size="sm" />}
+      {children ?? <SwapIcon name={glyph} size="sm" />}
     </Button>
   );
 };

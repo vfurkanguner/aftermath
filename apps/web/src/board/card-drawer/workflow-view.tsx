@@ -1,6 +1,7 @@
 import type { CardWorkflowView, CiStepComparison } from "@aftermath/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { cn } from "@/lib/utils";
 import { DetailRow } from "./detail-row";
 
@@ -84,7 +85,7 @@ function ReproCommandRow({
         onClick={onCopy}
         className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-ui-xs text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
       >
-        <Icon name={copied ? "check" : "copy"} size="sm" aria-hidden="true" />
+        <SwapIcon name={copied ? "check" : "copy"} size="sm" aria-hidden="true" />
         <span>{copied ? COPY.copied : "Copy"}</span>
       </button>
     </div>

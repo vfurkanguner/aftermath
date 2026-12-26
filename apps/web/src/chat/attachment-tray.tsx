@@ -5,7 +5,8 @@ import type { AttachmentTray as Tray, TrayItem } from "./attachments";
 import { tagKindOf } from "./attachment-tags";
 import { Icon } from "@/components/ui/icon";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { riseIn } from "@/motion/small-motion";
 import { fileIconOf, formatBytes } from "./attachment-kind";
 
 /**
@@ -144,11 +145,21 @@ export function AttachmentTray({
   /** A warning the send raised about the tray's files (a secret), shown until it changes. */
   notice?: string | null;
 }) {
+  // A file added in front of the owner rises in; the ones a thread opens with stand there.
+  const chips = useRef<HTMLDivElement>(null);
+  const seen = useRef(new Set(tray.items.map((item) => item.localId)));
+  useLayoutEffect(() => {
+    const before = seen.current;
+    seen.current = new Set(tray.items.map((item) => item.localId));
+    tray.items.forEach((item, i) => {
+      if (!before.has(item.localId)) riseIn(chips.current?.children[i]);
+    });
+  }, [tray.items]);
   if (tray.items.length === 0 && tray.trayError === null) return null;
   return (
     <div data-testid="attachment-tray" className="mb-2.5 flex flex-col gap-2">
       {tray.items.length > 0 ? (
-        <div className="flex flex-wrap gap-2">
+        <div ref={chips} className="flex flex-wrap gap-2">
           {tray.items.map((item) => (
             <Chip key={item.localId} item={item} asks={asking.includes(item)} onRemove={() => onRemove(item)} onAllow={() => onAllow(item)} />
           ))}

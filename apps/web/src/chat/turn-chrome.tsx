@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "@/lib/use-now";
 import { spentTime } from "./steps";
-import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 
 /*
  * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
@@ -171,13 +171,12 @@ export function CopyAction({
         className,
       )}
     >
-      {result === "copied" ? (
-        <Icon name="check" size="sm" className="text-ok" aria-hidden />
-      ) : result === "failed" ? (
-        <Icon name="close" size="sm" className="text-danger" aria-hidden />
-      ) : (
-        <Icon name="copy" size="sm" aria-hidden />
-      )}
+      <SwapIcon
+        name={result === "copied" ? "check" : result === "failed" ? "close" : "copy"}
+        size="sm"
+        className={result === "copied" ? "text-ok" : result === "failed" ? "text-danger" : undefined}
+        aria-hidden
+      />
     </button>
   );
 }

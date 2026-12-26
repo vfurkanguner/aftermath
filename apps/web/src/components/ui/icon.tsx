@@ -3,6 +3,7 @@
  * `@phosphor-icons/react` (token-check.test.ts enforces it). Each glyph is imported from its own
  * entry (`@phosphor-icons/react/<Name>`), so the bundle holds only the glyphs named below.
  */
+import type { Ref } from "react";
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
 import { ChalkboardSimpleIcon } from "@phosphor-icons/react/ChalkboardSimple";
 import { DiamondIcon } from "@phosphor-icons/react/Diamond";
@@ -459,6 +460,7 @@ const PX: Record<IconSize, number> = { sm: 14, md: 16, lg: 20, auto: 24 };
 export type IconTone = IconWeightName;
 
 export type IconProps = Omit<PhosphorProps, "size" | "weight" | "ref"> & {
+  readonly ref?: Ref<SVGSVGElement>;
   readonly name: IconName;
   readonly size?: IconSize;
   readonly weight?: IconTone;
