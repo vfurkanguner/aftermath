@@ -59,9 +59,10 @@ test("0082..0089's objects are undone, so their re-run at boot finds none of the
   assert.deepEqual(undoMigrationsSinceAuth(db).dropped, []);
 });
 
-test("0102..0105's tables and cards trigger are undone so DELETE FROM cards still works", () => {
+test("0102..0106's tables, columns, and cards trigger are undone so DELETE FROM cards still works", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`
+    CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, position INTEGER);
     CREATE TABLE cards (id TEXT PRIMARY KEY, title TEXT);
     CREATE TABLE check_attestations (id TEXT PRIMARY KEY, card_id TEXT);
     CREATE TABLE worktree_slots (id TEXT PRIMARY KEY, card_id TEXT, state TEXT);
@@ -76,6 +77,7 @@ test("0102..0105's tables and cards trigger are undone so DELETE FROM cards stil
   `);
   const { dropped } = undoMigrationsSinceAuth(db);
   for (const name of [
+    "threads.position",
     "worktree_slots_release_on_card_delete",
     "ci_step_telemetry",
     "card_stacks",
@@ -84,7 +86,8 @@ test("0102..0105's tables and cards trigger are undone so DELETE FROM cards stil
   ]) {
     assert.ok(dropped.includes(name), `${name} was not undone`);
   }
-  assert.deepEqual(names(db, "table"), ["cards"]);
+  assert.deepEqual(columns(db, "threads"), ["id", "title"]);
+  assert.deepEqual(names(db, "table"), ["cards", "threads"]);
   assert.deepEqual(names(db, "trigger"), []);
   // Would fail with "error in trigger worktree_slots_release_on_card_delete: no such table: main.worktree_slots" if the trigger stayed.
   db.exec("DELETE FROM cards WHERE id = 'c1'");

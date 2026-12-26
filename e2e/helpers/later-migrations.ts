@@ -130,8 +130,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0105_ci_step_telemetry`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 105;
+/** The newest migration this helper undoes (`0106_thread_position`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 106;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -177,6 +177,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
+  // 0106: `threads.position` (manual thread order).
+  dropColumns([["threads", "position"]]);
   // 0105, 0104, 0103, 0102: Board Workflow v2.1 trigger & tables (drop the `cards` trigger BEFORE `worktree_slots`).
   dropTriggers(["worktree_slots_release_on_card_delete"]);
   for (const table of ["ci_step_telemetry", "card_stacks", "worktree_slots", "check_attestations"]) {
