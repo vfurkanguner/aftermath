@@ -16,6 +16,8 @@ export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
 export const THREAD_MOVE_IN_PATH = "/thread-move/in";
 /** AFT-644: `GET ?agent=claude` → `{ signedIn }`, asked before a push claims the thread. */
 export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
+/** `POST {rootCommits, originUrl, name}` → `{known, make, tips}`: what the target has of the project. */
+export const THREAD_MOVE_PROJECT_PATH = "/thread-move/project";
 /**
  * AFT-645: the agent's own sign-in on a paired server, started from this Mac (owner devices only):
  * `POST {agent}` starts it, `GET /<id>` reads it, `POST /<id>/code {code}` hands it a pasted code.
@@ -136,12 +138,33 @@ export const MoveGit = Schema.Struct({
 });
 export type MoveGit = typeof MoveGit.Type;
 
+/** The longest message a move carries, and how many. */
+const START_TEXT_MAX = 1_000_000;
+const START_MESSAGES_MAX = 200;
+/** What the thread is sent once it has arrived, oldest first: a first message, or its queue. */
+export const MoveStartMessage = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(START_TEXT_MAX)),
+  /** Ids of the bundle's `attachments`. */
+  attachments: Schema.Array(Schema.String),
+});
+export type MoveStartMessage = typeof MoveStartMessage.Type;
+
+/** A branch git takes as it is: no option, no `..`, no `@{`, no control character. */
+export const isMoveBranch = (name: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(name) && !/\.\.|\/\/|\/$|\.$|\.lock(?:\/|$)|\/\./.test(name);
+
 export const ThreadBundleV1 = Schema.Struct({
   version: Schema.Literal(1),
   moveId: Schema.String.check(Schema.isPattern(MOVE_ID)),
   createdAt: Schema.String,
   source: MovePeer,
-  repo: Schema.Struct({ rootCommits: Schema.Array(GitSha), originUrl: Schema.NullOr(Schema.String), name: Schema.String }),
+  repo: Schema.Struct({
+    rootCommits: Schema.Array(GitSha),
+    originUrl: Schema.NullOr(Schema.String),
+    name: Schema.String,
+    /** The project's own branch and commit, in the bundle: a cloud host without the project makes it from this. */
+    head: Schema.optionalKey(Schema.Struct({ branch: Schema.String, sha: GitSha })),
+  }),
+  start: Schema.optionalKey(Schema.Array(MoveStartMessage).check(Schema.isMaxLength(START_MESSAGES_MAX))),
   git: Schema.NullOr(MoveGit),
   threads: Schema.Array(MoveThreadEntry),
   card: Schema.NullOr(MoveCardEntry),
@@ -189,6 +212,9 @@ export const bundleProblem = (b: ThreadBundleV1): string | null => {
   }
   for (const a of b.attachments) if (!declared(a.part)) return "missing attachment part";
   if (b.git?.bundlePart != null && !declared(b.git.bundlePart)) return "missing git part";
+  if (b.repo.head !== undefined && !isMoveBranch(b.repo.head.branch)) return "unsafe branch";
+  const attached = new Set(b.attachments.map((a) => a.id));
+  for (const m of b.start ?? []) if (m.attachments.some((id) => !attached.has(id))) return "missing start attachment";
   if (b.git !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.git.slug)) return "unsafe slug";
   const sessionIds = new Set<string>();
   for (const session of b.sessions) {
@@ -207,8 +233,28 @@ export const bundleProblem = (b: ThreadBundleV1): string | null => {
 };
 
 export const MOVE_DIRECTIONS = ["out", "in"] as const;
-export const MOVE_VIEW_STATES = ["preparing", "transferring", "importing", "committing", "done", "failed", "cancelled"] as const;
+/** `finishing`: the agent ends the step it is in before the thread goes. */
+export const MOVE_VIEW_STATES = ["finishing", "preparing", "transferring", "importing", "committing", "done", "failed", "cancelled"] as const;
 export type MoveViewState = (typeof MOVE_VIEW_STATES)[number];
+
+/** What a thread does on the machine it went to: `asking` waits for the person. */
+export const MOVE_AWAY_STATES = ["working", "asking", "done", "failed"] as const;
+export const MoveAway = Schema.Struct({
+  state: Schema.Literals(MOVE_AWAY_STATES),
+  /** Its question, else the first line of its last answer. */
+  line: Schema.NullOr(Schema.String),
+});
+export type MoveAway = typeof MoveAway.Type;
+
+/** What `GET /thread-move/in/<id>?after=<seq>` adds for a thread followed from where it came from. */
+export const MoveNews = Schema.Struct({
+  away: MoveAway,
+  /** Read up to here there; `more`: ask again at once. */
+  seq: Schema.Number,
+  more: Schema.Boolean,
+  events: Schema.Array(Schema.Struct({ turnId: Schema.String, body: Schema.Unknown })),
+});
+export type MoveNews = typeof MoveNews.Type;
 
 /** One move as this machine's UI shows it (progress, then the outcome). */
 export const ThreadMoveView = Schema.Struct({
@@ -227,6 +273,14 @@ export const ThreadMoveView = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   /** An `out` move that finished: the thread the other machine made (an `in` move of it brought it back). */
   peerThreadId: Schema.optionalKey(Schema.String),
+  /** An `out` move whose thread was sent on working: what it does there. */
+  away: Schema.optionalKey(MoveAway),
+  /** It comes back here by itself once it is done there. */
+  home: Schema.optionalKey(Schema.Boolean),
+  /** The first message of a thread made to run there, until its own copy of it shows. */
+  message: Schema.optionalKey(Schema.String),
+  /** When it began (epoch ms). */
+  at: Schema.optionalKey(Schema.Number),
 });
 export type ThreadMoveView = typeof ThreadMoveView.Type;
 
@@ -243,6 +297,7 @@ export const MOVE_REFUSALS = [
   "refused",
   "failed",
   "agent-signed-out",
+  "host-old",
 ] as const;
 export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
 
@@ -259,6 +314,7 @@ export const MOVE_COPY = {
   movedHint: "This copy is read-only",
   /** Under the banner's title while a move runs, by how far it is. */
   steps: {
+    finishing: "The agent finishes its step first",
     preparing: "Getting the thread ready",
     transferring: "Copying the conversation and its files",
     transferringBranch: "Copying the conversation, the branch and its changes",
@@ -353,7 +409,10 @@ export const MOVE_COPY = {
     refused: "The other machine refused the move.",
     failed: "The move failed. Nothing changed on the source.",
     "agent-signed-out": "The thread's agent isn't signed in on the other machine. Sign in to its CLI there, then move again. Nothing was moved.",
+    "host-old": "Aftermath on the other machine is too old for this. Update it, then try again.",
   } satisfies Record<MoveRefusal, string>,
+  /** Sent to a thread that was working when it moved. */
+  resume: "Continue where you left off.",
   arrivedActivity: "Moved from {name}, paused until you resume it",
   arrivedNotice: "Moved from {name}. The working directory is now {cwd}.",
   rootChatNotice: "Moved from {name}. This thread now works in this machine's own checkout of the project.",
@@ -443,7 +502,16 @@ export const SIGN_IN_COPY = {
 /** Local (`HOST_ONLY`): push a thread to a paired host, watch every move, cancel one. */
 export const ThreadMoveRpcs = RpcGroup.make(
   Rpc.make("MoveThreadTo", {
-    payload: { threadId: Schema.String, hostId: Schema.String },
+    payload: {
+      threadId: Schema.String,
+      hostId: Schema.String,
+      /** A thread made to run there: its first message, sent once it has arrived. */
+      start: Schema.optionalKey(MoveStartMessage),
+      /** A working thread: the agent finishes its step, then goes on there. */
+      running: Schema.optionalKey(Schema.Boolean),
+      /** Comes back by itself once it is done. */
+      home: Schema.optionalKey(Schema.Boolean),
+    },
     success: Schema.Struct({ moveId: Schema.String }),
     error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
   }),

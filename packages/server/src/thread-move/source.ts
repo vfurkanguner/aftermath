@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { copyFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type MovePeer, type MoveRefusal, type ThreadBundleV1, ThreadMoveRefused } from "@aftermath/contracts";
+import { MOVE_COPY, type MovePeer, type MoveRefusal, type MoveStartMessage, type ThreadBundleV1, ThreadMoveRefused } from "@aftermath/contracts";
 import { Cause, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
@@ -10,11 +11,13 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
+import * as Queued from "../db/queued-messages.js";
 import * as Moves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { captureWorktree, MoveGitRefused, repoIdentity } from "../git/move.js";
 import { removeWorktree } from "../git/worktree.js";
+import { slugify } from "../kanban/slug.js";
 import { ensureStaging, partPath, removeStaging, sha256File, sizeOf, stagingDir } from "./staging.js";
 
 /*
@@ -40,6 +43,39 @@ export interface SourceDeps {
 }
 
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
+
+/** What the target said of the thread's project (`THREAD_MOVE_PROJECT_PATH`). */
+export interface TargetProject {
+  readonly known: boolean;
+  /** An Aftermath Cloud host: it makes the project when it has none, and every thread there gets a branch of its own. */
+  readonly make: boolean;
+  readonly tips: ReadonlyArray<string>;
+}
+
+/** The project of a claimed move, as the target is asked about it. */
+export const projectOut = (deps: SourceDeps, threadId: string) =>
+  Effect.gen(function* () {
+    const root = Option.getOrUndefined(yield* Threads.get(threadId));
+    const project = root === undefined ? Option.none() : yield* Projects.get(root.projectId);
+    if (Option.isNone(project)) return yield* Effect.fail(refused("failed"));
+    const identity = yield* repoIdentity(project.value.path).pipe(Effect.mapError((e) => refused(e.reason)));
+    return { rootCommits: identity.rootCommits, originUrl: identity.originUrl, name: project.value.name };
+  }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
+
+/** Messages that could not be sent stay in the thread's queue, waiting for the person's Send now. */
+export const keepUnsent = (threadId: string, messages: ReadonlyArray<MoveStartMessage>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const m of messages) {
+      const rows = yield* sql<{ id: string; name: string; mime: string; kind: "image"; size: number }>`SELECT id, name, mime, kind, size FROM attachments WHERE id IN ${sql.in(["", ...m.attachments])}`;
+      const attachments = m.attachments.flatMap((id) => rows.find((r) => r.id === id) ?? []);
+      yield* Queued.append({ id: randomUUID(), threadId, text: m.text, attachments, actor: undefined, actorIsOwner: true });
+    }
+    if (messages.length > 0) yield* Queued.pause(threadId, { reason: "unsent" });
+  }).pipe(Effect.orDie);
+
+/** The branch a thread that works in the project's own folder gets on a cloud host: only there, until it comes back. */
+const ownSlug = (title: string, moveId: string): string => `${slugify(title).slice(0, 30).replace(/-+$/, "")}-${moveId.slice(0, 6)}`;
 
 /** The thread tree a move takes: the root (a sub-chat moves with its root) and its sub-chats. */
 const treeOf = (threadId: string) =>
@@ -91,7 +127,7 @@ export interface Begun {
  * at once. Refused while anything runs (`busy`), while the card runs or is queued to merge
  * (`card-busy`), or while the thread already moves (`moving`).
  */
-export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; readonly moveId: string; readonly peer: MovePeer; readonly mode: Moves.MoveMode }) =>
+export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; readonly moveId: string; readonly peer: MovePeer; readonly mode: Moves.MoveMode; readonly start?: Moves.MoveStart; readonly home?: boolean }) =>
   Effect.gen(function* () {
     const tree = yield* treeOf(p.threadId);
     if (Option.isNone(tree)) return yield* Effect.fail(refused("failed"));
@@ -105,7 +141,7 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
       if (deps.cardBusy(card.value.id) || (merge !== null && Cards.MERGE_QUEUE_STATES.includes(merge as never))) return yield* Effect.fail(refused("card-busy"));
     }
     const threadIds = [root.id, ...childIds];
-    yield* deps.chat.claimForMove(threadIds).pipe(Effect.mapError(() => refused("busy")));
+    yield* (p.start === undefined ? deps.chat.claimForMove(threadIds) : deps.chat.holdForMove(threadIds)).pipe(Effect.mapError(() => refused("busy")));
     yield* Effect.gen(function* () {
       for (const id of threadIds) yield* Moves.setThreadMove(id, "moving", p.peer);
       yield* Moves.insert({
@@ -120,6 +156,10 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
         state: "moving",
         bytesTotal: 0,
         manifest: null,
+        start: p.start === undefined ? null : JSON.stringify(p.start),
+        // A thread sent to work there is followed, so its copy here shows what it does.
+        follow: p.mode === "push" && p.start !== undefined,
+        home: p.home === true,
         now: Date.now(),
       });
     }).pipe(
@@ -141,7 +181,7 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
  * large worktree: a route runs it on a fiber of its own. A failure aborts the move (the threads
  * unfreeze) with the refusal as its error, which the puller reads when it asks again.
  */
-export const buildOut = (deps: SourceDeps, moveId: string) =>
+export const buildOut = (deps: SourceDeps, moveId: string, target?: TargetProject) =>
   Effect.gen(function* () {
     const claimed = yield* Moves.get(moveId, "out");
     if (claimed === null || claimed.state !== "moving" || claimed.threadId === null) return yield* Effect.fail(refused("failed"));
@@ -156,6 +196,20 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
     const mustSandbox = Option.isSome(card) && (yield* Cards.mustSandbox(card.value.id));
     const staging = stagingDir(deps.dataDir, "out", moveId);
     const built = yield* Effect.gen(function* () {
+      // What it goes on with there: the first message, or the turn cut here and what was queued behind it.
+      const asked = Moves.startOf(claimed);
+      let start: MoveStartMessage[] = asked?.first === undefined ? [] : [{ text: asked.first.text, attachments: [...asked.first.attachments] }];
+      if (asked?.running === true) {
+        const stopped = asked.stopped ?? (yield* deps.chat.settleForMove(threadIds).pipe(Effect.mapError(() => refused("busy")))).stopped;
+        if (asked.stopped === undefined) yield* Moves.update(moveId, "out", { start: JSON.stringify({ ...asked, stopped }) }, Date.now());
+        const queued = yield* Queued.list(root.id);
+        start = [...(stopped ? [{ text: MOVE_COPY.resume, attachments: [] }] : []), ...queued.map((q) => ({ text: q.text, attachments: q.attachments.map((a) => a.id) }))];
+        // It finished by itself: there is nothing to go on with there, so it stays.
+        if (start.length === 0 && claimed.mode === "push") {
+          yield* abortOut(deps, moveId, null);
+          return yield* Effect.fail(refused("busy"));
+        }
+      }
       yield* Effect.promise(() => ensureStaging(staging));
       const parts: { name: string; path: string }[] = [];
       // Threads and their messages.
@@ -213,8 +267,10 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
           CASE WHEN EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = a.id AND ca.card_id = ${cardId}) THEN 1 ELSE 0 END AS card
         FROM attachments a
         WHERE a.thread_id IN ${sql.in(threadIds)}
+          OR a.id IN ${sql.in(["", ...start.flatMap((m) => m.attachments)])}
           OR a.id IN (SELECT attachment_id FROM card_attachments WHERE card_id = ${cardId})`.pipe(Effect.orDie);
       const attachments: Array<ThreadBundleV1["attachments"][number]> = [];
+      const sent = new Set<string>();
       for (const a of attachmentRows) {
         const file = join(deps.dataDir, "attachments", a.fileName);
         const hash = yield* Effect.promise(() => sha256File(file).catch(() => null));
@@ -224,18 +280,33 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
           yield* Effect.promise(() => copyFile(file, partPath(staging, name)));
           parts.push({ name, path: partPath(staging, name) });
         }
+        sent.add(a.id);
         attachments.push({ id: a.id, threadId: a.threadId, turnId: a.turnId, card: a.card === 1, name: a.name, mime: a.mime, kind: a.kind, size: a.size, createdAt: a.createdAt, part: name });
       }
+      // One whose file is gone here is not sent: the message goes without it.
+      start = start.map((m) => ({ text: m.text, attachments: m.attachments.filter((id) => sent.has(id)) }));
       // Git: the worktree's branch and uncommitted work.
       const worktree = Option.getOrUndefined(yield* Worktrees.byThread(root.id)) ?? (cardId === null ? undefined : Option.getOrUndefined(yield* Worktrees.byCard(cardId)));
       let git: ThreadBundleV1["git"] = null;
+      let head: ThreadBundleV1["repo"]["head"];
       let worktreeId: string | null = null;
-      if (worktree !== undefined && worktree.state === "active") {
-        worktreeId = worktree.id;
-        const slug = worktree.branch.replace(/^aftermath\//, "");
-        const captured = yield* captureWorktree({ root: project.value.path, worktreePath: worktree.path, slug, storedBaseSha: worktree.baseSha, staging, moveId: p.moveId }).pipe(
+      const active = worktree !== undefined && worktree.state === "active" ? worktree : undefined;
+      if (active !== undefined || target?.make === true) {
+        worktreeId = active?.id ?? null;
+        const slug = active === undefined ? ownSlug(root.title, moveId) : active.branch.replace(/^aftermath\//, "");
+        const captured = yield* captureWorktree({
+          root: project.value.path,
+          worktreePath: active?.path ?? project.value.path,
+          slug,
+          storedBaseSha: active?.baseSha ?? null,
+          staging,
+          moveId: p.moveId,
+          fromRoot: active === undefined,
+          ...(target === undefined ? {} : { tips: target.tips }),
+        }).pipe(
           Effect.mapError((e: MoveGitRefused) => refused(e.reason)),
         );
+        head = captured.head;
         if (captured.bundleFile !== null) parts.push({ name: "repo.bundle", path: captured.bundleFile });
         git = {
           slug,
@@ -243,8 +314,8 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
           tipSha: captured.tipSha,
           wipSha: captured.wipSha,
           bundlePart: captured.bundleFile === null ? null : "repo.bundle",
-          origin: worktree.origin,
-          baseDirty: worktree.baseDirty,
+          origin: active?.origin ?? "chat",
+          baseDirty: active?.baseDirty ?? false,
         };
       }
       // The card: its fields, activity and run history (as lines on the target).
@@ -287,7 +358,8 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
         moveId: p.moveId,
         createdAt: new Date().toISOString(),
         source: deps.me(),
-        repo: { rootCommits: identity.rootCommits, originUrl: identity.originUrl, name: project.value.name },
+        repo: { rootCommits: identity.rootCommits, originUrl: identity.originUrl, name: project.value.name, ...(head === undefined ? {} : { head }) },
+        ...(start.length === 0 ? {} : { start }),
         git,
         threads,
         card: cardEntry,
@@ -349,7 +421,11 @@ export const abortOut = (deps: SourceDeps, moveId: string, error: string | null)
     }
     yield* Moves.update(moveId, "out", { state: "aborted", error }, Date.now());
     yield* Effect.promise(() => removeStaging(stagingDir(deps.dataDir, "out", moveId)));
+    const start = Moves.startOf(row);
+    if (start?.first !== undefined && row.threadId !== null) yield* keepUnsent(row.threadId, [start.first]);
     yield* deps.chat.workspaceChanged;
+    // A turn that was cut to go goes on here.
+    if (start?.running === true && row.threadId !== null) yield* deps.chat.continueAfterMove(row.threadId, start.stopped === true);
     return true;
   }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
 
@@ -376,6 +452,13 @@ export const commitOut = (deps: SourceDeps, moveId: string, peer: MovePeer, targ
         if (Option.isSome(card)) {
           projectId = card.value.projectId;
           yield* Cards.remove(card.value.id);
+        }
+        const start = Moves.startOf(row);
+        if (start !== null && row.threadId !== null) {
+          // They went along: the thread there sends them.
+          yield* sql`DELETE FROM queued_messages WHERE thread_id = ${row.threadId}`;
+          yield* sql`DELETE FROM queue_pauses WHERE thread_id = ${row.threadId}`;
+          if (start.first !== undefined) yield* sql`UPDATE attachments SET thread_id = ${row.threadId} WHERE thread_id IS NULL AND id IN ${sql.in(["", ...start.first.attachments])}`;
         }
         yield* Moves.update(moveId, "out", { state: "committed", error: null, peerThreadId: targetThreadId }, Date.now());
       }),

@@ -3,7 +3,7 @@ import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rea
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Account, type MovePeer, ThreadMoveRefused } from "@aftermath/contracts";
+import { type Account, type MoveAway, type MovePeer, ThreadMoveRefused } from "@aftermath/contracts";
 import { Context, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
@@ -52,6 +52,12 @@ interface Machine {
   readonly busy: Set<string>;
   readonly holds: Map<string, string>;
   readonly configDir: string;
+  /** Messages the thread's agent was sent, by thread. */
+  readonly sent: { threadId: string; text: string; attachments: ReadonlyArray<string> }[];
+  /** What a thread says it does (`awayState`). */
+  readonly away: Map<string, MoveAway>;
+  /** Threads whose cut turn went on here again. */
+  readonly continued: string[];
 }
 
 let base = "";
@@ -59,6 +65,8 @@ let scope: Scope.Closeable;
 let A: Machine;
 let B: Machine;
 const routesOf = new Map<string, MoveRoutes>();
+/** Machines that answer as one from before the project route. */
+const oldHosts = new Set<string>();
 /** Every answer a target gave to `POST …/import` (push). */
 const importStatuses: number[] = [];
 /** `POST …/in/<id>/abort` calls that fail as a dropped link before one gets through. */
@@ -86,6 +94,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     if (side === "sign-in" && id === undefined && method === "POST") return r.signInStart(caller, body);
     if (side === "sign-in" && id !== undefined && rest === undefined && method === "GET") return r.signInGet(caller, id);
     if (side === "sign-in" && id !== undefined && rest === "code" && method === "POST") return r.signInCode(caller, id, body);
+    if (side === "project" && method === "POST") return oldHosts.has(to) ? Effect.succeed<MoveRouteAnswer>({ status: 404 }) : r.project(caller, body);
     if (side === "ready" && method === "GET") return r.ready(caller, new URL(path, "http://x").searchParams.get("agent") ?? "");
     if (side === "out" && id === undefined) return r.outBegin(caller, body);
     if (side === "out" && rest === undefined && method === "GET") return r.outStatus(id!);
@@ -93,7 +102,10 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     if (side === "out" && rest === "abort") return r.outAbort(caller, id!);
     if (side === "out" && rest === "resumed") return r.outResumed(id!);
     if (side === "in" && id === undefined) return r.inBegin(caller, body);
-    if (side === "in" && rest === undefined && method === "GET") return r.inStatus(id!);
+    if (side === "in" && rest === undefined && method === "GET") {
+      const after = new URL(path, "http://x").searchParams.get("after");
+      return r.inStatus(id!, after === null ? undefined : Number(after));
+    }
     if (side === "in" && rest === "import") return r.inImport(id!);
     if (side === "in" && rest === "commit") return r.inCommit(caller, id!);
     if (side === "in" && rest === "abort") return r.inAbort(caller, id!);
@@ -165,12 +177,16 @@ const accountsFor = (configDir: string, work: string): AccountServiceShape => {
   } as unknown as AccountServiceShape;
 };
 
-const machine = async (name: string, repo: string): Promise<Machine> => {
+const machine = async (name: string, repo: string, cloud = false): Promise<Machine> => {
   const dir = join(base, name);
   mkdirSync(join(dir, "attachments"), { recursive: true });
   const ctx = await Effect.runPromise(Layer.buildWithScope(dbLayer(dir), scope));
   const sql = Context.get(ctx, SqlClient.SqlClient);
-  const project = await Effect.runPromise(Projects.insertOrGet({ name: "repo", path: repo }).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
+  const project = cloud ? { id: "" } : await Effect.runPromise(Projects.insertOrGet({ name: "repo", path: repo }).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
+  const sent: Machine["sent"] = [];
+  const away: Machine["away"] = new Map();
+  const continued: string[] = [];
+  const withSql = <A, E>(e: Effect.Effect<A, E, SqlClient.SqlClient>) => e.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const activity = await Effect.runPromise(PubSub.unbounded<ThreadActivity>());
   const busy = new Set<string>();
   const holds = new Map<string, string>();
@@ -186,6 +202,16 @@ const machine = async (name: string, repo: string): Promise<Machine> => {
         if (state === null) holds.delete(id);
         else holds.set(id, state);
       }),
+    holdForMove: (ids: ReadonlyArray<string>) => Effect.sync(() => void ids.forEach((id) => holds.set(id, "moving"))),
+    settleForMove: (ids: ReadonlyArray<string>) => Effect.sync(() => ({ stopped: busy.delete(ids[0]!) })),
+    continueAfterMove: (id: string) => Effect.sync(() => void continued.push(id)),
+    awayState: (id: string) => Effect.sync(() => away.get(id) ?? { state: "working", line: null }),
+    mirrorMoved: (id: string, events: ReadonlyArray<{ turnId: string; body: never }>, within: Effect.Effect<void>) =>
+      withSql(Effect.forEach(events, (e) => Events.append(id, e.turnId, e.body), { discard: true })).pipe(Effect.andThen(within)),
+    sendMessage: (threadId: string, text: string, attachments: ReadonlyArray<string>) =>
+      withSql(Events.append(threadId, "turn-sent", { type: "user-message", text })).pipe(Effect.map(() => (sent.push({ threadId, text, attachments }), { turnId: "turn-sent" }))),
+    queueMessage: (threadId: string, text: string, attachments: ReadonlyArray<string>) => Effect.sync(() => (sent.push({ threadId, text, attachments }), { id: "q" })),
+    addProject: (path: string) => withSql(Projects.insertOrGet({ name: path.split("/").at(-1)!, path })),
     workspaceChanged: Effect.void,
     activity: Stream.fromPubSub(activity),
     addTurnPrompt: () => {},
@@ -201,11 +227,12 @@ const machine = async (name: string, repo: string): Promise<Machine> => {
       peer: (hostId) => Effect.succeed(peerHttp(name, hostId.replace(/^host-/, ""))),
       cardBusy: () => false,
       boardChanged: () => Effect.void,
+      ...(cloud ? { managed: true, projectsFolder: async () => repo } : {}),
       spawnLogin: () => Effect.succeed(fakeLoginProcess()),
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
   );
   routesOf.set(name, moves.routes);
-  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir };
+  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, away, continued };
 };
 
 /**
@@ -218,8 +245,8 @@ const moveTest = (name: string, fn: () => Promise<void>, timeout?: number) =>
   sandboxSkip(test, name, "a whole move is ~60 git execs, past the 10 s wait on the loaded merge-check Mac")(name, fn, timeout);
 
 /** Waits for `pred` (polling the database), at most 10 s. */
-const until = async (what: string, pred: () => Promise<boolean>) => {
-  const deadline = Date.now() + 10_000;
+const until = async (what: string, pred: () => Promise<boolean>, ms = 10_000) => {
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (await pred()) return;
     await new Promise((r) => setTimeout(r, 25));
@@ -565,4 +592,96 @@ test("a sign-in started from A runs on B: its link and code, then done", async (
     { agent: "codex", signedIn: true },
     { agent: "antigravity", signedIn: true },
   ]);
+});
+
+/** An Aftermath Cloud host that has no project yet. */
+let hosts = 0;
+const cloudHost = async () => {
+  const name = `C${++hosts}`;
+  const folder = join(base, `${name}-code`);
+  mkdirSync(folder);
+  return machine(name, folder, true);
+};
+const rootThread = (id: string) =>
+  run(A, Threads.insert({ id, projectId: A.projectId, title: `Cloud ${id}`, agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" }));
+
+moveTest("cloud: a thread's first message starts on a host without the project, from the folder as it is", async () => {
+  const C = await cloudHost();
+  writeFileSync(join(A.repo, "a.txt"), "changed in the folder\n");
+  try {
+    await rootThread("first");
+    writeFileSync(join(A.dir, "attachments", "att-first.png"), PNG);
+    await Effect.runPromise(A.sql`INSERT INTO attachments (id, thread_id, turn_id, name, mime, kind, size, file_name, created_at) VALUES ('att-first', NULL, NULL, 'shot.png', 'image/png', 'image', ${PNG.length}, 'att-first.png', '2026-12-01T00:00:00.000Z')`);
+    const { moveId } = await Effect.runPromise(A.moves.moveTo("first", `host-${C.name}`, { start: { text: "build it", attachments: ["att-first"] } }));
+    await until("the message there", async () => C.sent.length > 0);
+    const there = (await run(C, Moves.get(moveId, "in")))!.threadId!;
+    expect(C.sent[0]).toMatchObject({ threadId: there, text: "build it" });
+    expect(C.sent[0]!.attachments).toHaveLength(1);
+    expect(C.sent[0]!.attachments[0]).not.toBe("att-first");
+    // The project was made from the bundle: its branch and commit; the thread works on a branch of its own.
+    const project = join(base, `${C.name}-code`, "repo");
+    expect(out(project, "rev-parse", "HEAD")).toBe(out(A.repo, "rev-parse", "HEAD"));
+    expect(readFileSync(join(project, "a.txt"), "utf8")).toBe("a\n");
+    const thread = Option.getOrThrow(await run(C, Threads.get(there)));
+    expect(thread.worktree?.branch).toMatch(/^aftermath\/cloud-first-/);
+    expect(readFileSync(join(Option.getOrThrow(await run(C, Worktrees.byThread(there))).path, "a.txt"), "utf8")).toBe("changed in the folder\n");
+    // The folder it left is untouched, with no branch made in it.
+    expect(readFileSync(join(A.repo, "a.txt"), "utf8")).toBe("changed in the folder\n");
+    expect(out(A.repo, "branch", "--list", "aftermath/cloud-first-*")).toBe("");
+    // Its copy here follows what it does there.
+    await run(C, Events.append(there, "turn-sent", { type: "text-delta", partId: "p", text: "done" }));
+    await until("the copy", async () => (await run(A, Events.after("first", 0, 100))).some((e) => e.body.type === "text-delta" && e.body.text === "done"));
+    expect((await run(A, Events.after("first", 0, 100))).filter((e) => e.body.type === "user-message")).toHaveLength(1);
+
+    // A second one finds the project.
+    await rootThread("second");
+    await Effect.runPromise(A.moves.moveTo("second", `host-${C.name}`, { start: { text: "again", attachments: [] } }));
+    await until("the second message", async () => C.sent.some((s) => s.text === "again"));
+    expect(await run(C, Projects.list())).toHaveLength(1);
+  } finally {
+    git(A.repo, "checkout", "--", "a.txt");
+  }
+}, 40_000);
+
+moveTest("cloud: a working thread goes on there with its queue, and comes back once done", async () => {
+  const C = await cloudHost();
+  const { threadId } = await worktreeChat("night-a");
+  A.busy.add(threadId);
+  await Effect.runPromise(A.sql`INSERT INTO queued_messages (id, thread_id, position, text, attachments, actor, actor_is_owner, created_at) VALUES ('q-night', ${threadId}, 0, 'then this', '[]', NULL, 1, '2026-12-01T00:00:00.000Z')`);
+  const { moveId } = await Effect.runPromise(A.moves.moveTo(threadId, `host-${C.name}`, { running: true, home: true }));
+  await until("the messages there", async () => C.sent.length === 2);
+  expect(C.sent.map((s) => s.text)).toEqual(["Continue where you left off.", "then this"]);
+  const there = (await run(A, Moves.get(moveId, "out")))!.peerThreadId!;
+  expect(await Effect.runPromise(A.sql`SELECT id FROM queued_messages WHERE thread_id = ${threadId}`)).toHaveLength(0);
+  // It asks: it stays there. Then it is done, with a change.
+  C.away.set(there, { state: "asking", line: "Which one?" });
+  await until("the question here", async () => Moves.awayOf((await run(A, Moves.get(moveId, "out")))!)?.state === "asking");
+  expect(await run(A, Moves.inOf(there))).toBeNull();
+  const wt = Option.getOrThrow(await run(C, Worktrees.byThread(there))).path;
+  writeFileSync(join(wt, "night.txt"), "made there\n");
+  C.away.set(there, { state: "done", line: "All done" });
+  await until("the thread back", async () => (await Effect.runPromise(A.sql`SELECT 1 FROM threads WHERE title = 'Chat night-a' AND move_state IS NULL`)).length === 1, 45_000);
+  expect(readFileSync(join(cardWorktreePath(realpathSync(A.repo), "night-a"), "night.txt"), "utf8")).toBe("made there\n");
+  // The copy that stood for it is archived.
+  await until("the copy away", async () => Option.getOrThrow(await run(A, Threads.get(threadId))).archivedAt !== undefined);
+}, 70_000);
+
+moveTest("cloud: a host too old for it keeps the message here, unsent", async () => {
+  oldHosts.add("B");
+  try {
+    await rootThread("too-old");
+    const { moveId } = await Effect.runPromise(A.moves.moveTo("too-old", "host-B", { start: { text: "hello", attachments: [] } }));
+    await until("the refusal", async () => (await moveState(A, moveId, "out")) === "aborted");
+    expect((await run(A, Moves.get(moveId, "out")))?.error).toBe("host-old");
+    await until("the message", async () => (await Effect.runPromise(A.sql`SELECT 1 FROM queue_pauses WHERE thread_id = 'too-old'`)).length === 1);
+    expect(A.holds.has("too-old")).toBe(false);
+    // A working one goes on here.
+    const { threadId } = await worktreeChat("old-night");
+    A.busy.add(threadId);
+    await Effect.runPromise(A.moves.moveTo(threadId, "host-B", { running: true }));
+    await until("it goes on", async () => A.continued.includes(threadId));
+    A.busy.delete(threadId);
+  } finally {
+    oldHosts.delete("B");
+  }
 });

@@ -41,6 +41,7 @@ import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./clou
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
+import { cloneFolder } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
@@ -1018,6 +1019,7 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    let receivingThread: Effect.Effect<boolean> = Effect.succeed(false);
     /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
     let runnerHost: RunnerHost | undefined;
     // AFT-628: this machine as another board's Test runner (its own slots, its own tree).
@@ -1310,7 +1312,8 @@ export const startServer = (
         token: hostControlToken,
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
-          return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          const receiving = await Effect.runPromise(receivingThread);
+          return { active: receiving || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         log: (line) => console.error(line),
         // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
@@ -1354,6 +1357,8 @@ export const startServer = (
         chat: chatService,
         accounts: accountService,
         managed: controlToken() !== undefined,
+        projectsFolder: () => cloneFolder(homedir()),
+        wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,
@@ -1362,6 +1367,7 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    receivingThread = Context.get(threadMove, ThreadMoveService).receiving;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
     const runnerRouter = makeRunnerRouter({

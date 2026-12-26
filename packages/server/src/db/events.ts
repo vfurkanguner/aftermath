@@ -140,6 +140,8 @@ export const openTurns = () =>
           SELECT 1 FROM messages t
           WHERE t.thread_id = s.thread_id AND t.turn_id = s.turn_id
             AND t.type IN ('turn-completed', 'turn-failed', 'turn-interrupted'))
+        -- A thread that moved away: its open turn runs there (this is its read-only copy).
+        AND NOT EXISTS (SELECT 1 FROM threads m WHERE m.id = s.thread_id AND m.move_state = 'moved')
       ORDER BY s.thread_id, s.seq`;
     const result: OpenTurn[] = [];
     for (const turn of open) {

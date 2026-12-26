@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0102_thread_move_start: nothing (its columns on `thread_moves` are added only when absent);
  * - 0101_card_keep_sandboxed: `cards.keep_sandboxed`;
  * - 0100_artifact_shares: `artifact_shares`;
  * - 0099_design_comments: `design_comment_messages`, `design_comments`, `design_followers` (their

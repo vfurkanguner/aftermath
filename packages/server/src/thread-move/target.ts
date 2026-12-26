@@ -13,6 +13,7 @@ import {
   type MovePeer,
   type MoveRefusal,
   MoveMessageLine,
+  type MoveStartMessage,
   type ThreadBundleV1,
   ThreadMoveRefused,
 } from "@aftermath/contracts";
@@ -24,7 +25,7 @@ import { writeSessionFiles } from "../chat/session-bundle.js";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Moves from "../db/thread-moves.js";
-import { type Applied, applyBundle, MoveGitRefused, repoIdentity, rollbackApply } from "../git/move.js";
+import { type Applied, applyBundle, makeRepo, MoveGitRefused, repoIdentity, rollbackApply } from "../git/move.js";
 import { rankAt } from "../kanban/ranks.js";
 import { boundFileName } from "../media/attachment-store.js";
 import { SNIFF_BYTES, sniffHead } from "../media/sniff.js";
@@ -51,6 +52,8 @@ export interface TargetDeps {
   readonly attachmentsDir: string;
   readonly me: () => MovePeer;
   readonly boardChanged: (projectId: string) => Effect.Effect<void>;
+  /** An Aftermath Cloud host: where a project it does not have yet is made. */
+  readonly projectsFolder?: () => Promise<string>;
 }
 
 /** What an import made, for its rollback. */
@@ -65,6 +68,12 @@ export interface Imported {
   readonly attachmentFiles: ReadonlyArray<string>;
   /** Session files the import made in the accounts' config dirs (never one it overwrote). */
   readonly sessionFiles?: ReadonlyArray<string>;
+  /** What the root thread is sent once it is this machine's (attachment ids: the ones made here). */
+  readonly start?: ReadonlyArray<MoveStartMessage>;
+  /** The root's last event of the import: what follows is what it did here. */
+  readonly startSeq?: number;
+  /** Those attachments' ids here → on the source, which has them already. */
+  readonly sentIds?: Readonly<Record<string, string>>;
 }
 
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
@@ -160,6 +169,24 @@ export const handoffOf = (lines: ReadonlyArray<{ readonly turnId: string; readon
 const fill = (template: string, values: Record<string, string>) => template.replace(/\{(\w+)\}/g, (_, k: string) => values[k] ?? "");
 
 /**
+ * An Aftermath Cloud host makes a project it does not have from the bundle's whole history. It stays
+ * when the import fails later: the next try finds it. Anywhere else: none (the person picks folders there).
+ */
+const makeProject = (deps: TargetDeps, manifest: ThreadBundleV1) =>
+  Effect.gen(function* () {
+    const { head, name, originUrl } = manifest.repo;
+    const part = manifest.git?.bundlePart ?? null;
+    if (deps.projectsFolder === undefined || head === undefined || part === null) return Option.none<{ id: string; path: string }>();
+    const parent = yield* Effect.promise(deps.projectsFolder);
+    const path = yield* makeRepo({ parent, name, head, originUrl, bundleFile: partPath(stagingDir(deps.dataDir, "in", manifest.moveId), part) }).pipe(Effect.mapError((e) => refused(e.reason)));
+    const project = yield* deps.chat.addProject(path).pipe(
+      Effect.mapError(() => refused("failed")),
+      Effect.onError(() => Effect.promise(() => rm(path, { recursive: true, force: true }).catch(() => undefined))),
+    );
+    return Option.some({ id: project.id, path: project.path });
+  });
+
+/**
  * Imports a staged bundle. Refused (nothing changed) when no project here has the repository, the
  * git state cannot land, or a part is malformed; every partial step is undone on failure.
  */
@@ -176,7 +203,8 @@ export const importBundle = (
   Effect.gen(function* () {
     const staging = stagingDir(deps.dataDir, "in", manifest.moveId);
     const part = (name: string) => partPath(staging, name);
-    const project = yield* findProject(manifest.repo);
+    const found = yield* findProject(manifest.repo);
+    const project = Option.isSome(found) ? found : yield* makeProject(deps, manifest);
     if (Option.isNone(project)) return yield* Effect.fail(refused("no-project"));
     const { id: projectId, path: projectRoot } = project.value;
     const root = manifest.threads[0]!;
@@ -236,6 +264,7 @@ export const importBundle = (
 
       // Attachments: re-sniffed, copied into the store under their new ids.
       const attachmentRows: Array<{ id: string; threadId: string | null; turnId: string | null; card: boolean; name: string; mime: string; kind: string; size: number; fileName: string; createdAt: string }> = [];
+      const stored = new Set<string>();
       for (const a of manifest.attachments) {
         const from = part(a.part);
         const head = yield* Effect.promise(async () => {
@@ -258,6 +287,7 @@ export const importBundle = (
         const to = join(deps.attachmentsDir, fileName);
         yield* Effect.promise(() => mkdir(dirname(to), { recursive: true, mode: 0o700 }).then(() => copyFile(from, to)));
         attachmentFiles.push(to);
+        stored.add(a.id);
         attachmentRows.push({
           id,
           threadId,
@@ -305,6 +335,13 @@ export const importBundle = (
         tipSha: manifest.git?.tipSha ?? null,
         attachmentFiles,
         sessionFiles,
+        startSeq: (messages.get(root.id)?.at(-1)?.seq ?? 0) + 1,
+        ...(manifest.start === undefined
+          ? {}
+          : {
+              start: manifest.start.map((m) => ({ text: m.text, attachments: m.attachments.flatMap((id) => (stored.has(id) ? [attachmentIds.get(id)!] : [])) })),
+              sentIds: Object.fromEntries(manifest.start.flatMap((m) => m.attachments.map((id) => [attachmentIds.get(id)!, id]))),
+            }),
       };
       const sql = yield* SqlClient.SqlClient;
       const now = new Date().toISOString();
