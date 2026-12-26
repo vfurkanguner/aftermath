@@ -254,8 +254,10 @@ both `STRIPE_SECRET_KEY` and a size's price are set; otherwise hosts run free an
 - A host is made or woken only when the balance covers its next hour (402 `balance_empty`). One that
   is up sleeps near the end of the last hour the balance covers, whatever it is doing. The owner
   (in a team: who holds `billing`) gets one email when under 5 hours are left and one when it sleeps.
-- A kept disk takes what is left and then nothing: no debt. **Nothing deletes an unpaid host's disk**;
-  it costs us about €2.80 a month until somebody removes the host.
+- A kept disk takes what is left and then nothing: no debt. 30 days after the balance is used up, a
+  sleeping host is **removed with its files and backups** (`src/cloud/unpaid.ts`,
+  `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without both sent, nothing
+  is deleted, so a deployment without email never deletes. Any money in the balance ends the count.
 - Only Stripe's signed webhook adds money. A payment counts once; a refund takes back its share; a
   dispute takes the payment back until it is won.
 

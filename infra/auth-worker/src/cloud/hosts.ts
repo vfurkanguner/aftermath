@@ -11,6 +11,7 @@ import { backupsOn, deleteBackups } from "./backups.js";
 import { balanceEmpty, balanceOf, balanceOn, countDiskDays, covers, isLow, notifyBalance } from "./balance.js";
 import { countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
 import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
+import { tendUnpaid } from "./unpaid.js";
 import { reachedLimits } from "./usage.js";
 
 /*
@@ -61,6 +62,10 @@ export interface HostRow {
   backup_at: number | null;
   /** Set while it comes back from a backup onto a new disk, until it reports in. */
   restoring_at: number | null;
+  /** Asleep with the balance used up: since when, and when each warning went out (`unpaid.ts`). */
+  unpaid_since: number | null;
+  unpaid_warned_at: number | null;
+  unpaid_last_warned_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -749,4 +754,5 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   await countAllHours(env, nowS);
   await countDiskDays(env, nowS);
   await sleepUnpaid(ctx, provider);
+  await tendUnpaid(env, nowS, (row) => removeRow(env, row, provider, nowS));
 };

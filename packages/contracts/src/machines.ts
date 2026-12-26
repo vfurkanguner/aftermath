@@ -439,7 +439,7 @@ export const MACHINES_COPY = {
   },
   balance: {
     title: "Cloud balance",
-    note: "Cloud machines use it by the started hour. When it runs out they go to sleep; their files stay.",
+    note: "Cloud machines use it by the started hour. When it runs out they go to sleep, and 30 days later they are deleted with their files. We email you first.",
     left: "Balance",
     month: "Used this month",
     monthDetail: "{hours} machine hours, {disk} for disks",

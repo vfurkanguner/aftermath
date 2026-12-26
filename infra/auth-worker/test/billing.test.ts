@@ -195,6 +195,76 @@ describe("a host runs as long as the balance covers it", () => {
     expect(await t.state(id)).toBe("running");
   });
 
+  describe("with the balance used up", () => {
+    const broke = async (env: Partial<Env> = {}) => {
+      const t = await world(env);
+      await t.pay(t.ada, 2000);
+      const { id } = await t.create();
+      await t.beat();
+      await t.ada.api(`/cloud/hosts/${id}/sleep`, "POST");
+      t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES ('x', 'account', ?, 'refund', -2000, 0)").run(t.ada.id);
+      /** Days pass, a cron run at each hour. */
+      const days = async (n: number) => {
+        for (let h = 0; h < n * 24; h++) {
+          t.w.advance(3600);
+          await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+        }
+      };
+      await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+      return { ...t, id, days, subjects: () => t.w.mail.map((m) => m.subject), exists: async () => (await t.ada.api(`/cloud/hosts/${id}`)).status === 200 };
+    };
+
+    it("a sleeping host is deleted after 30 days, with an email a week and a day before", async () => {
+      const t = await broke();
+      await t.days(22);
+      expect(t.subjects()).toEqual([]);
+      await t.days(1);
+      expect(t.subjects()).toEqual(["Your Aftermath cloud machine will be deleted on January 10, 2027"]);
+      await t.days(6);
+      expect(t.subjects()).toHaveLength(2);
+      expect(t.subjects()[1]).toBe(t.subjects()[0]);
+      expect(await t.exists()).toBe(true);
+      await t.days(1);
+      expect(await t.exists()).toBe(false);
+      expect([t.fake.volumes.size, t.subjects().at(-1)]).toEqual([0, "Your Aftermath cloud machine was deleted"]);
+    });
+
+    it("any payment ends the count, even on the last day; the next one starts from the beginning", async () => {
+      const t = await broke();
+      await t.days(29);
+      await t.pay(t.ada, 2000, "pi_2");
+      await t.days(2);
+      expect(await t.exists()).toBe(true);
+      t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES ('y', 'account', ?, 'refund', -2000, 0)").run(t.ada.id);
+      await t.days(20);
+      expect([await t.exists(), t.subjects().length]).toEqual([true, 2]);
+    });
+
+    it("nothing is deleted without both warnings: not without email, and a refused one moves the date", async () => {
+      const off = await broke({ EMAIL_ENABLED: "0" });
+      await off.days(60);
+      expect(await off.exists()).toBe(true);
+      const t = await broke();
+      const send = t.w.env.EMAIL!.send;
+      t.w.env.EMAIL!.send = async () => {
+        throw new Error("no");
+      };
+      await t.days(40);
+      expect(await t.exists()).toBe(true);
+      t.w.env.EMAIL!.send = send;
+      await t.days(6);
+      expect([await t.exists(), t.subjects()[0]]).toEqual([true, "Your Aftermath cloud machine will be deleted on January 27, 2027"]);
+      await t.days(2);
+      expect(await t.exists()).toBe(false);
+    });
+
+    it("a deployment that takes no payments deletes nothing", async () => {
+      const free = await broke({ STRIPE_SECRET_KEY: "" });
+      await free.days(60);
+      expect(await free.exists()).toBe(true);
+    });
+  });
+
   it("two hosts share a balance: the one it no longer covers sleeps", async () => {
     const t = await world({ CLOUD_PRICES: "standard=20" });
     await t.pay(t.ada, 2000);

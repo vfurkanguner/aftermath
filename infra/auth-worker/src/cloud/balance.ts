@@ -11,7 +11,8 @@ import { dayOf } from "./periods.js";
  * The prepaid balance: what an owner paid in, minus the started hours and the days a disk was kept.
  * It holds hosts back only where Stripe is set up (`balanceOn`); a deployment without it runs hosts
  * free. A host is made or woken only when the balance covers its next hour, and one that is up goes
- * to sleep near the end of the last hour it can pay for. Nothing here ever deletes a host's disk.
+ * to sleep near the end of the last hour it can pay for. What happens to the
+ * disk of a host nobody pays for is in `unpaid.ts`.
  */
 
 /** Hosts need a balance here: prices are set and Stripe takes payments. */
@@ -78,7 +79,7 @@ const words = (kind: "low" | "empty", balance: number) =>
       }
     : {
         subject: "Your Aftermath cloud machine went to sleep",
-        lines: ["Your cloud balance no longer covers another hour, so your machine went to sleep. Its files are safe.", "To use it again, add to your balance: open Aftermath and go to Settings, then Machines."],
+        lines: ["Your cloud balance no longer covers another hour, so your machine went to sleep. Its files are kept for at least 30 days.", "To use it again, add to your balance: open Aftermath and go to Settings, then Machines."],
       };
 
 const recipients = async (db: D1Database, owner: Owner): Promise<string[]> => {
@@ -103,11 +104,21 @@ export const notifyBalance = async (env: Env, owner: Owner, kind: "low" | "empty
     .bind(owner.kind, owner.id, kind, nowS)
     .run();
   if (Number(first.meta?.changes ?? 0) === 0) return;
-  const { subject, lines } = words(kind, balance);
+  await emailOwner(env, owner, words(kind, balance));
+};
+
+/** Emails whoever pays for `owner`; true when at least one was accepted. Never throws. */
+export const emailOwner = async (env: Env, owner: Owner, { subject, lines }: { subject: string; lines: string[] }): Promise<boolean> => {
+  if (!offered(env, "email")) return false;
+  let sent = false;
   const html = emailHtml({ preheader: lines[0]!, heading: subject, body: lines.map((l) => emailParagraph(escapeHtml(l))).join(""), footer: "You get this because you use cloud machines on Aftermath." });
   for (const to of await recipients(env.DB, owner)) {
-    await env.EMAIL!.send({ to, from: sender(env.EMAIL_FROM!), subject, text: lines.join("\n\n"), html }).catch(() => undefined);
+    await env.EMAIL!.send({ to, from: sender(env.EMAIL_FROM!), subject, text: lines.join("\n\n"), html }).then(
+      () => (sent = true),
+      () => undefined,
+    );
   }
+  return sent;
 };
 
 /** Whether `hourCents` an hour leaves fewer than `LOW_HOURS`. */
