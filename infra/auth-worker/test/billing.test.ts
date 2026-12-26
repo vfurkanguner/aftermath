@@ -1,0 +1,231 @@
+import { describe, expect, it } from "vite-plus/test";
+import { cloudTick } from "../src/cloud/hosts.js";
+import { signedByStripe } from "../src/cloud/stripe.js";
+import type { Env } from "../src/env.js";
+import { fakeCloud } from "./fake-cloud.js";
+import { claims, setup } from "./harness.js";
+
+const SECRET = "whsec_test";
+const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+const sign = async (body: string, at: number, secret = SECRET) => {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${at}.${body}`)));
+};
+
+type Billing = { on: boolean; canPay: boolean; balanceCents: number; entries: { kind: string; cents: number }[] };
+
+const world = async (env: Partial<Env> = {}) => {
+  const w = await setup({ CLOUD_IMAGE: "registry.example.test/host:1", CLOUD_PRICES: "standard=20,large=40,disk=17", STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: SECRET, ...env });
+  const fake = fakeCloud({ billedUnitS: 3600 });
+  w.cloud.provider = fake.provider;
+  const forms: { url: string; auth: string; form: URLSearchParams }[] = [];
+  w.fakes.stripe = async (url, init) => {
+    forms.push({ url, auth: (init.headers as Record<string, string>).authorization!, form: new URLSearchParams(String(init.body)) });
+    return Response.json({ id: "cs_1", url: "https://checkout.stripe.com/c/pay/cs_1" });
+  };
+  const user = async (sub: string, email: string) => {
+    const mint = async () => (await w.tokensFor({ sub, email, email_verified: true })).access_token;
+    const id = claims(await mint()).sub as string;
+    const api = async (path: string, method = "GET", body?: unknown) =>
+      w.call(path, { method, headers: { authorization: `Bearer ${await mint()}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { id, email, api, billing: async (q = "") => (await (await api(`/cloud/billing${q}`)).json()) as Billing };
+  };
+  type User = Awaited<ReturnType<typeof user>>;
+  const ada = await user("g-ada", "ada@example.com");
+  w.mail.length = 0;
+  const event = async (type: string, object: unknown, over: { at?: number; secret?: string } = {}) => {
+    const body = JSON.stringify({ id: "evt_1", type, data: { object } });
+    const at = over.at ?? w.nowS();
+    return w.call("/stripe/webhook", { method: "POST", headers: { "stripe-signature": `t=${at},v1=${await sign(body, at, over.secret)},v0=00` }, body });
+  };
+  const session = (who: User, cents: number, payment: string, over: Record<string, unknown> = {}) => ({
+    payment_status: "paid",
+    payment_intent: payment,
+    currency: "usd",
+    amount_subtotal: cents,
+    amount_total: cents,
+    metadata: { aftermath: "cloud_balance", owner_kind: "account", owner_id: who.id, account_id: who.id },
+    ...over,
+  });
+  const pay = (who: User, cents: number, payment = "pi_1") => event("checkout.session.completed", session(who, cents, payment));
+  const beat = (n = 0, active = true) =>
+    w.call("/cloud/host/heartbeat", { method: "POST", headers: { authorization: `Bearer ${fake.specs()[n]!.secret.AFTERMATH_CONTROL_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ active }) });
+  const create = async (who: User = ada, body: Record<string, unknown> = {}) => {
+    const res = await who.api("/cloud/hosts", "POST", { name: "Box", ...body });
+    return { res, id: ((await res.clone().json()) as { host?: { hostId: string } }).host?.hostId ?? "" };
+  };
+  const state = async (id: string) => ((await (await ada.api(`/cloud/hosts/${id}`)).json()) as { host: { state: string } }).host.state;
+  /** Time passes as it does: a busy host's report and a cron run every 5 minutes. */
+  const run = async (minutes: number, busy = true) => {
+    for (let i = 0; i < minutes; i += 5) {
+      w.advance(5 * 60);
+      if (busy && fake.servers.size > 0) await beat();
+      await cloudTick(w.env, fake.provider, w.nowS());
+    }
+  };
+  return { w, fake, forms, ada, user, event, session, pay, beat, create, state, run };
+};
+
+describe("paying into the balance", () => {
+  it("opens a Stripe payment page for the amount; opening or finishing the page adds nothing by itself", async () => {
+    const t = await world({ STRIPE_TAX: "managed", STRIPE_TAX_CODE: "txcd_1" });
+    expect(await (await t.ada.api("/cloud/billing/checkout", "POST", { cents: 5000 })).json()).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_1" });
+    const { url, auth, form } = t.forms[0]!;
+    expect([url, auth]).toEqual(["https://api.stripe.com/v1/checkout/sessions", "Bearer sk_test_x"]);
+    expect(Object.fromEntries(form)).toMatchObject({
+      mode: "payment",
+      "line_items[0][price_data][unit_amount]": "5000",
+      "line_items[0][price_data][currency]": "usd",
+      "line_items[0][price_data][tax_behavior]": "exclusive",
+      "line_items[0][price_data][product_data][tax_code]": "txcd_1",
+      "managed_payments[enabled]": "true",
+      "metadata[owner_id]": t.ada.id,
+      customer_email: "ada@example.com",
+    });
+    expect(await (await t.w.call("/cloud/billing/done?result=paid")).text()).toContain("Payment received");
+    expect(await t.ada.billing()).toMatchObject({ on: true, canPay: true, balanceCents: 0, entries: [] });
+    for (const cents of [1999, 50_001, 2000.5, "2000", undefined]) expect((await t.ada.api("/cloud/billing/checkout", "POST", { cents })).status).toBe(400);
+    expect((await t.w.call("/cloud/billing/checkout", { method: "POST" })).status).toBe(401);
+  });
+
+  it("only a webhook Stripe signed adds money, once however often it comes; tax is not balance", async () => {
+    const t = await world();
+    const paid = t.session(t.ada, 2000, "pi_1", { amount_total: 2400 });
+    expect((await t.event("checkout.session.completed", paid, { secret: "whsec_other" })).status).toBe(400);
+    expect((await t.event("checkout.session.completed", paid, { at: t.w.nowS() - 301 })).status).toBe(400);
+    expect((await t.w.call("/stripe/webhook", { method: "POST", body: "{}" })).status).toBe(400);
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    for (let i = 0; i < 2; i++) expect((await t.event("checkout.session.completed", paid)).status).toBe(200);
+    expect(await t.ada.billing()).toMatchObject({ balanceCents: 2000, entries: [{ kind: "topup", cents: 2000 }] });
+    // Not paid yet (a bank debit): nothing until it is. Someone else's sale in the same Stripe account: nothing.
+    const slow = t.session(t.ada, 3000, "pi_2");
+    await t.event("checkout.session.completed", { ...slow, payment_status: "unpaid" });
+    await t.event("checkout.session.completed", { ...slow, payment_intent: "pi_x", metadata: {} });
+    expect((await t.ada.billing()).balanceCents).toBe(2000);
+    await t.event("checkout.session.async_payment_succeeded", slow);
+    expect((await t.ada.billing()).balanceCents).toBe(5000);
+  });
+
+  it("accepts either signature while the secret is rolled, and no other scheme", async () => {
+    const good = await sign("{}", 1000);
+    expect(await signedByStripe(`t=1000,v1=${"0".repeat(64)},v1=${good}`, "{}", SECRET, 1000)).toBe(true);
+    expect(await signedByStripe(`t=1000,v0=${good}`, "{}", SECRET, 1000)).toBe(false);
+    expect(await signedByStripe(`t=1000,v1=${good}`, "{} ", SECRET, 1000)).toBe(false);
+    expect(await signedByStripe(`t=1000,v1=${good.slice(2)}`, "{}", SECRET, 1000)).toBe(false);
+    expect(await signedByStripe(null, "{}", SECRET, 1000)).toBe(false);
+  });
+
+  it("a refund takes back its share, whatever order Stripe says it in; a dispute takes all until it is won", async () => {
+    const t = await world();
+    await t.event("checkout.session.completed", t.session(t.ada, 2000, "pi_1", { amount_total: 2400 }));
+    await t.event("charge.refunded", { payment_intent: "pi_1", amount_refunded: 2400 });
+    await t.event("charge.refunded", { payment_intent: "pi_1", amount_refunded: 1200 });
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    await t.event("charge.refunded", { payment_intent: "pi_unknown", amount_refunded: 9999 });
+    await t.pay(t.ada, 5000, "pi_2");
+    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", status: "needs_response" });
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    await t.event("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_2", status: "won" });
+    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", status: "needs_response" });
+    expect((await t.ada.billing()).balanceCents).toBe(5000);
+  });
+
+  it("the welcome credit comes with an account's first payment only", async () => {
+    const t = await world({ CLOUD_WELCOME_CENTS: "300" });
+    await t.pay(t.ada, 2000, "pi_1");
+    await t.pay(t.ada, 2000, "pi_1");
+    await t.pay(t.ada, 2000, "pi_2");
+    expect((await t.ada.billing()).balanceCents).toBe(4300);
+  });
+
+  it("a team's balance is its own: members see it, only those with billing pay", async () => {
+    const t = await world();
+    const bob = await t.user("g-bob", "bob@example.com");
+    const team = ((await (await t.ada.api("/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team.teamId;
+    await t.ada.api(`/cloud/teams/${team}/members/${bob.id}`, "PUT", { role: "member" });
+    expect((await bob.api(`/cloud/billing?teamId=${team}`)).status).toBe(403);
+    await bob.api(`/cloud/teams/${team}/join`, "POST");
+    await t.event("checkout.session.completed", t.session(t.ada, 2000, "pi_1", { metadata: { aftermath: "cloud_balance", owner_kind: "team", owner_id: team, account_id: t.ada.id } }));
+    expect(await bob.billing(`?teamId=${team}`)).toMatchObject({ balanceCents: 2000, canPay: false });
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    expect((await bob.api("/cloud/billing/checkout", "POST", { teamId: team, cents: 2000 })).status).toBe(403);
+    expect((await t.ada.api("/cloud/billing/checkout", "POST", { teamId: team, cents: 2000 })).status).toBe(200);
+  });
+});
+
+describe("a host runs as long as the balance covers it", () => {
+  it("is not made or woken without an hour's balance; a deployment without Stripe asks for none", async () => {
+    const t = await world();
+    const refused = await t.create();
+    expect(refused.res.status).toBe(402);
+    expect(await refused.res.json()).toMatchObject({ error: "balance_empty" });
+    expect(t.fake.calls).toEqual([]);
+    expect((await (await world({ STRIPE_SECRET_KEY: "" })).create()).res.status).toBe(202);
+  });
+
+  it("sleeps at the end of the last hour it can pay, busy or not; says so by email, once; money wakes it", async () => {
+    const t = await world();
+    await t.pay(t.ada, 2000);
+    // Leaves 97 cents: a day of disk and four hours.
+    t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES ('x', 'account', ?, 'refund', -1903, 0)").run(t.ada.id);
+    const { id } = await t.create();
+    await t.beat();
+    await t.run(3 * 60 + 45);
+    expect(await t.state(id)).toBe("running");
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    expect(t.w.mail.map((m) => m.subject)).toEqual(["Your Aftermath cloud balance is low"]);
+    await t.run(10);
+    expect(await t.state(id)).toBe("asleep");
+    expect(t.fake.volumes.size).toBe(1);
+    expect(t.w.mail.map((m) => [m.to, m.subject])).toEqual([
+      ["ada@example.com", "Your Aftermath cloud balance is low"],
+      ["ada@example.com", "Your Aftermath cloud machine went to sleep"],
+    ]);
+
+    // Asleep with nothing left: a kept disk makes no debt, and nothing wakes it.
+    await t.run(24 * 60);
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    expect((await t.ada.api(`/cloud/hosts/${id}/wake`, "POST")).status).toBe(402);
+    expect(t.w.mail).toHaveLength(2);
+
+    await t.pay(t.ada, 2000, "pi_2");
+    expect((await t.ada.api(`/cloud/hosts/${id}/wake`, "POST")).status).toBe(200);
+    await t.beat();
+    await t.run(5);
+    expect(await t.state(id)).toBe("running");
+  });
+
+  it("two hosts share a balance: the one it no longer covers sleeps", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    await t.pay(t.ada, 2000);
+    t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES ('x', 'account', ?, 'refund', -1940, 0)").run(t.ada.id);
+    const a = await t.create();
+    const b = await t.create();
+    for (const n of [0, 1]) await t.beat(n);
+    for (let i = 0; i < 11; i++) {
+      t.w.advance(300);
+      for (const n of [0, 1]) await t.beat(n);
+      await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+    }
+    expect([await t.state(a.id), await t.state(b.id)].sort()).toEqual(["asleep", "running"]);
+  });
+
+  it("keeping the disk costs a day at a time, awake or asleep, until the host is removed", async () => {
+    const t = await world();
+    await t.pay(t.ada, 5000);
+    const { id } = await t.create();
+    await t.beat();
+    await t.ada.api(`/cloud/hosts/${id}/sleep`, "POST");
+    for (let day = 0; day < 3; day++) {
+      await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+      await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+      t.w.advance(86_400);
+    }
+    // One started hour and three days.
+    expect((await t.ada.billing()).balanceCents).toBe(5000 - 20 - 3 * 17);
+    await t.ada.api(`/cloud/hosts/${id}`, "DELETE");
+    await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+    const { charges } = (await (await t.ada.api("/cloud/usage?from=2026-01-01")).json()) as { charges: { cents: number; hosts: unknown[] } };
+    expect(charges).toMatchObject({ cents: 71, hosts: [{ hostId: id, hours: 1, hourCents: 20, diskCents: 51 }] });
+  });
+});

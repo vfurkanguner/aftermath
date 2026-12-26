@@ -52,7 +52,7 @@ export const d1 = (db: DatabaseSync): D1Database => ({
 });
 
 export const ISSUER = "https://auth.example.test";
-export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_push_devices.sql", "0009_relay_access.sql", "0010_team_logo_invite_links.sql", "0011_server_started.sql", "0012_cloud_hours.sql"];
+export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_push_devices.sql", "0009_relay_access.sql", "0010_team_logo_invite_links.sql", "0011_server_started.sql", "0012_cloud_hours.sql", "0013_cloud_balance.sql"];
 export const DESKTOP_REDIRECT = "http://127.0.0.1:51234/api/auth/oauth2/callback/aftermath";
 export const START_MS = Date.UTC(2026, 11, 11, 12, 0, 0);
 
@@ -104,8 +104,11 @@ export const setup = async (overrides: Partial<Env> = {}) => {
   const google = { identity: { sub: "g-1", email: "ada@example.com", email_verified: true } as ProviderIdentity, nonce: "", challenge: "", seen: [] as URLSearchParams[] };
   const apple = { identity: { sub: "a-1", email: "ada@example.com", email_verified: "true" } as ProviderIdentity, nonce: "", seen: [] as URLSearchParams[], secretClaims: undefined as Record<string, unknown> | undefined };
 
-  /** Other outbound endpoints a test fakes (APNs). */
-  const fakes = { apns: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined };
+  /** Other outbound endpoints a test fakes (APNs, Stripe). */
+  const fakes = {
+    apns: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined,
+    stripe: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined,
+  };
 
   const providerFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);
@@ -136,6 +139,7 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     }
     if (url === APPLE_KEYS) return Response.json(appleJwks);
     if (fakes.apns !== undefined && url.startsWith("https://api.push.apple.com/")) return fakes.apns(url, init ?? {});
+    if (fakes.stripe !== undefined && url.startsWith("https://api.stripe.com/")) return fakes.stripe(url, init ?? {});
     return new Response("unexpected fetch", { status: 599 });
   };
 

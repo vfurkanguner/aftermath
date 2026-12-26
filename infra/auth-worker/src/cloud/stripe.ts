@@ -1,0 +1,219 @@
+import type { Ctx } from "../context.js";
+import type { Env } from "../env.js";
+import { json, page } from "../http.js";
+import { bearer, unauthorized } from "../oidc.js";
+import { allows, badRequest, forbidden, ownerFor, permissionsIn, readBody, type Owner } from "./access.js";
+import { balanceOf, balanceOn } from "./balance.js";
+import { pricesFrom } from "./hours.js";
+
+/*
+ * Paying into the balance, through Stripe Checkout: the app asks for a payment page and opens it in
+ * the browser; Stripe's signed webhook is the only thing that ever adds money (the page someone
+ * lands on afterwards adds nothing). No card, address or name reaches this Worker's database.
+ */
+
+const API = "https://api.stripe.com/v1";
+/** The first version with Managed Payments; what the Worker reads of an event is older and stable. */
+const API_VERSION = "2026-04-22.dahlia";
+
+export const TOPUP_MIN_CENTS = 2_000;
+export const TOPUP_MAX_CENTS = 50_000;
+/** What the app offers at once. */
+export const TOPUP_CHOICES = [2_000, 5_000, 10_000];
+const ENTRIES = 50;
+const SIGNATURE_AGE_S = 300;
+
+export const BILLING_DONE_PATH = "/cloud/billing/done";
+
+/** `GET /cloud/billing?teamId=`: the balance, what was paid in, and what can be. */
+export const billing = async (ctx: Ctx): Promise<Response> => {
+  const who = await bearer(ctx);
+  if (who === null) return unauthorized();
+  const owner = ownerFor(who.sub, ctx.url.searchParams.get("teamId"));
+  if (owner === null) return badRequest("teamId is malformed");
+  const permissions = await permissionsIn(ctx.env.DB, who.sub, owner);
+  if (!allows(permissions, "view")) return forbidden();
+  const { sizes, diskDayCents } = pricesFrom(ctx.env);
+  const { results } = await ctx.env.DB
+    .prepare("SELECT kind, cents, at FROM cloud_credits WHERE owner_kind = ? AND owner_id = ? ORDER BY at DESC, rowid DESC LIMIT ?")
+    .bind(owner.kind, owner.id, ENTRIES)
+    .all<{ kind: string; cents: number; at: number }>();
+  return json(200, {
+    owner,
+    /** False: this deployment takes no payments and holds no host back. */
+    on: balanceOn(ctx.env),
+    canPay: allows(permissions, "billing"),
+    balanceCents: await balanceOf(ctx.env.DB, owner),
+    prices: sizes,
+    diskDayCents,
+    topUp: { minCents: TOPUP_MIN_CENTS, maxCents: TOPUP_MAX_CENTS, choices: TOPUP_CHOICES },
+    entries: results,
+  });
+};
+
+/** `POST /cloud/billing/checkout` `{ teamId?, cents }`: a Stripe payment page to open; answers its `url`. */
+export const checkout = async (ctx: Ctx): Promise<Response> => {
+  const who = await bearer(ctx);
+  if (who === null) return unauthorized();
+  const { env } = ctx;
+  if (!balanceOn(env)) return json(503, { error: "billing_not_set_up", error_description: "Payments are not set up on this server." });
+  const body = await readBody(ctx);
+  if (body instanceof Response) return body;
+  const owner = ownerFor(who.sub, body.teamId);
+  if (owner === null) return badRequest("teamId is malformed");
+  if (!allows(await permissionsIn(env.DB, who.sub, owner), "billing")) return forbidden("paying for the team needs the billing permission");
+  const cents = body.cents;
+  if (typeof cents !== "number" || !Number.isInteger(cents) || cents < TOPUP_MIN_CENTS || cents > TOPUP_MAX_CENTS) {
+    return badRequest(`cents is a whole number from ${TOPUP_MIN_CENTS} to ${TOPUP_MAX_CENTS}`);
+  }
+  const account = await env.DB.prepare("SELECT email FROM accounts WHERE id = ?").bind(who.sub).first<{ email: string | null }>();
+  const form = new URLSearchParams({
+    mode: "payment",
+    success_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=paid`,
+    cancel_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=cancelled`,
+    "line_items[0][quantity]": "1",
+    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][unit_amount]": String(cents),
+    "line_items[0][price_data][product_data][name]": "Aftermath cloud balance",
+    "metadata[aftermath]": "cloud_balance",
+    "metadata[owner_kind]": owner.kind,
+    "metadata[owner_id]": owner.id,
+    "metadata[account_id]": who.sub,
+  });
+  if (account?.email != null) form.set("customer_email", account.email);
+  // Tax comes on top of what is added to the balance.
+  const tax = env.STRIPE_TAX?.trim() ?? "";
+  if (tax !== "") form.set("line_items[0][price_data][tax_behavior]", "exclusive");
+  if (tax === "automatic") form.set("automatic_tax[enabled]", "true");
+  if (tax === "managed") form.set("managed_payments[enabled]", "true");
+  if (env.STRIPE_TAX_CODE?.trim()) form.set("line_items[0][price_data][product_data][tax_code]", env.STRIPE_TAX_CODE.trim());
+
+  let session: { url?: unknown } | null = null;
+  try {
+    const response = await ctx.fetch(`${API}/checkout/sessions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY!.trim()}`, "stripe-version": API_VERSION, "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    if (response.ok) session = (await response.json()) as { url?: unknown };
+  } catch {
+    // answered below
+  }
+  if (typeof session?.url !== "string" || !session.url.startsWith("https://")) return json(502, { error: "payment_page_failed", error_description: "The payment page could not be opened. Try again in a minute." });
+  return json(200, { url: session.url });
+};
+
+/** Where Stripe sends the browser back. It says nothing about whose payment, and adds nothing. */
+export const billingDonePage = (ctx: Ctx): Response =>
+  ctx.url.searchParams.get("result") === "paid"
+    ? page(200, { title: "Payment received", icon: "mark", lead: "Your cloud balance is updated within a minute. You can close this tab.", next: "Go back to Aftermath to use your cloud machine." })
+    : page(200, { title: "Nothing was charged", icon: "alert", lead: "You left the payment page before paying. You can close this tab.", next: "Go back to Aftermath to try again." });
+
+/* ---- The webhook ---- */
+
+const encoder = new TextEncoder();
+
+/** Checks `Stripe-Signature` (`t=…,v1=…`; several `v1` while a secret is rolled) over the raw body. */
+export const signedByStripe = async (header: string | null, body: string, secret: string, nowS: number): Promise<boolean> => {
+  const parts = (header ?? "").split(",").map((p) => p.trim().split("=") as [string, string | undefined]);
+  const t = parts.find(([k]) => k === "t")?.[1] ?? "";
+  if (!/^\d{1,12}$/.test(t) || Math.abs(nowS - Number(t)) > SIGNATURE_AGE_S) return false;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  for (const [k, v] of parts) {
+    if (k !== "v1" || v === undefined || !/^[0-9a-f]{64}$/.test(v)) continue;
+    const signature = Uint8Array.from(v.match(/../g)!, (h) => Number.parseInt(h, 16));
+    if (await crypto.subtle.verify("HMAC", key, signature, encoder.encode(`${t}.${body}`))) return true;
+  }
+  return false;
+};
+
+type Json = Record<string, unknown>;
+const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+const whole = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+
+interface TopUp {
+  owner_kind: Owner["kind"];
+  owner_id: string;
+  cents: number;
+  paid_cents: number;
+}
+
+/** A paid checkout of ours becomes balance, once; the first one of an account also brings the welcome credit. */
+const paid = async (env: Env, session: Json, nowS: number): Promise<void> => {
+  const meta = (session.metadata ?? {}) as Json;
+  if (meta.aftermath !== "cloud_balance" || session.payment_status !== "paid") return;
+  const payment = text(session.payment_intent);
+  const kind = meta.owner_kind === "team" ? "team" : meta.owner_kind === "account" ? "account" : null;
+  const ownerId = text(meta.owner_id);
+  const cents = whole(session.amount_subtotal);
+  if (payment === null || kind === null || ownerId === null || cents === null || session.currency !== "usd") throw new Error("a paid checkout that cannot be read");
+  const account = text(meta.account_id);
+  const statements = [
+    env.DB
+      .prepare("INSERT OR IGNORE INTO cloud_credits (id, owner_kind, owner_id, kind, cents, paid_cents, account_id, at) VALUES (?, ?, ?, 'topup', ?, ?, ?, ?)")
+      .bind(`stripe:${payment}`, kind, ownerId, cents, whole(session.amount_total) ?? cents, account, nowS),
+    env.DB.prepare("DELETE FROM cloud_balance_notices WHERE owner_kind = ? AND owner_id = ?").bind(kind, ownerId),
+  ];
+  const welcome = Number(env.CLOUD_WELCOME_CENTS ?? 0);
+  if (account !== null && Number.isInteger(welcome) && welcome > 0) {
+    // Only with the account's first payment ever: a webhook repeated later finds the payment there already.
+    statements.push(
+      env.DB
+        .prepare(
+          `INSERT OR IGNORE INTO cloud_credits (id, owner_kind, owner_id, kind, cents, paid_cents, account_id, at)
+           SELECT ?, ?, ?, 'welcome', ?, NULL, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cloud_credits WHERE account_id = ? AND kind = 'topup' AND id != ?)`,
+        )
+        .bind(`welcome:${account}`, kind, ownerId, welcome, account, nowS, account, `stripe:${payment}`),
+    );
+  }
+  await env.DB.batch(statements);
+};
+
+/** Takes back `share` of a payment's balance under `id`; said again with another share, that one holds. */
+const takeBack = async (env: Env, payment: string | null, id: string, kind: "refund" | "dispute", backCents: (t: TopUp) => number, nowS: number): Promise<void> => {
+  if (payment === null) return;
+  const topUp = await env.DB.prepare("SELECT owner_kind, owner_id, cents, paid_cents FROM cloud_credits WHERE id = ?").bind(`stripe:${payment}`).first<TopUp>();
+  if (topUp === null) return; // Not a payment of ours: the Stripe account may sell other things.
+  const back = Math.min(topUp.cents, Math.max(0, Math.round((topUp.cents * backCents(topUp)) / Math.max(1, topUp.paid_cents))));
+  await env.DB
+    .prepare(
+      `INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, paid_cents, account_id, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)
+       ON CONFLICT (id) DO UPDATE SET cents = ${kind === "refund" ? "MIN(cents, excluded.cents)" : "excluded.cents"}`,
+    )
+    .bind(id, topUp.owner_kind, topUp.owner_id, kind, back === 0 ? 0 : -back, nowS)
+    .run();
+};
+
+/**
+ * `POST /stripe/webhook`: signed by Stripe or refused. Every event may come twice or out of order:
+ * a payment is added once, a refund only grows (Stripe says the total refunded), a dispute takes the
+ * money back while it is open or lost and gives it back when won.
+ */
+export const stripeWebhook = async (ctx: Ctx): Promise<Response> => {
+  const { env } = ctx;
+  const secret = env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+  if (secret === "") return json(503, { error: "billing_not_set_up" });
+  const raw = await ctx.request.text();
+  if (!(await signedByStripe(ctx.request.headers.get("stripe-signature"), raw, secret, ctx.nowS))) return json(400, { error: "bad_signature" });
+  const event = JSON.parse(raw) as { type?: string; data?: { object?: Json } };
+  const object = event.data?.object ?? {};
+  switch (event.type) {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      await paid(env, object, ctx.nowS);
+      break;
+    case "charge.refunded": {
+      const payment = text(object.payment_intent);
+      await takeBack(env, payment, `refund:${payment}`, "refund", () => whole(object.amount_refunded) ?? 0, ctx.nowS);
+      break;
+    }
+    case "charge.dispute.created":
+    case "charge.dispute.closed":
+      // Both read the state: a `created` delivered after `closed` was still sent as it was then, so only `closed` may give back.
+      if (event.type === "charge.dispute.created" && (await env.DB.prepare("SELECT 1 FROM cloud_credits WHERE id = ?").bind(`dispute:${text(object.id)}`).first()) !== null) break;
+      await takeBack(env, text(object.payment_intent), `dispute:${text(object.id)}`, "dispute", (t) => (object.status === "won" || object.status === "warning_closed" ? 0 : t.paid_cents), ctx.nowS);
+      break;
+    default:
+  }
+  return json(200, { received: true });
+};

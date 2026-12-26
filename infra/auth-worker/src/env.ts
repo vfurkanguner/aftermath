@@ -83,8 +83,18 @@ export interface Env {
   CLOUD_IMAGE?: string;
   /** Minutes without activity before a new cloud host sleeps (default 30). */
   CLOUD_IDLE_MINUTES?: string;
-  /** What a started hour costs per size, and the cap per host and month, in US cents: `standard=20:7500,large=40:15000`. Unset: free. */
+  /** What a started hour costs per size, and the cap per host and month, in US cents, and a disk's day: `standard=20:7500,large=40:15000,disk=17`. Unset: free. */
   CLOUD_PRICES?: string;
+  /** Stripe's secret (or restricted) key (secret): set with `CLOUD_PRICES`, hosts need a prepaid balance. */
+  STRIPE_SECRET_KEY?: string;
+  /** The signing secret of the webhook endpoint `/stripe/webhook` (secret). */
+  STRIPE_WEBHOOK_SECRET?: string;
+  /** `managed`: Stripe is the seller and handles tax (Managed Payments); `automatic`: Stripe Tax counts it, the company files it; unset: none. */
+  STRIPE_TAX?: string;
+  /** The Stripe tax code of what is sold. */
+  STRIPE_TAX_CODE?: string;
+  /** Balance given with an account's first payment, in US cents (unset: none). */
+  CLOUD_WELCOME_CENTS?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
   HETZNER_TOKEN?: string;
   /** A standard host's server types to try in order (comma-separated; a sold-out one falls to the next). */

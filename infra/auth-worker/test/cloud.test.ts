@@ -594,7 +594,7 @@ describe("cloud hosts: what a sleeping host costs", () => {
     expect(((await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 86400)}`)).json()) as Usage).total.asleepHours).toBe(2);
   });
 
-  type Charges = { cents: number; hosts: { hostId: string; hours: number; cents: number }[] };
+  type Charges = { cents: number; hosts: { hostId: string; hours: number; hourCents: number; diskCents: number }[] };
   const chargesOf = async (t: Awaited<ReturnType<typeof world>>) =>
     ((await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 60 * 86400)}`)).json()) as { charges: Charges }).charges;
 
@@ -616,7 +616,7 @@ describe("cloud hosts: what a sleeping host costs", () => {
     t.w.advance(1);
     await t.tick();
     await t.tick();
-    expect(await chargesOf(t)).toEqual({ cents: 40, hosts: [{ hostId: host.hostId, name: "Ada's cloud", hours: 2, cents: 40 }] });
+    expect(await chargesOf(t)).toEqual({ cents: 40, hosts: [{ hostId: host.hostId, name: "Ada's cloud", hours: 2, hourCents: 40, diskCents: 0 }] });
 
     // Asleep for a day: nothing. A wake the provider refuses: nothing.
     await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
@@ -695,7 +695,8 @@ describe("cloud hosts: what a sleeping host costs", () => {
   it("a malformed price is an error, never a free machine", () => {
     expect(() => pricesFrom({ CLOUD_PRICES: "standard=0.20" } as Env)).toThrow("CLOUD_PRICES is malformed");
     expect(() => pricesFrom({ CLOUD_PRICES: "huge=5" } as Env)).toThrow("CLOUD_PRICES is malformed");
-    expect(pricesFrom({} as Env)).toEqual({});
+    expect(() => pricesFrom({ CLOUD_PRICES: "disk=5:100" } as Env)).toThrow("CLOUD_PRICES is malformed");
+    expect(pricesFrom({} as Env)).toEqual({ sizes: {}, diskDayCents: 0 });
   });
 
   it("a wake that never reports in has its server removed (no billing for a host that cannot boot)", async () => {

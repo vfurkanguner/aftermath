@@ -1,4 +1,5 @@
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
+import { billing, BILLING_DONE_PATH, billingDonePage, checkout, stripeWebhook } from "./cloud/stripe.js";
 import type { CloudProvider } from "./cloud/provider.js";
 import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
@@ -67,7 +68,11 @@ const route = async (ctx: Ctx): Promise<Response> => {
     return pathname === "/token" ? token(ctx, nativeApple) : pathname === "/host-token" ? hostToken(ctx) : revoke(ctx);
   }
 
+  if (pathname === "/stripe/webhook" && method === "POST") return stripeWebhook(ctx);
   if (pathname.startsWith("/cloud/")) {
+    if (pathname === BILLING_DONE_PATH && get) return billingDonePage(ctx);
+    if (pathname === "/cloud/billing" && get) return billing(ctx);
+    if (pathname === "/cloud/billing/checkout" && method === "POST") return checkout(ctx);
     if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
     if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
     if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);

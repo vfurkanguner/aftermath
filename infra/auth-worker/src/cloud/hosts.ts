@@ -7,7 +7,8 @@ import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf
 import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
-import { countAllHours, countHours, pricesFrom } from "./hours.js";
+import { balanceEmpty, balanceOf, balanceOn, countDiskDays, covers, isLow, notifyBalance } from "./balance.js";
+import { countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
 import { DEFAULT_SIZE, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
@@ -113,6 +114,8 @@ const setState = (db: D1Database, id: string, state: HostState, detail: string |
 /** The host's environment (a server made at wake gets it again). Never a secret. */
 const hostEnv = (id: string, authUrl: string): Record<string, string> => ({ AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: id, AFTERMATH_AUTH_URL: authUrl });
 
+const ownerOf = (row: HostRow): Owner => ({ kind: row.owner_kind, id: row.owner_id });
+
 /** What the provider needs to act on a host; null before it has a volume. */
 const refOf = (row: HostRow): HostRef | null =>
   row.volume_id === null
@@ -137,7 +140,7 @@ export const listHosts = async (ctx: Ctx): Promise<Response> => {
   const hosts = await Promise.all(
     results.map(async (row) => ({ ...view(row, ctx.env, row.member_permissions === null ? ALL : decodePermissions(row.member_permissions)), limitsReached: await reachedLimits(ctx.env.DB, { kind: row.owner_kind, id: row.owner_id }, ctx.nowS) })),
   );
-  return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [], prices: pricesFrom(ctx.env) } });
+  return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [], prices: pricesFrom(ctx.env).sizes } });
 };
 
 /** `POST /cloud/hosts` `{ name, teamId?, region?, size? }`: creates a host for the caller or their team. */
@@ -161,6 +164,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   pricesFrom(ctx.env); // Malformed: nothing is made that could not be charged for.
   const count = await db.prepare("SELECT COUNT(*) AS n FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ?").bind(owner.kind, owner.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= HOSTS_PER_OWNER) return json(409, { error: "too_many_hosts", error_description: `At most ${HOSTS_PER_OWNER} cloud hosts.` });
+  if (!(await covers(ctx.env, owner, size, null, ctx.nowS))) return balanceEmpty();
 
   const id = newHostId();
   const controlToken = randomToken(32);
@@ -345,8 +349,10 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     const auth = await authorized(ctx, id, "use");
     if (auth instanceof Response) return auth;
     // The answer comes at once (waking); the server is made after it (`startOn`, deferred).
-    if (auth.row.state === "asleep" || auth.row.state === "wake_failed") await wakeRow(ctx, auth.row, provider, async (work) => ctx.defer(work));
-    else if (auth.row.state === "running") await db.prepare("UPDATE cloud_hosts SET last_active_at = ? WHERE id = ?").bind(ctx.nowS, id).run();
+    if (auth.row.state === "asleep" || auth.row.state === "wake_failed") {
+      if (!(await covers(ctx.env, ownerOf(auth.row), auth.row.size, id, ctx.nowS))) return balanceEmpty();
+      await wakeRow(ctx, auth.row, provider, async (work) => ctx.defer(work));
+    } else if (auth.row.state === "running") await db.prepare("UPDATE cloud_hosts SET last_active_at = ? WHERE id = ?").bind(ctx.nowS, id).run();
     return reply(auth.permissions);
   }
   if (verb === "sleep") {
@@ -612,6 +618,37 @@ const sweepOrphans = async (db: D1Database, provider: CloudProvider, nowS: numbe
   }
 };
 
+/**
+ * Puts a running host to sleep near the end of the last hour its owner's balance covers, whatever it
+ * is doing, and says by email that the balance is low or used up. Hosts of one owner share it: what
+ * one's next hour takes is not there for the next.
+ */
+const sleepUnpaid = async (ctx: Ctx, provider: CloudProvider): Promise<void> => {
+  const { env, nowS } = ctx;
+  if (!balanceOn(env)) return;
+  const { results } = await env.DB.prepare("SELECT * FROM cloud_hosts WHERE state = 'running' AND up_since IS NOT NULL ORDER BY up_since").all<HostRow>();
+  const owners = new Map<string, { owner: Owner; balance: number; left: number; hourly: number }>();
+  for (const row of results) {
+    const owner = ownerOf(row);
+    const key = `${owner.kind}:${owner.id}`;
+    let held = owners.get(key);
+    if (held === undefined) {
+      const balance = await balanceOf(env.DB, owner);
+      held = { owner, balance, left: balance, hourly: 0 };
+      owners.set(key, held);
+    }
+    const next = await nextHourCents(env, row.size, row.id, nowS);
+    if (next <= Math.max(0, held.left)) {
+      held.left -= next;
+      held.hourly += next;
+      continue;
+    }
+    const hourLeft = 3600 - ((nowS - row.up_since!) % 3600);
+    if (hourLeft <= SLEEP_BEFORE_UNIT_END_S && (await sleepRow(ctx, row, provider))) await notifyBalance(env, owner, "empty", held.balance, nowS);
+  }
+  for (const { owner, balance, hourly } of owners.values()) if (isLow(balance, hourly)) await notifyBalance(env, owner, "low", balance, nowS);
+};
+
 /** Two cron runs and a shutdown fit in this: the server is gone before the next unit starts. */
 const SLEEP_BEFORE_UNIT_END_S = 10 * 60;
 
@@ -652,7 +689,10 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .prepare("SELECT * FROM cloud_hosts WHERE state = 'asleep' AND wake_at IS NOT NULL AND wake_at > state_at AND wake_at <= ?")
     .bind(nowS)
     .all<HostRow>();
-  for (const row of due) await wakeRow(ctx, row, provider).catch((error: unknown) => console.error(`cloud: ${row.id} was not woken for its schedule`, error));
+  for (const row of due) {
+    if (!(await covers(env, ownerOf(row), row.size, row.id, nowS).catch(() => false))) continue; // Its schedule runs once the balance covers it.
+    await wakeRow(ctx, row, provider).catch((error: unknown) => console.error(`cloud: ${row.id} was not woken for its schedule`, error));
+  }
 
   // A wake that never reported in: its server (if one was made) is removed, so a host that cannot
   // boot does not run and bill; the volume is kept and the apps offer a retry.
@@ -682,4 +722,6 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   const { results: sleeping } = await db.prepare("SELECT * FROM cloud_hosts WHERE state IN ('asleep', 'wake_failed')").all<HostRow>();
   for (const row of sleeping) await countAsleep(db, row, nowS);
   await countAllHours(env, nowS);
+  await countDiskDays(env, nowS);
+  await sleepUnpaid(ctx, provider);
 };

@@ -242,7 +242,35 @@ at once.
 Price (`src/cloud/hours.ts`, table `cloud_hours`): each started hour a host is up, at its size's price
 (`CLOUD_PRICES`), up to a cap per host and calendar month. It counts from the host's own first
 report, so a wake that finds no server costs nothing; asleep costs nothing; an image update goes on
-with the same hours. One row per hour keeps the price it was sold at. Nothing is collected yet.
+with the same hours. One row per hour keeps the price it was sold at. The disk and address cost
+`disk` cents per UTC day until the host is removed (`cloud_disk_days`).
+
+### Prepaid balance (Stripe)
+
+`src/cloud/balance.ts`, `src/cloud/stripe.ts`, tables of `migrations/0013_cloud_balance.sql`. On when
+both `STRIPE_SECRET_KEY` and a size's price are set; otherwise hosts run free and nothing below applies.
+
+- The balance is what was paid in minus the hours and disk days; it is computed, never stored.
+- A host is made or woken only when the balance covers its next hour (402 `balance_empty`). One that
+  is up sleeps near the end of the last hour the balance covers, whatever it is doing. The owner
+  (in a team: who holds `billing`) gets one email when under 5 hours are left and one when it sleeps.
+- A kept disk takes what is left and then nothing: no debt. **Nothing deletes an unpaid host's disk**;
+  it costs us about €2.80 a month until somebody removes the host.
+- Only Stripe's signed webhook adds money. A payment counts once; a refund takes back its share; a
+  dispute takes the payment back until it is won.
+
+| Path | Who | What |
+| --- | --- | --- |
+| `GET /cloud/billing?teamId=` | view | The balance, prices, top-up amounts, the latest entries and `canPay`. |
+| `POST /cloud/billing/checkout` | billing | `{ teamId?, cents }` ($20 to $500): answers the `url` of a Stripe payment page. |
+| `POST /stripe/webhook` | Stripe | Signed events only. |
+
+Set up: in Stripe, add a webhook endpoint `https://<auth host>/stripe/webhook` for
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`,
+`charge.dispute.created` and `charge.dispute.closed`; then `npx wrangler secret put STRIPE_SECRET_KEY`
+and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe sells and handles tax, accept its terms and
+use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts it and the company files it),
+`CLOUD_WELCOME_CENTS` (given with an account's first payment). Not yet exercised against Stripe itself.
 
 In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
 at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
@@ -257,7 +285,7 @@ is what that key spent, as the host reports it. Aftermath does not resell usage.
 
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
 `CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PRICES` (US cents an hour and the monthly cap
-per size, `standard=20:7500,large=40:15000`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
+per size, and a disk's day, `standard=20:7500,large=40:15000,disk=17`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 

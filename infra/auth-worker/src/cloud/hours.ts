@@ -17,15 +17,34 @@ export interface Price {
   readonly monthCents: number | null;
 }
 
-/** `standard=20:7500,large=40:15000`: cents an hour and the monthly cap (which may be left out). A size without a price is free. */
-export const pricesFrom = (env: Env): Partial<Record<SizeName, Price>> => {
+export interface Prices {
+  readonly sizes: Partial<Record<SizeName, Price>>;
+  /** Keeping a host's disk and address, per UTC day, awake or asleep. */
+  readonly diskDayCents: number;
+}
+
+/** `standard=20:7500,large=40:15000,disk=17`: cents an hour and the monthly cap (which may be left out); `disk`: cents a day. What has no price is free. */
+export const pricesFrom = (env: Env): Prices => {
   const prices: Partial<Record<SizeName, Price>> = {};
+  let diskDayCents = 0;
   for (const part of (env.CLOUD_PRICES ?? "").split(",")) {
     const m = /^\s*([a-z]+)=(\d{1,6})(?::(\d{1,8}))?\s*$/.exec(part);
     if (m !== null && isSizeName(m[1])) prices[m[1]] = { hourCents: Number(m[2]), monthCents: m[3] === undefined ? null : Number(m[3]) };
-    else if (part.trim() !== "") throw new Error(`CLOUD_PRICES is malformed at "${part.trim()}" (sizes: ${Object.keys(SIZES).join(", ")})`);
+    else if (m !== null && m[1] === "disk" && m[3] === undefined) diskDayCents = Number(m[2]);
+    else if (part.trim() !== "") throw new Error(`CLOUD_PRICES is malformed at "${part.trim()}" (${Object.keys(SIZES).join(", ")}, disk)`);
   }
-  return prices;
+  return { sizes: prices, diskDayCents };
+};
+
+const monthOf = (atS: number): string => new Date(atS * 1000).toISOString().slice(0, 7);
+
+/** What the next started hour of a host costs: its price, or what is left under its monthly cap. */
+export const nextHourCents = async (env: Env, size: string, hostId: string | null, nowS: number): Promise<number> => {
+  const price = isSizeName(size) ? pricesFrom(env).sizes[size] : undefined;
+  if (price === undefined) return 0;
+  if (price.monthCents === null || hostId === null) return price.hourCents;
+  const row = await env.DB.prepare("SELECT COALESCE(SUM(cents), 0) AS n FROM cloud_hours WHERE host_id = ? AND month = ?").bind(hostId, monthOf(nowS)).first<{ n: number }>();
+  return Math.max(0, Math.min(price.hourCents, price.monthCents - Number(row?.n ?? 0)));
 };
 
 /**
@@ -39,12 +58,12 @@ export const countHours = async (env: Env, hostId: string, untilS: number, ended
     .bind(hostId)
     .first<{ owner_kind: Owner["kind"]; owner_id: string; name: string; size: string; up_since: number | null; last_at: number | null }>();
   if (row === null || row.up_since === null) return;
-  const price = isSizeName(row.size) ? pricesFrom(env)[row.size] : undefined;
+  const price = isSizeName(row.size) ? pricesFrom(env).sizes[row.size] : undefined;
   const statements = [];
   let at = row.last_at === null || row.last_at < row.up_since ? row.up_since : row.last_at + HOUR_S;
   // An hour is started once a moment of it has passed; the first one as soon as the host is up.
   for (; at < untilS || at === row.up_since; at += HOUR_S) {
-    const month = new Date(at * 1000).toISOString().slice(0, 7);
+    const month = monthOf(at);
     statements.push(
       db
         .prepare(
@@ -75,6 +94,15 @@ export const chargesSince = async (db: D1Database, owner: Owner, from: string) =
     )
     .bind(owner.kind, owner.id, Date.parse(`${from}T00:00:00Z`) / 1000)
     .all<{ host_id: string; name: string; hours: number; cents: number }>();
-  const hosts = results.map((r) => ({ hostId: r.host_id, name: r.name, hours: Number(r.hours), cents: Number(r.cents) }));
-  return { cents: hosts.reduce((n, h) => n + h.cents, 0), hosts };
+  const { results: disks } = await db
+    .prepare("SELECT host_id, MAX(host_name) AS name, SUM(cents) AS cents FROM cloud_disk_days WHERE owner_kind = ? AND owner_id = ? AND day >= ? GROUP BY host_id ORDER BY host_id")
+    .bind(owner.kind, owner.id, from)
+    .all<{ host_id: string; name: string; cents: number }>();
+  const ids = [...new Set([...results, ...disks].map((r) => r.host_id))].sort();
+  const hosts = ids.map((hostId) => {
+    const up = results.find((r) => r.host_id === hostId);
+    const disk = disks.find((r) => r.host_id === hostId);
+    return { hostId, name: up?.name ?? disk!.name, hours: Number(up?.hours ?? 0), hourCents: Number(up?.cents ?? 0), diskCents: Number(disk?.cents ?? 0) };
+  });
+  return { cents: hosts.reduce((n, h) => n + h.hourCents + h.diskCents, 0), hosts };
 };
