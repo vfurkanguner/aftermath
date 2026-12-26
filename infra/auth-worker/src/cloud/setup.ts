@@ -15,7 +15,7 @@ export const providerFromEnv = (env: Env, fetchFn: typeof fetch): CloudProvider 
   return hetznerProvider({
     token,
     fetch: fetchFn,
-    serverTypes: env.HETZNER_SERVER_TYPES,
+    serverTypes: { standard: env.HETZNER_SERVER_TYPES, large: env.HETZNER_SERVER_TYPES_LARGE },
     locations: env.HETZNER_LOCATIONS,
     osImage: env.HETZNER_OS_IMAGE,
     // A public name is what lets Caddy get a certificate clients verify; sslip.io resolves

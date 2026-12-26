@@ -10,17 +10,25 @@
  */
 
 export interface HostSize {
+  /** Its key in `SIZES`: the provider picks its machine types by it. */
+  name: SizeName;
   cpus: number;
   memoryMb: number;
   /** The data volume (code, chats, the host's identity and secrets). */
   diskGb: number;
 }
 
-/** The sizes a host can have. One for now: e2e and agents need 4 vCPU / 8 GB. */
-export const SIZES: Record<string, HostSize> = {
-  standard: { cpus: 4, memoryMb: 8192, diskGb: 40 },
+export type SizeName = "standard" | "large";
+
+/** The sizes a host can have: e2e and agents need 4 vCPU / 8 GB; large is for heavy builds. */
+export const SIZES: Readonly<Record<SizeName, HostSize>> = {
+  standard: { name: "standard", cpus: 4, memoryMb: 8192, diskGb: 40 },
+  large: { name: "large", cpus: 8, memoryMb: 16384, diskGb: 40 },
 };
-export const DEFAULT_SIZE = "standard";
+export const DEFAULT_SIZE: SizeName = "standard";
+export const isSizeName = (value: unknown): value is SizeName => typeof value === "string" && Object.hasOwn(SIZES, value);
+/** The size a stored row names; one this version does not know is the default. */
+export const sizeOf = (stored: string): HostSize => SIZES[isSizeName(stored) ? stored : DEFAULT_SIZE];
 
 export interface CreateSpec {
   hostId: string;
@@ -62,6 +70,8 @@ export interface Woken {
 
 export interface CloudProvider {
   readonly name: string;
+  /** Server time is billed in started units of this many seconds, each in full. */
+  readonly billedUnitS: number;
   regions: readonly string[];
   /** Makes the volume (and public address) and a first server on them, booted on `image`. */
   create(spec: CreateSpec): Promise<Created>;

@@ -7,7 +7,7 @@ type Op = "create" | "start" | "stop" | "update" | "snapshot" | "deleteSnapshot"
  * a server; sleeping deletes the server, waking makes a new one (a new id). Every call is recorded;
  * failures on demand.
  */
-export const fakeCloud = () => {
+export const fakeCloud = (o: { billedUnitS?: number } = {}) => {
   const volumes = new Map<string, { hostId: string; spec: CreateSpec; image: string }>();
   /** Servers by id: the host and the image it boots. */
   const servers = new Map<string, { hostId: string; image: string }>();
@@ -26,6 +26,7 @@ export const fakeCloud = () => {
   };
   const provider: CloudProvider = {
     name: "fake",
+    billedUnitS: o.billedUnitS ?? 1,
     regions: ["fra", "iad"],
     create: async (spec) => {
       check("create");

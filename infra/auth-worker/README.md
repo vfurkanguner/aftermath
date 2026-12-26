@@ -213,7 +213,7 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | Path | Who | What |
 | --- | --- | --- |
 | `GET /cloud/hosts` | any member | Your hosts and your teams' hosts: `state` (`waking`, `running`, `asleep`, `wake_failed`, `failed`, `removing`), `stateDetail` (why a wake or creation failed), `endpoint` (only while running), `updateAvailable`, `limitsReached`. `cloud.setUp` says whether this deployment has a provider. |
-| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
+| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region?, size? }` (`size`: `standard`, 4 vCPU / 8 GB, the default, or `large`, 8 vCPU / 16 GB). Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
 | `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume (409 `still_creating` while a creation may still be running, its first 5 minutes without a volume: the cron settles it first). |
 | `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
@@ -233,6 +233,11 @@ put to sleep. A sleeping host is started by the cron only for a schedule that fe
 went to sleep, so putting a host to sleep by hand sticks. Nothing else starts a sleeping host: listing it, reading it or a connection
 attempt never does (the provider adapter must turn the provider's own start-on-traffic off). A
 wake that does not report in within 10 minutes becomes `wake_failed`.
+
+Hetzner bills every started hour of a server in full, so an idle host sleeps in the last 10 minutes
+of an hour it already paid for (`server_started_at`, `CloudProvider.billedUnitS`), not at once: it
+costs the same, and whoever comes back meanwhile finds it awake. Putting it to sleep by hand is
+at once.
 
 In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
 at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
@@ -259,13 +264,22 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | --- | --- | --- | --- |
 | Volume (40 GB, ext4 made on first boot) | `am-<host id>`, `aftermath-host=<host id>` | from creation to removal | always (per GB-month) |
 | Primary IPv4 (`auto_delete: false`) | same | from creation to removal | always (about €0.50 a month) |
-| Server (`cpx32`, else `cx33`) on `docker-ce` | same | while awake | per hour |
+| Server (the size's first type in stock) on `docker-ce` or the baked snapshot | same | while awake | per started hour |
+| Firewall (one per deployment: TCP 80, 443 and ping in) | `aftermath-<deployment>` | made with the first server, then kept | free |
 | Snapshot images | same label | until the host is removed | per GB-month |
 
 - **Create**: volume, address, then a server on them. Its cloud-init script mounts the volume as the
   container's home (data dir, Noise identity, secrets), writes the control token there once (first
   boot only: it is never in the container's environment), makes the server's access token once, and
   runs the Aftermath image plus Caddy for TLS (its certificates on the volume too).
+- **Server types**: each size tries its types in order, cheapest first. A type that is sold out,
+  retired or not sold in that location falls to the next one. A standard host may land on 8 vCPU /
+  16 GB: its volume ties it to one location, and a bigger server beats one that cannot wake.
+- **Reach**: only Caddy. The firewall lets in 80, 443 and ping, and the boot script turns SSH off.
+- **Baked image**: `infra/cloud-host/bake-image.sh <image>` makes a Debian 13 snapshot with Docker,
+  the Aftermath image and Caddy on it, so a wake downloads nothing. Set `HETZNER_OS_IMAGE` to the id
+  it prints together with `CLOUD_IMAGE`. The "Release cloud host image" workflow (by hand) builds,
+  smoke-tests and pushes the image to GHCR, and bakes on request.
 - **Sleep**: shut the server down (bounded), delete it. The volume and address detach and stay.
 - **Wake** (about a minute): a new server on the same volume and address, on the current
   `CLOUD_IMAGE`, without the control token (it is on the volume). Same host id, same Noise key,
@@ -313,8 +327,9 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
 | `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing. |
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
-| `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
-| `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |
+| `HETZNER_SERVER_TYPES` | var | A standard host's types, tried in order. Default `cx33,cx43,cpx32,cpx42` (x86; the CX types are EU only and often sold out). |
+| `HETZNER_SERVER_TYPES_LARGE` | var | A large host's. Default `cx43,cpx42` (8 vCPU / 16 GB). |
+| `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker); better the id of a baked snapshot (above). |
 | `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate the apps verify. Default `sslip.io`. A bare IP would get only Caddy's own certificate, which the apps' TLS refuses, so hosts are always named. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
 

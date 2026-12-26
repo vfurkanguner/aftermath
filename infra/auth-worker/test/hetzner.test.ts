@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vite-plus/test";
 import { cloudInit, hetznerProvider } from "../src/cloud/hetzner.js";
 import { ProviderError, SIZES, type HostRef } from "../src/cloud/provider.js";
@@ -9,12 +10,12 @@ const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const CONTROL = "control-token-abcdefghijklmnopqrstuvwxyz0123";
 const ENV = { AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: "c-Host_0001", AFTERMATH_AUTH_URL: "https://auth.example.test" };
 
-const setup = (o: { hostDomain?: string; serverTypes?: string } = {}) => {
+const setup = (o: { hostDomain?: string; serverTypes?: { standard?: string; large?: string } } = {}) => {
   const api = fakeHetzner();
   let clock = 0;
   const provider = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async (ms) => void (clock += ms), now: () => clock, ...o });
-  const spec = { hostId: "c-Host_0001", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: { AFTERMATH_CONTROL_TOKEN: CONTROL } };
-  const ref = (machineId: string | null, volumeId: string): HostRef => ({ hostId: spec.hostId, region: "fsn1", size: SIZES.standard!, machineId, volumeId, env: ENV });
+  const spec = { hostId: "c-Host_0001", region: "fsn1", size: SIZES.standard, image: IMAGE, env: ENV, secret: { AFTERMATH_CONTROL_TOKEN: CONTROL } };
+  const ref = (machineId: string | null, volumeId: string): HostRef => ({ hostId: spec.hostId, region: "fsn1", size: SIZES.standard, machineId, volumeId, env: ENV });
   return { api, provider, spec, ref };
 };
 
@@ -27,7 +28,7 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     const server = [...t.api.servers.values()][0]!;
     expect(volume).toMatchObject({ size: 40, location: "fsn1", labels: { "aftermath-host": "c-Host_0001" }, server: server.id });
     expect(ip).toMatchObject({ auto_delete: false, location: "fsn1", assignee_id: server.id });
-    expect(server).toMatchObject({ server_type: "cpx32", location: "fsn1", volumes: [volume.id], name: "am-c-host-0001" });
+    expect(server).toMatchObject({ server_type: "cx33", location: "fsn1", volumes: [volume.id], name: "am-c-host-0001" });
     expect(made).toEqual({ machineId: String(server.id), volumeId: String(volume.id), publicHost: ip.ip });
     expect(server.user_data).toContain(`scsi-0HC_Volume_${volume.id}`);
     expect(server.user_data).toContain(`printf %s '${CONTROL}' > $SECRETS/control-token`);
@@ -49,18 +50,43 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     expect([...bare.api.servers.values()][0]!.user_data).toContain("--internal-certs");
   });
 
-  it("falls back to the next server type when one is sold out; none left: a clear error and nothing left behind", async () => {
+  it("tries the cheapest type first, then the next when one is sold out, retired or never sold there; none left: a clear error and nothing left behind", async () => {
     const t = setup();
-    t.api.unavailable.add("cpx32@fsn1");
+    t.api.retired.add("cx33");
+    t.api.unavailable.add("cx43@fsn1");
     await t.provider.create(t.spec);
-    expect([...t.api.servers.values()][0]!.server_type).toBe("cx33");
+    expect([...t.api.servers.values()][0]!.server_type).toBe("cpx32");
 
     const u = setup();
-    u.api.unavailable.add("cpx32@fsn1").add("cx33@fsn1");
+    for (const type of ["cx33", "cx43", "cpx32", "cpx42"]) u.api.unavailable.add(`${type}@fsn1`);
     const failed = await u.provider.create(u.spec).catch((e: unknown) => e);
     expect(failed).toBeInstanceOf(ProviderError);
-    expect((failed as Error).message).toBe("No server of the sizes cpx32, cx33 is available in fsn1 right now (resource_unavailable). Try again later.");
+    expect((failed as Error).message).toBe("No server of the sizes cx33, cx43, cpx32, cpx42 is available in fsn1 right now (resource_unavailable). Try again later.");
     expect([u.api.servers.size, u.api.volumes.size, u.api.ips.size]).toEqual([0, 0, 0]);
+  });
+
+  it("a large host gets a large type, never a smaller one, when made and when woken; each size's types come from its own var", async () => {
+    const t = setup();
+    const made = await t.provider.create({ ...t.spec, size: SIZES.large });
+    expect([...t.api.servers.values()][0]!.server_type).toBe("cx43");
+    const ref = { ...t.ref(made.machineId, made.volumeId), size: SIZES.large };
+    await t.provider.stop(ref);
+    t.api.unavailable.add("cx43@fsn1").add("cpx42@fsn1");
+    await expect(t.provider.start({ ...ref, machineId: null }, IMAGE)).rejects.toThrow("No server of the sizes cx43, cpx42");
+
+    const own = setup({ serverTypes: { large: "ccx33" } });
+    await own.provider.create({ ...own.spec, size: SIZES.large });
+    expect([...own.api.servers.values()][0]!.server_type).toBe("ccx33");
+  });
+
+  it("every server is behind the deployment's one firewall: only 80, 443 and ping come in", async () => {
+    const t = setup();
+    await t.provider.create(t.spec);
+    await t.provider.create({ ...t.spec, hostId: "c-0123456789abcdef" });
+    expect(t.api.firewalls.size).toBe(1);
+    const firewall = [...t.api.firewalls.values()][0]!;
+    expect(firewall.rules.map((r) => r.port)).toEqual(["80", "443", undefined]);
+    expect([...t.api.servers.values()].map((s) => s.firewalls)).toEqual([[firewall.id], [firewall.id]]);
   });
 
   it("transient errors (locked, rate limit, 5xx) are retried; a create retried after a lost answer makes nothing twice", async () => {
@@ -106,7 +132,7 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     expect(await t.provider.start(t.ref(woken.machineId, made.volumeId), IMAGE)).toEqual(woken);
 
     await t.provider.stop(t.ref(woken.machineId, made.volumeId));
-    t.api.unavailable.add("cpx32@fsn1").add("cx33@fsn1");
+    for (const type of ["cx33", "cx43", "cpx32", "cpx42"]) t.api.unavailable.add(`${type}@fsn1`);
     await expect(t.provider.start(t.ref(null, made.volumeId), IMAGE)).rejects.toThrow("No server of the sizes");
     expect(t.api.servers.size).toBe(0);
     expect(t.api.volumes.size).toBe(1);
@@ -160,6 +186,16 @@ describe("the boot script", () => {
     expect(script.startsWith("#!/bin/bash\n")).toBe(true);
   });
 
+  it("gives the sandbox what it needs, closes SSH, and pulls the image only when the OS image lacks it", () => {
+    const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {} });
+    const run = script.split("\n").find((l) => l.startsWith("docker run -d --name aftermath "))!;
+    for (const o of ["seccomp", "apparmor", "systempaths"]) expect(run).toContain(`--security-opt ${o}=unconfined`);
+    expect(script).toContain("kernel.apparmor_restrict_unprivileged_userns=0");
+    expect(script).toContain("systemctl disable --now ssh.socket ssh.service");
+    expect(script).toContain("docker image inspect 'img:1' >/dev/null 2>&1 || docker pull 'img:1'");
+    expect(spawnSync("bash", ["-n"], { input: script, encoding: "utf8" })).toMatchObject({ status: 0, stderr: "" });
+  });
+
   it("mounts the volume at every boot and starts Docker only once it is mounted", () => {
     const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {} });
     expect(script).toContain('echo "$DEV $MNT ext4 discard,nofail,defaults 0 2" >> /etc/fstab');
@@ -188,10 +224,10 @@ describe("the boot script", () => {
     const prod = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined, deployment: "prod" });
     const staging = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined, deployment: "staging" });
     const bare = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined });
-    const spec = { hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: {} };
+    const spec = { hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard, image: IMAGE, env: ENV, secret: {} };
     await prod.create(spec);
     const asleep = await staging.create({ ...spec, hostId: "c-fedcba9876543210" });
-    await staging.stop({ hostId: "c-fedcba9876543210", region: "fsn1", size: SIZES.standard!, machineId: asleep.machineId, volumeId: asleep.volumeId, env: ENV });
+    await staging.stop({ hostId: "c-fedcba9876543210", region: "fsn1", size: SIZES.standard, machineId: asleep.machineId, volumeId: asleep.volumeId, env: ENV });
     expect([...api.volumes.values()].map((v) => v.labels["aftermath-deployment"]).sort()).toEqual(["prod", "staging"]);
     expect(await prod.serverHostIds()).toEqual(["c-0123456789abcdef"]);
     // Staging's host is asleep: a volume and no server. Nothing of it is listed for the sweep.
@@ -202,7 +238,7 @@ describe("the boot script", () => {
   it("names hosts <ip with dashes>.sslip.io by default", async () => {
     const api = fakeHetzner();
     const p = providerFromEnv({ HETZNER_TOKEN: TOKEN } as Env, api.fetch)!;
-    const made = await p.create({ hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: {} });
+    const made = await p.create({ hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard, image: IMAGE, env: ENV, secret: {} });
     expect(made.publicHost).toMatch(/^203-0-113-\d+\.sslip\.io$/);
   });
 });

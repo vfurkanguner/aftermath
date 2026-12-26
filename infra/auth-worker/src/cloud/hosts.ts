@@ -7,7 +7,7 @@ import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf
 import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
-import { DEFAULT_SIZE, ProviderError, SIZES, type CloudProvider, type HostRef } from "./provider.js";
+import { DEFAULT_SIZE, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
 /*
@@ -50,6 +50,8 @@ export interface HostRow {
   asleep_counted_at: number | null;
   sleep_requested_at: number | null;
   updating_at: number | null;
+  /** When its current server was asked for (its billed hours count from about then). */
+  server_started_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -112,7 +114,7 @@ const hostEnv = (id: string, authUrl: string): Record<string, string> => ({ AFTE
 const refOf = (row: HostRow): HostRef | null =>
   row.volume_id === null
     ? null
-    : { hostId: row.id, region: row.region, size: SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!, machineId: row.machine_id, volumeId: row.volume_id, env: hostEnv(row.id, row.auth_url) };
+    : { hostId: row.id, region: row.region, size: sizeOf(row.size), machineId: row.machine_id, volumeId: row.volume_id, env: hostEnv(row.id, row.auth_url) };
 
 const ALL: Permission[] = decodePermissions("project.read project.write board.manage machines.manage members.manage billing");
 
@@ -135,7 +137,7 @@ export const listHosts = async (ctx: Ctx): Promise<Response> => {
   return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [] } });
 };
 
-/** `POST /cloud/hosts` `{ name, teamId?, region? }`: creates a host for the caller or their team. */
+/** `POST /cloud/hosts` `{ name, teamId?, region?, size? }`: creates a host for the caller or their team. */
 export const createHost = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
@@ -151,6 +153,8 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   if (!allows(await permissionsIn(db, who.sub, owner), "manage")) return forbidden("creating the team's machines needs the machines permission");
   const region = body.region === undefined ? provider.regions[0] : body.region;
   if (typeof region !== "string" || !provider.regions.includes(region)) return badRequest(`region is one of: ${provider.regions.join(", ")}`);
+  const size = body.size === undefined ? DEFAULT_SIZE : body.size;
+  if (!isSizeName(size)) return badRequest(`size is one of: ${Object.keys(SIZES).join(", ")}`);
   const count = await db.prepare("SELECT COUNT(*) AS n FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ?").bind(owner.kind, owner.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= HOSTS_PER_OWNER) return json(409, { error: "too_many_hosts", error_description: `At most ${HOSTS_PER_OWNER} cloud hosts.` });
 
@@ -161,10 +165,10 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   const idleMinutes = Number.isInteger(idle) && idle >= IDLE_MINUTES_MIN && idle <= IDLE_MINUTES_MAX ? idle : DEFAULT_IDLE_MINUTES;
   await db
     .prepare(
-      `INSERT INTO cloud_hosts (id, owner_kind, owner_id, name, region, size, state, state_at, image, idle_minutes, last_active_at, control_hash, auth_url, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'waking', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cloud_hosts (id, owner_kind, owner_id, name, region, size, state, state_at, image, idle_minutes, last_active_at, control_hash, auth_url, created_by, created_at, server_started_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'waking', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, owner.kind, owner.id, name, region, DEFAULT_SIZE, ctx.nowS, img, idleMinutes, ctx.nowS, await sha256b64url(controlToken), ctx.issuer, who.sub, ctx.nowS)
+    .bind(id, owner.kind, owner.id, name, region, size, ctx.nowS, img, idleMinutes, ctx.nowS, await sha256b64url(controlToken), ctx.issuer, who.sub, ctx.nowS, ctx.nowS)
     .run();
   // The provider's work (a minute or more at Hetzner) goes on after the answer: the app gets the
   // host at once, waking. A run the runtime cuts off is finished or undone by the cron
@@ -174,7 +178,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
         const made = await provider.create({
           hostId: id,
           region,
-          size: SIZES[DEFAULT_SIZE]!,
+          size: SIZES[size],
           image: img,
           env: hostEnv(id, ctx.issuer),
           secret: { AFTERMATH_CONTROL_TOKEN: controlToken },
@@ -208,7 +212,7 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   if (ref === null) return;
   const img = image(ctx.env) ?? row.image;
   await countAsleep(db, row, ctx.nowS);
-  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS]);
+  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, server_started_at = ?, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS, ctx.nowS]);
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 
@@ -239,7 +243,7 @@ const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promis
 
 /** What the provider is asked to act on for a host that may have no volume stored (an interrupted creation). */
 const anyRef = (row: HostRow): HostRef =>
-  refOf(row) ?? { hostId: row.id, region: row.region, size: SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!, machineId: row.machine_id, volumeId: "", env: {} };
+  refOf(row) ?? { hostId: row.id, region: row.region, size: sizeOf(row.size), machineId: row.machine_id, volumeId: "", env: {} };
 
 /** Removes a host at the provider (everything it has there, found by its id), then its row. */
 const removeRow = async (db: D1Database, row: HostRow, provider: CloudProvider, nowS: number): Promise<void> => {
@@ -259,7 +263,7 @@ const countAsleep = async (db: D1Database, row: HostRow, nowS: number): Promise<
   const from = row.asleep_counted_at ?? row.state_at;
   const seconds = Math.max(0, Math.min(nowS - from, ASLEEP_GAP_MAX_S));
   if (seconds === 0) return;
-  const disk = (SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!).diskGb;
+  const disk = sizeOf(row.size).diskGb;
   await db.batch([
     db
       .prepare(
@@ -377,7 +381,7 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     // off is caught by the wake timeout, which removes any server and offers a retry).
     // Until the new server is stored, heartbeats are the old server's (it beats until it is shut
     // down) and must not mark the host running: `updating_at` holds that.
-    await setState(db, id, "waking", null, ctx.nowS, ", image = ?, updating_at = ?", [img, ctx.nowS]);
+    await setState(db, id, "waking", null, ctx.nowS, ", image = ?, updating_at = ?, server_started_at = ?", [img, ctx.nowS, ctx.nowS]);
     ctx.defer(() =>
       provider.update(ref, img).then(
         (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, updating_at = NULL WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
@@ -584,11 +588,18 @@ const sweepOrphans = async (db: D1Database, provider: CloudProvider, nowS: numbe
       continue;
     }
     const stopped = await provider
-      .stop({ hostId: id, region: "", size: SIZES[DEFAULT_SIZE]!, machineId: null, volumeId: "", env: {} })
+      .stop({ hostId: id, region: "", size: SIZES[DEFAULT_SIZE], machineId: null, volumeId: "", env: {} })
       .then(() => true, () => false);
     if (stopped) await db.prepare("DELETE FROM cloud_orphans WHERE host_id = ?").bind(id).run();
   }
 };
+
+/** Two cron runs and a shutdown fit in this: the server is gone before the next unit starts. */
+const SLEEP_BEFORE_UNIT_END_S = 10 * 60;
+
+/** Seconds left of the unit of server time that is already billed (0 when its start is unknown). */
+const paidTimeLeft = (row: HostRow, provider: CloudProvider, nowS: number): number =>
+  row.server_started_at === null ? 0 : provider.billedUnitS - ((nowS - row.server_started_at) % provider.billedUnitS);
 
 /**
  * The tick (cron, every 5 minutes): idle hosts go to sleep, sleeping hosts with a schedule due wake,
@@ -610,7 +621,12 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     )
     .bind(nowS, nowS, nowS + SCHEDULE_GRACE_S)
     .all<HostRow>();
-  for (const row of idle) await sleepRow(ctx, row, provider);
+  for (const row of idle) {
+    // An idle host stays up while the hour it is in is paid for anyway: whoever comes back meanwhile
+    // finds it awake, and it costs nothing more. One a person put to sleep goes at once.
+    if (row.sleep_requested_at === null && paidTimeLeft(row, provider, nowS) > SLEEP_BEFORE_UNIT_END_S) continue;
+    await sleepRow(ctx, row, provider);
+  }
 
   // A schedule wakes a host only when it falls due after the host went to sleep (`state_at`): one
   // that was already due then (a person put it to sleep, or it went idle) does not undo that sleep.

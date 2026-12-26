@@ -1,4 +1,4 @@
-import { ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type Woken } from "./provider.js";
+import { ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type SizeName, type Woken } from "./provider.js";
 
 /*
  * Hetzner Cloud (the owner's choice, 2026-12-12), over its REST API with the Worker's
@@ -28,14 +28,29 @@ export const HOST_LABEL = "aftermath-host";
  * touches the first one's. Without it, nothing is swept.
  */
 export const DEPLOYMENT_LABEL = "aftermath-deployment";
-/** 4 vCPU / 8 GB x86, in order: AMD (every location), then Intel/AMD cost-optimized (EU). */
-export const DEFAULT_SERVER_TYPES = ["cpx32", "cx33"];
+/**
+ * Each size's x86 types, cheapest first (June 2026 prices). The cost-optimized CX types are often
+ * sold out and only in the EU, so a CPX follows them. A standard host may land on an 8 vCPU / 16 GB
+ * type: a host's volume ties it to one location, and a bigger server beats one that cannot wake.
+ */
+export const DEFAULT_SERVER_TYPES: Readonly<Record<SizeName, readonly string[]>> = {
+  standard: ["cx33", "cx43", "cpx32", "cpx42"],
+  large: ["cx43", "cpx42"],
+};
 /** EU first (the default is the first), then US. */
 export const DEFAULT_LOCATIONS = ["fsn1", "nbg1", "hel1", "ash", "hil"];
 /** Ubuntu with Docker preinstalled (a Hetzner app image). */
 export const DEFAULT_OS_IMAGE = "docker-ce";
 /** Errors that mean "this server type is not available here now": try the next type. */
 const UNAVAILABLE = new Set(["resource_unavailable", "placement_error", "server_type_unavailable"]);
+/** The same said as a bad request: a type this location never had, or one Hetzner has retired. */
+const typeRefused = (error: HetznerError): boolean =>
+  UNAVAILABLE.has(error.code) || ((error.code === "invalid_input" || error.code === "not_found") && /server.?type/i.test(error.message));
+/** All that may reach a host from outside: Caddy (80 for its certificate, 443) and ping. No SSH. */
+const FIREWALL_RULES = [
+  ...["80", "443"].map((port) => ({ direction: "in", protocol: "tcp", port, source_ips: ["0.0.0.0/0", "::/0"] })),
+  { direction: "in", protocol: "icmp", source_ips: ["0.0.0.0/0", "::/0"] },
+];
 /** Errors worth retrying as they are. */
 const TRANSIENT = new Set(["locked", "conflict", "rate_limit_exceeded", "unavailable", "timeout"]);
 const TRIES = 4;
@@ -45,8 +60,8 @@ const SHUTDOWN_WAIT_MS = 30_000;
 export interface HetznerOptions {
   token: string;
   fetch: typeof fetch;
-  /** Comma-separated (`HETZNER_SERVER_TYPES`). */
-  serverTypes?: string | undefined;
+  /** Comma-separated per size (`HETZNER_SERVER_TYPES`, `HETZNER_SERVER_TYPES_LARGE`). */
+  serverTypes?: Partial<Record<SizeName, string | undefined>> | undefined;
   /** Comma-separated (`HETZNER_LOCATIONS`). */
   locations?: string | undefined;
   osImage?: string | undefined;
@@ -93,7 +108,7 @@ interface Server {
   public_net?: { ipv4?: { ip: string } | null } | null;
 }
 
-const list = (value: string | undefined, fallback: string[]): string[] => {
+const list = (value: string | undefined, fallback: readonly string[]): readonly string[] => {
   const items = (value ?? "")
     .split(",")
     .map((s) => s.trim())
@@ -105,6 +120,9 @@ const list = (value: string | undefined, fallback: string[]): string[] => {
 const sq = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+
+/** What bubblewrap needs of Docker (`infra/cloud-host/README.md`, "Sandbox"): the server is the boundary, not the container. */
+const SANDBOX_FLAGS = ["seccomp", "apparmor", "systempaths"].map((o) => `--security-opt ${o}=unconfined`).join(" ");
 
 /**
  * The server's cloud-init script. `secret` is given only on the host's first boot: it is written
@@ -126,6 +144,15 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     "#!/bin/bash",
     "# Aftermath cloud host (Cloud 3): written by the control plane; runs once per server.",
     "set -euo pipefail",
+    // Nobody signs in to a host: no SSH (Hetzner sets a root password when a server has no key).
+    "systemctl disable --now ssh.socket ssh.service >/dev/null 2>&1 || true",
+    // Ubuntu lets no unprivileged program make a user namespace; bubblewrap (the sandbox) needs one.
+    "if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then",
+    "  echo 'kernel.apparmor_restrict_unprivileged_userns=0' > /etc/sysctl.d/60-aftermath.conf",
+    "  sysctl -q -p /etc/sysctl.d/60-aftermath.conf",
+    "fi",
+    // A heavy build slows down before it is killed. On the system disk, which goes with the server.
+    "if [ ! -e /swapfile ]; then fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap -q /swapfile && swapon /swapfile || true; fi",
     `DEV=/dev/disk/by-id/scsi-0HC_Volume_${o.volumeId}`,
     "MNT=/mnt/aftermath",
     'for i in $(seq 90); do [ -e "$DEV" ] && break; sleep 2; done',
@@ -156,8 +183,9 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     // The server's own access token (the headless entry needs one): made once, kept on the volume.
     '[ -e "$SECRETS/token" ] || { umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token"; }',
     "docker network create aftermath >/dev/null 2>&1 || true",
-    `docker pull ${sq(o.image)}`,
-    `docker run -d --name aftermath --restart unless-stopped --network aftermath -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
+    // A baked OS image (`bake-image.sh`) already has it.
+    `docker image inspect ${sq(o.image)} >/dev/null 2>&1 || docker pull ${sq(o.image)}`,
+    `docker run -d --name aftermath --restart unless-stopped --network aftermath ${SANDBOX_FLAGS} -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
     // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
     // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
     // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
@@ -167,7 +195,7 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
 };
 
 export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
-  const serverTypes = list(opts.serverTypes, DEFAULT_SERVER_TYPES);
+  const typesOf = (size: SizeName) => list(opts.serverTypes?.[size], DEFAULT_SERVER_TYPES[size]);
   const locations = list(opts.locations, DEFAULT_LOCATIONS);
   const osImage = opts.osImage?.trim() || DEFAULT_OS_IMAGE;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -247,10 +275,28 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     ).primary_ip;
   };
 
+  /** The deployment's one firewall, made when missing; the owner's own changes to it are kept. */
+  const ensureFirewall = async (): Promise<number> => {
+    const firewallName = `aftermath-${deployment ?? "hosts"}`;
+    const had = async () => (await api<{ firewalls: { id: number }[] }>("GET", `/firewalls?name=${encodeURIComponent(firewallName)}`)).firewalls[0]?.id;
+    const id = await had();
+    if (id !== undefined) return id;
+    try {
+      const labels = deployment === undefined ? {} : { [DEPLOYMENT_LABEL]: deployment };
+      return (await api<{ firewall: { id: number } }>("POST", "/firewalls", { name: firewallName, labels, rules: FIREWALL_RULES })).firewall.id;
+    } catch (error) {
+      // Another host's creation made it meanwhile.
+      const now = error instanceof HetznerError && error.code === "uniqueness_error" ? await had() : undefined;
+      if (now === undefined) throw error;
+      return now;
+    }
+  };
+
   /** A server on the host's volume and address; an earlier attempt's server is reused. */
   const ensureServer = async (
     hostId: string,
     location: string,
+    size: SizeName,
     volume: Volume,
     ip: PrimaryIp,
     image: string,
@@ -261,6 +307,8 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     const [had] = await find<Server>("servers", hostId);
     if (had !== undefined) return { machineId: String(had.id), publicHost };
     const userData = cloudInit({ volumeId: String(volume.id), image, publicHost, env, ...(secret === undefined ? {} : { secret }) });
+    const firewall = await ensureFirewall();
+    const serverTypes = typesOf(size);
     let lastUnavailable: HetznerError | undefined;
     for (const serverType of serverTypes) {
       try {
@@ -273,13 +321,14 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
           automount: false,
           user_data: userData,
           labels: labels(hostId),
+          firewalls: [{ firewall }],
           public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: ip.id },
           start_after_create: true,
         });
         await settle(made.action);
         return { machineId: String(made.server.id), publicHost };
       } catch (error) {
-        if (error instanceof HetznerError && UNAVAILABLE.has(error.code)) {
+        if (error instanceof HetznerError && typeRefused(error)) {
           lastUnavailable = error;
           continue;
         }
@@ -331,6 +380,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
 
   return {
     name: "hetzner",
+    billedUnitS: 3600,
     regions: locations,
 
     create: (spec: CreateSpec): Promise<Created> =>
@@ -338,7 +388,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         try {
           const volume = await ensureVolume(spec.hostId, spec.region, spec.size.diskGb);
           const ip = await ensureIp(spec.hostId, spec.region);
-          const server = await ensureServer(spec.hostId, spec.region, volume, ip, spec.image, spec.env, spec.secret);
+          const server = await ensureServer(spec.hostId, spec.region, spec.size.name, volume, ip, spec.image, spec.env, spec.secret);
           return { machineId: server.machineId, volumeId: String(volume.id), publicHost: server.publicHost };
         } catch (error) {
           // Nothing half-made is left behind (and billed): the host is created again from scratch.
@@ -353,7 +403,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
         const ip = await ensureIp(host.hostId, host.region);
         try {
-          return await ensureServer(host.hostId, host.region, volume, ip, image, host.env);
+          return await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env);
         } catch (error) {
           // A server that was half made is removed; the volume and address stay for the retry.
           await removeServers(host.hostId).catch(() => undefined);
@@ -375,7 +425,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
         const ip = await ensureIp(host.hostId, host.region);
         try {
-          return await ensureServer(host.hostId, host.region, volume, ip, image, host.env);
+          return await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env);
         } catch (error) {
           // As in start: a server half made is removed, not left running (and billed) uncounted.
           await removeServers(host.hostId).catch(() => undefined);

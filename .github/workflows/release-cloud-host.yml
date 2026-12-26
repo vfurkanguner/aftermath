@@ -1,0 +1,57 @@
+# Builds the cloud host image, smoke-tests it and pushes it to GHCR; with `bake`, also makes the
+# Hetzner snapshot hosts boot from. Only by hand. It changes no running host: hosts move when the
+# auth Worker's CLOUD_IMAGE and HETZNER_OS_IMAGE do.
+name: Release cloud host image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The image's tag, e.g. 2026.12.1 (never reuse one)"
+        required: true
+      bake:
+        description: "Also bake the Hetzner snapshot (needs the HETZNER_TOKEN secret)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-cloud-host
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: The tag is well formed and new
+        run: |
+          echo "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){2}(-[a-z0-9]+)?$' || { echo "not a version: $VERSION"; exit 1; }
+          IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/aftermath-host:$VERSION"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          printf %s "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then echo "$IMAGE exists already"; exit 1; fi
+      - name: Let bubblewrap make user namespaces (Ubuntu forbids it)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and smoke test
+        run: sh infra/cloud-host/smoke.sh
+      - name: Push
+        run: docker push "$IMAGE"
+      - name: Bake the Hetzner snapshot
+        if: inputs.bake
+        env:
+          HETZNER_TOKEN: ${{ secrets.HETZNER_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          ID="$(sh infra/cloud-host/bake-image.sh "$IMAGE")"
+          echo "HETZNER_OS_IMAGE=$ID, CLOUD_IMAGE=$IMAGE" >> "$GITHUB_STEP_SUMMARY"

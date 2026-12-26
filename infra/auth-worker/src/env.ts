@@ -85,11 +85,13 @@ export interface Env {
   CLOUD_IDLE_MINUTES?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
   HETZNER_TOKEN?: string;
-  /** Server types to try in order (comma-separated; a sold-out one falls to the next). */
+  /** A standard host's server types to try in order (comma-separated; a sold-out one falls to the next). */
   HETZNER_SERVER_TYPES?: string;
+  /** The same for a large host. */
+  HETZNER_SERVER_TYPES_LARGE?: string;
   /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
   HETZNER_LOCATIONS?: string;
-  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker); the Aftermath image runs on it in Docker. */
+  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker; or the id of a snapshot made by `infra/cloud-host/bake-image.sh`); the Aftermath image runs on it in Docker. */
   HETZNER_OS_IMAGE?: string;
   /**
    * The suffix of hosts' public names: `<ip with dashes>.<suffix>` (e.g. `203-0-113-10.sslip.io`),
