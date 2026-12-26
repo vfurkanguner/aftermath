@@ -110,8 +110,8 @@ export type FakeIssuer = {
   cloudWakes(): string[];
   /** Turns the prepaid balance on, at `cents` (off until called: cloud hosts are free). */
   setCloudBalance(cents: number): void;
-  /** The amounts the app asked a payment page for, and the sizes it created hosts with. */
-  cloudCheckouts(): number[];
+  /** The amounts the app asked a payment page for (`<team>:<amount>` for a team), and the sizes it created hosts with. */
+  cloudCheckouts(): (number | string)[];
   cloudSizes(): string[];
   /**
    * Settings › Organization and Share board: the real Worker's teams and boards routes
@@ -159,7 +159,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const cloud = new Map<string, FakeCloudHost & { sub: string }>();
   const wakes: string[] = [];
   let balance: { cents: number } | null = null;
-  const checkouts: number[] = [];
+  const checkouts: (number | string)[] = [];
   const sizes: string[] = [];
   const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
   const lookups: string[] = [];
@@ -366,18 +366,20 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
     }
     if (req.method === "GET" && path === "/cloud/billing") {
+      const teamId = new URL(req.url ?? "", issuer).searchParams.get("teamId");
       return json(res, 200, {
         on: balance !== null,
         canPay: true,
-        balanceCents: balance?.cents ?? 0,
+        teamName: teamId === null ? null : "Lab",
+        balanceCents: teamId === null ? (balance?.cents ?? 0) : 300,
         prices: { standard: { hourCents: 20, monthCents: 7500 }, large: { hourCents: 40, monthCents: 15000 } },
         diskDayCents: 17,
         topUp: { choices: [2000, 5000, 10_000] },
       });
     }
     if (req.method === "POST" && path === "/cloud/billing/checkout") {
-      const { cents } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number };
-      checkouts.push(cents ?? 0);
+      const { cents, teamId } = JSON.parse((await bodyOf(req)) || "{}") as { cents?: number; teamId?: string };
+      checkouts.push(teamId === undefined ? (cents ?? 0) : `${teamId}:${cents ?? 0}`);
       return json(res, 200, { url: `https://checkout.stripe.test/pay/${checkouts.length}` });
     }
     if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });

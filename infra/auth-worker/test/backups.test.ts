@@ -129,6 +129,21 @@ describe("a host whose disk is gone", () => {
     expect((await t.host(t.fake.restored[1]!.AFTERMATH_CONTROL_TOKEN!, "/cloud/host/heartbeat", { active: false })).status).toBe(200);
   });
 
+  it("whose backup can't be read fails at the next cron run, not hours later, and can be tried again; no other host can say that", async () => {
+    const t = await lost(true);
+    const token = t.fake.restored[0]!.AFTERMATH_CONTROL_TOKEN!;
+    expect((await t.host(token, "/cloud/host/backup/failed")).status).toBe(200);
+    expect(await t.view(t.a.id)).toMatchObject({ state: "waking" });
+    await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+    expect(await t.view(t.a.id)).toMatchObject({ state: "wake_failed", stateDetail: "Bringing it back from its backup did not finish. Try again." });
+    expect(t.fake.servers.size).toBe(0);
+    await t.api(`/cloud/hosts/${t.a.id}/wake`, "POST");
+    expect(t.fake.restored).toHaveLength(2);
+    const b = await t.create();
+    expect((await t.host(b.token, "/cloud/host/backup/failed")).status).toBe(409);
+    expect(await t.view(b.id)).toMatchObject({ state: "running" });
+  });
+
   it("without a backup is never given an empty disk: it says the disk is gone", async () => {
     for (const t of [await lost(false), await lost(true, {})]) {
       expect(await t.view(t.a.id)).toMatchObject({ state: "wake_failed", stateDetail: "This host's disk is gone." });

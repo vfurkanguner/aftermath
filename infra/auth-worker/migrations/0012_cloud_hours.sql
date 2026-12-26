@@ -11,6 +11,8 @@ CREATE TABLE cloud_hours (
   -- `YYYY-MM` (UTC) of `hour_at`: a host's monthly cap counts within it.
   month TEXT NOT NULL,
   cents INTEGER NOT NULL,
+  -- 1: taken from a prepaid balance. 0: counted while hosts ran free (no Stripe key), never owed.
+  prepaid INTEGER NOT NULL,
   PRIMARY KEY (host_id, hour_at)
 );
 CREATE INDEX cloud_hours_owner ON cloud_hours(owner_kind, owner_id, hour_at);

@@ -1,7 +1,8 @@
 import type { Env } from "../env.js";
 import type { Owner } from "./access.js";
-import { balanceOf, balanceOn, emailOwner } from "./balance.js";
+import { balanceOf, emailOwner } from "./balance.js";
 import type { HostRow } from "./hosts.js";
+import { balanceOn } from "./hours.js";
 
 /*
  * The disk of a sleeping host nobody pays for: kept for 30 days after the balance is used up, then

@@ -162,9 +162,9 @@ export interface AccountClient {
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
   readonly cloudUsage: () => Promise<unknown>;
   /** The prepaid cloud balance and prices (the Worker's answer, decoded by the caller). */
-  readonly cloudBilling: () => Promise<unknown>;
+  readonly cloudBilling: (teamId?: string) => Promise<unknown>;
   /** A payment page to add `cents` to the balance, or why there is none. */
-  readonly cloudTopUp: (cents: number) => Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  readonly cloudTopUp: (cents: number, teamId?: string) => Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
    * (checked by the caller), null when the team set none, undefined when it could not be read.
@@ -441,16 +441,16 @@ export const makeAccountClient = (opts: {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
       return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
     },
-    cloudBilling: async () => {
-      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+    cloudBilling: async (teamId) => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}${teamId === undefined ? "" : `?teamId=${encodeURIComponent(teamId)}`}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
       return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
     },
-    cloudTopUp: async (cents) => {
+    cloudTopUp: async (cents, teamId) => {
       const response = await withAccess((token) =>
         call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/checkout`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ cents }),
+          body: JSON.stringify({ cents, ...(teamId === undefined ? {} : { teamId }) }),
         }),
       );
       const body = (await response?.json().catch(() => null)) as { url?: unknown; error_description?: unknown } | null;

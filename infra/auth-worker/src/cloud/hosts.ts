@@ -8,8 +8,8 @@ import { decodePermissions, type Permission } from "../../../../packages/contrac
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
 import { backupsOn, deleteBackups } from "./backups.js";
-import { balanceEmpty, balanceOf, balanceOn, countDiskDays, covers, isLow, notifyBalance } from "./balance.js";
-import { countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
+import { balanceEmpty, balanceOf, countDiskDays, covers, isLow, notifyBalance, startingCents } from "./balance.js";
+import { balanceOn, countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
 import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
 import { tendUnpaid } from "./unpaid.js";
 import { reachedLimits } from "./usage.js";
@@ -664,23 +664,30 @@ const sleepUnpaid = async (ctx: Ctx, provider: CloudProvider): Promise<void> => 
     let held = owners.get(key);
     if (held === undefined) {
       const balance = await balanceOf(env.DB, owner);
-      held = { owner, balance, left: balance, hourly: 0 };
+      held = { owner, balance, left: balance - (await startingCents(env, owner, null, nowS)), hourly: 0 };
       owners.set(key, held);
     }
-    const next = await nextHourCents(env, row.size, row.id, nowS);
+    const hourLeft = soldTimeLeft(row, nowS);
+    const next = await nextHourCents(env, row.size, row.id, nowS + hourLeft);
     if (next <= Math.max(0, held.left)) {
       held.left -= next;
       held.hourly += next;
       continue;
     }
-    const hourLeft = 3600 - ((nowS - row.up_since!) % 3600);
-    if (hourLeft <= SLEEP_BEFORE_UNIT_END_S && (await sleepRow(ctx, row, provider))) await notifyBalance(env, owner, "empty", held.balance, nowS);
+    if (hourLeft > SLEEP_BEFORE_UNIT_END_S) continue;
+    // Kept until it sleeps: a stop the provider refused is tried again at the next tick, not an hour later.
+    await env.DB.prepare("UPDATE cloud_hosts SET sleep_requested_at = ? WHERE id = ? AND state = 'running'").bind(nowS, row.id).run();
+    await sleepRow(ctx, row, provider);
+    await notifyBalance(env, owner, "empty", held.balance, nowS);
   }
   for (const { owner, balance, hourly } of owners.values()) if (isLow(balance, hourly)) await notifyBalance(env, owner, "low", balance, nowS);
 };
 
 /** Two cron runs and a shutdown fit in this: the server is gone before the next unit starts. */
 const SLEEP_BEFORE_UNIT_END_S = 10 * 60;
+
+/** Seconds left of the hour its owner has paid for (counted from when it came up, so not the server's own). */
+const soldTimeLeft = (row: HostRow, nowS: number): number => (row.up_since === null ? 0 : 3600 - ((nowS - row.up_since) % 3600));
 
 /** Seconds left of the unit of server time that is already billed (0 when its start is unknown). */
 const paidTimeLeft = (row: HostRow, provider: CloudProvider, nowS: number): number =>
@@ -709,7 +716,9 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   for (const row of idle) {
     // An idle host stays up while the hour it is in is paid for anyway: whoever comes back meanwhile
     // finds it awake, and it costs nothing more. One a person put to sleep goes at once.
-    if (row.sleep_requested_at === null && paidTimeLeft(row, provider, nowS) > SLEEP_BEFORE_UNIT_END_S) continue;
+    // An update or a restore moves the server's hour away from the one its owner pays: the first to end counts.
+    const left = Math.min(paidTimeLeft(row, provider, nowS), balanceOn(env) && row.up_since !== null ? soldTimeLeft(row, nowS) : Number.POSITIVE_INFINITY);
+    if (row.sleep_requested_at === null && left > SLEEP_BEFORE_UNIT_END_S) continue;
     await sleepRow(ctx, row, provider);
   }
 
@@ -720,7 +729,9 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .bind(nowS)
     .all<HostRow>();
   for (const row of due) {
-    if (!(await covers(env, ownerOf(row), row.size, row.id, nowS).catch(() => false))) continue; // Its schedule runs once the balance covers it.
+    const covered = await covers(env, ownerOf(row), row.size, row.id, nowS).catch(() => null);
+    if (covered === false) await notifyBalance(env, ownerOf(row), "skipped", await balanceOf(db, ownerOf(row)), nowS);
+    if (covered !== true) continue; // Its schedule runs once the balance covers it.
     await wakeRow(ctx, row, provider).catch((error: unknown) => console.error(`cloud: ${row.id} was not woken for its schedule`, error));
   }
 

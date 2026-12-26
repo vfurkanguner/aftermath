@@ -407,6 +407,8 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
       wrap(async () => {
         const [had] = await find<Volume>("volumes", host.hostId);
         if (had === undefined && restore === undefined) throw new DiskGoneError("This host's disk is gone at Hetzner Cloud.");
+        // A server of an earlier try has that try's token: this one brings its own.
+        if (restore !== undefined) await removeServers(host.hostId);
         const volume = had ?? (await ensureVolume(host.hostId, host.region, host.size.diskGb));
         const ip = await ensureIp(host.hostId, host.region);
         try {

@@ -135,6 +135,8 @@ export const CloudHostStatus = Schema.Struct({
   /** Why a wake or creation failed, in words the control plane chose. */
   detail: Schema.NullOr(Schema.String),
   limitsReached: Schema.Array(CloudLimitReached),
+  /** The team that owns it, and pays for it (null or absent: the account itself). */
+  teamId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type CloudHostStatus = typeof CloudHostStatus.Type;
 
@@ -324,6 +326,8 @@ const CloudPrice = Schema.Struct({ hourCents: Schema.Number, monthCents: Schema.
 export const CloudBilling = Schema.Struct({
   /** False: this account server takes no payments and holds no host back. */
   on: Schema.Boolean,
+  /** The team whose balance this is (null or absent: the account's own). */
+  teamName: Schema.optional(Schema.NullOr(Schema.String)),
   canPay: Schema.Boolean,
   balanceCents: Schema.Number,
   prices: Schema.Struct({ standard: Schema.optional(CloudPrice), large: Schema.optional(CloudPrice) }),
@@ -439,6 +443,7 @@ export const MACHINES_COPY = {
   },
   balance: {
     title: "Cloud balance",
+    teamTitle: "Cloud balance of {team}",
     note: "Cloud machines use it by the started hour. When it runs out they go to sleep, and 30 days later they are deleted with their files. We email you first.",
     left: "Balance",
     month: "Used this month",
@@ -506,10 +511,10 @@ export const MachineRpcs = RpcGroup.make(
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
   /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
   Rpc.make("CreateCloudHost", { payload: { name: Schema.String, size: Schema.optional(CloudSize) }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
-  /** The prepaid cloud balance and prices; null when not available. */
-  Rpc.make("GetCloudBilling", { payload: {}, success: Schema.NullOr(CloudBilling), error: DbError }),
+  /** The prepaid cloud balance (a team's, with `teamId`) and prices; null when not available. */
+  Rpc.make("GetCloudBilling", { payload: { teamId: Schema.optional(Schema.String) }, success: Schema.NullOr(CloudBilling), error: DbError }),
   /** A payment page to add `cents` to the balance: the app opens its `url` in the browser. */
-  Rpc.make("StartCloudTopUp", { payload: { cents: Schema.Number }, success: Schema.Struct({ url: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  Rpc.make("StartCloudTopUp", { payload: { cents: Schema.Number, teamId: Schema.optional(Schema.String) }, success: Schema.Struct({ url: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
   Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /** Cloud 3: this account's cloud usage this month and its spend limits; null when not available. */

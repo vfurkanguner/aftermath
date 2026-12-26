@@ -30,8 +30,13 @@ restic() { docker run --rm --cpu-shares 128 --env-file "$KEYS" -v "$MNT/home:/ho
 
 if [ "\${1:-}" = restore ]; then
   [ ! -e "$MNT/.restored" ] || exit 0
-  ask "" > "$KEYS"
-  restic restore latest --target /
+  # No other server of this host runs now: any lock is one a server left when it went down.
+  try() { ask "" > "$KEYS" && restic unlock --remove-all && restic restore latest --target /; }
+  for wait in 10 30 60 0; do
+    if try; then break; fi
+    if [ "$wait" = 0 ]; then ask /failed >/dev/null; exit 1; fi
+    sleep "$wait"
+  done
   if [ -e "$MNT/home/.aftermath/backup.db" ]; then
     rm -f "$MNT/home/.aftermath/aftermath.db-wal" "$MNT/home/.aftermath/aftermath.db-shm"
     mv "$MNT/home/.aftermath/backup.db" "$MNT/home/.aftermath/aftermath.db"
@@ -56,8 +61,9 @@ restic backup --host aftermath --one-file-system \\
   --exclude "$DATA/aftermath.db" --exclude "$DATA/aftermath.db-wal" --exclude "$DATA/aftermath.db-shm" /home/aftermath || code=$?
 rm -f "$MNT/home/.aftermath/backup.db"
 [ "$code" = 0 ] || [ "$code" = 3 ]
-touch "$MNT/.backed-up"
+# First told, then not repeated today: a backup the control plane does not know is never restored.
 ask /done >/dev/null
+touch "$MNT/.backed-up"
 restic forget --host aftermath --group-by host --keep-daily 7 --keep-weekly 4 --prune
 `;
 

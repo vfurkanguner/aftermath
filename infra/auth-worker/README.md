@@ -258,8 +258,11 @@ both `STRIPE_SECRET_KEY` and a size's price are set; otherwise hosts run free an
   sleeping host is **removed with its files and backups** (`src/cloud/unpaid.ts`,
   `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without both sent, nothing
   is deleted, so a deployment without email never deletes. Any money in the balance ends the count.
-- Only Stripe's signed webhook adds money. A payment counts once; a refund takes back its share; a
-  dispute takes the payment back until it is won.
+- Only Stripe's signed webhook adds money. A payment counts once; a refund or a dispute takes back
+  the share it is about, never more than the payment brought, a dispute until it is won. One that
+  comes before its payment is kept (`cloud_takebacks`) and counts once the payment is here.
+- Hours and disk days counted before Stripe is set up are never owed (`prepaid = 0`).
+- A schedule the balance does not cover is skipped, with one email until the next payment.
 
 | Path | Who | What |
 | --- | --- | --- |
@@ -311,6 +314,7 @@ volume snapshots, so each host backs its disk up itself, with restic, into one R
 | --- | --- | --- |
 | `POST /cloud/host/backup` | the host | Its keys, repository and password, as `NAME=value` lines. 503 while not set up. |
 | `POST /cloud/host/backup/done` | the host | A backup was stored (`backupAt` of the host). |
+| `POST /cloud/host/backup/failed` | the host | It could not be filled from its backup after four tries: the next cron run stops its server and marks it `wake_failed`; a wake then starts over. |
 
 Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
 bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not

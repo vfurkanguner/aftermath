@@ -123,11 +123,34 @@ describe("paying into the balance", () => {
     expect((await t.ada.billing()).balanceCents).toBe(0);
     await t.event("charge.refunded", { payment_intent: "pi_unknown", amount_refunded: 9999 });
     await t.pay(t.ada, 5000, "pi_2");
-    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", status: "needs_response" });
+    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", amount: 5000, status: "needs_response" });
     expect((await t.ada.billing()).balanceCents).toBe(0);
-    await t.event("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_2", status: "won" });
-    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", status: "needs_response" });
+    await t.event("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_2", amount: 5000, status: "won" });
+    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_2", amount: 5000, status: "needs_response" });
     expect((await t.ada.billing()).balanceCents).toBe(5000);
+  });
+
+  it("a refund or dispute that comes before its payment still counts once the payment is here", async () => {
+    const t = await world();
+    await t.event("charge.refunded", { payment_intent: "pi_1", amount_refunded: 5000 });
+    await t.event("charge.dispute.created", { id: "dp_2", payment_intent: "pi_2", amount: 2000, status: "needs_response" });
+    expect(await t.ada.billing()).toMatchObject({ balanceCents: 0, entries: [] });
+    await t.pay(t.ada, 5000, "pi_1");
+    await t.pay(t.ada, 2000, "pi_2");
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+    await t.event("charge.dispute.closed", { id: "dp_2", payment_intent: "pi_2", amount: 2000, status: "won" });
+    expect((await t.ada.billing()).balanceCents).toBe(2000);
+  });
+
+  it("a refund and a dispute of one payment take back what each is about, never more than was paid", async () => {
+    const t = await world();
+    await t.pay(t.ada, 3000, "pi_0");
+    await t.pay(t.ada, 5000, "pi_1");
+    await t.event("charge.refunded", { payment_intent: "pi_1", amount_refunded: 2500 });
+    await t.event("charge.dispute.created", { id: "dp_1", payment_intent: "pi_1", amount: 2000, status: "needs_response" });
+    expect((await t.ada.billing()).balanceCents).toBe(3500);
+    await t.event("charge.dispute.created", { id: "dp_2", payment_intent: "pi_1", amount: 5000, status: "needs_response" });
+    expect((await t.ada.billing()).balanceCents).toBe(3000);
   });
 
   it("the welcome credit comes with an account's first payment only", async () => {
@@ -146,7 +169,7 @@ describe("paying into the balance", () => {
     expect((await bob.api(`/cloud/billing?teamId=${team}`)).status).toBe(403);
     await bob.api(`/cloud/teams/${team}/join`, "POST");
     await t.event("checkout.session.completed", t.session(t.ada, 2000, "pi_1", { metadata: { aftermath: "cloud_balance", owner_kind: "team", owner_id: team, account_id: t.ada.id } }));
-    expect(await bob.billing(`?teamId=${team}`)).toMatchObject({ balanceCents: 2000, canPay: false });
+    expect(await bob.billing(`?teamId=${team}`)).toMatchObject({ balanceCents: 2000, canPay: false, teamName: "Lab" });
     expect((await t.ada.billing()).balanceCents).toBe(0);
     expect((await bob.api("/cloud/billing/checkout", "POST", { teamId: team, cents: 2000 })).status).toBe(403);
     expect((await t.ada.api("/cloud/billing/checkout", "POST", { teamId: team, cents: 2000 })).status).toBe(200);
@@ -263,6 +286,104 @@ describe("a host runs as long as the balance covers it", () => {
       await free.days(60);
       expect(await free.exists()).toBe(true);
     });
+  });
+
+  it("what ran while hosts were free is never owed once Stripe is set up", async () => {
+    const t = await world({ STRIPE_SECRET_KEY: "" });
+    await t.create();
+    await t.beat();
+    await t.run(5 * 60);
+    t.w.env.STRIPE_SECRET_KEY = "sk_test_x";
+    expect(await t.ada.billing()).toMatchObject({ on: true, balanceCents: 0 });
+  });
+
+  /** A balance of exactly `cents`. */
+  const leave = (t: Awaited<ReturnType<typeof world>>, cents: number) => {
+    const paid = Number((t.w.sqlite.prepare("SELECT (SELECT COALESCE(SUM(cents), 0) FROM cloud_credits) - (SELECT COALESCE(SUM(cents), 0) FROM cloud_hours) - (SELECT COALESCE(SUM(cents), 0) FROM cloud_disk_days) AS n").get() as { n: number }).n);
+    t.w.sqlite.prepare("INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, at) VALUES (?, 'account', ?, 'refund', ?, 0)").run(`set-${cents}-${paid}`, t.ada.id, cents - paid);
+  };
+
+  it("one hour's balance starts one host, not several at once", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    await t.pay(t.ada, 2000);
+    const ids = [await t.create(), await t.create()].map((h) => h.id);
+    for (const n of [0, 1]) await t.beat(n);
+    for (const id of ids) await t.ada.api(`/cloud/hosts/${id}/sleep`, "POST");
+    t.w.advance(60);
+    leave(t, 20);
+    const wakes = [];
+    for (const id of ids) wakes.push((await t.ada.api(`/cloud/hosts/${id}/wake`, "POST")).status);
+    expect(wakes).toEqual([200, 402]);
+    // Up, its hour not counted by the cron yet: still spent.
+    await t.beat(0);
+    expect((await t.ada.api(`/cloud/hosts/${ids[1]}/wake`, "POST")).status).toBe(402);
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+  });
+
+  it("a stop the provider refused at the end of the hour is tried again at the next tick", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    await t.pay(t.ada, 2000);
+    const { id } = await t.create();
+    await t.beat();
+    await t.run(5);
+    leave(t, 0);
+    t.fake.failing.add("stop");
+    await t.run(60);
+    expect(await t.state(id)).toBe("running");
+    t.fake.failing.delete("stop");
+    await t.run(5);
+    expect(await t.state(id)).toBe("asleep");
+  });
+
+  it("a host at its monthly cap needs a balance again for the hour that starts the next month", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20:20" });
+    await t.pay(t.ada, 2000);
+    // Up from 23:05 on the last day of the year.
+    t.w.advance((Date.UTC(2026, 11, 31, 23, 5) - Date.UTC(2026, 11, 11, 12)) / 1000);
+    const { id } = await t.create();
+    await t.beat();
+    await t.run(5);
+    leave(t, 0);
+    await t.run(50);
+    expect(await t.state(id)).toBe("asleep");
+    expect((await t.ada.billing()).balanceCents).toBe(0);
+  });
+
+  it("an idle host updated midway through its hour sleeps before its owner pays for another", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    await t.pay(t.ada, 2000);
+    const { id } = await t.create();
+    await t.beat();
+    await t.run(30);
+    t.w.env.CLOUD_IMAGE = "registry.example.test/host:2";
+    await t.ada.api(`/cloud/hosts/${id}`, "PATCH", { idleMinutes: 5 });
+    await t.ada.api(`/cloud/hosts/${id}/update`, "POST");
+    await t.beat(0, false);
+    for (let i = 0; i < 4; i++) {
+      t.w.advance(300);
+      await t.beat(0, false);
+      await cloudTick(t.w.env, t.fake.provider, t.w.nowS());
+    }
+    expect(await t.state(id)).toBe("asleep");
+    expect((await t.ada.billing()).balanceCents).toBe(1980);
+  });
+
+  it("a schedule the balance can't cover is skipped with one email, and runs again once paid", async () => {
+    const t = await world({ CLOUD_PRICES: "standard=20" });
+    await t.pay(t.ada, 2000);
+    const { id } = await t.create();
+    const token = t.fake.specs()[0]!.secret.AFTERMATH_CONTROL_TOKEN;
+    const at = t.w.nowS() + 7200;
+    await t.w.call("/cloud/host/heartbeat", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ active: false, nextWakeAt: at }) });
+    await t.ada.api(`/cloud/hosts/${id}/sleep`, "POST");
+    leave(t, 10);
+    await t.run(125, false);
+    await t.run(10, false);
+    expect(await t.state(id)).toBe("asleep");
+    expect(t.w.mail.map((m) => m.subject)).toEqual(["A scheduled run on your Aftermath cloud machine was skipped"]);
+    await t.pay(t.ada, 2000, "pi_2");
+    await t.run(5, false);
+    expect(await t.state(id)).toBe("waking");
   });
 
   it("two hosts share a balance: the one it no longer covers sleeps", async () => {

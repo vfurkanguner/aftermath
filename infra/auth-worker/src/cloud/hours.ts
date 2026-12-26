@@ -36,14 +36,17 @@ export const pricesFrom = (env: Env): Prices => {
   return { sizes: prices, diskDayCents };
 };
 
+/** Hosts need a balance here: prices are set and Stripe takes payments. */
+export const balanceOn = (env: Env): boolean => (env.STRIPE_SECRET_KEY ?? "").trim() !== "" && Object.keys(pricesFrom(env).sizes).length > 0;
+
 const monthOf = (atS: number): string => new Date(atS * 1000).toISOString().slice(0, 7);
 
-/** What the next started hour of a host costs: its price, or what is left under its monthly cap. */
-export const nextHourCents = async (env: Env, size: string, hostId: string | null, nowS: number): Promise<number> => {
+/** What an hour of a host that starts at `atS` costs: its price, or what is left under that month's cap. */
+export const nextHourCents = async (env: Env, size: string, hostId: string | null, atS: number): Promise<number> => {
   const price = isSizeName(size) ? pricesFrom(env).sizes[size] : undefined;
   if (price === undefined) return 0;
   if (price.monthCents === null || hostId === null) return price.hourCents;
-  const row = await env.DB.prepare("SELECT COALESCE(SUM(cents), 0) AS n FROM cloud_hours WHERE host_id = ? AND month = ?").bind(hostId, monthOf(nowS)).first<{ n: number }>();
+  const row = await env.DB.prepare("SELECT COALESCE(SUM(cents), 0) AS n FROM cloud_hours WHERE host_id = ? AND month = ?").bind(hostId, monthOf(atS)).first<{ n: number }>();
   return Math.max(0, Math.min(price.hourCents, price.monthCents - Number(row?.n ?? 0)));
 };
 
@@ -67,10 +70,10 @@ export const countHours = async (env: Env, hostId: string, untilS: number, ended
     statements.push(
       db
         .prepare(
-          `INSERT OR IGNORE INTO cloud_hours (host_id, hour_at, owner_kind, owner_id, host_name, size, month, cents)
-           SELECT ?, ?, ?, ?, ?, ?, ?, MAX(0, MIN(?, ? - COALESCE(SUM(cents), 0))) FROM cloud_hours WHERE host_id = ? AND month = ?`,
+          `INSERT OR IGNORE INTO cloud_hours (host_id, hour_at, owner_kind, owner_id, host_name, size, month, prepaid, cents)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, MAX(0, MIN(?, ? - COALESCE(SUM(cents), 0))) FROM cloud_hours WHERE host_id = ? AND month = ?`,
         )
-        .bind(hostId, at, row.owner_kind, row.owner_id, row.name, row.size, month, price?.hourCents ?? 0, price?.monthCents ?? Number.MAX_SAFE_INTEGER, hostId, month),
+        .bind(hostId, at, row.owner_kind, row.owner_id, row.name, row.size, month, balanceOn(env) ? 1 : 0, price?.hourCents ?? 0, price?.monthCents ?? Number.MAX_SAFE_INTEGER, hostId, month),
     );
   }
   if (ended) statements.push(db.prepare("UPDATE cloud_hosts SET up_since = NULL WHERE id = ? AND up_since = ?").bind(hostId, row.up_since));

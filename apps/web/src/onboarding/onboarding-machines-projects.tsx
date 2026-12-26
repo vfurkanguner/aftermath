@@ -11,7 +11,8 @@ import { Switch } from "@/components/ui/switch";
 import { call, onConnected } from "@/data/connection";
 import { addProject, useSidebarError, useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { cloudFailureText, machineSubtitle, parseLimit } from "@/machines/machine-words";
+import { TopUpButtons, useCloudBilling } from "@/machines/cloud-balance";
+import { cloudFailureText, coversHour, machineSubtitle, money, parseLimit, priceText } from "@/machines/machine-words";
 import { RowNote } from "@/settings/row-note";
 import { useSignIn } from "@/settings/sign-in-section";
 import { boardWorkspaceOf, currentWorkspaceOf, useWorkspaceState, workspaceLetter } from "@/shell/workspace-store";
@@ -109,6 +110,10 @@ export function MachinesStep() {
   const [confirming, setConfirming] = useState(false);
   const [draft, setDraft] = useState("");
   const parsedLimit = parseLimit(draft);
+  const balance = useCloudBilling();
+  const { billing } = balance;
+  const covered = billing === null || coversHour(billing, "standard");
+  const price = billing === null ? "" : priceText(billing, "standard");
   const askCloud = () => {
     setError(null);
     setDraft(limit === undefined ? "" : String(limit.limitUsd));
@@ -208,6 +213,17 @@ export function MachinesStep() {
       {confirming && host === null && usage != null ? (
         <Group data-testid="onboarding-cloud-confirm" className="gap-3 divide-y-0 px-3.5 py-3">
           <span className="text-ui-sm text-text-muted">{`${MACHINES_COPY.cloudCreate.sizes.standard.specs}. ${MACHINES_COPY.cloudCreate.help}`}</span>
+          {price === "" ? null : (
+            <span data-testid="onboarding-cloud-price" className="text-ui-sm text-text">
+              {price}
+            </span>
+          )}
+          {covered || billing === null ? null : (
+            <div data-testid="onboarding-cloud-needs-balance" className="flex flex-col gap-1.5">
+              <span className="text-ui-sm text-text">{MACHINES_COPY.cloudCreate.needsBalance.replace("{balance}", money(billing.balanceCents))}</span>
+              <TopUpButtons state={balance} />
+            </div>
+          )}
           <label className="flex items-center gap-4">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-ui-base text-text">{COPY_LIMIT}</span>
@@ -231,7 +247,7 @@ export function MachinesStep() {
               variant="primary"
               size="compact"
               className="font-semibold"
-              disabled={busy !== null || typeof parsedLimit !== "number" || parsedLimit <= 0}
+              disabled={busy !== null || !covered || typeof parsedLimit !== "number" || parsedLimit <= 0}
               onClick={() => (typeof parsedLimit === "number" ? void createCloud(parsedLimit) : undefined)}
             >
               {busy === "cloud" ? MACHINES_COPY.cloudCreate.creating : COPY_CLOUD_TURN_ON_BUTTON}

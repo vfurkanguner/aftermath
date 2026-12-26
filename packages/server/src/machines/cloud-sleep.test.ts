@@ -182,8 +182,8 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
       cloud: {
         gate,
         wake: () => Effect.succeed("balance-empty" as const),
-        billing: Effect.succeed({ on: true, canPay: true, balanceCents: 1250, prices: { standard: { hourCents: 20, monthCents: 7500 } }, diskDayCents: 17, topUp: { choices: [2000] }, entries: [] }),
-        topUp: (cents) => Effect.succeed(cents === 2000 ? { ok: true as const, url: "https://pay.example.test/1" } : { ok: false as const, status: 502, message: "The payment page could not be opened." }),
+        billing: (teamId) => Effect.succeed({ on: true, canPay: true, teamName: teamId === undefined ? null : "Lab", balanceCents: teamId === undefined ? 1250 : 300, prices: { standard: { hourCents: 20, monthCents: 7500 } }, diskDayCents: 17, topUp: { choices: [2000] }, entries: [] }),
+        topUp: (cents, teamId) => Effect.succeed(cents === 2000 ? { ok: true as const, url: `https://pay.example.test/${teamId ?? "me"}` } : { ok: false as const, status: 502, message: "The payment page could not be opened." }),
         create: (name, size) =>
           Effect.sync(() => {
             asked.push(`create ${name}${size === undefined ? "" : ` (${size})`}`);
@@ -225,8 +225,10 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     const t = await make();
     const { machineId } = await Effect.runPromise(t.service.createCloud("Big box", "large"));
     expect(t.asked).toEqual(["create Big box (large)"]);
-    expect(await Effect.runPromise(t.service.cloudBilling)).toMatchObject({ on: true, balanceCents: 1250 });
-    expect(await Effect.runPromise(t.service.cloudTopUp(2000))).toEqual({ url: "https://pay.example.test/1" });
+    expect(await Effect.runPromise(t.service.cloudBilling())).toMatchObject({ on: true, balanceCents: 1250 });
+    expect(await Effect.runPromise(t.service.cloudBilling("team-1"))).toMatchObject({ teamName: "Lab", balanceCents: 300 });
+    expect(await Effect.runPromise(t.service.cloudTopUp(2000, "team-1"))).toEqual({ url: "https://pay.example.test/team-1" });
+    expect(await Effect.runPromise(t.service.cloudTopUp(2000))).toEqual({ url: "https://pay.example.test/me" });
     expect(await Effect.runPromise(Effect.flip(t.service.cloudTopUp(1)))).toMatchObject({ reason: "provider", message: "The payment page could not be opened." });
     expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "balance-empty" });
   });

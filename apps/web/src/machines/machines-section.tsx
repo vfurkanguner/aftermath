@@ -160,6 +160,9 @@ export function MachinesSection() {
         </Section>
       ) : null}
       <CloudBalanceSection />
+      {[...new Set((machines ?? []).flatMap((m) => m.cloud?.teamId ?? []))].map((teamId) => (
+        <CloudBalanceSection key={teamId} teamId={teamId} />
+      ))}
       {machines?.some((m) => m.kind === "cloud") ? <CloudUsageSection /> : null}
       {/* AFT-525: the SSH hosts this Mac knows; a connected one is also a machine above. */}
       <SshHostsSection />

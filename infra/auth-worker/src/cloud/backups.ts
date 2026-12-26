@@ -3,7 +3,7 @@ import type { BackupBucket, Env } from "../env.js";
 import { json } from "../http.js";
 import { b64url, sha256b64url } from "../jose.js";
 import { unauthorized } from "../oidc.js";
-import type { HostRow } from "./hosts.js";
+import { RESTORE_TIMEOUT_S, type HostRow } from "./hosts.js";
 
 /*
  * Daily backups of cloud hosts' disks, in a Cloudflare R2 bucket.
@@ -95,6 +95,18 @@ export const backupDone = async (ctx: Ctx): Promise<Response> => {
   if (row === null) return unauthorized();
   await ctx.env.DB.prepare("UPDATE cloud_hosts SET backup_at = ? WHERE id = ?").bind(ctx.nowS, row.id).run();
   return json(200, { backupAt: ctx.nowS });
+};
+
+/**
+ * `POST /cloud/host/backup/failed`: the host could not be filled from its backup. Its time for a restore
+ * is over now: the next cron run stops its server and marks it `wake_failed`, and only then can it be tried again.
+ */
+export const restoreFailed = async (ctx: Ctx): Promise<Response> => {
+  const row = await hostOf(ctx);
+  if (row === null) return unauthorized();
+  if (row.state !== "waking" || row.restoring_at === null) return json(409, { error: "not_restoring" });
+  await ctx.env.DB.prepare("UPDATE cloud_hosts SET state_at = ? WHERE id = ? AND state = 'waking'").bind(ctx.nowS - RESTORE_TIMEOUT_S, row.id).run();
+  return json(200, { state: "waking" });
 };
 
 /** Deletes a removed host's backups. Throws when the bucket refuses: the removal is then tried again. */

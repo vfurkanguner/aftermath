@@ -119,8 +119,8 @@ export interface MachinesDeps {
         readonly create?: (name: string, size?: CloudSize) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
-        readonly billing?: Effect.Effect<unknown>;
-        readonly topUp?: (cents: number) => Effect.Effect<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string } | undefined>;
+        readonly billing?: (teamId?: string) => Effect.Effect<unknown>;
+        readonly topUp?: (cents: number, teamId?: string) => Effect.Effect<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly status: number; readonly message: string } | undefined>;
         readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
         /**
          * Cloud 4d: the team's policy, its signature checked (null: none, or it could not be read
@@ -145,7 +145,7 @@ const cloudFailure = (r: { readonly status: number; readonly message: string }):
   });
 
 const cloudStatusOf = (row: CloudHostRow | undefined): CloudHostStatus | null =>
-  row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached] };
+  row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached], teamId: row.teamId ?? null };
 
 const kindsOf = (routes: readonly RemoteRoute[]): MachineRoute[] => MACHINE_ROUTES.filter((k) => routes.some((r) => r.kind === k));
 
@@ -489,18 +489,19 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   });
 
   /** The prepaid cloud balance and prices (null: not signed in, not set up, an older control plane). */
-  const cloudBilling = Effect.gen(function* () {
-    const read = deps.cloud?.billing;
-    if (read === undefined) return null;
-    return Option.getOrNull(Schema.decodeUnknownOption(CloudBilling)(yield* read));
-  });
+  const cloudBilling = (teamId?: string) =>
+    Effect.gen(function* () {
+      const read = deps.cloud?.billing;
+      if (read === undefined) return null;
+      return Option.getOrNull(Schema.decodeUnknownOption(CloudBilling)(yield* read(teamId)));
+    });
 
   /** A payment page that adds to the balance. */
-  const cloudTopUp = (cents: number) =>
+  const cloudTopUp = (cents: number, teamId?: string) =>
     Effect.gen(function* () {
       const start = deps.cloud?.topUp;
       if (start === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
-      const result = yield* start(cents);
+      const result = yield* start(cents, teamId);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       return { url: result.url };

@@ -3,8 +3,8 @@ import type { Env } from "../env.js";
 import { json, page } from "../http.js";
 import { bearer, unauthorized } from "../oidc.js";
 import { allows, badRequest, forbidden, ownerFor, permissionsIn, readBody, type Owner } from "./access.js";
-import { balanceOf, balanceOn } from "./balance.js";
-import { pricesFrom } from "./hours.js";
+import { balanceOf } from "./balance.js";
+import { balanceOn, pricesFrom } from "./hours.js";
 
 /*
  * Paying into the balance, through Stripe Checkout: the app asks for a payment page and opens it in
@@ -38,8 +38,10 @@ export const billing = async (ctx: Ctx): Promise<Response> => {
     .prepare("SELECT kind, cents, at FROM cloud_credits WHERE owner_kind = ? AND owner_id = ? ORDER BY at DESC, rowid DESC LIMIT ?")
     .bind(owner.kind, owner.id, ENTRIES)
     .all<{ kind: string; cents: number; at: number }>();
+  const team = owner.kind === "team" ? await ctx.env.DB.prepare("SELECT name FROM teams WHERE id = ?").bind(owner.id).first<{ name: string }>() : null;
   return json(200, {
     owner,
+    teamName: team?.name ?? null,
     /** False: this deployment takes no payments and holds no host back. */
     on: balanceOn(ctx.env),
     canPay: allows(permissions, "billing"),
@@ -131,12 +133,25 @@ type Json = Record<string, unknown>;
 const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const whole = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 
-interface TopUp {
-  owner_kind: Owner["kind"];
-  owner_id: string;
-  cents: number;
-  paid_cents: number;
-}
+/**
+ * What refunds and disputes take back of a payment, from what Stripe said of each: the same share of the
+ * balance it bought, together never more than all of it. One statement, so two webhooks at once agree;
+ * nothing while the payment itself is not here (it may still come, or it was never ours).
+ */
+const settle = (env: Env, payment: string, nowS: number) =>
+  (["refund", "dispute"] as const).map((kind) =>
+    env.DB
+      .prepare(
+        `WITH t AS (SELECT * FROM cloud_credits WHERE id = 'stripe:' || ?1),
+           b AS (SELECT COALESCE(SUM(CASE kind WHEN 'refund' THEN cents END), 0) AS refunded, COALESCE(SUM(cents), 0) AS back FROM cloud_takebacks WHERE payment = ?1),
+           c AS (SELECT t.*, MIN(t.cents, CAST(ROUND(1.0 * t.cents * b.refunded / MAX(1, t.paid_cents)) AS INTEGER)) AS refund, MIN(t.cents, CAST(ROUND(1.0 * t.cents * b.back / MAX(1, t.paid_cents)) AS INTEGER)) AS both FROM t, b)
+         INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, paid_cents, account_id, at)
+         SELECT ?2 || ':' || ?1, owner_kind, owner_id, ?2, CASE ?2 WHEN 'refund' THEN 0 - refund ELSE refund - both END, NULL, NULL, ?3 FROM c
+         WHERE EXISTS (SELECT 1 FROM cloud_takebacks WHERE payment = ?1 AND kind = ?2)
+         ON CONFLICT (id) DO UPDATE SET cents = excluded.cents`,
+      )
+      .bind(payment, kind, nowS),
+  );
 
 /** A paid checkout of ours becomes balance, once; the first one of an account also brings the welcome credit. */
 const paid = async (env: Env, session: Json, nowS: number): Promise<void> => {
@@ -166,22 +181,8 @@ const paid = async (env: Env, session: Json, nowS: number): Promise<void> => {
         .bind(`welcome:${account}`, kind, ownerId, welcome, account, nowS, account, `stripe:${payment}`),
     );
   }
-  await env.DB.batch(statements);
-};
-
-/** Takes back `share` of a payment's balance under `id`; said again with another share, that one holds. */
-const takeBack = async (env: Env, payment: string | null, id: string, kind: "refund" | "dispute", backCents: (t: TopUp) => number, nowS: number): Promise<void> => {
-  if (payment === null) return;
-  const topUp = await env.DB.prepare("SELECT owner_kind, owner_id, cents, paid_cents FROM cloud_credits WHERE id = ?").bind(`stripe:${payment}`).first<TopUp>();
-  if (topUp === null) return; // Not a payment of ours: the Stripe account may sell other things.
-  const back = Math.min(topUp.cents, Math.max(0, Math.round((topUp.cents * backCents(topUp)) / Math.max(1, topUp.paid_cents))));
-  await env.DB
-    .prepare(
-      `INSERT INTO cloud_credits (id, owner_kind, owner_id, kind, cents, paid_cents, account_id, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)
-       ON CONFLICT (id) DO UPDATE SET cents = ${kind === "refund" ? "MIN(cents, excluded.cents)" : "excluded.cents"}`,
-    )
-    .bind(id, topUp.owner_kind, topUp.owner_id, kind, back === 0 ? 0 : -back, nowS)
-    .run();
+  // A refund or dispute that came before it counts now.
+  await env.DB.batch([...statements, ...settle(env, payment, nowS)]);
 };
 
 /**
@@ -204,15 +205,31 @@ export const stripeWebhook = async (ctx: Ctx): Promise<Response> => {
       break;
     case "charge.refunded": {
       const payment = text(object.payment_intent);
-      await takeBack(env, payment, `refund:${payment}`, "refund", () => whole(object.amount_refunded) ?? 0, ctx.nowS);
+      const cents = whole(object.amount_refunded);
+      if (payment === null || cents === null) break;
+      await env.DB.batch([
+        env.DB
+          .prepare("INSERT INTO cloud_takebacks (id, payment, kind, cents) VALUES (?, ?, 'refund', ?) ON CONFLICT (id) DO UPDATE SET cents = MAX(cents, excluded.cents)")
+          .bind(`refund:${payment}`, payment, cents),
+        ...settle(env, payment, ctx.nowS),
+      ]);
       break;
     }
     case "charge.dispute.created":
-    case "charge.dispute.closed":
-      // Both read the state: a `created` delivered after `closed` was still sent as it was then, so only `closed` may give back.
-      if (event.type === "charge.dispute.created" && (await env.DB.prepare("SELECT 1 FROM cloud_credits WHERE id = ?").bind(`dispute:${text(object.id)}`).first()) !== null) break;
-      await takeBack(env, text(object.payment_intent), `dispute:${text(object.id)}`, "dispute", (t) => (object.status === "won" || object.status === "warning_closed" ? 0 : t.paid_cents), ctx.nowS);
+    case "charge.dispute.closed": {
+      const payment = text(object.payment_intent);
+      const id = text(object.id);
+      const cents = whole(object.amount);
+      if (payment === null || id === null || cents === null) break;
+      const back = object.status === "won" || object.status === "warning_closed" ? 0 : cents;
+      // A `created` delivered after `closed` was still sent as it was then: only `closed` changes what is known.
+      const known = event.type === "charge.dispute.closed" ? "DO UPDATE SET cents = excluded.cents" : "DO NOTHING";
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO cloud_takebacks (id, payment, kind, cents) VALUES (?, ?, 'dispute', ?) ON CONFLICT (id) ${known}`).bind(`dispute:${id}`, payment, back),
+        ...settle(env, payment, ctx.nowS),
+      ]);
       break;
+    }
     default:
   }
   return json(200, { received: true });

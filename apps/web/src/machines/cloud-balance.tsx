@@ -12,20 +12,20 @@ const PAYING_MS = 4_000;
 const PAYING_FOR_MS = 15 * 60_000;
 
 /**
- * The prepaid cloud balance (null: not available here), read again when the window is looked at.
+ * The prepaid cloud balance, a team's with `teamId` (null: not available here), read again when the window is looked at.
  * `pay` opens a payment page in the browser; the balance is then followed until the money is there.
  */
-export const useCloudBilling = () => {
+export const useCloudBilling = (teamId?: string) => {
   const [billing, setBilling] = useState<CloudBilling | null>(null);
   const [paying, setPaying] = useState<{ readonly since: number; readonly from: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   const load = useCallback(() => {
-    void call((c) => c.GetCloudBilling({})).then((r) => {
+    void call((c) => c.GetCloudBilling({ teamId })).then((r) => {
       if (alive.current && r.ok) setBilling(r.value);
     });
-  }, []);
+  }, [teamId]);
   useEffect(() => {
     alive.current = true;
     load();
@@ -49,7 +49,7 @@ export const useCloudBilling = () => {
   const pay = (cents: number) => {
     setBusy(true);
     setError(null);
-    void call((c) => c.StartCloudTopUp({ cents })).then((r) => {
+    void call((c) => c.StartCloudTopUp({ cents, teamId })).then((r) => {
       setBusy(false);
       if (!r.ok) return setError(cloudFailureText(r.error, "pay"));
       window.open(r.value.url, "_blank", "noopener,noreferrer");
@@ -92,19 +92,25 @@ export function TopUpButtons({ state }: { readonly state: ReturnType<typeof useC
 
 const ROW = "min-h-12 rounded-none px-3.5 py-2.5";
 
-/** Settings → Machines: the balance, what this month took from it, and adding to it. Nothing where cloud machines are free. */
-export function CloudBalanceSection() {
-  const state = useCloudBilling();
+/** Settings → Machines: the balance, what this month took from it, and adding to it (a team's own with `teamId`: its machines are paid from there). Nothing where cloud machines are free. */
+export function CloudBalanceSection({ teamId }: { readonly teamId?: string }) {
+  const state = useCloudBilling(teamId);
   const [charges, setCharges] = useState<CloudUsage["charges"]>(undefined);
   const balance = state.billing?.balanceCents;
   useEffect(() => {
+    // Usage is read for the account only.
+    if (teamId !== undefined) return;
     void call((c) => c.GetCloudUsage({})).then((r) => setCharges(r.ok ? r.value?.charges : undefined));
-  }, [balance]);
+  }, [balance, teamId]);
   if (state.billing === null || !state.billing.on) return null;
   const copy = MACHINES_COPY.balance;
   const sum = (key: "hours" | "diskCents") => (charges?.hosts ?? []).reduce((n, h) => n + h[key], 0);
   return (
-    <Section data-testid="cloud-balance" title={copy.title} description={copy.note}>
+    <Section
+      data-testid="cloud-balance"
+      data-team={teamId}
+      title={state.billing.teamName == null ? copy.title : copy.teamTitle.replace("{team}", state.billing.teamName)}
+      description={copy.note}>
       <ListItem
         className={ROW}
         title={copy.left}

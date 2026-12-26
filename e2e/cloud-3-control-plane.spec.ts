@@ -569,6 +569,15 @@ test("cloud3-app-balance-price-topup-and-size", async () => {
   const row = section.locator('[data-testid="machine-row"][data-machine-id="c-e2e0broke001"]');
   await row.getByTestId("machine-wake").click({ timeout: 40_000 });
   await expect(row).toContainText("Your cloud balance doesn't cover an hour of it.", { timeout: UI_MS });
+
+  // A team's machine is paid from the team's balance: shown and added to on its own.
+  issuer.setCloudHost("owner", { hostId: "c-e2e0team001", name: "Lab box", state: "asleep", stateDetail: null, limitsReached: [], owner: { kind: "team", id: "team-lab" } });
+  const team = section.locator('[data-testid="cloud-balance"][data-team="team-lab"]');
+  await expect(team).toContainText("Cloud balance of Lab", { timeout: 40_000 });
+  await expect(team.getByTestId("cloud-balance-amount")).toHaveText("$3");
+  await team.locator('[data-testid="cloud-topup"][data-cents="2000"]').click();
+  await expect.poll(() => issuer.cloudCheckouts(), { timeout: UI_MS }).toEqual([5000, "team-lab:2000"]);
+  await a.page.screenshot({ path: test.info().outputPath("cloud-team-balance.png") });
 });
 
 test("cloud3-app-project-environment", async () => {

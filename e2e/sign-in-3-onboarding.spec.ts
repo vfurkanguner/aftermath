@@ -574,6 +574,20 @@ test("onboarding-sign-in-fake-worker", async () => {
   for (const step of ["agents", "machines", "project", "prefs", "phone"]) {
     await page.getByTestId("onboarding-continue").click();
     await atStep(page, step);
+    if (step !== "machines") continue;
+    // A cloud machine is sold by the hour: its price is said first, and an empty balance can't create one.
+    issuer.setCloudBalance(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.getByTestId("onboarding-cloud-switch").click({ timeout: UI_MS });
+    await expect(page.getByTestId("onboarding-cloud-price")).toContainText("$0.20 an hour", { timeout: UI_MS });
+    await page.getByTestId("onboarding-cloud-limit-input").fill("50");
+    await expect(page.getByTestId("onboarding-cloud-needs-balance")).toContainText("Your cloud balance is $0.");
+    await expect(page.getByTestId("onboarding-cloud-turn-on")).toBeDisabled();
+    await shot(page, "sign-in-cloud-needs-balance");
+    issuer.setCloudBalance(5000);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByTestId("onboarding-cloud-turn-on")).toBeEnabled({ timeout: UI_MS });
+    await page.getByTestId("onboarding-cloud-cancel").click();
   }
 
   // Phone: the same account (remote access is on), and the QR code.

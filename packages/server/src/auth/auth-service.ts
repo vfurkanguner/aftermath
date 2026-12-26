@@ -228,8 +228,8 @@ export interface AuthServiceShape {
   readonly createCloudHost: (...args: Parameters<AccountClient["createCloudHost"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
   readonly removeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["removeCloudHost"]>> | undefined>;
   readonly cloudUsage: Effect.Effect<unknown>;
-  readonly cloudBilling: Effect.Effect<unknown>;
-  readonly cloudTopUp: (cents: number) => Effect.Effect<Awaited<ReturnType<AccountClient["cloudTopUp"]>> | undefined>;
+  readonly cloudBilling: (teamId?: string) => Effect.Effect<unknown>;
+  readonly cloudTopUp: (cents: number, teamId?: string) => Effect.Effect<Awaited<ReturnType<AccountClient["cloudTopUp"]>> | undefined>;
   /** Cloud 4d: the team's signed policy (unchecked; null: none; undefined: not signed in or unreadable). */
   readonly teamPolicyToken: (teamId: string) => Effect.Effect<string | null | undefined>;
   /** Settings › Organization: a teams call as the signed-in account (undefined: not signed in or unreachable). */
@@ -1092,8 +1092,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),
         wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
         createCloudHost: (name, size) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name, size))),
-        cloudBilling: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudBilling())),
-        cloudTopUp: (cents) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudTopUp(cents))),
+        cloudBilling: (teamId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudBilling(teamId))),
+        cloudTopUp: (cents, teamId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudTopUp(cents, teamId))),
         cloudUsage: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudUsage())),
         teamsRequest: (method, path, body) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.teamsRequest(method, path, body))),

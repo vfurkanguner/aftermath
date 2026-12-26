@@ -4,7 +4,7 @@ import type { D1Database, Env } from "../env.js";
 import { offered } from "../env.js";
 import { escapeHtml, json } from "../http.js";
 import { allows, permissionsIn, type Owner } from "./access.js";
-import { nextHourCents, pricesFrom } from "./hours.js";
+import { balanceOn, countHours, nextHourCents, pricesFrom } from "./hours.js";
 import { dayOf } from "./periods.js";
 
 /*
@@ -15,15 +15,12 @@ import { dayOf } from "./periods.js";
  * disk of a host nobody pays for is in `unpaid.ts`.
  */
 
-/** Hosts need a balance here: prices are set and Stripe takes payments. */
-export const balanceOn = (env: Env): boolean => (env.STRIPE_SECRET_KEY ?? "").trim() !== "" && Object.keys(pricesFrom(env).sizes).length > 0;
-
 export const balanceOf = async (db: D1Database, owner: Owner): Promise<number> => {
   const row = await db
     .prepare(
       `SELECT (SELECT COALESCE(SUM(cents), 0) FROM cloud_credits WHERE owner_kind = ?1 AND owner_id = ?2)
-        - (SELECT COALESCE(SUM(cents), 0) FROM cloud_hours WHERE owner_kind = ?1 AND owner_id = ?2)
-        - (SELECT COALESCE(SUM(cents), 0) FROM cloud_disk_days WHERE owner_kind = ?1 AND owner_id = ?2) AS cents`,
+        - (SELECT COALESCE(SUM(cents), 0) FROM cloud_hours WHERE owner_kind = ?1 AND owner_id = ?2 AND prepaid = 1)
+        - (SELECT COALESCE(SUM(cents), 0) FROM cloud_disk_days WHERE owner_kind = ?1 AND owner_id = ?2 AND prepaid = 1) AS cents`,
     )
     .bind(owner.kind, owner.id)
     .first<{ cents: number }>();
@@ -32,11 +29,28 @@ export const balanceOf = async (db: D1Database, owner: Owner): Promise<number> =
 
 export const dollars = (cents: number): string => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
 
+/** The first hours of the owner's hosts that are starting: spoken for, though nothing is counted before they are up. */
+export const startingCents = async (env: Env, owner: Owner, exceptHostId: string | null, nowS: number): Promise<number> => {
+  const { results } = await env.DB
+    .prepare("SELECT id, size FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ? AND state = 'waking' AND up_since IS NULL AND id != ?")
+    .bind(owner.kind, owner.id, exceptHostId ?? "")
+    .all<{ id: string; size: string }>();
+  let cents = 0;
+  for (const h of results) cents += await nextHourCents(env, h.size, h.id, nowS);
+  return cents;
+};
+
 /** Whether `owner` can pay the next hour of a host of `size` (`hostId`: an existing one, whose monthly cap counts). */
 export const covers = async (env: Env, owner: Owner, size: string, hostId: string | null, nowS: number): Promise<boolean> => {
   if (!balanceOn(env)) return true;
   const next = await nextHourCents(env, size, hostId, nowS);
-  const balance = await balanceOf(env.DB, owner);
+  // The cron counts hours every few minutes: one another host began since then is spent already.
+  const { results: up } = await env.DB
+    .prepare("SELECT id FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ? AND state = 'running' AND up_since IS NOT NULL")
+    .bind(owner.kind, owner.id)
+    .all<{ id: string }>();
+  for (const h of up) await countHours(env, h.id, nowS, false);
+  const balance = (await balanceOf(env.DB, owner)) - (await startingCents(env, owner, hostId, nowS));
   return balance > 0 && balance >= next;
 };
 
@@ -60,19 +74,26 @@ export const countDiskDays = async (env: Env, nowS: number): Promise<void> => {
     const owner: Owner = { kind: h.owner_kind, id: h.owner_id };
     const due = balanceOn(env) ? Math.max(0, Math.min(cents, await balanceOf(env.DB, owner))) : cents;
     await env.DB
-      .prepare("INSERT OR IGNORE INTO cloud_disk_days (host_id, day, owner_kind, owner_id, host_name, cents) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(h.id, day, owner.kind, owner.id, h.name, due)
+      .prepare("INSERT OR IGNORE INTO cloud_disk_days (host_id, day, owner_kind, owner_id, host_name, cents, prepaid) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(h.id, day, owner.kind, owner.id, h.name, due, balanceOn(env) ? 1 : 0)
       .run();
   }
 };
 
-/* ---- Emails: a balance running low, and one that ran out. ---- */
+/* ---- Emails: a balance running low, one that ran out, and a scheduled run it could not pay for. ---- */
 
 /** With this many hours left of what is up now, the owner hears that the balance is low. */
 const LOW_HOURS = 5;
 
-const words = (kind: "low" | "empty", balance: number) =>
-  kind === "low"
+type Notice = "low" | "empty" | "skipped";
+
+const words = (kind: Notice, balance: number) =>
+  kind === "skipped"
+    ? {
+        subject: "A scheduled run on your Aftermath cloud machine was skipped",
+        lines: [`Your cloud balance is ${dollars(balance)}, which doesn't cover an hour of your machine, so it was not woken for its schedule. Its schedules wait until you add to the balance.`, "To add to it, open Aftermath and go to Settings, then Machines."],
+      }
+    : kind === "low"
     ? {
         subject: "Your Aftermath cloud balance is low",
         lines: [`Your cloud balance is ${dollars(balance)}. That covers less than ${LOW_HOURS} more hours of what is running now.`, "To add to it, open Aftermath and go to Settings, then Machines."],
@@ -97,7 +118,7 @@ const recipients = async (db: D1Database, owner: Owner): Promise<string[]> => {
 };
 
 /** Sends `kind` once until the next payment. Never throws: a refused email is not tried again. */
-export const notifyBalance = async (env: Env, owner: Owner, kind: "low" | "empty", balance: number, nowS: number): Promise<void> => {
+export const notifyBalance = async (env: Env, owner: Owner, kind: Notice, balance: number, nowS: number): Promise<void> => {
   if (!offered(env, "email")) return;
   const first = await env.DB
     .prepare("INSERT OR IGNORE INTO cloud_balance_notices (owner_kind, owner_id, kind, sent_at) VALUES (?, ?, ?, ?)")
