@@ -1,4 +1,4 @@
-import { ProviderError, type CloudProvider, type CreateSpec } from "../src/cloud/provider.js";
+import { DiskGoneError, ProviderError, type CloudProvider, type CreateSpec } from "../src/cloud/provider.js";
 
 type Op = "create" | "start" | "stop" | "update" | "snapshot" | "deleteSnapshot" | "destroy";
 
@@ -13,6 +13,8 @@ export const fakeCloud = (o: { billedUnitS?: number } = {}) => {
   const servers = new Map<string, { hostId: string; image: string }>();
   const calls: { op: Op; id: string; image?: string }[] = [];
   const failing = new Set<Op>();
+  /** The secrets of each start from a backup. */
+  const restored: Record<string, string>[] = [];
   let n = 0;
   const check = (op: Op) => {
     if (failing.has(op)) throw new ProviderError(`${op} refused by the provider.`);
@@ -36,11 +38,18 @@ export const fakeCloud = (o: { billedUnitS?: number } = {}) => {
       calls.push({ op: "create", id, image: spec.image });
       return { machineId: id, volumeId, publicHost: `${spec.hostId}.cloud.example.test` };
     },
-    start: async (host, image) => {
+    start: async (host, image, restore) => {
       check("start");
+      const gone = ![...volumes.values()].some((v) => v.hostId === host.hostId);
+      if (gone && restore === undefined) throw new DiskGoneError("This host's disk is gone.");
+      if (restore !== undefined) restored.push(restore.secret);
+      if (gone && restore !== undefined) {
+        n += 1;
+        volumes.set(`v-new-${n}`, { hostId: host.hostId, spec: { hostId: host.hostId, region: host.region, size: host.size, image, env: host.env, secret: restore.secret }, image });
+      }
       const id = serverOf(host.hostId) ?? newServer(host.hostId, image);
       calls.push({ op: "start", id, image });
-      return { machineId: id, publicHost: `${host.hostId}.cloud.example.test` };
+      return { machineId: id, publicHost: `${host.hostId}.cloud.example.test`, ...(gone ? { volumeId: [...volumes].find(([, v]) => v.hostId === host.hostId)![0] } : {}) };
     },
     stop: async (host) => {
       check("stop");
@@ -80,5 +89,5 @@ export const fakeCloud = (o: { billedUnitS?: number } = {}) => {
   };
   /** The spec the n-th host was created with (its control token is there). */
   const specs = () => [...volumes.values()].map((v) => v.spec);
-  return { provider, volumes, servers, calls, failing, specs };
+  return { provider, volumes, servers, calls, failing, specs, restored };
 };

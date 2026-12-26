@@ -289,6 +289,35 @@ per size, and a disk's day, `standard=20:7500,large=40:15000,disk=17`; unset: fr
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 
+### Daily backups (R2)
+
+`src/cloud/backups.ts`, `src/cloud/backup-script.ts`, `migrations/0014_cloud_backups.sql`. Hetzner has no
+volume snapshots, so each host backs its disk up itself, with restic, into one R2 bucket.
+
+- **When**: hourly from 15 minutes after a boot, doing nothing when the last backup is under 20 hours
+  old. Kept: one a day for 7 days, one a week for 4 weeks. Left out: `node_modules` and package caches.
+- **Keys**: a host never holds the bucket's key. With its control token it gets keys that work for 6
+  hours and only under `hosts/<its id>/`. Backups are encrypted with a password derived from
+  `BACKUP_PASSWORD_KEY` and the host's id, so whoever runs the control plane can read them.
+- **Restore**: automatic, and only when the disk is gone at the provider: the next wake makes a new disk,
+  fills it from the last backup and starts Aftermath on it (up to 2 hours). Without a backup the host
+  says its disk is gone; it never comes up empty. To go back to the last backup on purpose: put the
+  host to sleep, delete its volume in the Hetzner console, wake it. What came after the backup is lost.
+- **Remove**: the host's backups are deleted with it.
+
+| Path | Who | What |
+| --- | --- | --- |
+| `POST /cloud/host/backup` | the host | Its keys, repository and password, as `NAME=value` lines. 503 while not set up. |
+| `POST /cloud/host/backup/done` | the host | A backup was stored (`backupAt` of the host). |
+
+Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
+bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not
+there yet, since a deploy fails while the bucket does not exist). Vars: `BACKUP_BUCKET`,
+`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_API_TOKEN`
+(the token's value) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
+can be read). Until all are set, hosts run without backups. Tried on a virtual machine against a stand-in
+for S3; not yet against R2 itself.
+
 ### Hetzner Cloud (the provider)
 
 The owner chose Hetzner Cloud (2026-12-12).

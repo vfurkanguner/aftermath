@@ -38,6 +38,35 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     expect(JSON.stringify(t.api.requests)).not.toContain(TOKEN);
   });
 
+  it("a lost disk is an error, or with `restore` a new disk the server fills from the backup before Aftermath starts", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    await t.provider.stop(t.ref(made.machineId, made.volumeId));
+    const old = [...t.api.volumes.keys()][0]!;
+    t.api.volumes.delete(old);
+    await expect(t.provider.start(t.ref(null, made.volumeId), IMAGE)).rejects.toThrow("disk is gone");
+    expect(t.api.volumes.size).toBe(0);
+    const back = await t.provider.start(t.ref(null, made.volumeId), IMAGE, { secret: { AFTERMATH_CONTROL_TOKEN: "new-token" } });
+    expect(back).toMatchObject({ publicHost: made.publicHost, volumeId: String([...t.api.volumes.keys()][0]) });
+    const script = [...t.api.servers.values()][0]!.user_data;
+    const at = (text: string) => script.indexOf(text);
+    expect(at("aftermath-backup restore\n")).toBeGreaterThan(at("chmod 700 /usr/local/sbin/aftermath-backup"));
+    expect(at("docker run -d --name aftermath ")).toBeGreaterThan(at("aftermath-backup restore\n"));
+    // Once for the backup keys, and once more over the old token the backup brought back.
+    expect(script.match(/^\( umask 077; printf %s 'new-token' > \$SECRETS\/control-token;/gm)).toHaveLength(2);
+  });
+
+  it("every server backs its disk up by itself; the script it installs is valid", async () => {
+    const t = setup();
+    await t.provider.create(t.spec);
+    const script = [...t.api.servers.values()][0]!.user_data;
+    expect(script).not.toContain("aftermath-backup restore\n");
+    expect(script).toContain("systemctl enable --now aftermath-backup.timer");
+    const inner = /<<'BACKUP'\n([\s\S]*?)\nBACKUP\n/.exec(script)![1]!;
+    expect(spawnSync("bash", ["-n"], { input: inner }).status).toBe(0);
+    expect(Buffer.byteLength(script)).toBeLessThan(32 * 1024);
+  });
+
   it("names the host <ip with dashes>.<domain> when a domain is set, and Caddy gets a public certificate for it", async () => {
     const t = setup({ hostDomain: "sslip.io" });
     const made = await t.provider.create(t.spec);
@@ -182,7 +211,7 @@ describe("the boot script", () => {
     expect(script).toContain(`-e AFTERMATH_HOST_ID='x'\\''; rm -rf / #'`);
     expect(script).not.toContain("bad name");
     expect(script).toContain('blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"');
-    expect(script).not.toContain("control-token");
+    expect(script).not.toContain("> $SECRETS/control-token");
     expect(script.startsWith("#!/bin/bash\n")).toBe(true);
   });
 

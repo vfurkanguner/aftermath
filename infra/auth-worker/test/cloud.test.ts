@@ -856,7 +856,7 @@ describe("cloud hosts: review of 2026-12-12 (ids, first boots, orphans)", () => 
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
     // The in-flight wake lands its server after the removal deleted everything it found.
-    await t.fake.provider.start({ hostId: host.hostId, region: "fra", size: SIZES.standard, machineId: null, volumeId: "", env: {} }, IMAGE);
+    t.fake.servers.set("m-late", { hostId: host.hostId, image: IMAGE });
     expect(t.fake.servers.size).toBe(1);
     // Seen once: kept (a second tick must see the same orphan).
     await t.tick();

@@ -21,6 +21,12 @@ export interface D1Database {
   batch(statements: D1PreparedStatement[]): Promise<D1Result[]>;
 }
 
+/** An R2 bucket binding (`r2_buckets`): what deleting a host's backups needs. */
+export interface BackupBucket {
+  list(options: { prefix: string; limit?: number }): Promise<{ objects: { key: string }[] }>;
+  delete(keys: string[]): Promise<void>;
+}
+
 /** Cloudflare Email Sending's Workers binding (`send_email`). Throws when the send fails. */
 export interface SendEmail {
   send(message: { to: string; from: { email: string; name?: string }; subject: string; text: string; html: string }): Promise<unknown>;
@@ -95,6 +101,18 @@ export interface Env {
   STRIPE_TAX_CODE?: string;
   /** Balance given with an account's first payment, in US cents (unset: none). */
   CLOUD_WELCOME_CENTS?: string;
+  /** The R2 bucket of cloud hosts' daily backups (binding); backups are on once this and every `BACKUP_*` is set. */
+  BACKUPS?: BackupBucket;
+  /** That bucket's name. */
+  BACKUP_BUCKET?: string;
+  /** The Cloudflare account that holds it. */
+  BACKUP_ACCOUNT_ID?: string;
+  /** The access key id of an R2 token with Object Read & Write on that bucket only: hosts' short-lived keys are derived from it. */
+  BACKUP_PARENT_KEY_ID?: string;
+  /** The Cloudflare API token that may make those keys (secret). */
+  BACKUP_API_TOKEN?: string;
+  /** Backups' passwords are derived from it (secret). Lost or changed, no earlier backup can be read. */
+  BACKUP_PASSWORD_KEY?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
   HETZNER_TOKEN?: string;
   /** A standard host's server types to try in order (comma-separated; a sold-out one falls to the next). */

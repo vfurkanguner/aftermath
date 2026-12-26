@@ -7,9 +7,10 @@ import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf
 import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
+import { backupsOn, deleteBackups } from "./backups.js";
 import { balanceEmpty, balanceOf, balanceOn, countDiskDays, covers, isLow, notifyBalance } from "./balance.js";
 import { countAllHours, countHours, nextHourCents, pricesFrom } from "./hours.js";
-import { DEFAULT_SIZE, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef } from "./provider.js";
+import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
 /*
@@ -56,6 +57,10 @@ export interface HostRow {
   server_started_at: number | null;
   /** Since when it has been up, for its price (`hours.ts`). */
   up_since: number | null;
+  /** When its disk was last backed up (`backups.ts`). */
+  backup_at: number | null;
+  /** Set while it comes back from a backup onto a new disk, until it reports in. */
+  restoring_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -71,6 +76,8 @@ export const IDLE_MINUTES_MIN = 5;
 export const IDLE_MINUTES_MAX = 24 * 60;
 /** A waking host that has not reported in this long failed to wake. */
 export const WAKE_TIMEOUT_S = 10 * 60;
+/** The same while its disk is filled from a backup, which takes as long as there is data. */
+export const RESTORE_TIMEOUT_S = 2 * 60 * 60;
 /** A host with a schedule due within this long is not put to sleep. */
 export const SCHEDULE_GRACE_S = 10 * 60;
 /** Heartbeats are about a minute apart; a longer gap counts at most this much host time. */
@@ -105,6 +112,7 @@ export const view = (row: HostRow, env: Env, permissions: readonly Permission[])
   lastActiveAt: row.last_active_at,
   lastSeenAt: row.last_seen_at,
   wakeAt: row.wake_at,
+  backupAt: row.backup_at,
   createdAt: row.created_at,
 });
 
@@ -226,12 +234,28 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 
+/**
+ * A wake onto a new disk, filled from the last backup. The control token went with the old disk (only
+ * its hash is here), so the host gets a new one. A try that failed is started over by the next wake.
+ */
+const restoreOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provider: CloudProvider): Promise<Woken> => {
+  const controlToken = randomToken(32);
+  await ctx.env.DB.prepare("UPDATE cloud_hosts SET control_hash = ?, restoring_at = ? WHERE id = ?").bind(await sha256b64url(controlToken), ctx.nowS, row.id).run();
+  return provider.start(ref, img, { secret: { AFTERMATH_CONTROL_TOKEN: controlToken } });
+};
+
 /** The provider half of a wake: a server on the host's volume; its id is stored when it exists. */
 const startOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provider: CloudProvider): Promise<void> => {
   const db = ctx.env.DB;
   try {
-    const woken = await provider.start(ref, img);
-    await db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, image = ? WHERE id = ?").bind(woken.machineId, woken.publicHost, img, row.id).run();
+    const woken = row.restoring_at === null ? await provider.start(ref, img).catch((error: unknown) => {
+      if (!(error instanceof DiskGoneError) || row.backup_at === null || !backupsOn(ctx.env)) throw error;
+      return restoreOn(ctx, row, ref, img, provider);
+    }) : await restoreOn(ctx, row, ref, img, provider);
+    await db
+      .prepare("UPDATE cloud_hosts SET machine_id = ?, volume_id = COALESCE(?, volume_id), public_host = ?, image = ? WHERE id = ?")
+      .bind(woken.machineId, woken.volumeId ?? null, woken.publicHost, img, row.id)
+      .run();
   } catch (error) {
     await setState(db, row.id, "wake_failed", providerMessage(error), ctx.nowS);
   }
@@ -268,6 +292,7 @@ const removeRow = async (env: Env, row: HostRow, provider: CloudProvider, nowS: 
   const db = env.DB;
   try {
     await provider.destroy(anyRef(row));
+    await deleteBackups(env, row.id);
     // Before its row goes: the row knows since when it was up.
     await countHours(env, row.id, row.state === "removing" && row.state_at < nowS ? row.state_at : nowS, true);
   } catch (error) {
@@ -496,7 +521,7 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   statements.push(
     db
       .prepare(
-        `UPDATE cloud_hosts SET last_seen_at = ?, wake_at = ?, last_active_at = CASE WHEN ? THEN ? ELSE last_active_at END,
+        `UPDATE cloud_hosts SET last_seen_at = ?, wake_at = ?, restoring_at = NULL, last_active_at = CASE WHEN ? THEN ? ELSE last_active_at END,
          state = CASE WHEN ? THEN 'running' ELSE state END, state_detail = CASE WHEN ? AND state != 'running' THEN NULL ELSE state_detail END,
          state_at = CASE WHEN ? AND state != 'running' THEN ? ELSE state_at END, up_since = CASE WHEN ? THEN COALESCE(up_since, ?) ELSE up_since END WHERE id = ?`,
       )
@@ -697,8 +722,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   // A wake that never reported in: its server (if one was made) is removed, so a host that cannot
   // boot does not run and bill; the volume is kept and the apps offer a retry.
   const { results: stuck } = await db
-    .prepare("SELECT * FROM cloud_hosts WHERE state = 'waking' AND volume_id IS NOT NULL AND state_at <= ?")
-    .bind(nowS - WAKE_TIMEOUT_S)
+    .prepare("SELECT * FROM cloud_hosts WHERE state = 'waking' AND volume_id IS NOT NULL AND state_at <= CASE WHEN restoring_at IS NULL THEN ? ELSE ? END")
+    .bind(nowS - WAKE_TIMEOUT_S, nowS - RESTORE_TIMEOUT_S)
     .all<HostRow>();
   for (const row of stuck) {
     // An update whose new server never came up: the host was up until the update began.
@@ -715,7 +740,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
       await setState(db, row.id, "failed", "Its first start did not finish. Remove it and create it again.", nowS, ", machine_id = ?", [kept]);
       continue;
     }
-    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?, updating_at = NULL", [kept, nowS]);
+    await setState(db, row.id, "wake_failed", row.restoring_at === null ? "It did not start within 10 minutes." : "Bringing it back from its backup did not finish. Try again.", nowS, ", machine_id = ?, asleep_counted_at = ?, updating_at = NULL", [kept, nowS]);
   }
 
   // Storage while asleep (or after a failed wake): only the volume is kept, and billed.

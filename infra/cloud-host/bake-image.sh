@@ -69,7 +69,8 @@ $LOGIN
 docker pull '$IMAGE'
 $LOGOUT
 docker pull caddy:2
-docker image inspect '$IMAGE' caddy:2 >/dev/null
+docker pull restic/restic:0.18.1
+docker image inspect '$IMAGE' caddy:2 restic/restic:0.18.1 >/dev/null
 apt-get clean
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs

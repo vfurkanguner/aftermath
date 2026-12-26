@@ -1,3 +1,4 @@
+import { backupDone, backupKeys } from "./cloud/backups.js";
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
 import { billing, BILLING_DONE_PATH, billingDonePage, checkout, stripeWebhook } from "./cloud/stripe.js";
 import type { CloudProvider } from "./cloud/provider.js";
@@ -75,6 +76,8 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/billing/checkout" && method === "POST") return checkout(ctx);
     if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
     if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
+    if (pathname === "/cloud/host/backup" && method === "POST") return backupKeys(ctx);
+    if (pathname === "/cloud/host/backup/done" && method === "POST") return backupDone(ctx);
     if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
     if (pathname === "/cloud/usage" && get) return usage(ctx);
     if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);

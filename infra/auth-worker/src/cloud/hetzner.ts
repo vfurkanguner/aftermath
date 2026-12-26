@@ -1,4 +1,5 @@
-import { ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type SizeName, type Woken } from "./provider.js";
+import { DiskGoneError, ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type SizeName, type Woken } from "./provider.js";
+import { installBackup } from "./backup-script.js";
 
 /*
  * Hetzner Cloud (the owner's choice, 2026-12-12), over its REST API with the Worker's
@@ -129,7 +130,7 @@ const SANDBOX_FLAGS = ["seccomp", "apparmor", "systempaths"].map((o) => `--secur
  * to the volume (the container's secrets dir, 0600, owned by its user) and never again; a server
  * made at a later wake reads it there. Nothing secret goes into the container's environment.
  */
-export const cloudInit = (o: { volumeId: string; image: string; publicHost: string; env: Record<string, string>; secret?: Record<string, string> }): string => {
+export const cloudInit = (o: { volumeId: string; image: string; publicHost: string; env: Record<string, string>; secret?: Record<string, string>; restore?: boolean }): string => {
   const envFlags = Object.entries({ ...o.env, AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: o.publicHost, AFTERMATH_DIRECT_TRUST_PROXY: "1" })
     .filter(([k]) => ENV_NAME.test(k))
     .map(([k, v]) => `-e ${k}=${sq(v)}`)
@@ -138,7 +139,7 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     .filter(([k]) => ENV_NAME.test(k))
     .map(([k, v]) => {
       const file = `$SECRETS/${k.toLowerCase().replace(/^aftermath_/, "").replace(/_/g, "-")}`;
-      return `[ -e ${file} ] || { umask 077; printf %s ${sq(v)} > ${file}; chown 1000:1000 ${file}; chmod 600 ${file}; }`;
+      return `${o.restore === true ? "" : `[ -e ${file} ] || `}( umask 077; printf %s ${sq(v)} > ${file}; chown 1000:1000 ${file}; chmod 600 ${file} )`;
     });
   return [
     "#!/bin/bash",
@@ -180,8 +181,11 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     'SECRETS="$MNT/home/.aftermath/secrets"',
     'install -d -m 700 -o 1000 -g 1000 "$MNT/home/.aftermath" "$SECRETS"',
     ...secrets,
+    ...installBackup(sq(o.env.AFTERMATH_AUTH_URL ?? "")),
+    // A new disk for a host that lost its own: the last backup, then this server's secrets again.
+    ...(o.restore === true ? ["/usr/local/sbin/aftermath-backup restore", ...secrets] : []),
     // The server's own access token (the headless entry needs one): made once, kept on the volume.
-    '[ -e "$SECRETS/token" ] || { umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token"; }',
+    '[ -e "$SECRETS/token" ] || ( umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token" )',
     "docker network create aftermath >/dev/null 2>&1 || true",
     // A baked OS image (`bake-image.sh`) already has it.
     `docker image inspect ${sq(o.image)} >/dev/null 2>&1 || docker pull ${sq(o.image)}`,
@@ -189,6 +193,7 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
     // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
     // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
+    "systemctl enable --now aftermath-backup.timer",
     `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""}`,
     "",
   ].join("\n");
@@ -302,11 +307,12 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     image: string,
     env: Record<string, string>,
     secret?: Record<string, string>,
+    restore?: boolean,
   ): Promise<Woken> => {
     const publicHost = publicHostOf(ip.ip);
     const [had] = await find<Server>("servers", hostId);
     if (had !== undefined) return { machineId: String(had.id), publicHost };
-    const userData = cloudInit({ volumeId: String(volume.id), image, publicHost, env, ...(secret === undefined ? {} : { secret }) });
+    const userData = cloudInit({ volumeId: String(volume.id), image, publicHost, env, ...(secret === undefined ? {} : { secret }), ...(restore === true ? { restore } : {}) });
     const firewall = await ensureFirewall();
     const serverTypes = typesOf(size);
     let lastUnavailable: HetznerError | undefined;
@@ -397,13 +403,15 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         }
       }),
 
-    start: (host: HostRef, image: string): Promise<Woken> =>
+    start: (host: HostRef, image: string, restore?: { secret: Record<string, string> }): Promise<Woken> =>
       wrap(async () => {
-        const [volume] = await find<Volume>("volumes", host.hostId);
-        if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
+        const [had] = await find<Volume>("volumes", host.hostId);
+        if (had === undefined && restore === undefined) throw new DiskGoneError("This host's disk is gone at Hetzner Cloud.");
+        const volume = had ?? (await ensureVolume(host.hostId, host.region, host.size.diskGb));
         const ip = await ensureIp(host.hostId, host.region);
         try {
-          return await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env);
+          const woken = await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env, restore?.secret, restore !== undefined);
+          return { ...woken, ...(had === undefined ? { volumeId: String(volume.id) } : {}) };
         } catch (error) {
           // A server that was half made is removed; the volume and address stay for the retry.
           await removeServers(host.hostId).catch(() => undefined);

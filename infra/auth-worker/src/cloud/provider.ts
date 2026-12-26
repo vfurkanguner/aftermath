@@ -65,6 +65,8 @@ export interface Created {
 
 export interface Woken {
   machineId: string;
+  /** Set when a new volume was made (`restore`). */
+  volumeId?: string;
   publicHost: string;
 }
 
@@ -75,8 +77,12 @@ export interface CloudProvider {
   regions: readonly string[];
   /** Makes the volume (and public address) and a first server on them, booted on `image`. */
   create(spec: CreateSpec): Promise<Created>;
-  /** Wakes a sleeping host on `image`: a server on its volume. Its new `machineId`. */
-  start(host: HostRef, image: string): Promise<Woken>;
+  /**
+   * Wakes a sleeping host on `image`: a server on its volume. Its new `machineId`. A volume that is
+   * gone is a `DiskGoneError`, unless `restore` is given: then a new one is made and the server
+   * fills it from the last backup first, with the new secrets.
+   */
+  start(host: HostRef, image: string, restore?: { secret: Record<string, string> }): Promise<Woken>;
   /** Puts it to sleep, keeping its volume. The `machineId` it keeps (null: the server is gone). */
   stop(host: HostRef): Promise<{ machineId: string | null }>;
   /** Restarts a running host on `image` (the volume is kept). Its `machineId` after. */
@@ -101,3 +107,6 @@ export interface CloudProvider {
 
 /** A provider call that failed, with a message safe to show (never a provider token or body). */
 export class ProviderError extends Error {}
+
+/** The host's volume no longer exists at the provider. */
+export class DiskGoneError extends ProviderError {}
