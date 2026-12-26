@@ -45,6 +45,8 @@ export const IOS_PROJECT = "apps/ios/Aftermath.xcodeproj";
 export const IOS_SCHEME = "Aftermath";
 /** The pins xcodebuild resolves the app's packages to. */
 export const RESOLVED_FILE = `${IOS_PROJECT}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
+export const DEVICE_HELPER_PACKAGE = "apps/device-helper";
+export const DEVICE_HELPER_RESOLVED_FILE = `${DEVICE_HELPER_PACKAGE}/Package.resolved`;
 /** Written into a filled cache (and each copy of it) last: without it, the cache is not there. */
 export const MARKER = "aftermath-swiftpm-cache.json";
 const MIN = 60_000;
@@ -62,8 +64,8 @@ export const defaultCacheRoot = (env = process.env) =>
   env[SWIFTPM_CACHE_ENV] || join(homedir(), "Library", "Application Support", "Aftermath", "e2e-swiftpm");
 
 /** The remote packages Package.resolved pins (`location`, `version` or `revision`). */
-export function packagePins(root) {
-  const resolved = JSON.parse(readFileSync(join(root, RESOLVED_FILE), "utf8"));
+export function packagePins(root, resolvedFile = RESOLVED_FILE) {
+  const resolved = JSON.parse(readFileSync(join(root, resolvedFile), "utf8"));
   return (resolved.pins ?? resolved.object?.pins ?? []).map((p) => ({
     identity: p.identity ?? p.package,
     location: p.location ?? p.repositoryURL,
@@ -73,13 +75,14 @@ export function packagePins(root) {
 }
 
 /** The cache's key: Package.resolved's pins (a change to them is a new cache). */
-export function cacheKey(root) {
-  const pins = packagePins(root).map((p) => `${p.location}@${p.revision ?? p.version}`).sort();
+export function cacheKey(root, resolvedFile = RESOLVED_FILE) {
+  const pins = packagePins(root, resolvedFile).map((p) => `${p.location}@${p.revision ?? p.version}`).sort();
   return createHash("sha256").update(pins.join("\n")).digest("hex").slice(0, 16);
 }
 
 /** The shared cache's SourcePackages for this Package.resolved. */
-export const cacheDirFor = (root, cacheRoot = defaultCacheRoot()) => join(cacheRoot, cacheKey(root), "SourcePackages");
+export const cacheDirFor = (root, cacheRoot = defaultCacheRoot(), resolvedFile = RESOLVED_FILE) =>
+  join(cacheRoot, cacheKey(root, resolvedFile), "SourcePackages");
 
 /** The packages as the harness error names them: `https://github.com/x/y 2.1.0, …`. */
 export const pinsText = (pins) =>
@@ -97,6 +100,14 @@ export const packagesArgs = (dir) => [
   "-skipPackageUpdates",
 ];
 
+/** The swift build arguments that build apps/device-helper from `dir` (a copy of the cache) offline. */
+export const deviceHelperPackagesArgs = (dir) => [
+  "--scratch-path",
+  dir,
+  "--disable-automatic-resolution",
+  "--only-use-versions-from-resolved-file",
+];
+
 /** The fill: resolves the pinned packages (and clones their submodules) into `dir`. */
 export const fillCommand = (root, dir) => [
   "xcodebuild",
@@ -109,6 +120,20 @@ export const fillCommand = (root, dir) => [
     "-clonedSourcePackagesDirPath",
     dir,
     "-onlyUsePackageVersionsFromResolvedFile",
+  ],
+];
+
+/** The fill for apps/device-helper: resolves its pinned SwiftPM packages into `dir`. */
+export const deviceHelperFillCommand = (root, dir) => [
+  "swift",
+  [
+    "package",
+    "resolve",
+    "--package-path",
+    join(root, DEVICE_HELPER_PACKAGE),
+    "--scratch-path",
+    dir,
+    "--only-use-versions-from-resolved-file",
   ],
 ];
 
@@ -299,13 +324,16 @@ const tailOf = (text) => String(text ?? "").trimEnd().split("\n").slice(-TAIL_LI
 export function ensureSwiftPackages({
   root,
   cacheRoot = defaultCacheRoot(),
+  resolvedFile = RESOLVED_FILE,
+  fill = fillCommand,
+  label = "the iPhone app's",
   run = spawnSync,
   fillMs = FILL_MS,
   waitMs = WAIT_MS,
   log = (line) => console.log(line),
 } = {}) {
-  const pins = packagePins(root);
-  const key = cacheKey(root);
+  const pins = packagePins(root, resolvedFile);
+  const key = cacheKey(root, resolvedFile);
   const dir = join(cacheRoot, key, "SourcePackages");
   /** Filled, and still as it was filled: else it is filled again. */
   const ready = () => {
@@ -328,16 +356,16 @@ export function ensureSwiftPackages({
   try {
     if (ready()) return { dir };
     rmSync(dir, { recursive: true, force: true });
-    const [command, args] = fillCommand(root, dir);
+    const [command, args] = fill(root, dir);
     log(`board-e2e: filling the shared Swift package cache ${dir} (${pinsText(pins)})\n$ ${command} ${args.join(" ")}`);
     const r = run(command, args, { cwd: root, encoding: "utf8", timeout: fillMs, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     const output = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? String(r.error) : ""}`;
     const missing = r.status === 0 ? verifySwiftPackages(dir, pins, run) : [];
     if (r.status !== 0 || missing.length > 0) {
       rmSync(dir, { recursive: true, force: true });
-      const why = r.status !== 0 ? `xcodebuild -resolvePackageDependencies ${r.error ? "did not finish" : `exited ${r.status}`}` : `not as resolved: ${missing.join(", ")}`;
+      const why = r.status !== 0 ? `${command} ${r.error ? "did not finish" : `exited ${r.status}`}` : `not as resolved: ${missing.join(", ")}`;
       return {
-        error: `the iPhone app's Swift packages are not in the shared cache and could not be fetched (no network here?): ${pinsText(pins)}, with their git submodules (${why}). Fill it where there is network: node scripts/board-e2e/swiftpm-cache.mjs\n${tailOf(output)}`,
+        error: `${label} Swift packages are not in the shared cache and could not be fetched (no network here?): ${pinsText(pins)}, with their git submodules (${why}). Fill it where there is network: node scripts/board-e2e/swiftpm-cache.mjs\n${tailOf(output)}`,
         output,
       };
     }
@@ -406,17 +434,17 @@ export function copySwiftPackages(from, dest, { root }) {
  * `{ dir }` (build with `packagesArgs(dir)`), or `{ error }` when the cache is missing and could
  * not be filled (a harness error), with the fill's `output`.
  */
-export function prepareSwiftPackages({ root, dest, ...opts }) {
-  const cache = ensureSwiftPackages({ root, ...opts });
+export function prepareSwiftPackages({ root, dest, resolvedFile = RESOLVED_FILE, ...opts }) {
+  const cache = ensureSwiftPackages({ root, resolvedFile, ...opts });
   if (cache.error !== undefined) return cache;
   // The copy lies in the temp dir (a kept DerivedData too), which the agents' sandbox can write:
   // checked before the build; a kept copy that fails is copied afresh once.
   let dir = copySwiftPackages(cache.dir, dest, { root });
-  let problems = verifySwiftPackages(dir, packagePins(root), opts.run);
+  let problems = verifySwiftPackages(dir, packagePins(root, resolvedFile), opts.run);
   if (problems.length > 0) {
     rmSync(dir, { recursive: true, force: true });
     dir = copySwiftPackages(cache.dir, dest, { root });
-    problems = verifySwiftPackages(dir, packagePins(root), opts.run);
+    problems = verifySwiftPackages(dir, packagePins(root, resolvedFile), opts.run);
   }
   if (problems.length > 0) {
     rmSync(dir, { recursive: true, force: true });
@@ -425,13 +453,37 @@ export function prepareSwiftPackages({ root, dest, ...opts }) {
   return { dir, output: cache.output ?? "" };
 }
 
-// `node scripts/board-e2e/swiftpm-cache.mjs [root]`: fills the shared cache (where there is network).
+/** Pre-resolved, verified SwiftPM cache copy for `apps/device-helper` (never fetches in the offline Test stage). */
+export const prepareDeviceHelperPackages = ({ root, dest, ...opts }) =>
+  prepareSwiftPackages({
+    root,
+    dest,
+    resolvedFile: DEVICE_HELPER_RESOLVED_FILE,
+    fill: deviceHelperFillCommand,
+    label: "the device helper's",
+    ...opts,
+  });
+
+// `node scripts/board-e2e/swiftpm-cache.mjs [root]`: fills the shared caches (where there is network).
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(process.argv[2] ?? join(fileURLToPath(import.meta.url), "..", "..", ".."));
-  const r = ensureSwiftPackages({ root });
-  if (r.error !== undefined) {
-    console.error(`ERROR: ${r.error}`);
+  const ios = ensureSwiftPackages({ root });
+  if (ios.error !== undefined) {
+    console.error(`ERROR: ${ios.error}`);
     process.exit(1);
   }
-  console.log(`the shared Swift package cache is filled: ${r.dir}`);
+  console.log(`the shared iOS Swift package cache is filled: ${ios.dir}`);
+  if (existsSync(join(root, DEVICE_HELPER_RESOLVED_FILE))) {
+    const helper = ensureSwiftPackages({
+      root,
+      resolvedFile: DEVICE_HELPER_RESOLVED_FILE,
+      fill: deviceHelperFillCommand,
+      label: "the device helper's",
+    });
+    if (helper.error !== undefined) {
+      console.error(`ERROR: ${helper.error}`);
+      process.exit(1);
+    }
+    console.log(`the shared device-helper Swift package cache is filled: ${helper.dir}`);
+  }
 }

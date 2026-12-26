@@ -89,9 +89,11 @@ test("the checks run the commands the agents could not", () => {
       "apps/device-helper",
       "--scratch-path",
       "/s/build",
+      "--disable-automatic-resolution",
       "--only-use-versions-from-resolved-file",
     ],
   ]);
+  assert.equal(typeof byId("device-helper-swift-build").prepare, "function");
   assert.deepEqual(byId("cloud-host-smoke").command("/s"), ["sh", ["infra/cloud-host/smoke.sh"]]);
 });
 

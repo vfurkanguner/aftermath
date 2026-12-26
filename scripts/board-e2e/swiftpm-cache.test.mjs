@@ -9,17 +9,22 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
+  DEVICE_HELPER_RESOLVED_FILE,
   MARKER,
   RESOLVED_FILE,
   cacheKey,
   configProblems,
   copySwiftPackages,
   defaultCacheRoot,
+  deviceHelperFillCommand,
+  deviceHelperPackagesArgs,
   ensureSwiftPackages,
   fillCommand,
   packagePins,
   packagesArgs,
+  prepareDeviceHelperPackages,
   prepareSwiftPackages,
   verifySwiftPackages,
 } from "./swiftpm-cache.mjs";
@@ -312,5 +317,40 @@ test("a build's copy is checked before the build: a kept copy an agent changed i
     assert.doesNotMatch(readFileSync(join(again.dir, "checkouts/swift/.git/config"), "utf8"), /evil/);
   } finally {
     for (const d of [root, cacheRoot, scratch]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("device-helper-swift-build uses the verified shared SwiftPM cache offline and reports a harness error when uncached without DNS", () => {
+  assert.deepEqual(deviceHelperPackagesArgs("/s/build"), [
+    "--scratch-path",
+    "/s/build",
+    "--disable-automatic-resolution",
+    "--only-use-versions-from-resolved-file",
+  ]);
+  const [dhCmd, dhArgs] = deviceHelperFillCommand("/r", "/c");
+  assert.equal(dhCmd, "swift");
+  assert.ok(dhArgs.includes("/r/apps/device-helper") && dhArgs.includes("/c") && dhArgs.includes("--only-use-versions-from-resolved-file"));
+
+  const repoRoot = join(fileURLToPath(import.meta.url), "..", "..", "..");
+  const pins = packagePins(repoRoot, DEVICE_HELPER_RESOLVED_FILE);
+  assert.ok(pins.some((p) => p.identity === "argmax-oss-swift"));
+  assert.ok(pins.some((p) => p.identity === "swift-argument-parser"));
+
+  const offlineCacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-dh-offline-"));
+  const offlineScratch = mkdtempSync(join(tmpdir(), "swiftpm-dh-scratch-"));
+  try {
+    const res = prepareDeviceHelperPackages({
+      root: repoRoot,
+      dest: join(offlineScratch, "build"),
+      cacheRoot: offlineCacheRoot,
+      run: () => ({ status: 1, stdout: "", stderr: "Could not resolve host: github.com" }),
+      log: quiet,
+    });
+    assert.match(res.error ?? "", /the device helper's Swift packages are not in the shared cache/);
+    assert.match(res.error ?? "", /argmax-oss-swift/);
+    assert.match(res.error ?? "", /swift-argument-parser/);
+  } finally {
+    rmSync(offlineCacheRoot, { recursive: true, force: true });
+    rmSync(offlineScratch, { recursive: true, force: true });
   }
 });

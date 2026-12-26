@@ -177,7 +177,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
-  // 0105, 0104, 0103, 0102: Board Workflow v2.1 tables (their indexes go with them).
+  // 0105, 0104, 0103, 0102: Board Workflow v2.1 trigger & tables (drop the `cards` trigger BEFORE `worktree_slots`).
+  dropTriggers(["worktree_slots_release_on_card_delete"]);
   for (const table of ["ci_step_telemetry", "card_stacks", "worktree_slots", "check_attestations"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);

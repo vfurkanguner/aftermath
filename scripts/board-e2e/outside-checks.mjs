@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LINUX, MAC, OS_NAMES } from "../../e2e/helpers/platforms.mjs";
-import { packagesArgs, prepareSwiftPackages } from "./swiftpm-cache.mjs";
+import { deviceHelperPackagesArgs, packagesArgs, prepareDeviceHelperPackages, prepareSwiftPackages } from "./swiftpm-cache.mjs";
 import { signalPids, treeOf } from "./tree.mjs";
 
 const MIN = 60_000;
@@ -130,11 +130,11 @@ export const OUTSIDE_CHECKS = [
         "arm64",
         "--package-path",
         DEVICE_HELPER_PACKAGE,
-        "--scratch-path",
-        join(scratch, "build"),
-        "--only-use-versions-from-resolved-file",
+        // Pre-resolved from the verified shared cache (`prepare`), never fetched in the offline Test stage.
+        ...deviceHelperPackagesArgs(join(scratch, "build")),
       ],
     ],
+    prepare: ({ root, scratch }) => prepareDeviceHelperPackages({ root, dest: join(scratch, "build") }),
   },
   {
     id: "cloud-host-smoke",
