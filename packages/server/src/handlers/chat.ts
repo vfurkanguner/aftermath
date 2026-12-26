@@ -185,6 +185,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.tap(() => registry.endThread(threadId)),
           dbBoundary("MoveThreadToProject"),
         ),
+      PlaceThread: ({ threadId, pinned, order }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.placeThread(threadId, pinned, order)), dbBoundary("PlaceThread")),
       SetThreadTriage: ({ threadId, mark }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setTriage(threadId, mark)), dbBoundary("SetThreadTriage")),
       // The owner's, or its starter's. Written first, then what other people have open of it ends.

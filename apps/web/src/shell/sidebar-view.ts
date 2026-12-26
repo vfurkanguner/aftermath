@@ -14,9 +14,9 @@ export const GROUPS = ["none", "project", "status", "date"] as const;
 export type GroupBy = (typeof GROUPS)[number];
 export const GROUP_LABEL: Readonly<Record<GroupBy, string>> = { none: "None", project: "Project", status: "Status", date: "Date" };
 
-export const SORTS = ["activity", "created", "name"] as const;
+export const SORTS = ["activity", "created", "name", "manual"] as const;
 export type SortBy = (typeof SORTS)[number];
-export const SORT_LABEL: Readonly<Record<SortBy, string>> = { activity: "Last activity", created: "Date created", name: "Name" };
+export const SORT_LABEL: Readonly<Record<SortBy, string>> = { activity: "Last activity", created: "Date created", name: "Name", manual: "Manual" };
 
 export const STATUSES = ["running", "needs-you", "failed", "idle"] as const;
 export type StatusFilter = (typeof STATUSES)[number];
@@ -132,9 +132,18 @@ const matches = (node: SidebarNode, v: ThreadsView): boolean => {
 export const filterNodes = (nodes: ReadonlyArray<SidebarNode>, v: ThreadsView): ReadonlyArray<SidebarNode> =>
   isFiltered(v) ? nodes.filter((n) => matches(n, v)) : nodes;
 
-/** The threads' ids in the chosen order. By activity, what needs the owner and what runs come first (`recentOrder`). */
+/**
+ * The threads' ids in the chosen order. By activity, what needs the owner and what runs come first
+ * (`recentOrder`). `manual` is the owner's own order (`Thread.position`), which Pinned keeps by
+ * activity too; threads not placed yet come first, by activity.
+ */
 export const orderNodes = (nodes: ReadonlyArray<SidebarNode>, sortBy: SortBy): string[] => {
-  if (sortBy === "activity") return recentOrder(nodes.map((n) => chatRecentItem(n.thread, n.children)));
+  if (sortBy === "activity" || sortBy === "manual") {
+    const recent = recentOrder(nodes.map((n) => chatRecentItem(n.thread, n.children)));
+    if (sortBy === "activity" && !nodes.every((n) => n.thread.pinnedAt !== undefined)) return recent;
+    const place = new Map(nodes.map((n) => [n.thread.id, n.thread.position ?? 0]));
+    return recent.sort((a, b) => place.get(a)! - place.get(b)!);
+  }
   const sorted = [...nodes].sort((a, b) =>
     sortBy === "name"
       ? a.thread.title.localeCompare(b.thread.title, undefined, { numeric: true })

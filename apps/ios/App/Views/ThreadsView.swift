@@ -42,6 +42,11 @@ struct ThreadsView: View {
     /// Threads and groups opened or closed by hand; the rest follow what is going on in them.
     @State private var opens: [String: Bool] = [:]
     @State private var toast: String?
+    @State private var drag = ThreadDrag()
+    /// Threads moved here, shown at once and until the Mac's list says the same.
+    @State private var moves: [String: Move] = [:]
+    @State private var moveCalls = 0
+    @State private var lastMove: Task<Void, Never>?
     @FocusState private var searching: Bool
     @AppStorage("ThreadListOptions") private var saved = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,13 +72,16 @@ struct ThreadsView: View {
     private var stale: Bool { host.reach != .ready }
 
     var body: some View {
+        let items = items(Date())
         List {
             Group {
-                header
+                header.background { ThreadDropProbe(drag: drag) }
                 if host.workspace == nil || host.nodes.isEmpty {
                     EmptyView()
+                } else if items.isEmpty {
+                    nothing
                 } else {
-                    rows
+                    rows(items)
                 }
             }
             .listRowInsets(EdgeInsets())
@@ -86,6 +94,16 @@ struct ThreadsView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .overlay { blank }
+        .sensoryFeedback(.selection, trigger: drag.steps)
+        .sensoryFeedback(.impact, trigger: drag.drops)
+        .onChange(of: blocks(items), initial: true) { drag.blocks = $1 }
+        .onChange(of: reduceMotion, initial: true) { drag.reduceMotion = $1 }
+        .onChange(of: host.nodes) {
+            // The Mac's list is the truth again once it agrees, or the thread is gone.
+            guard !moves.isEmpty else { return }
+            let now = Dictionary(host.nodes.map { ($0.id, ThreadSpot($0.thread)) }, uniquingKeysWith: { a, _ in a })
+            moves = moves.filter { id, move in now[id].map { $0 != move.spot } ?? false }
+        }
         .themedScreen()
         .toast($toast)
         .fullScreenCover(item: $newChat) { target in
@@ -158,24 +176,53 @@ struct ThreadsView: View {
 
     // MARK: rows
 
-    @ViewBuilder private var rows: some View {
-        let now = Date()
-        let sections = ThreadList.sections(host.nodes, shownOptions, query: query, now: now)
-        if sections.isEmpty {
-            nothing
-        } else {
-            ForEach(sections) { section in
-                let shown = isOpen(section)
-                Group {
-                    if query.isEmpty { heading(section, open: shown) }
-                    if shown || !query.isEmpty {
-                        ForEach(lines(section.nodes)) { line in
-                            row(line, in: section, now: now)
-                        }
-                    }
-                }
-                .opacity(stale ? Theme.dimmedOpacity : 1)
+    private var nodes: [ThreadNode] { ThreadList.moved(host.nodes, moves.mapValues(\.spot)) }
+
+    private func sections(_ now: Date) -> [ThreadListSection] {
+        ThreadList.sections(nodes, shownOptions, query: query, now: now)
+    }
+
+    /// Threads move in Pinned and Threads by hand; other groupings have no pinned part.
+    private var draggable: Bool { mayChange && query.isEmpty && shownOptions.grouping == .recent }
+
+    /// One row of the list. All rows are of one `ForEach`: a thread that changes parts moves there.
+    private struct Item: Identifiable {
+        let section: ThreadListSection
+        /// nil: the section's heading.
+        let line: Line?
+        let open: Bool
+        let id: String
+    }
+
+    private func items(_ now: Date) -> [Item] {
+        guard host.workspace != nil, !host.nodes.isEmpty else { return [] }
+        var sections = sections(now)
+        if let place = drag.place, shownOptions.grouping == .recent { sections = ThreadList.placed(sections, place) }
+        return sections.flatMap { section -> [Item] in
+            let open = isOpen(section)
+            let heading = query.isEmpty ? [Item(section: section, line: nil, open: open, id: key(section))] : []
+            guard open || !query.isEmpty else { return heading }
+            return heading + lines(section.nodes).map { Item(section: section, line: $0, open: open, id: $0.id) }
+        }
+    }
+
+    private func blocks(_ items: [Item]) -> [ThreadDrag.Block] {
+        guard draggable else { return [] }
+        return items.reduce(into: []) { out, item in
+            if item.line?.sub == true {
+                out[out.count - 1].rows += 1
+            } else {
+                out.append(ThreadDrag.Block(id: item.line?.id, pinned: item.section.kind == .pinned))
             }
+        }
+    }
+
+    private func rows(_ items: [Item]) -> some View {
+        ForEach(items) { item in
+            Group {
+                if let line = item.line { row(line, in: item.section) } else { heading(item.section, open: item.open) }
+            }
+            .opacity(stale ? Theme.dimmedOpacity : 1)
         }
     }
 
@@ -192,14 +239,32 @@ struct ThreadsView: View {
         func under(_ n: ThreadNode) -> [ThreadNode] { n.children.flatMap { [$0] + under($0) } }
         return nodes.flatMap { node -> [Line] in
             let children = under(node)
-            guard !children.isEmpty else { return [Line(node: node, sub: false, expanded: nil)] }
+            // What is under a thread in hand goes with it, unseen.
+            guard !children.isEmpty, drag.place?.id != node.id else { return [Line(node: node, sub: false, expanded: nil)] }
             // Open by itself while something under it moves.
             let open = opens[node.id] ?? children.contains { $0.own != .quiet }
             return [Line(node: node, sub: false, expanded: open)] + (open ? children.map { Line(node: $0, sub: true, expanded: nil) } : [])
         }
     }
 
-    private func row(_ line: Line, in section: ThreadListSection, now: Date) -> some View {
+    @ViewBuilder private func row(_ line: Line, in section: ThreadListSection) -> some View {
+        if draggable, !line.sub {
+            plainRow(line, in: section)
+                .threadSlot(drag.place?.id == line.id)
+                .contentShape([.dragPreview, .contextMenuPreview], RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous))
+                .onDrag { drag.lift(line.id, resolve: resolve, drop: drop) }
+                .accessibilityActions {
+                    if host.placesThreads {
+                        Button("Move up") { step(line.id, up: true) }
+                        Button("Move down") { step(line.id, up: false) }
+                    }
+                }
+        } else {
+            plainRow(line, in: section)
+        }
+    }
+
+    private func plainRow(_ line: Line, in section: ThreadListSection) -> some View {
         ThreadRow(node: line.node, sub: line.sub, expanded: line.expanded, highlight: query.trimmingCharacters(in: .whitespaces)) {
             withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { opens[line.id] = !(line.expanded ?? false) }
         } open: {
@@ -330,7 +395,7 @@ struct ThreadsView: View {
         let thread = line.node.thread
         if mayChange, !line.sub, query.isEmpty {
             item(thread.pinnedAt == nil ? "Pin" : "Unpin", thread.pinnedAt == nil ? .pin : .unpin) {
-                run(.pin(threadId: thread.id, pinned: thread.pinnedAt == nil))
+                pin(thread.id, thread.pinnedAt == nil)
             }
         }
         if host.isConnected {
@@ -374,6 +439,97 @@ struct ThreadsView: View {
         Task {
             do { try await connection.perform(call) } catch { toast = ThreadModel.words(error) }
         }
+    }
+
+    // MARK: moving
+
+    /// A thread's place given here, by which call.
+    private struct Move {
+        let spot: ThreadSpot
+        let call: Int
+    }
+
+    /// Where a thread goes that is held over a place: just there, or, in a part that sorts itself,
+    /// where that part has it.
+    private func resolve(_ held: ThreadPlace) -> ThreadPlace? {
+        guard let home = ThreadList.place(of: held.id, in: sections(Date())) else { return nil }
+        if host.placesThreads, home.pinned == held.pinned || ThreadList.byHand(pinned: held.pinned, shownOptions.sort) { return held }
+        if home.pinned == held.pinned { return home }
+        let there = ThreadList.moved(nodes, [held.id: ThreadSpot(pinned: held.pinned, position: nil)])
+        return ThreadList.place(of: held.id, in: ThreadList.sections(there, shownOptions, now: Date()))
+    }
+
+    /// Puts a thread there. In a part that sorts itself, the owner's own order takes over.
+    private func drop(_ place: ThreadPlace) {
+        let sections = sections(Date())
+        guard let home = ThreadList.place(of: place.id, in: sections), home != place else { return }
+        let byHand = ThreadList.byHand(pinned: place.pinned, shownOptions.sort)
+        guard host.placesThreads, byHand || home.pinned == place.pinned else { return pin(place.id, place.pinned) }
+        let order = ThreadList.order(nodes, shownOptions.sort, place, in: sections)
+        let spots = order.enumerated().map { ($1, ThreadSpot(pinned: place.pinned, position: $0 + 1)) }
+        let was = options.sort
+        move(.place(threadId: place.id, pinned: place.pinned, order: order), Dictionary(uniqueKeysWithValues: spots)) {
+            // Not taken: the list sorts itself again.
+            if !byHand, options.sort == .manual { sort(by: was) }
+        }
+        if !byHand {
+            sort(by: .manual)
+            toast = "Your own order now. Change it in View."
+        }
+    }
+
+    private func sort(by sort: ThreadSort) {
+        var o = options
+        o.sort = sort
+        set(o)
+    }
+
+    /// One place up or down, for those who do not drag. Past the end of a part is the other one.
+    private func step(_ id: String, up: Bool) {
+        let ids = sections(Date()).flatMap { section in [(String?.none, section.kind == .pinned)] + section.nodes.map { ($0.id, section.kind == .pinned) } }
+        guard let i = ids.firstIndex(where: { $0.0 == id }) else { return }
+        let rest = ids.filter { $0.0 != id }
+        let at = up ? i - 1 : i + 1
+        guard at >= (ids[0].1 ? 1 : 0), at <= rest.count else { return }
+        let pinned = rest[..<at].last { $0.0 == nil }?.1 ?? true
+        let held = ThreadPlace(id: id, pinned: pinned, before: at < rest.count ? rest[at].0 : nil)
+        if let place = resolve(held) { drop(place) }
+    }
+
+    private func pin(_ id: String, _ pinned: Bool) {
+        move(.pin(threadId: id, pinned: pinned), [id: ThreadSpot(pinned: pinned, position: nil)])
+    }
+
+    /// Shows the move at once, and takes it back when the Mac did not take it. One call at a time:
+    /// each order says how the whole part stands.
+    private func move(_ call: SteerCall, _ spots: [String: ThreadSpot], failed: @escaping () -> Void = {}) {
+        moveCalls += 1
+        let number = moveCalls
+        withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) {
+            moves.merge(spots.mapValues { Move(spot: $0, call: number) }) { $1 }
+        }
+        let connection = host.connection
+        let before = lastMove
+        let sent = Task {
+            await before?.value
+            do { try await connection.perform(call) } catch {
+                toast = ThreadModel.words(error)
+                forget(number)
+                failed()
+            }
+        }
+        lastMove = sent
+        Task {
+            await sent.value
+            // Its list follows within a moment; one that never says so is right all the same.
+            try? await Task.sleep(for: .seconds(5))
+            forget(number)
+        }
+    }
+
+    private func forget(_ call: Int) {
+        guard moves.values.contains(where: { $0.call == call }) else { return }
+        withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { moves = moves.filter { $1.call != call } }
     }
 
     private func startThread() {
@@ -599,7 +755,7 @@ struct ThreadsViewSheet: View {
                     RowGroup(fill: Theme.hover) {
                         choice("Sort by", value: Self.name(options.sort)) {
                             Picker("Sort by", selection: $options.sort) {
-                                ForEach(ThreadSort.allCases, id: \.self) { Text(Self.name($0)).tag($0) }
+                                ForEach(ThreadSort.allCases.filter { $0 != .manual || host.placesThreads || options.sort == .manual }, id: \.self) { Text(Self.name($0)).tag($0) }
                             }
                         }
                     }
@@ -667,6 +823,7 @@ struct ThreadsViewSheet: View {
         case .activity: return "Last activity"
         case .created: return "Newest first"
         case .name: return "Name"
+        case .manual: return "Manual"
         }
     }
 

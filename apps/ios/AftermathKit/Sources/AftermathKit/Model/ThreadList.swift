@@ -54,6 +54,8 @@ public enum ThreadSort: String, CaseIterable, Codable, Sendable {
     /// What needs the owner first, then what runs, then the latest activity.
     case activity
     case created, name
+    /// The owner's own order. Pinned keeps it by `activity` too.
+    case manual
 }
 
 public enum ThreadStatusGroup: String, CaseIterable, Codable, Sendable {
@@ -88,6 +90,32 @@ public struct ThreadListSection: Equatable, Sendable, Identifiable {
     public let kind: Kind
     public let nodes: [ThreadNode]
     public var id: Kind { kind }
+}
+
+/// A place in Pinned or Threads: ahead of `before`, or last.
+public struct ThreadPlace: Equatable, Sendable {
+    public let id: String
+    public let pinned: Bool
+    public let before: String?
+
+    public init(id: String, pinned: Bool, before: String?) {
+        self.id = id
+        self.pinned = pinned
+        self.before = before
+    }
+}
+
+/// What the Mac keeps of a thread's place.
+public struct ThreadSpot: Equatable, Sendable {
+    public let pinned: Bool
+    public let position: Int?
+
+    public init(pinned: Bool, position: Int?) {
+        self.pinned = pinned
+        self.position = position
+    }
+
+    public init(_ thread: ThreadSummary) { self.init(pinned: thread.pinnedAt != nil, position: thread.position) }
 }
 
 public enum ThreadList {
@@ -130,6 +158,18 @@ public enum ThreadList {
         return nil
     }
 
+    /// The list with what was moved here and the Mac has not reported back yet.
+    public static func moved(_ nodes: [ThreadNode], _ changes: [String: ThreadSpot]) -> [ThreadNode] {
+        guard !changes.isEmpty else { return nodes }
+        return nodes.map { node in
+            guard let spot = changes[node.id], spot != ThreadSpot(node.thread) else { return node }
+            var thread = node.thread
+            thread.pinnedAt = spot.pinned ? thread.pinnedAt ?? thread.updatedAt : nil
+            thread.position = spot.position
+            return ThreadNode(thread: thread, project: node.project, children: node.children, updated: node.updated)
+        }
+    }
+
     static func ordered(_ nodes: [ThreadNode]) -> [ThreadNode] {
         func rank(_ s: ThreadNode.State) -> Int { s == .needsYou ? 0 : s == .working ? 1 : 2 }
         return nodes.enumerated().map { (offset: $0, rank: rank($1.state), latest: $1.latest, node: $1) }.sorted {
@@ -162,17 +202,13 @@ public enum ThreadList {
             let hits = kept.flatMap(flat).filter { $0.matches(query) }
             return hits.isEmpty ? [] : [ThreadListSection(kind: .threads, nodes: hits)]
         }
-        switch options.sort {
-        case .activity: break
-        case .created: kept = kept.sorted { ($0.thread.createdAt ?? "") > ($1.thread.createdAt ?? "") }
-        case .name: kept = kept.sorted { $0.thread.title.localizedStandardCompare($1.thread.title) == .orderedAscending }
-        }
+        kept = sorted(kept, options.sort)
         var sections: [ThreadListSection]
         switch options.grouping {
         case .recent:
             sections = [
-                ThreadListSection(kind: .pinned, nodes: kept.filter { $0.thread.pinnedAt != nil }),
-                ThreadListSection(kind: .threads, nodes: kept.filter { $0.thread.pinnedAt == nil }),
+                ThreadListSection(kind: .pinned, nodes: part(of: kept, pinned: true, options.sort)),
+                ThreadListSection(kind: .threads, nodes: part(of: kept, pinned: false, options.sort)),
             ]
         case .project:
             var order: [Project] = []
@@ -188,6 +224,62 @@ public enum ThreadList {
         }
         sections.removeAll { $0.nodes.isEmpty }
         return sections
+    }
+
+    private static func sorted(_ nodes: [ThreadNode], _ sort: ThreadSort) -> [ThreadNode] {
+        switch sort {
+        case .activity, .manual: return nodes
+        case .created: return nodes.sorted { ($0.thread.createdAt ?? "") > ($1.thread.createdAt ?? "") }
+        case .name: return nodes.sorted { $0.thread.title.localizedStandardCompare($1.thread.title) == .orderedAscending }
+        }
+    }
+
+    /// Whether Pinned, or Threads, stands in the owner's own order.
+    public static func byHand(pinned: Bool, _ sort: ThreadSort) -> Bool { sort == .manual || pinned && sort == .activity }
+
+    /// Pinned or Threads, in order. By hand, threads not placed yet come first.
+    private static func part(of nodes: [ThreadNode], pinned: Bool, _ sort: ThreadSort) -> [ThreadNode] {
+        let part = nodes.filter { ($0.thread.pinnedAt != nil) == pinned }
+        guard byHand(pinned: pinned, sort) else { return part }
+        return part.enumerated().sorted { a, b in
+            let (x, y) = (a.element.thread.position ?? 0, b.element.thread.position ?? 0)
+            return x != y ? x < y : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    // MARK: a thread moved by hand
+
+    /// The sections as they would be with the thread at `place`. An empty part has no section.
+    public static func placed(_ sections: [ThreadListSection], _ place: ThreadPlace) -> [ThreadListSection] {
+        guard let node = sections.lazy.flatMap(\.nodes).first(where: { $0.id == place.id }) else { return sections }
+        return [true, false].compactMap { pinned in
+            let kind: ThreadListSection.Kind = pinned ? .pinned : .threads
+            var nodes = (sections.first { $0.kind == kind }?.nodes ?? []).filter { $0.id != place.id }
+            if pinned == place.pinned { nodes.insert(node, at: nodes.firstIndex { $0.id == place.before } ?? nodes.count) }
+            return nodes.isEmpty ? nil : ThreadListSection(kind: kind, nodes: nodes)
+        }
+    }
+
+    /// Where the thread stands in the sections.
+    public static func place(of id: String, in sections: [ThreadListSection]) -> ThreadPlace? {
+        for section in sections {
+            guard let i = section.nodes.firstIndex(where: { $0.id == id }) else { continue }
+            return ThreadPlace(id: id, pinned: section.kind == .pinned, before: i + 1 < section.nodes.count ? section.nodes[i + 1].id : nil)
+        }
+        return nil
+    }
+
+    /// The whole part's order once the thread is at `place`, with the threads a filter leaves out:
+    /// `sections` are those shown, before the move.
+    public static func order(_ nodes: [ThreadNode], _ sort: ThreadSort, _ place: ThreadPlace, in sections: [ThreadListSection]) -> [String] {
+        var ids = part(of: sorted(nodes, sort), pinned: place.pinned, sort).map(\.id).filter { $0 != place.id }
+        if let before = place.before, let i = ids.firstIndex(of: before) {
+            ids.insert(place.id, at: i)
+        } else {
+            let shown = sections.first { $0.kind == (place.pinned ? .pinned : .threads) }?.nodes.last { $0.id != place.id }?.id
+            ids.insert(place.id, at: shown.flatMap(ids.firstIndex).map { $0 + 1 } ?? ids.count)
+        }
+        return ids
     }
 
     static func dateGroup(_ date: Date, now: Date, calendar: Calendar = .current) -> ThreadDateGroup {

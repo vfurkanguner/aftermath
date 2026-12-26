@@ -1698,6 +1698,13 @@ const threadTriageMigration = Effect.gen(function* () {
   if (!cols.some((c) => c.name === "triage")) yield* sql`ALTER TABLE threads ADD COLUMN triage TEXT`;
 });
 
+/** 0106: `threads.position`, where the owner put the thread by hand in its part of the list (NULL: nowhere). Idempotent. */
+const threadPositionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "position")) yield* sql`ALTER TABLE threads ADD COLUMN position INTEGER`;
+});
+
 /**
  * 0097: who besides the owner reads a thread. `threads.shared_at`: when it was shared with everyone on
  * the project; NULL (how a thread starts, and every plain thread made before): only the owner and
@@ -1842,4 +1849,5 @@ export const migrations = {
   "0103_worktree_slots": worktreeSlotsMigration,
   "0104_card_stacks": cardStacksMigration,
   "0105_ci_step_telemetry": ciStepTelemetryMigration,
+  "0106_thread_position": threadPositionMigration,
 };

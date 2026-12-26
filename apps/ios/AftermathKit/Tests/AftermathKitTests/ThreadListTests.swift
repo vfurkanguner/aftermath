@@ -79,8 +79,57 @@ final class ThreadListTests: XCTestCase {
         XCTAssertEqual(kinds(), [])
     }
 
+    private func moved(_ nodes: [ThreadNode], _ spots: [String: (Bool, Int?)]) -> [ThreadNode] {
+        ThreadList.moved(nodes, spots.mapValues { ThreadSpot(pinned: $0.0, position: $0.1) })
+    }
+
+    private func ids(_ sections: [ThreadListSection]) -> [[String]] { sections.map { $0.nodes.map(\.id) } }
+
+    func testAMoveShowsBeforeTheMacReportsIt() {
+        let list = nodes([thread("a"), thread("b"), thread("kid", parent: "b")])
+        let options = ThreadListOptions()
+        let pinned = moved(list, ["b": (true, nil)])
+        XCTAssertEqual(ids(ThreadList.sections(pinned, options, now: now)), [["b"], ["a"]])
+        XCTAssertEqual(pinned.first { $0.id == "b" }?.children.map(\.id), ["kid"], "what is under it comes along")
+        XCTAssertEqual(ThreadList.sections(moved(pinned, ["b": (false, nil)]), options, now: now).count, 1)
+        XCTAssertEqual(moved(list, ["gone": (true, 1)]), list)
+    }
+
+    func testTheOwnersOrder() {
+        let list = moved(nodes([thread("a"), thread("b"), thread("new"), thread("p"), thread("q"), thread("runs", .running)]),
+                         ["a": (false, 2), "b": (false, 1), "runs": (false, 3), "p": (true, 2), "q": (true, 1)])
+        var options = ThreadListOptions()
+        XCTAssertEqual(ids(ThreadList.sections(list, options, now: now))[0], ["q", "p"], "Pinned keeps it by activity")
+        XCTAssertEqual(ids(ThreadList.sections(list, options, now: now))[1].first, "runs")
+        options.sort = .manual
+        XCTAssertEqual(ids(ThreadList.sections(list, options, now: now))[1], ["new", "b", "a", "runs"], "one not placed yet comes first")
+        options.sort = .name
+        XCTAssertEqual(ids(ThreadList.sections(list, options, now: now))[0], ["p", "q"])
+    }
+
+    func testAThreadHeldOverTheList() {
+        let sections = ThreadList.sections(moved(nodes([thread("a"), thread("b"), thread("c")]), ["a": (true, 1), "b": (false, 1), "c": (false, 2)]), {
+            var o = ThreadListOptions(); o.sort = .manual; return o
+        }(), now: now)
+        func at(_ id: String, _ pinned: Bool, _ before: String?) -> [[String]] { ids(ThreadList.placed(sections, ThreadPlace(id: id, pinned: pinned, before: before))) }
+        XCTAssertEqual(at("c", false, "b"), [["a"], ["c", "b"]])
+        XCTAssertEqual(at("c", true, "a"), [["c", "a"], ["b"]])
+        XCTAssertEqual(at("a", false, nil), [["b", "c", "a"]], "Pinned goes with its last thread")
+        XCTAssertEqual(ThreadList.place(of: "b", in: sections), ThreadPlace(id: "b", pinned: false, before: "c"))
+        XCTAssertEqual(ThreadList.place(of: "a", in: sections), ThreadPlace(id: "a", pinned: true, before: nil))
+    }
+
+    func testTheOrderSentHoldsThreadsAFilterLeavesOut() {
+        let list = moved(nodes(["a", "b", "c", "d"].map { thread($0) }), ["a": (false, 1), "b": (false, 2), "c": (false, 3), "d": (false, 4)])
+        let shown = [ThreadListSection(kind: .threads, nodes: list.filter { $0.id == "a" || $0.id == "c" }.sorted { $0.id < $1.id })]
+        XCTAssertEqual(ThreadList.order(list, .manual, ThreadPlace(id: "c", pinned: false, before: "a"), in: shown), ["c", "a", "b", "d"])
+        XCTAssertEqual(ThreadList.order(list, .manual, ThreadPlace(id: "a", pinned: false, before: nil), in: shown), ["b", "c", "a", "d"])
+        XCTAssertEqual(ThreadList.order(list, .activity, ThreadPlace(id: "a", pinned: true, before: nil), in: shown), ["a"])
+    }
+
     func testTheNewCallsSayWhatTheContractAsks() {
         XCTAssertEqual(SteerCall.pin(threadId: "t", pinned: true).payload, .object(["threadId": .string("t"), "pinned": .bool(true)]))
+        XCTAssertEqual(SteerCall.place(threadId: "t", pinned: false, order: ["u", "t"]).payload, .object(["threadId": .string("t"), "pinned": .bool(false), "order": .array([.string("u"), .string("t")])]))
         XCTAssertEqual(SteerCall.setEffort(threadId: "t", effort: nil).payload, .object(["threadId": .string("t"), "effort": .null]))
         XCTAssertEqual(SteerCall.mark(threadId: "t", state: "later").payload, .object(["threadId": .string("t"), "mark": .object(["state": .string("later")])]))
         XCTAssertEqual(SteerCall.mark(threadId: "t", state: nil).payload, .object(["threadId": .string("t"), "mark": .null]))

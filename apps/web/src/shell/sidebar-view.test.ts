@@ -53,6 +53,15 @@ test("sorting: what runs comes first by activity only", () => {
   expect(orderNodes(nodes, "created")).toEqual(["b 9", "a", "b 10"]);
 });
 
+test("sorting by hand: placed threads in their places, the others before them; Pinned keeps it by activity too", () => {
+  const pinnedAt = ago(1);
+  const nodes = [node("a", { position: 2 }), node("b", { position: 1 }), node("new", {}), node("runs", { status: "running", position: 3 })];
+  expect(orderNodes(nodes, "manual")).toEqual(["new", "b", "a", "runs"]);
+  expect(orderNodes(nodes, "activity")[0]).toBe("runs");
+  const pinned = nodes.map((n) => ({ ...n, thread: { ...n.thread, pinnedAt } }));
+  expect(orderNodes(pinned, "activity")).toEqual(["new", "b", "a", "runs"]);
+});
+
 describe("status groups", () => {
   const at = (over: Partial<Thread>) => statusGroupOf(node("t", over), NOW);
   test("what waits or runs shows there whatever its mark", () => {

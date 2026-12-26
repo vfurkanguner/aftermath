@@ -531,6 +531,7 @@ export const toThread = (
   ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),
   ...(queue.switchesTo === undefined ? {} : { switchesTo: queue.switchesTo }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(row.position === undefined ? {} : { position: row.position }),
   ...(subagents.length === 0 ? {} : { subagents }),
   ...(backgroundJobs.length === 0 ? {} : { backgroundJobs }),
   parentThreadId: row.parentThreadId,
@@ -666,6 +667,8 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Thread, NotFound | InvalidTitle | ThreadBusy>;
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
+  /** Pinned or not, and its place in that part of the list (`PlaceThread`). */
+  readonly placeThread: (threadId: string, pinned: boolean, order: ReadonlyArray<string>) => Effect.Effect<Thread, NotFound>;
   /** The owner's Later or Done mark (`SetThreadTriage`); null clears it. */
   readonly setTriage: (
     threadId: string,
@@ -2907,6 +2910,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const placeThread: ChatServiceShape["placeThread"] = (threadId, pinned, order) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* Threads.place(threadId, pinned, order).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
     const setTriage: ChatServiceShape["setTriage"] = (threadId, mark) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
@@ -3511,6 +3522,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
       setPinned,
+      placeThread,
       setTriage,
       setShared,
       isIdle,

@@ -214,6 +214,18 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /**
+   * Puts the thread where the owner dropped it: pinned or not (as `SetThreadPinned`), and at its
+   * place in `order`, the ids of that part of the list as they now stand. A thread of the part that
+   * `order` lacks (it came meanwhile) keeps its place, if it had one. Does not bump `updatedAt`. A
+   * nested or hidden thread cannot be pinned: then nothing changes. A remote non-owner may not
+   * (`OwnerOnlySetting`).
+   */
+  Rpc.make("PlaceThread", {
+    payload: { threadId: Schema.String, pinned: Schema.Boolean, order: Schema.Array(Schema.String) },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
    * UI v3 P8d (chat details): archives the chat (it leaves the sidebar, `hidden` and `archivedAt`
    * set, and is unpinned) or brings it back. Does not bump `updatedAt`. Refused while a turn runs
    * (`ThreadBusy`), for a card's chat or a sub-chat (`ThreadActionRefused`), and for a remote

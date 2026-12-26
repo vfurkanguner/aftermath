@@ -33,6 +33,11 @@ public enum HostFeatures {
         guard contractMajor(contract) == ours, let minor = contractMinor(contract) else { return false }
         return minor >= newChatMinor
     }
+
+    /// Threads sorted by hand (`PlaceThread`): 1.3 or later.
+    public static func placesThreads(contract: String?, ours: Int = Wire.contractMajor) -> Bool {
+        contractMajor(contract) == ours && (contractMinor(contract) ?? 0) >= 3
+    }
 }
 
 // MARK: options

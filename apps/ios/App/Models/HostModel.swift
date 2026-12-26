@@ -274,6 +274,9 @@ final class HostModel: Identifiable {
     /// as last read; an older host on the same major keeps working without them).
     var offersNewChat: Bool { HostFeatures.newChat(contract: paired.contract) && updateNeeded == nil }
 
+    /// Whether the Mac keeps threads where the owner puts them.
+    var placesThreads: Bool { HostFeatures.placesThreads(contract: paired.contract) }
+
     /// A thread without a project is the owner's only: a guest works in the projects shared with them.
     var offersNoProject: Bool { paired.owner }
 

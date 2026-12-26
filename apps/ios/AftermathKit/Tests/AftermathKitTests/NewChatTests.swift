@@ -31,6 +31,9 @@ final class NewChatTests: XCTestCase {
         XCTAssertFalse(HostFeatures.newChat(contract: "2.5"))
         XCTAssertFalse(HostFeatures.newChat(contract: "1"))
         XCTAssertEqual(contractMinor("1.12"), 12)
+        XCTAssertFalse(HostFeatures.placesThreads(contract: "1.2"))
+        XCTAssertTrue(HostFeatures.placesThreads(contract: "1.3"))
+        XCTAssertFalse(HostFeatures.placesThreads(contract: nil))
     }
 
     // MARK: options
