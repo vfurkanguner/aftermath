@@ -123,6 +123,28 @@ describe("review-swarm (Phase 3 — Adaptive, Agent-Agnostic Review)", () => {
     expect(merged.kept[0]?.text).toBe("Missing signature verification");
     expect(merged.dropped).toHaveLength(3);
 
+    // M6: Two distinct findings from the SAME lane within 3 lines must BOTH be kept!
+    const sameLaneA: CandidateFinding = {
+      severity: "blocker",
+      file: "src/api.ts",
+      line: 40,
+      text: "Auth bypass on missing header",
+      lane: "review",
+      category: "logic",
+      confidence: "high",
+    };
+    const sameLaneB: CandidateFinding = {
+      severity: "major",
+      file: "src/api.ts",
+      line: 42,
+      text: "Race condition on concurrent update",
+      lane: "review",
+      category: "logic",
+      confidence: "high",
+    };
+    const sameLaneMerged = filterAndMergeFindings([sameLaneA, sameLaneB]);
+    expect(sameLaneMerged.kept).toHaveLength(2);
+
     // M5: An earlier minor finding must NEVER drop a higher-severity blocker at a nearby line!
     const earlyMinor: CandidateFinding = {
       severity: "minor",

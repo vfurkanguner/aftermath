@@ -53,12 +53,29 @@ const assertSafeGitRef = (ref: string, label: string): void => {
   }
 };
 
+const SAFE_SLOT_GIT_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+] as const;
+
 const runGit = (cwd: string, args: ReadonlyArray<string>, signal?: AbortSignal, timeoutMs = 60_000): Promise<string> =>
   new Promise((resolve, reject) => {
-    execFile("git", ["-C", cwd, ...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }, (err, stdout, stderr) => {
-      if (err !== null) return reject(new Error(`git ${args.join(" ")} failed: ${stderr.trim() || err.message}`));
-      resolve(stdout.trim());
-    });
+    execFile(
+      "git",
+      ["-C", cwd, ...SAFE_SLOT_GIT_ARGS, ...args],
+      {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" },
+        timeout: timeoutMs,
+        maxBuffer: 16 * 1024 * 1024,
+        signal,
+      },
+      (err, stdout, stderr) => {
+        if (err !== null) return reject(new Error(`git ${args.join(" ")} failed: ${stderr.trim() || err.message}`));
+        resolve(stdout.trim());
+      },
+    );
   });
 
 const pathExists = (p: string): Promise<boolean> =>
@@ -151,7 +168,7 @@ export const acquireWorktreeSlot = (p: {
   readonly slotsRoot: string;
   readonly cardId: string;
   readonly baseRef: string;
-  readonly branchName: string;
+  readonly branchName?: string;
   readonly maxSlots?: number;
   readonly preserveOnReset?: ReadonlyArray<string>;
   readonly purgeCaches?: boolean;

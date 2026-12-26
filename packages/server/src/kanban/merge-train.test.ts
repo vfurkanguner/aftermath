@@ -252,6 +252,63 @@ describe("conflict-fixer (Phase 4 — Bounded C0-Safe In-Queue Conflict Fixer)",
       '{\n  "key": "c"\n}\n',
     );
     expect(jsonConflict.ok).toBe(false);
+
+    // B1 regression: multi-line dual function additions must NEVER be concatenated (would drop closing braces)!
+    const multiLineFnDiff3 = [
+      "<<<<<<< ours",
+      "export function foo() {",
+      "  return 1;",
+      "}",
+      "||||||| base",
+      "=======",
+      "export function bar() {",
+      "  return 2;",
+      "}",
+      ">>>>>>> theirs",
+      "",
+    ].join("\n");
+    expect(resolveDiff3MechanicalText(multiLineFnDiff3, "src/fns.ts").ok).toBe(false);
+
+    // M4 regression: combined default+named import collision & non-Go bare strings refused!
+    const combinedDefaultCollision = [
+      "<<<<<<< ours",
+      'import Foo, { a } from "./x.js";',
+      "||||||| base",
+      "=======",
+      'import Foo from "./y.js";',
+      ">>>>>>> theirs",
+      "",
+    ].join("\n");
+    expect(resolveDiff3MechanicalText(combinedDefaultCollision, "src/mod.ts").ok).toBe(false);
+
+    const tsBareStrings = [
+      "<<<<<<< ours",
+      '  "alpha"',
+      "||||||| base",
+      "=======",
+      '  "beta"',
+      ">>>>>>> theirs",
+      "",
+    ].join("\n");
+    expect(resolveDiff3MechanicalText(tsBareStrings, "src/list.ts").ok).toBe(false);
+
+    // m2 regression: CRLF files resolve cleanly AND preserve \r\n line endings!
+    const crlfImports = [
+      'import { base } from "./base.js";',
+      "<<<<<<< ours",
+      'import { alpha } from "./alpha.js";',
+      "||||||| base",
+      "=======",
+      'import { beta } from "./beta.js";',
+      ">>>>>>> theirs",
+      "",
+    ].join("\r\n");
+    const crlfRes = resolveDiff3MechanicalText(crlfImports, "src/crlf.ts");
+    expect(crlfRes.ok).toBe(true);
+    if (crlfRes.ok) {
+      expect(crlfRes.content).toContain("\r\n");
+      expect(crlfRes.content).toContain('import { beta } from "./beta.js";\r\nimport { alpha } from "./alpha.js";\r\n');
+    }
   });
 });
 

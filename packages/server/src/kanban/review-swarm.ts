@@ -394,7 +394,8 @@ export const filterAndMergeFindings = (
         k.line !== undefined &&
         f.line !== undefined &&
         Math.abs(k.line - f.line) <= 3 &&
-        k.category === f.category,
+        k.category === f.category &&
+        (k.lane !== f.lane || k.text.trim().toLowerCase() === f.text.trim().toLowerCase()),
     );
     if (dup !== undefined) {
       dropped.push({ finding: f, reason: `duplicate of finding from ${dup.lane}` });

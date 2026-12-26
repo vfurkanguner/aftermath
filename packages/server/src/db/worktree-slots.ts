@@ -181,3 +181,17 @@ export const releaseSlot = (p: {
       SET state = ${p.state}, card_id = NULL, base_sha = ${p.baseSha}, deps_hash = ${p.depsHash}, last_used_at = ${p.at}
       WHERE slot_id = ${p.slotId}`;
   }).pipe(Effect.orDie);
+
+/**
+ * Boot reconciliation (M2): resets any stale `busy`, `refreshing`, or `broken` slots left behind
+ * by a prior crash/restart back to `idle` with `deps_hash = NULL` so the pool never exhausts.
+ */
+export const recoverStaleSlots = (at: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<Row>`UPDATE worktree_slots
+      SET state = 'idle', card_id = NULL, deps_hash = NULL, last_used_at = ${at}
+      WHERE state != 'idle'
+      RETURNING *`;
+    return rows.map(fromRow);
+  }).pipe(Effect.orDie);

@@ -25,7 +25,7 @@ import {
   evaluateCardSteward,
   formatStewardFixGuidance,
   mergeBatchSizeFor,
-  resolveMechanicalConflictInWorktree,
+  resolveMechanicalConflictDetached,
   runHiddenHoldoutChecks,
   runParallelTier1Checks,
   shouldSkipE2eViaTestingTrophy,
@@ -107,18 +107,13 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     );
     expect(strictPlan).toContain("multi-lane");
 
-    // 2. Testing Trophy skips per-card E2E turn when aftermath.workflow.json covers Tier 0/1
-    const trophy = await Effect.runPromise(
-      shouldSkipE2eViaTestingTrophy({ repoRoot: repo, worktreePath: wt, changedFiles: ["src.ts"], risk: "normal" }),
-    );
-    expect(trophy.skip).toBe(true);
-
-    // 3. Steward eligibility + post-edit validation
+    // 2. Steward eligibility + post-edit validation (including untracked file rejection — M7)
     const steward = await Effect.runPromise(
       evaluateCardSteward({
         repoRoot: repo,
         risk: "normal",
         findings: [{ severity: "blocker", text: "Fix typo", file: "src.ts", line: 1 }],
+        baseRef: baseSha,
       }),
     );
     expect(steward?.eligibility.eligible).toBe(true);
@@ -131,23 +126,23 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
       allowedFiles: ["src.ts"],
       maxLines: 40,
     });
-    expect(validFix.accepted).toBe(true);
+    expect(validFix).toEqual({ accepted: true });
 
-    // Editing a file outside allowedFiles is rejected (B5)
-    await writeFile(join(wt, "other.ts"), "export const bad = true;\n");
-    await git(wt, "add", "other.ts");
-    const invalidFix = await validateStewardFixOnWorktree({
+    // M7: Creating an UNTRACKED file outside allowedFiles is rejected!
+    await writeFile(join(wt, "untracked-extra.ts"), "export const sneaky = true;\n");
+    const untrackedInvalid = await validateStewardFixOnWorktree({
       worktreePath: wt,
       beforeSha: beforeFixSha,
       allowedFiles: ["src.ts"],
       maxLines: 40,
     });
-    expect(invalidFix.accepted).toBe(false);
-    // Clean up worktree back to clean commit for parallel Tier 1 check
+    expect(untrackedInvalid.accepted).toBe(false);
+
+    // Clean up worktree back to clean commit for parallel Tier 1 check + Testing Trophy gate (B2)
     await git(wt, "reset", "--hard", beforeFixSha);
     await git(wt, "clean", "-fd");
 
-    // 4. Parallel Tier 1 verification records attestations & telemetry, and reuses passes on 2nd run
+    // 3. Parallel Tier 1 verification records attestations & telemetry, and unlocks Testing Trophy skip (B2)
     let execCount = 0;
     const fakeSandbox: SandboxPolicy = { allowWrite: [wt], denyWrite: [], allowRead: [wt], denyRead: [] };
     await Effect.runPromise(
@@ -166,6 +161,18 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
           accountId: "a1",
         });
 
+        // B2: Before Tier 0/1 passes are attested on HEAD, Testing Trophy MUST NOT skip E2E!
+        const beforeAttest = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+        });
+        expect(beforeAttest.skip).toBe(false);
+
         const execCheck = () => {
           execCount += 1;
           return Effect.succeed({ kind: "passed" as const });
@@ -182,7 +189,40 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
           sandbox: fakeSandbox,
           execCheck,
         });
-        expect(execCount).toBe(2); // fast-unit + int-api ran once
+        expect(execCount).toBe(2);
+
+        // B2: Once Tier 0/1 passes ARE attested, normal risk skips E2E, while strict / requireE2e NEVER skip!
+        const afterAttest = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+        });
+        expect(afterAttest.skip).toBe(true);
+        const strictNoSkip = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "strict",
+        });
+        expect(strictNoSkip.skip).toBe(false);
+        const requireE2eNoSkip = yield* shouldSkipE2eViaTestingTrophy({
+          projectId: project.id,
+          cardId: "c1",
+          repoRoot: repo,
+          worktreePath: wt,
+          baseSha,
+          changedFiles: ["src.ts"],
+          risk: "normal",
+          requireE2e: true,
+        });
+        expect(requireE2eNoSkip.skip).toBe(false); // fast-unit + int-api ran once
 
         // Running again on the same tree hits 0-exec Pass Reuse!
         yield* runParallelTier1Checks({
@@ -309,11 +349,12 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
   it("wires Warm Pool, Hidden Holdout Checks, In-Queue Conflict Fixer, and Merge Train bisect into live mergeOne/makeMergeQueue", async () => {
     const root = freshDir("wf-v2-mq-");
     const repo = join(root, "repo");
-    const hiddenDir = join(root, "hidden-checks");
+    const fakeDataDir = join(root, "data");
+    const hiddenDir = join(fakeDataDir, "hidden-checks");
     await mkdir(hiddenDir, { recursive: true });
     await writeFile(
       join(hiddenDir, "checks.json"),
-      JSON.stringify({ checks: [{ id: "secret-inv", label: "Secret Invariant", command: "false" }] }),
+      JSON.stringify([{ id: "secret-inv", label: "Secret Invariant", command: "false" }]),
     );
     const baseSha = await initRepo(repo);
     await writeFile(join(repo, WORKFLOW_CONFIG_FILE), workflowJson({ hiddenChecksDir: hiddenDir }));
@@ -323,18 +364,44 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
 
     expect(await Effect.runPromise(mergeBatchSizeFor(repo))).toBe(3);
 
-    // Verify runHiddenHoldoutChecks sanitizes hiddenDir from failure notes
+    // B3: Verify runHiddenHoldoutChecks ACTUALLY executes checks (passes when passing, sanitizes when failing, fails closed without sandbox)
     const fakeSandbox: SandboxPolicy = { allowWrite: [], denyWrite: [], allowRead: [repo], denyRead: [] };
+    let hiddenExecRan = false;
+    const hiddenPass = await Effect.runPromise(
+      runHiddenHoldoutChecks({
+        repoRoot: repo,
+        dataDir: fakeDataDir,
+        treePath: repo,
+        sandbox: fakeSandbox,
+        execCheck: (spec) => {
+          hiddenExecRan = true;
+          // Hidden check sandbox grants read-only access to hiddenDir, never write access.
+          expect(spec.sandbox?.allowRead).toContain(hiddenDir);
+          expect(spec.sandbox?.denyWrite).toContain(hiddenDir);
+          return Effect.succeed({ kind: "passed" as const });
+        },
+      }),
+    );
+    expect(hiddenExecRan).toBe(true);
+    expect(hiddenPass.passed).toBe(true);
+
     const hiddenRes = await Effect.runPromise(
       runHiddenHoldoutChecks({
         repoRoot: repo,
+        dataDir: fakeDataDir,
         treePath: repo,
         sandbox: fakeSandbox,
         execCheck: () => Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: `Error in ${hiddenDir}/checks.json: failed`, timedOut: false }),
       }),
     );
     expect(hiddenRes.passed).toBe(false);
+    expect(hiddenRes.label).toBe("hidden:secret-inv");
     expect(hiddenRes.sanitizedNote).not.toContain(hiddenDir);
+
+    const hiddenNoSandbox = await Effect.runPromise(
+      runHiddenHoldoutChecks({ repoRoot: repo, dataDir: fakeDataDir, treePath: repo, sandbox: undefined }),
+    );
+    expect(hiddenNoSandbox.passed).toBe(false);
 
     // Prepare 3 cards for Merge Train bisect (c1 & c3 good, c2 bad in batch check)
     await mkdir(join(repo, ".aftermath", "worktrees"), { recursive: true });
@@ -433,18 +500,20 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
     const scope = Effect.runSync(Scope.make());
     const queue = makeMergeQueue(deps, scope);
     await Effect.runPromise(queue.kick("p1", false));
-    // Wait for train pass to settle (generous ceiling so heavy parallel git load never cancels c3)
-    for (let i = 0; i < 160 && mergedOrder.length < 2; i++) {
+    // Wait for train pass to settle: c1 & c3 land first, then isolated c2 ALSO runs through mergeOne (B4: never starved!)
+    for (let i = 0; i < 160 && mergedOrder.length < 3; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));
 
-    expect(mergedOrder).toEqual(["c1", "c3"]);
-    expect(warmAcquired).toBe(2);
-    expect(warmReleased).toBe(2);
+    expect(mergedOrder).toEqual(["c1", "c3", "c2"]);
+    expect(warmAcquired).toBe(3);
+    expect(warmReleased).toBe(3);
     expect(baseSha.length).toBe(40);
 
-    // Also prove mergeOne rejects when hiddenChecks fails (sanitized note propagated!)
+    // Also prove mergeOne rejects a fresh card when hiddenChecks fails (sanitized note propagated!)
+    const c4 = await makeCard("c4", "f4.ts", "export const d = 4;\n");
+    allCards.push(c4);
     let sentBackNote = "";
     const hiddenFail = await Effect.runPromise(
       mergeOne(
@@ -457,7 +526,7 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
               return true;
             }),
         },
-        "c2",
+        "c4",
       ),
     );
     expect(hiddenFail.kind).toBe("check-failed");
@@ -579,21 +648,24 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
       mergeRef: () => Effect.succeed(null),
       openFixCard: () => Effect.succeed(null),
       paused: () => Effect.succeed(false),
-      resolveConflict: ({ worktreePath, conflictedFiles, baseSha: bSha, targetSha }) =>
-        resolveMechanicalConflictInWorktree({
+      resolveConflict: ({ baseSha: bSha, headSha, targetSha, cardRisk }) =>
+        resolveMechanicalConflictDetached({
           repoRoot: repo,
-          worktreePath,
-          conflictedFiles,
           baseSha: bSha,
+          headSha,
           targetSha,
+          cardRisk,
         }),
     };
 
-    // 1. Additive export + disjoint JSON 3-way conflict → auto-resolved & merged cleanly without sendBack!
+    // 1. Additive export + disjoint JSON 3-way conflict → auto-resolved via detached index & merged WITHOUT mutating card branch!
+    const cardHeadBefore = (await git(additiveCard.worktree!.path, "rev-parse", "HEAD")).stdout.trim();
     const addRes = await Effect.runPromise(mergeOne(deps, "c-add"));
     expect(addRes.kind).toBe("merged");
     expect(mergedIds).toEqual(["c-add"]);
     expect(sentBack).toEqual([]);
+    // B5 regression: card's own branch HEAD was NEVER mutated (approvalCovers stays 100% intact across retries)!
+    expect((await git(additiveCard.worktree!.path, "rev-parse", "HEAD")).stdout.trim()).toBe(cardHeadBefore);
     const mergedIndex = readFileSync(join(repo, "src/index.ts"), "utf8");
     expect(mergedIndex).toContain('export { mainB } from "./b.js";');
     expect(mergedIndex).toContain('export { cardA } from "./a.js";');
@@ -603,13 +675,23 @@ describe("Board Workflow v2.1 — Live Runtime Orchestrators (Verify DAG, Swarm,
       cardA: "ok",
     });
 
-    // 2. Semantic overlapping edit conflict → refused & sent back with untouched conflict markers!
+    // 2. B6 regression: Owner-raised `risk: "strict"` card is refused even for a mechanical export conflict!
+    const raisedStrictCard = await makeCardWt("c-raised", [
+      ["src/index.ts", 'export { base } from "./base.js";\nexport { raisedC } from "./rc.js";\n'],
+    ]);
+    const raisedCardWithStrict: MergeCard = { ...raisedStrictCard, risk: "strict" };
+    cardsById.set(raisedCardWithStrict.id, raisedCardWithStrict);
+    const raisedRes = await Effect.runPromise(mergeOne(deps, "c-raised"));
+    expect(raisedRes.kind).toBe("conflict");
+    expect(sentBack).toContain("c-raised");
+
+    // 3. Semantic overlapping edit conflict → refused & sent back with untouched conflict markers!
     const semRes = await Effect.runPromise(mergeOne(deps, "c-sem"));
     expect(semRes.kind).toBe("conflict");
     expect(sentBack).toContain("c-sem");
     expect(readFileSync(join(semanticCard.worktree!.path, "src/math.ts"), "utf8")).toContain("<<<<<<<");
 
-    // 3. Strict-risk file conflict → refused even though it is an additive export!
+    // 4. Strict-risk file conflict → refused even though it is an additive export!
     const strictRes = await Effect.runPromise(mergeOne(deps, "c-strict"));
     expect(strictRes.kind).toBe("conflict");
     expect(sentBack).toContain("c-strict");

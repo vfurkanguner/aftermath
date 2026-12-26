@@ -129,8 +129,12 @@ export const verifyConflictResolution = (p: {
 // ------------------------------------------------------------------------------------- Deterministic mechanical resolver
 
 export type MechanicalResolution =
-  | { readonly ok: true; readonly content: string; readonly strategy: "json-3way" | "identical" | "imports" | "additive" }
+  | { readonly ok: true; readonly content: string; readonly strategy: "json-3way" | "identical" | "imports" }
   | { readonly ok: false; readonly reason: string };
+
+const hasCrlf = (text: string): boolean => text.includes("\r\n");
+const toLf = (text: string): string => text.replace(/\r\n/g, "\n");
+const restoreLineEndings = (text: string, useCrlf: boolean): string => (useCrlf ? text.replace(/\n/g, "\r\n") : text);
 
 const isPlainJsonObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -189,15 +193,16 @@ const mergeJsonObjects = (
 };
 
 const detectJsonIndent = (text: string): string | number => {
-  for (const line of text.split("\n")) {
+  for (const line of toLf(text).split("\n")) {
     const m = /^(\s+)"/.exec(line);
     if (m !== null && m[1] !== undefined) return m[1];
   }
   return 2;
 };
 
-/** Exact, fail-closed 3-way JSON object merge (never guesses on same-key divergence or arrays). */
+/** Exact, fail-closed 3-way JSON object merge (never guesses on same-key divergence or arrays; preserves CRLF). */
 export const resolveJson3Way = (baseText: string, oursText: string, theirsText: string): MechanicalResolution => {
+  const useCrlf = hasCrlf(oursText) || hasCrlf(theirsText);
   let base: unknown;
   let ours: unknown;
   let theirs: unknown;
@@ -215,86 +220,127 @@ export const resolveJson3Way = (baseText: string, oursText: string, theirsText: 
   if (!merged.ok) return merged;
   const indent = detectJsonIndent(oursText);
   const trailingNewline = oursText.endsWith("\n") || theirsText.endsWith("\n") ? "\n" : "";
-  const content = `${JSON.stringify(merged.value, null, indent)}${trailingNewline}`;
+  const content = restoreLineEndings(`${JSON.stringify(merged.value, null, indent)}${trailingNewline}`, useCrlf);
   if (CONFLICT_MARKER_LINE.test(content)) {
     return { ok: false, reason: "merged JSON contains conflict marker sequence" };
   }
   return { ok: true, content, strategy: "json-3way" };
 };
 
-const IMPORT_OR_EXPORT_LINE =
-  /^\s*(?:import\b.*|export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+["'`][^"'`]+["'`]\s*;?|from\s+[\w.]+\s+import\b.*|use\s+[\w:{}*,\s]+;|#include\s+[<"][^>"]+[>"]|"[A-Za-z0-9_./-]+"(?:\s*\/\/.*)?)$/;
+type ImportLang = "js" | "python" | "rust" | "go" | "swift" | "c" | "unknown";
 
-const isImportOrExportBlock = (lines: ReadonlyArray<string>): boolean => {
-  const nonEmpty = lines.filter((l) => l.trim() !== "");
-  return nonEmpty.length > 0 && nonEmpty.every((l) => IMPORT_OR_EXPORT_LINE.test(l));
+const importLangForPath = (filePath: string | undefined): ImportLang => {
+  if (filePath === undefined) return "js";
+  const ext = (filePath.toLowerCase().split(".").at(-1) ?? "").trim();
+  if (["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].includes(ext)) return "js";
+  if (ext === "py") return "python";
+  if (ext === "rs") return "rust";
+  if (ext === "go") return "go";
+  if (ext === "swift") return "swift";
+  if (["c", "h", "cc", "cpp", "cxx", "hpp", "hh"].includes(ext)) return "c";
+  return "unknown";
 };
 
-const extractImportedNames = (lines: ReadonlyArray<string>): Set<string> => {
+const JS_IMPORT_EXPORT_LINE =
+  /^\s*(?:import\s+(?:type\s+)?(?:["'][^"']+["']|(?:[A-Za-z_$][\w$]*|\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\})(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}))?\s+from\s+["'][^"']+["'])|export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\})\s+from\s+["'][^"']+["'])\s*;?\s*$/;
+const PY_IMPORT_LINE =
+  /^\s*(?:import\s+[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)*|from\s+\.*[A-Za-z_][\w.]*\s+import\s+[A-Za-z_*][\w*]*(?:\s+as\s+[A-Za-z_]\w*)?(?:\s*,\s*[A-Za-z_]\w*(?:\s+as\s+[A-Za-z_]\w*)?)*)\s*$/;
+const RUST_USE_LINE = /^\s*(?:pub\s+)?use\s+[A-Za-z_][\w:{}*,\s]*;\s*$/;
+const GO_IMPORT_LINE = /^\s*(?:(?:[A-Za-z_]\w*|\.|_)\s+)?"[A-Za-z0-9_./-]+"(?:\s*\/\/.*)?\s*$/;
+const SWIFT_IMPORT_LINE = /^\s*(?:@(?:testable|preconcurrency)\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?[A-Za-z_][\w.]*\s*$/;
+const C_INCLUDE_LINE = /^\s*#include\s+(?:<[^>"]+>|"[^>"]+")\s*$/;
+
+const matchesSingleLineImport = (line: string, lang: ImportLang): boolean => {
+  if (line.includes("/*") || line.includes("*/")) return false;
+  switch (lang) {
+    case "js":
+      return JS_IMPORT_EXPORT_LINE.test(line);
+    case "python":
+      return PY_IMPORT_LINE.test(line);
+    case "rust":
+      return RUST_USE_LINE.test(line);
+    case "go":
+      return GO_IMPORT_LINE.test(line);
+    case "swift":
+      return SWIFT_IMPORT_LINE.test(line);
+    case "c":
+      return C_INCLUDE_LINE.test(line);
+    default:
+      return false;
+  }
+};
+
+const isImportBlockForLang = (lines: ReadonlyArray<string>, lang: ImportLang): boolean => {
+  if (lang === "unknown") return false;
+  const nonEmpty = lines.filter((l) => l.trim() !== "");
+  return nonEmpty.length > 0 && nonEmpty.every((l) => matchesSingleLineImport(l, lang));
+};
+
+const extractImportedNames = (lines: ReadonlyArray<string>, lang: ImportLang): Set<string> => {
   const names = new Set<string>();
   for (const raw of lines) {
     const line = raw.trim();
-    const brace = /\{\s*([^}]+)\s*\}/.exec(line);
-    if (brace !== null && brace[1] !== undefined) {
-      for (const part of brace[1].split(",")) {
-        const clean = part.trim().replace(/^type\s+/, "");
-        const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(clean);
-        const name = alias?.[1] ?? /^([A-Za-z_$][\w$]*)/.exec(clean)?.[1];
-        if (name) names.add(name);
+    if (line === "") continue;
+    if (lang === "js") {
+      const brace = /\{\s*([^}]+)\s*\}/.exec(line);
+      if (brace?.[1] !== undefined) {
+        for (const part of brace[1].split(",")) {
+          const clean = part.trim().replace(/^type\s+/, "");
+          const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(clean);
+          const name = alias?.[1] ?? /^([A-Za-z_$][\w$]*)/.exec(clean)?.[1];
+          if (name) names.add(name);
+        }
       }
+      const defImp = /^import\s+(?:type\s+)?([A-Za-z_$][\w$]*)\s*(?:,|\bfrom\b)/.exec(line);
+      if (defImp?.[1]) names.add(defImp[1]);
+      const nsImp = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(line);
+      if (nsImp?.[1]) names.add(nsImp[1]);
+    } else if (lang === "python") {
+      const fromM = /^from\s+\S+\s+import\s+(.+)$/.exec(line);
+      if (fromM?.[1]) {
+        for (const part of fromM[1].split(",")) {
+          const alias = /\bas\s+([A-Za-z_]\w*)$/.exec(part.trim());
+          const name = alias?.[1] ?? /^([A-Za-z_*]\w*)/.exec(part.trim())?.[1];
+          if (name) names.add(name);
+        }
+      } else {
+        const impM = /^import\s+(.+)$/.exec(line);
+        if (impM?.[1]) {
+          for (const part of impM[1].split(",")) {
+            const alias = /\bas\s+([A-Za-z_]\w*)$/.exec(part.trim());
+            const name = alias?.[1] ?? /^([A-Za-z_]\w*)/.exec(part.trim())?.[1];
+            if (name) names.add(name);
+          }
+        }
+      }
+    } else if (lang === "rust") {
+      const brace = /\{\s*([^}]+)\s*\}/.exec(line);
+      if (brace?.[1]) {
+        for (const part of brace[1].split(",")) {
+          const alias = /\bas\s+([A-Za-z_]\w*)$/.exec(part.trim());
+          const leaf = alias?.[1] ?? part.trim().split("::").at(-1)?.trim();
+          if (leaf) names.add(leaf);
+        }
+      } else {
+        const clean = line.replace(/;\s*$/, "");
+        const alias = /\bas\s+([A-Za-z_]\w*)$/.exec(clean);
+        const leaf = alias?.[1] ?? clean.split("::").at(-1)?.trim();
+        if (leaf) names.add(leaf);
+      }
+    } else if (lang === "go") {
+      const m = /^(?:([A-Za-z_]\w*|\.|_)\s+)?"([^"]+)"/.exec(line);
+      if (m !== null) {
+        const alias = m[1];
+        const pkgPath = m[2] ?? "";
+        const bound = alias && alias !== "_" ? alias : pkgPath.split("/").at(-1) ?? pkgPath;
+        if (bound) names.add(bound);
+      }
+    } else if (lang === "swift") {
+      const m = /\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z_][\w.]*)/.exec(line);
+      if (m?.[1]) names.add(m[1]);
     }
-    const defImp = /^import\s+(?:type\s+)?([A-Za-z_$][\w$]*)\s+from\b/.exec(line);
-    if (defImp?.[1]) names.add(defImp[1]);
-    const nsImp = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(line);
-    if (nsImp?.[1]) names.add(nsImp[1]);
   }
   return names;
-};
-
-const extractDeclaredSymbols = (lines: ReadonlyArray<string>): Set<string> => {
-  const symbols = new Set<string>();
-  for (const raw of lines) {
-    const line = raw.trim();
-    const m =
-      /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|var|function|class|type|interface|enum|def|func|fn|struct|trait|protocol)\s+([A-Za-z_$][\w$]*)\b/.exec(
-        line,
-      );
-    if (m?.[1]) symbols.add(m[1]);
-  }
-  return symbols;
-};
-
-const hasBalancedDelimiters = (lines: ReadonlyArray<string>): boolean => {
-  const stack: string[] = [];
-  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
-  for (const line of lines) {
-    let quote: string | null = null;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i]!;
-      const next = line[i + 1];
-      if (quote !== null) {
-        if (ch === "\\" && quote !== "`") {
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === "/" && next === "/") break;
-      if (ch === "#" && line.trimStart().startsWith("#")) break;
-      if (ch === "'" || ch === '"' || ch === "`") {
-        quote = ch;
-        continue;
-      }
-      if (ch === "(" || ch === "[" || ch === "{") {
-        stack.push(ch);
-      } else if (ch === ")" || ch === "]" || ch === "}") {
-        if (stack.pop() !== pairs[ch]) return false;
-      }
-    }
-    if (quote !== null && quote !== "`") return false;
-  }
-  return stack.length === 0;
 };
 
 const setsIntersect = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
@@ -302,14 +348,6 @@ const setsIntersect = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
     if (b.has(v)) return true;
   }
   return false;
-};
-
-const lastNonEmptyTrimmed = (lines: ReadonlyArray<string>): string => {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i]!.trim();
-    if (t !== "") return t;
-  }
-  return "";
 };
 
 const dedupePreserveOrder = (lines: ReadonlyArray<string>): string[] => {
@@ -331,19 +369,22 @@ const dedupePreserveOrder = (lines: ReadonlyArray<string>): string[] => {
 /**
  * Deterministically resolves mechanical diff3 conflict hunks produced by `git merge-file -p --diff3`.
  *
- * Accepts ONLY:
+ * Accepts ONLY (hardened against B1, M4, m2):
  *   1. Identical edits on both sides (`ours === theirs`).
- *   2. Pure dual insertions (`base === ""`) of import/export/use/include lines without binding collisions.
- *   3. Pure dual insertions (`base === ""`) of balanced, non-colliding additive blocks/items.
+ *   2. Pure dual insertions (`base === ""`) of single-line import/re-export statements gated by file
+ *      extension, with zero local binding collisions.
  *
- * Fails closed on any non-empty divergent base, symbol collision, unbalanced delimiter, or missing diff3 base.
+ * General multi-line code blocks are NEVER concatenated automatically (prevents silent structural
+ * corruption such as dropped braces, duplicate returns, or unbalanced comments/templates).
  */
-export const resolveDiff3MechanicalText = (diff3Text: string): MechanicalResolution => {
-  const hadTrailingNewline = diff3Text.endsWith("\n");
-  const lines = (hadTrailingNewline ? diff3Text.slice(0, -1) : diff3Text).split("\n");
+export const resolveDiff3MechanicalText = (diff3Text: string, filePath?: string): MechanicalResolution => {
+  const useCrlf = hasCrlf(diff3Text);
+  const normalized = toLf(diff3Text);
+  const hadTrailingNewline = normalized.endsWith("\n");
+  const lines = (hadTrailingNewline ? normalized.slice(0, -1) : normalized).split("\n");
+  const lang = importLangForPath(filePath);
   const out: string[] = [];
   let sawImports = false;
-  let sawAdditive = false;
   let sawIdentical = false;
 
   let i = 0;
@@ -397,18 +438,17 @@ export const resolveDiff3MechanicalText = (diff3Text: string): MechanicalResolut
         continue;
       }
 
-      // Case 2: pure dual insertion (empty ancestor). Non-empty divergent base always requires review.
+      // Case 2: pure dual insertion (empty ancestor) of single-line import/re-export lines.
       const baseNonEmpty = base.some((l) => l.trim() !== "");
       if (baseNonEmpty || ours.every((l) => l.trim() === "") || theirs.every((l) => l.trim() === "")) {
         return { ok: false, reason: "overlapping edit on existing lines requires review" };
       }
 
-      if (isImportOrExportBlock(ours) && isImportOrExportBlock(theirs)) {
-        const oursNames = extractImportedNames(ours);
-        const theirsNames = extractImportedNames(theirs);
-        // Allow exact duplicate import lines, reject different imports binding the same symbol.
+      if (isImportBlockForLang(ours, lang) && isImportBlockForLang(theirs, lang)) {
+        const theirsNames = extractImportedNames(theirs, lang);
         const uniqueOurs = ours.filter((l) => !theirs.some((t) => t.trim() === l.trim()));
-        if (setsIntersect(extractImportedNames(uniqueOurs), theirsNames) && oursNames.size > 0) {
+        const uniqueOursNames = extractImportedNames(uniqueOurs, lang);
+        if (setsIntersect(uniqueOursNames, theirsNames)) {
           return { ok: false, reason: "conflicting import bindings for the same identifier" };
         }
         out.push(...dedupePreserveOrder([...theirs, ...ours]));
@@ -416,23 +456,7 @@ export const resolveDiff3MechanicalText = (diff3Text: string): MechanicalResolut
         continue;
       }
 
-      if (!hasBalancedDelimiters(ours) || !hasBalancedDelimiters(theirs)) {
-        return { ok: false, reason: "unbalanced delimiters in additive conflict hunk" };
-      }
-      const oursSyms = extractDeclaredSymbols(ours);
-      const theirsSyms = extractDeclaredSymbols(theirs);
-      if (setsIntersect(oursSyms, theirsSyms)) {
-        return { ok: false, reason: "both sides declare the same symbol name" };
-      }
-      // Guard against comma-separated list syntax mismatch when one side omits trailing comma.
-      const theirsLast = lastNonEmptyTrimmed(theirs);
-      const oursLast = lastNonEmptyTrimmed(ours);
-      if (theirsLast.endsWith(",") !== oursLast.endsWith(",")) {
-        return { ok: false, reason: "comma-delimited list mismatch requires manual resolution" };
-      }
-      out.push(...dedupePreserveOrder([...theirs, ...ours]));
-      sawAdditive = true;
-      continue;
+      return { ok: false, reason: "non-import dual insertion requires review" };
     }
     if (/^(?:\|{7}|={7}|>{7})(?:\s|$)/.test(line)) {
       return { ok: false, reason: "stray conflict marker outside conflict block" };
@@ -441,11 +465,11 @@ export const resolveDiff3MechanicalText = (diff3Text: string): MechanicalResolut
     i += 1;
   }
 
-  const content = `${out.join("\n")}${hadTrailingNewline ? "\n" : ""}`;
+  const content = restoreLineEndings(`${out.join("\n")}${hadTrailingNewline ? "\n" : ""}`, useCrlf);
   if (CONFLICT_MARKER_LINE.test(content)) {
     return { ok: false, reason: "conflict markers remain after mechanical resolution" };
   }
-  const strategy = sawAdditive ? "additive" : sawImports ? "imports" : sawIdentical ? "identical" : "additive";
+  const strategy = sawImports ? "imports" : sawIdentical ? "identical" : "imports";
   return { ok: true, content, strategy };
 };
 
@@ -458,9 +482,7 @@ export const resolveMechanicalConflictText = (p: {
   readonly diff3Text: string;
 }): MechanicalResolution => {
   if (p.filePath.toLowerCase().endsWith(".json")) {
-    const jsonRes = resolveJson3Way(p.baseText, p.oursText, p.theirsText);
-    if (jsonRes.ok) return jsonRes;
-    return jsonRes;
+    return resolveJson3Way(p.baseText, p.oursText, p.theirsText);
   }
-  return resolveDiff3MechanicalText(p.diff3Text);
+  return resolveDiff3MechanicalText(p.diff3Text, p.filePath);
 };

@@ -28,7 +28,7 @@
       "affectedCommand": "vp lint {files}",
       "inputs": [
         "**/*.{ts,tsx,js,mjs,cjs}",
-        "package.json",
+        "**/package.json",
         "vite.config.*"
       ],
       "requires": ["cmd:vp"],
@@ -37,14 +37,14 @@
     },
     {
       "id": "typecheck",
-      "label": "TypeScript (vp run -r typecheck)",
+      "label": "TypeScript (vp run --no-cache -r typecheck)",
       "tier": "fast",
       "scope": "repo",
-      "command": "vp run -r typecheck",
+      "command": "vp run --no-cache -r typecheck",
       "inputs": [
         "**/*.{ts,tsx}",
         "**/tsconfig*.json",
-        "package.json",
+        "**/package.json",
         "pnpm-lock.yaml"
       ],
       "requires": ["cmd:vp"],
@@ -56,12 +56,12 @@
       "label": "Unit tests (vp test run)",
       "tier": "integration",
       "scope": "affected-unit",
-      "command": "vp test run",
-      "affectedCommand": "vp test run {unitPaths}",
+      "command": "vp test run --passWithNoTests",
+      "affectedCommand": "vp test run --passWithNoTests {unitPaths}",
       "inputs": [
-        "apps/**/*.{ts,tsx}",
-        "packages/**/*.{ts,tsx}",
-        "package.json",
+        "apps/**/*.{ts,tsx,js,mjs,cjs}",
+        "packages/**/*.{ts,tsx,js,mjs,cjs}",
+        "**/package.json",
         "pnpm-lock.yaml"
       ],
       "requires": ["cmd:vp"],

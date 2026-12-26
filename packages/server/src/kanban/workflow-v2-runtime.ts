@@ -1,20 +1,21 @@
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
   WORKFLOW_CONFIG_FILE,
+  stricterRisk,
   type ReviewFinding,
   type RiskLevel,
   type SandboxPolicy,
   type WorkflowWakeNotice,
 } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as StackDb from "../db/card-stacks.js";
-import { riskInputs } from "../git/worktree.js";
+import { isRuleFile } from "../sandbox/policy.js";
 import { computeEnvFingerprint, computeInputsHash, isGitWorktreeClean, readGitTreeBlobs, readGitTreeSha } from "./attestations.js";
 import {
   canAutoResolveConflict,
@@ -22,7 +23,9 @@ import {
   verifyConflictResolution,
   type ConflictResolutionStats,
 } from "./conflict-fixer.js";
+import { findSecrets } from "./diff-gates.js";
 import { assertHiddenDirOutsideRepo, loadHiddenChecks, sanitizeHiddenCheckOutput } from "./holdout-tests.js";
+import { runCheck, type CheckOutcome } from "./merge-checks.js";
 import { planAdaptiveReview, type AdaptiveReviewPlan } from "./review-swarm.js";
 import { changeRiskFrom, isRiskPolicyFile, RISK_POLICY_MAX_BYTES } from "./risk-policy.js";
 import { syncParentIntoChildAtBoundary } from "./stack-sync.js";
@@ -31,16 +34,90 @@ import { isWorkflowConfigError, loadWorkflowConfig } from "./toolchain-profile.j
 import { planVerification } from "./verify-dag.js";
 import { lookupReusablePass, recordAndCompareStep, resolveCardChecks, saveCheckAttestation } from "./workflow-v2.js";
 import { acquireWorktreeSlot, releaseWorktreeSlot } from "./worktree-pool.js";
-import { runCheck, type CheckOutcome } from "./merge-checks.js";
 
 const execFileAsync = promisify(execFile);
+
+/** Safe git configuration flags: disable repo hooks, fsmonitor, external diff, and gpg signing. */
+const SAFE_GIT_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "commit.gpgsign=false",
+] as const;
+
+const safeGitEnv = (extra?: Record<string, string>): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_LITERAL_PATHSPECS: "1",
+  ...extra,
+});
+
+const safeGit = (
+  cwd: string,
+  args: ReadonlyArray<string>,
+  opts?: { readonly env?: Record<string, string>; readonly maxBuffer?: number; readonly timeout?: number },
+) =>
+  execFileAsync("git", ["-C", cwd, ...SAFE_GIT_ARGS, ...args], {
+    env: safeGitEnv(opts?.env),
+    maxBuffer: opts?.maxBuffer ?? 4 * 1024 * 1024,
+    timeout: opts?.timeout ?? 15_000,
+    encoding: "utf8",
+  });
+
+const safeGitStdin = (
+  cwd: string,
+  args: ReadonlyArray<string>,
+  input: string,
+  env?: Record<string, string>,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", ["-C", cwd, ...SAFE_GIT_ARGS, ...args], {
+      env: safeGitEnv(env),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`git ${args[0] ?? ""} timed out`));
+    }, 15_000);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d: string) => {
+      stderr += d;
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(stdout);
+      else reject(new Error(stderr.trim() || `git exited ${code}`));
+    });
+    child.stdin.end(input, "utf8");
+  });
+
+const realpathOrSelf = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
 
 /*
  * Board Workflow v2.1 — Live Runtime Bridge.
  *
  * Connects the Phase 1–5 v2.1 orchestrators (Adaptive Review Swarm, Parallel Tier 1 Verification,
  * Testing Trophy skip-E2E, Bounded In-Place Steward, Turn-Boundary Stack Sync, Warm Worktree Pool,
- * and Hidden Holdout Checks) cleanly into `engine.ts`, `merge-queue.ts`, and `merge-queue-boot.ts`.
+ * Detached-Index Conflict Fixer, and Hidden Holdout Checks) cleanly into `engine.ts`,
+ * `merge-queue.ts`, and `merge-queue-boot.ts`.
  */
 
 /** Formats the Adaptive Review Swarm plan into concise instructions appended to the review briefing. */
@@ -75,6 +152,53 @@ export const adaptiveReviewSectionFor = (p: {
     return formatAdaptiveReviewPlan(plan);
   });
 
+/** Reads `.aftermath-risk.json` policy files at a specific trusted git commit ref (fail-closed). */
+const readRiskPoliciesAtRef = async (
+  repoPath: string,
+  ref: string,
+): Promise<ReadonlyArray<{ readonly path: string; readonly text: string | null }> | null> => {
+  try {
+    const treeOut = await safeGit(repoPath, ["ls-tree", "-r", "-z", "--name-only", ref], { timeout: 10_000 });
+    const policyPaths = treeOut.stdout.split("\0").filter((p) => p !== "" && isRiskPolicyFile(p));
+    const policies: Array<{ readonly path: string; readonly text: string | null }> = [];
+    for (const path of policyPaths.slice(0, 64)) {
+      try {
+        const showOut = await safeGit(repoPath, ["show", `${ref}:${path}`], {
+          maxBuffer: RISK_POLICY_MAX_BYTES,
+          timeout: 5_000,
+        });
+        policies.push({ path, text: showOut.stdout });
+      } catch {
+        policies.push({ path, text: null });
+      }
+    }
+    return policies;
+  } catch {
+    return null;
+  }
+};
+
+/** Computes strict paths among `paths` according to `.aftermath-risk.json` at `ref`. */
+const strictPathsAtRef = async (
+  repoPath: string,
+  ref: string,
+  paths: ReadonlyArray<string>,
+  changedLines: number | null = null,
+): Promise<{ readonly level: RiskLevel; readonly strictPaths: ReadonlySet<string> }> => {
+  const policies = await readRiskPoliciesAtRef(repoPath, ref);
+  if (policies === null) {
+    return { level: "strict", strictPaths: new Set(paths) };
+  }
+  const overall = changeRiskFrom({ policies, changedLines }, paths).level;
+  const strictSet = new Set<string>();
+  for (const path of paths) {
+    if (changeRiskFrom({ policies, changedLines }, [path]).level === "strict") {
+      strictSet.add(path);
+    }
+  }
+  return { level: overall, strictPaths: strictSet };
+};
+
 /** Formats bounded In-Place Steward instructions when review findings are eligible for surgical fixing. */
 export const formatStewardFixGuidance = (eligibility: StewardEligibility, maxLines: number): string =>
   [
@@ -85,26 +209,35 @@ export const formatStewardFixGuidance = (eligibility: StewardEligibility, maxLin
     "- Keep the diff minimal and surgical so delta re-review approves immediately.",
   ].join("\n");
 
-/** Evaluates Steward eligibility for a `review` → `fix` run using the project's WorkflowConfig. */
+/** Evaluates Steward eligibility for a `review` → `fix` run using the project's WorkflowConfig + risk policy. */
 export const evaluateCardSteward = (p: {
   readonly repoRoot: string;
   readonly risk: RiskLevel;
   readonly findings: ReadonlyArray<ReviewFinding>;
   readonly strictPaths?: ReadonlySet<string>;
-}): Effect.Effect<{ readonly eligibility: StewardEligibility; readonly maxLines: number } | null> =>
+  readonly baseRef?: string;
+}): Effect.Effect<{ readonly eligibility: StewardEligibility; readonly maxLines: number; readonly strictPaths: ReadonlySet<string> } | null> =>
   Effect.gen(function* () {
     const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (cfg === null || isWorkflowConfigError(cfg)) return null;
+    const findingFiles = [...new Set(p.findings.map((f) => f.file).filter((f): f is string => typeof f === "string" && f !== ""))];
+    let strictSet = new Set<string>(p.strictPaths ?? []);
+    let effectiveRiskLevel = p.risk;
+    if (p.baseRef !== undefined && findingFiles.length > 0) {
+      const evaluated = yield* Effect.promise(() => strictPathsAtRef(p.repoRoot, p.baseRef!, findingFiles));
+      effectiveRiskLevel = stricterRisk(effectiveRiskLevel, evaluated.level);
+      for (const sp of evaluated.strictPaths) strictSet.add(sp);
+    }
     const eligibility = evaluateStewardEligibility({
-      risk: p.risk,
+      risk: effectiveRiskLevel,
       config: cfg.review,
       findings: p.findings,
-      strictPaths: p.strictPaths,
+      strictPaths: strictSet,
     });
-    return { eligibility, maxLines: cfg.review.stewardMaxLines };
+    return { eligibility, maxLines: cfg.review.stewardMaxLines, strictPaths: strictSet };
   });
 
-/** Post-fix deterministic verification of a Steward-bounded fix turn (C0 guardrails). */
+/** Post-fix deterministic verification of a Steward-bounded fix turn (C0 guardrails; fail-closed, includes untracked files — M7). */
 export const validateStewardFixOnWorktree = async (p: {
   readonly worktreePath: string;
   readonly beforeSha: string;
@@ -113,12 +246,18 @@ export const validateStewardFixOnWorktree = async (p: {
   readonly strictPaths?: ReadonlySet<string>;
 }): Promise<{ readonly accepted: boolean; readonly reason?: string }> => {
   try {
-    const [namesOut, diffOut, numstatOut] = await Promise.all([
-      execFileAsync("git", ["-C", p.worktreePath, "diff", "--name-only", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
-      execFileAsync("git", ["-C", p.worktreePath, "diff", "--unified=0", p.beforeSha], { maxBuffer: 4 * 1024 * 1024, timeout: 10_000 }),
-      execFileAsync("git", ["-C", p.worktreePath, "diff", "--numstat", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
+    const [namesOut, diffOut, numstatOut, untrackedOut] = await Promise.all([
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--name-only", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--unified=0", p.beforeSha], { maxBuffer: 4 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["diff", "--no-ext-diff", "--numstat", p.beforeSha], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
+      safeGit(p.worktreePath, ["ls-files", "--others", "--exclude-standard", "-z"], { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }),
     ]);
-    const changedFiles = namesOut.stdout.trim().split("\n").filter(Boolean);
+    const trackedFiles = namesOut.stdout.trim().split("\n").filter(Boolean);
+    const untrackedFiles = untrackedOut.stdout
+      .split("\0")
+      .filter((f) => f !== "" && !f.startsWith(".aftermath/"));
+    const changedFiles = [...new Set([...trackedFiles, ...untrackedFiles])];
+
     let addedLines = 0;
     let removedLines = 0;
     for (const line of numstatOut.stdout.trim().split("\n").filter(Boolean)) {
@@ -128,6 +267,20 @@ export const validateStewardFixOnWorktree = async (p: {
       if (Number.isFinite(ai)) addedLines += ai;
       if (Number.isFinite(ri)) removedLines += ri;
     }
+    for (const rel of untrackedFiles) {
+      const text = await readFile(join(p.worktreePath, rel), "utf8").catch(() => null);
+      if (text === null) {
+        return { accepted: false, reason: `unreadable untracked file: ${rel}` };
+      }
+      addedLines += text === "" ? 0 : text.split("\n").length;
+    }
+
+    const strictSet = new Set<string>(p.strictPaths ?? []);
+    if (changedFiles.length > 0) {
+      const policyCheck = await strictPathsAtRef(p.worktreePath, p.beforeSha, changedFiles, addedLines + removedLines);
+      for (const sp of policyCheck.strictPaths) strictSet.add(sp);
+    }
+
     const weakenedTests = diffWeakensTests(changedFiles, diffOut.stdout);
     const res = verifyStewardPatch({
       stats: {
@@ -142,18 +295,18 @@ export const validateStewardFixOnWorktree = async (p: {
       },
       maxLines: p.maxLines,
       allowedFiles: p.allowedFiles,
-      strictPaths: p.strictPaths,
+      strictPaths: strictSet,
     });
     return res.accepted ? { accepted: true } : { accepted: false, reason: res.reason };
   } catch {
-    return { accepted: true };
+    return { accepted: false, reason: "could not verify steward diff" };
   }
 };
 
 /**
  * Runs planned Tier 0/1 checks in parallel with a Read-Only Review turn.
- * Writes SQLite attestations + CI step telemetry so approved cards hit 0ms Pass Reuse at merge!
- * Designed to be safely interrupted BEFORE any worktree mutation (M2).
+ * Writes SQLite attestations + CI step telemetry ONLY when the worktree remains clean.
+ * Hardened against M1: NEVER swallows `Cause.interrupt` and cleans up cleanly before any mutation.
  */
 export const runParallelTier1Checks = (p: {
   readonly projectId: string;
@@ -176,7 +329,9 @@ export const runParallelTier1Checks = (p: {
       changedFiles: p.changedFiles,
       risk: p.risk,
       stage: "verify",
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    }).pipe(
+      Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+    );
     if (resolved === null || !resolved.ok) return;
 
     const plan = planVerification({
@@ -209,7 +364,11 @@ export const runParallelTier1Checks = (p: {
         envFingerprint,
         worktreeClean: true,
         mainHeadSha: p.baseSha,
-      }).pipe(Effect.catchCause(() => Effect.succeed({ reuse: false as const })));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed({ reuse: false as const }),
+        ),
+      );
       if (hit.reuse) continue;
 
       const started = Date.now();
@@ -217,21 +376,34 @@ export const runParallelTier1Checks = (p: {
         cwd: check.dir === "" ? p.worktreePath : join(p.worktreePath, check.dir),
         command: check.command,
         sandbox: p.sandbox,
-      }).pipe(Effect.catchCause(() => Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "interrupted", timedOut: false })));
+        ...(check.def.timeoutMs === undefined ? {} : { timeoutMs: check.def.timeoutMs }),
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.succeed({ kind: "failed" as const, exitCode: 1, tail: "check runner error", timedOut: false }),
+        ),
+      );
       const durationMs = Date.now() - started;
       const passed = outcome.kind === "passed";
 
-      yield* saveCheckAttestation({
-        projectId: p.projectId,
-        cardId: p.cardId,
-        treeSha,
-        baseSha: p.baseSha,
-        checkId: check.def.id,
-        inputsHash,
-        envFingerprint,
-        status: passed ? "passed" : "failed",
-        durationMs,
-      }).pipe(Effect.catchCause(() => Effect.void));
+      // Re-verify worktree cleanliness AFTER each check before attesting (M1: never poison attestations).
+      const stillClean = yield* Effect.promise(() => isGitWorktreeClean(p.worktreePath));
+      if (stillClean) {
+        yield* saveCheckAttestation({
+          projectId: p.projectId,
+          cardId: p.cardId,
+          treeSha,
+          baseSha: p.baseSha,
+          checkId: check.def.id,
+          inputsHash,
+          envFingerprint,
+          status: passed ? "passed" : "failed",
+          durationMs,
+        }).pipe(
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+        );
+      }
 
       yield* recordAndCompareStep({
         projectId: p.projectId,
@@ -240,23 +412,36 @@ export const runParallelTier1Checks = (p: {
         stepName: `verify:${check.def.id}`,
         wallMs: durationMs,
         status: passed ? "passed" : "failed",
-      }).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void));
+      }).pipe(
+        Effect.asVoid,
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+      );
     }
   });
 
 /**
- * Testing Trophy check: when a project explicitly opts into Board Workflow v2.1 via
- * `aftermath.workflow.json`, checks whether `planVerification` skips the per-card LLM E2E
- * test-writing turn (`needsTestWritingTurn === false` and no blocking `tier2PreMerge`).
+ * Testing Trophy check (hardened against B2):
+ *   - NEVER skips E2E for `strict`-risk cards or when `requireE2e === true`.
+ *   - Requires `aftermath.workflow.json` AND verifies that EVERY planned Tier 0/1 check actually
+ *     has a passing attestation on the exact current `HEAD^{tree}` (via `lookupReusablePass`)
+ *     before skipping the per-card E2E turn.
  */
 export const shouldSkipE2eViaTestingTrophy = (p: {
+  readonly projectId: string;
+  readonly cardId: string;
   readonly repoRoot: string;
   readonly worktreePath: string;
+  readonly baseSha: string;
   readonly changedFiles: ReadonlyArray<string>;
   readonly risk: RiskLevel;
-}): Effect.Effect<{ readonly skip: true; readonly line: string } | { readonly skip: false }> =>
+  readonly requireE2e?: boolean;
+}): Effect.Effect<{ readonly skip: true; readonly line: string } | { readonly skip: false }, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
+    if (p.risk === "strict" || p.requireE2e === true) return { skip: false as const };
     if (!existsSync(join(p.repoRoot, WORKFLOW_CONFIG_FILE))) return { skip: false as const };
+    const clean = yield* Effect.promise(() => isGitWorktreeClean(p.worktreePath));
+    if (!clean) return { skip: false as const };
+
     const resolved = yield* resolveCardChecks({
       trustedRepoRoot: p.repoRoot,
       worktree: p.worktreePath,
@@ -265,21 +450,47 @@ export const shouldSkipE2eViaTestingTrophy = (p: {
       stage: "verify",
     }).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (resolved === null || !resolved.ok) return { skip: false as const };
+
     const plan = planVerification({
       config: resolved.config,
       risk: p.risk,
       checks: resolved.checks,
       changedFiles: p.changedFiles,
     });
-    if (!plan.needsTestWritingTurn && plan.tier2PreMerge.length === 0) {
-      const deferred = plan.tier2DeferredPostMerge.length;
-      const suffix = deferred > 0 ? ` (${deferred} heavy check${deferred === 1 ? "" : "s"} deferred post-merge)` : "";
-      return {
-        skip: true as const,
-        line: `Workflow v2.1 Testing Trophy: verified via Tier 0/1${suffix}; skipped per-card E2E turn.`,
-      };
+    if (plan.needsTestWritingTurn || plan.tier2PreMerge.length > 0) return { skip: false as const };
+
+    const requiredChecks = [...plan.tier0, ...plan.tier1Parallel];
+    if (requiredChecks.length > 0) {
+      const treeSha = yield* Effect.promise(() => readGitTreeSha(p.worktreePath, "HEAD"));
+      const blobs = yield* Effect.promise(() => readGitTreeBlobs(p.worktreePath, treeSha));
+      const envFingerprint = computeEnvFingerprint();
+      for (const check of requiredChecks) {
+        const inputsHash = computeInputsHash({
+          command: check.command,
+          dir: check.dir,
+          inputs: check.def.inputs,
+          blobs,
+        });
+        const hit = yield* lookupReusablePass({
+          projectId: p.projectId,
+          cardId: p.cardId,
+          targetTreeSha: treeSha,
+          check: { id: check.def.id, inputs: check.def.inputs },
+          inputsHash,
+          envFingerprint,
+          worktreeClean: true,
+          mainHeadSha: p.baseSha,
+        }).pipe(Effect.catchCause(() => Effect.succeed({ reuse: false as const })));
+        if (!hit.reuse) return { skip: false as const };
+      }
     }
-    return { skip: false as const };
+
+    const deferred = plan.tier2DeferredPostMerge.length;
+    const suffix = deferred > 0 ? ` (${deferred} heavy check${deferred === 1 ? "" : "s"} deferred post-merge)` : "";
+    return {
+      skip: true as const,
+      line: `Workflow v2.1 Testing Trophy: verified via attested Tier 0/1 passes${suffix}; skipped per-card E2E turn.`,
+    };
   });
 
 /**
@@ -292,6 +503,7 @@ export const syncStackedChildrenForParent = (p: {
   readonly parentWorktreePath: string;
   readonly childWorktreeOf: (cardId: string) => Effect.Effect<string | null>;
   readonly childHasLiveRun: (cardId: string) => boolean;
+  readonly childEligibleForSync?: (cardId: string) => Effect.Effect<boolean>;
   readonly childTitleOf: (cardId: string) => Effect.Effect<string>;
 }): Effect.Effect<
   {
@@ -306,7 +518,7 @@ export const syncStackedChildrenForParent = (p: {
     if (children.length === 0) return { synced: [], conflicts: [] };
     const parentSha = yield* Effect.promise(async () => {
       try {
-        const { stdout } = await execFileAsync("git", ["-C", p.parentWorktreePath, "rev-parse", "HEAD"], { timeout: 5_000 });
+        const { stdout } = await safeGit(p.parentWorktreePath, ["rev-parse", "HEAD"], { timeout: 5_000 });
         return stdout.trim();
       } catch {
         return "";
@@ -320,6 +532,10 @@ export const syncStackedChildrenForParent = (p: {
 
     for (const child of children) {
       if (child.parentSyncedSha === parentSha) continue;
+      if (p.childEligibleForSync !== undefined) {
+        const ok = yield* p.childEligibleForSync(child.cardId);
+        if (!ok) continue;
+      }
       const childWt = yield* p.childWorktreeOf(child.cardId);
       if (childWt === null || !existsSync(childWt)) continue;
       const res = yield* Effect.promise(() =>
@@ -354,44 +570,76 @@ export const syncStackedChildrenForParent = (p: {
 
 /**
  * Runs hidden holdout verification checks configured via `aftermath.workflow.json` (`hiddenChecksDir`)
- * strictly outside the repository and dataDir, returning sanitized output (never leaking hidden
- * paths or test sources).
+ * strictly outside the repository and inside sandbox-denied `dataDir` (when supplied), returning
+ * sanitized output (never leaking hidden paths or test sources). Fail-closed on config/sandbox errors (B3).
  */
 export const runHiddenHoldoutChecks = (p: {
   readonly repoRoot: string;
   readonly dataDir?: string | undefined;
   readonly treePath: string;
-  readonly sandbox: SandboxPolicy;
+  readonly sandbox: SandboxPolicy | undefined;
   readonly execCheck?: typeof runCheck;
 }): Effect.Effect<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }> =>
   Effect.gen(function* () {
+    if (!existsSync(join(p.repoRoot, WORKFLOW_CONFIG_FILE))) return { passed: true };
     const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
-    if (cfg === null || isWorkflowConfigError(cfg)) return { passed: true };
+    if (cfg === null || isWorkflowConfigError(cfg)) {
+      return {
+        passed: false,
+        label: "hidden-checks",
+        sanitizedNote: `Workflow configuration error prevented hidden verification (${cfg === null ? "unreadable" : cfg.error}).`,
+      };
+    }
     const hiddenDir = cfg.hiddenChecksDir;
     if (hiddenDir === undefined || hiddenDir.trim() === "") return { passed: true };
 
-    const boundaryErr = assertHiddenDirOutsideRepo({
+    const boundary = assertHiddenDirOutsideRepo({
       hiddenDir,
       repoRoot: p.repoRoot,
       cardWorktree: p.treePath,
-      dataDir: p.dataDir,
+      ...(p.dataDir === undefined ? {} : { dataDir: p.dataDir }),
     });
-    if (boundaryErr !== null) {
-      return { passed: false, label: "hidden-checks", sanitizedNote: `Hidden check configuration refused: ${boundaryErr}` };
+    if (!boundary.safe) {
+      return {
+        passed: false,
+        label: "hidden-checks",
+        sanitizedNote: `Hidden check configuration refused: ${boundary.reason}`,
+      };
     }
-    const loaded = yield* Effect.promise(() => loadHiddenChecks(hiddenDir));
+    if (p.sandbox === undefined) {
+      return {
+        passed: false,
+        label: "hidden-checks",
+        sanitizedNote: "Hidden verification checks require an active harness sandbox.",
+      };
+    }
+    const loaded = yield* Effect.promise(() => loadHiddenChecks(boundary.resolved));
     if (!loaded.ok) {
-      return { passed: false, label: "hidden-checks", sanitizedNote: `Hidden checks could not be loaded: ${loaded.error}` };
+      return {
+        passed: false,
+        label: "hidden-checks",
+        sanitizedNote: `Hidden checks could not be loaded: ${loaded.error}`,
+      };
     }
+
+    // Grant read-only access to the resolved hiddenDir ONLY for this harness check execution
+    // (never writable, never exposed to card agent sandboxes).
+    const hiddenSandbox: SandboxPolicy = {
+      ...p.sandbox,
+      allowRead: [...new Set([...p.sandbox.allowRead, boundary.resolved])],
+      denyWrite: [...new Set([...p.sandbox.denyWrite, boundary.resolved])],
+    };
+
     const execute = p.execCheck ?? runCheck;
     for (const def of loaded.checks) {
       const outcome = yield* execute({
         cwd: p.treePath,
         command: def.command,
-        sandbox: p.sandbox,
+        sandbox: hiddenSandbox,
+        ...(def.timeoutMs === undefined ? {} : { timeoutMs: def.timeoutMs }),
       });
       if (outcome.kind === "failed") {
-        const sanitized = sanitizeHiddenCheckOutput(outcome.tail, hiddenDir);
+        const sanitized = sanitizeHiddenCheckOutput(outcome.tail, boundary.resolved);
         return {
           passed: false,
           label: `hidden:${def.id}`,
@@ -402,7 +650,11 @@ export const runHiddenHoldoutChecks = (p: {
     return { passed: true };
   });
 
-/** Acquires a warm fixed-path worktree slot for merge verification when enabled in `aftermath.workflow.json`. */
+/**
+ * Acquires a detached fixed-path warm worktree slot for merge verification when enabled in
+ * `aftermath.workflow.json` (M2: resolves realRoot to prevent symlink rejection, uses detached HEAD
+ * so zero local branches leak).
+ */
 export const acquireMergeWarmSlot = (p: {
   readonly projectId: string;
   readonly repoRoot: string;
@@ -419,19 +671,19 @@ export const acquireMergeWarmSlot = (p: {
   SqlClient.SqlClient
 > =>
   Effect.gen(function* () {
-    if (!existsSync(join(p.repoRoot, WORKFLOW_CONFIG_FILE))) return null;
-    const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    const realRoot = realpathOrSelf(p.repoRoot);
+    if (!existsSync(join(realRoot, WORKFLOW_CONFIG_FILE))) return null;
+    const cfg = yield* loadWorkflowConfig(realRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (cfg === null || isWorkflowConfigError(cfg)) return null;
     const maxSlots = cfg.maxWarmSlots ?? 4;
     if (maxSlots <= 0) return null;
-    const slotsRoot = join(p.repoRoot, ".aftermath", "slots");
+    const slotsRoot = join(realRoot, ".aftermath", "slots");
     const slot = yield* acquireWorktreeSlot({
       projectId: p.projectId,
-      repoRoot: p.repoRoot,
+      repoRoot: realRoot,
       slotsRoot,
       cardId: p.cardId,
       baseRef: p.commitSha,
-      branchName: `aftermath/slot-merge-${p.cardId}`,
       maxSlots,
       preserveOnReset: cfg.preserveOnReset,
     }).pipe(Effect.catchCause(() => Effect.succeed(null)));
@@ -459,46 +711,6 @@ export const mergeBatchSizeFor = (repoRoot: string): Effect.Effect<number> => {
   );
 };
 
-const HARNESS_GIT_NO_HOOKS = [
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "commit.gpgsign=false",
-  "-c",
-  "user.name=Aftermath Merge Queue",
-  "-c",
-  "user.email=merge-queue@aftermath.local",
-] as const;
-
-const areRegularFileStages = async (worktreePath: string, relPath: string): Promise<boolean> => {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", worktreePath, "ls-files", "--stage", "--", relPath],
-      { maxBuffer: 64 * 1024, timeout: 5_000, encoding: "utf8" },
-    );
-    const lines = stdout.trim().split("\n").filter(Boolean);
-    if (lines.length === 0) return false;
-    return lines.every((line) => /^(?:100644|100755)\s/.test(line));
-  } catch {
-    return false;
-  }
-};
-
-const readIndexStage = async (worktreePath: string, stage: 1 | 2 | 3, relPath: string): Promise<string | null> => {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", worktreePath, "show", `:${stage}:${relPath}`],
-      { maxBuffer: 4 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
-    );
-    if (stdout.includes("\0")) return null;
-    return stdout;
-  } catch {
-    return null;
-  }
-};
-
 const runGitMergeFileDiff3 = async (base: string, ours: string, theirs: string): Promise<string | null> => {
   const dir = await mkdtemp(join(tmpdir(), "aftermath-conflict-"));
   try {
@@ -508,13 +720,13 @@ const runGitMergeFileDiff3 = async (base: string, ours: string, theirs: string):
     await Promise.all([writeFile(basePath, base, "utf8"), writeFile(oursPath, ours, "utf8"), writeFile(theirsPath, theirs, "utf8")]);
     try {
       const { stdout } = await execFileAsync("git", ["merge-file", "-p", "--diff3", oursPath, basePath, theirsPath], {
+        env: safeGitEnv(),
         maxBuffer: 4 * 1024 * 1024,
         timeout: 10_000,
         encoding: "utf8",
       });
       return stdout;
     } catch (err) {
-      // `git merge-file` exits with conflict count (>0, <128) and still prints full diff3 output to stdout.
       const e = err as { readonly code?: unknown; readonly stdout?: unknown };
       if (typeof e.code === "number" && e.code > 0 && e.code < 128 && typeof e.stdout === "string") {
         return e.stdout;
@@ -542,173 +754,250 @@ const countDiffLineDelta = (before: string, after: string): { readonly added: nu
   return { added: Math.max(0, b.length - matched), removed: Math.max(0, a.length - matched) };
 };
 
-/**
- * Bounded, deterministic, C0-safe in-queue mechanical conflict resolver (Board Workflow v2.1 Phase 4).
- *
- * Preconditions: `mergeTargetIntoCard` has left `worktreePath` in an in-progress merge (`MERGE_HEAD = targetSha`).
- * Resolves ONLY mechanical conflicts (identical edits, additive imports/exports/declarations with empty ancestor,
- * or disjoint 3-way JSON object edits) on non-strict cards within `merge.conflictFixerMaxLines`.
- * On any ambiguity, strict-risk path, rule/test file, or budget overflow, leaves the worktree untouched
- * (or restores original conflict markers) and returns `{ resolved: false }` for normal sendBack.
- */
-export const resolveMechanicalConflictInWorktree = (p: {
-  readonly repoRoot: string;
-  readonly worktreePath: string;
-  readonly conflictedFiles: ReadonlyArray<string>;
-  readonly baseSha: string;
-  readonly targetSha: string;
-}): Effect.Effect<
-  | { readonly resolved: true; readonly newHeadSha: string; readonly stats: ConflictResolutionStats; readonly maxLines: number }
-  | { readonly resolved: false; readonly reason: string }
-> =>
-  Effect.gen(function* () {
-    if (p.conflictedFiles.length === 0) {
-      return { resolved: false as const, reason: "no conflicted files to resolve" };
+interface UnmergedFileStages {
+  readonly mode: string;
+  readonly stage1Sha?: string;
+  readonly stage2Sha?: string;
+  readonly stage3Sha?: string;
+}
+
+const parseUnmergedIndexEntries = (nulOutput: string): Map<string, UnmergedFileStages> | null => {
+  const map = new Map<string, UnmergedFileStages>();
+  for (const record of nulOutput.split("\0")) {
+    if (record === "") continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) return null;
+    const meta = record.slice(0, tab).trim().split(/\s+/);
+    const relPath = record.slice(tab + 1);
+    const mode = meta[0] ?? "";
+    const sha = meta[1] ?? "";
+    const stage = Number(meta[2] ?? "0");
+    if (mode !== "100644" && mode !== "100755") {
+      // Refuse symlinks (120000), submodules (160000), or unknown modes!
+      return null;
     }
-    const cfg = yield* loadWorkflowConfig(p.repoRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    const existing = map.get(relPath) ?? { mode };
+    if (stage === 1) map.set(relPath, { ...existing, mode, stage1Sha: sha });
+    else if (stage === 2) map.set(relPath, { ...existing, mode, stage2Sha: sha });
+    else if (stage === 3) map.set(relPath, { ...existing, mode, stage3Sha: sha });
+  }
+  return map;
+};
+
+const readBlobText = async (repoRoot: string, blobSha: string): Promise<string | null> => {
+  try {
+    const { stdout } = await safeGit(repoRoot, ["cat-file", "-p", blobSha], {
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: 10_000,
+    });
+    if (stdout.includes("\0")) return null;
+    return stdout;
+  } catch {
+    return null;
+  }
+};
+
+export type DetachedConflictResolution =
+  | {
+      readonly resolved: true;
+      readonly resolvedTreeSha: string;
+      readonly stats: ConflictResolutionStats;
+      readonly maxLines: number;
+      readonly strictPaths: ReadonlySet<string>;
+    }
+  | { readonly resolved: false; readonly reason: string };
+
+/**
+ * Bounded, deterministic, C0-safe in-queue mechanical conflict resolver (hardened against B5, B6, m1).
+ *
+ * Operates PURELY in git's object database via a temporary `GIT_INDEX_FILE` (`git read-tree -m`,
+ * `git hash-object -w`, `git update-index --cacheinfo`, `git write-tree`):
+ *   - NEVER writes to the card worktree or mutates the card's branch `HEAD` (`approvalCovers` stays
+ *     100% intact across any retry, wait, or restart).
+ *   - Evaluates `.aftermath-risk.json` at BOTH `baseSha` AND `targetSha`, combined with the card's
+ *     persisted/owner-raised risk (`cardRisk`), refusing ANY `strict` card or strict path.
+ *   - Enforces regular-file git modes (`100644`/`100755` only), real diff-gate checks (`findSecrets` +
+ *     `!isRuleFile`), and hunk-level `conflictFixerMaxLines` budget.
+ */
+export const resolveMechanicalConflictDetached = (p: {
+  readonly repoRoot: string;
+  readonly baseSha: string;
+  readonly headSha: string;
+  readonly targetSha: string;
+  readonly cardRisk: RiskLevel;
+}): Effect.Effect<DetachedConflictResolution> =>
+  Effect.gen(function* () {
+    const realRoot = realpathOrSelf(p.repoRoot);
+    const cfg = yield* loadWorkflowConfig(realRoot).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (cfg === null || isWorkflowConfigError(cfg)) {
       return { resolved: false as const, reason: "workflow config unavailable" };
     }
     if (cfg.merge.conflictFixerMaxLines <= 0) {
       return { resolved: false as const, reason: "in-queue conflict fixer disabled in workflow config" };
     }
-
-    // Evaluate card + conflicted-file risk at trusted base (fail-closed: unreadable policy => strict).
-    const cardChangedPaths = yield* Effect.promise(async () => {
-      try {
-        const { stdout } = await execFileAsync(
-          "git",
-          ["-C", p.worktreePath, "diff", "--name-only", `${p.baseSha}..HEAD`],
-          { maxBuffer: 2 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
-        );
-        return stdout.trim().split("\n").filter(Boolean);
-      } catch {
-        return null;
-      }
-    });
-    const rInputs = yield* riskInputs(p.worktreePath, p.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
-      Effect.catchCause(() => Effect.succeed(null)),
-    );
-    const allPaths = cardChangedPaths === null ? null : [...new Set([...cardChangedPaths, ...p.conflictedFiles])];
-    const risk = changeRiskFrom(rInputs, allPaths).level;
-
-    const eligibility = canAutoResolveConflict({
-      risk,
-      config: cfg.merge,
-      conflictedFiles: p.conflictedFiles,
-    });
-    if (!eligibility.eligible) {
-      return { resolved: false as const, reason: eligibility.reason };
+    if (p.cardRisk === "strict") {
+      return { resolved: false as const, reason: "strict-risk card conflicts require full review" };
     }
 
-    // Attempt pure, side-effect-free resolution for EVERY conflicted file before touching the worktree.
-    const resolvedContents = new Map<string, string>();
-    let totalAdded = 0;
-    let totalRemoved = 0;
-
-    for (const relPath of p.conflictedFiles) {
-      const regular = yield* Effect.promise(() => areRegularFileStages(p.worktreePath, relPath));
-      if (!regular) {
-        return { resolved: false as const, reason: `symlink or non-regular file conflict in ${relPath}` };
-      }
-      const stages = yield* Effect.promise(async () => {
-        const [baseText, oursText, theirsText] = await Promise.all([
-          readIndexStage(p.worktreePath, 1, relPath),
-          readIndexStage(p.worktreePath, 2, relPath),
-          readIndexStage(p.worktreePath, 3, relPath),
-        ]);
-        return { baseText, oursText, theirsText };
-      });
-      if (stages.oursText === null || stages.theirsText === null) {
-        return { resolved: false as const, reason: `delete/modify or binary conflict in ${relPath}` };
-      }
-      const baseText = stages.baseText ?? "";
-      const diff3Text = yield* Effect.promise(() => runGitMergeFileDiff3(baseText, stages.oursText!, stages.theirsText!));
-      if (diff3Text === null) {
-        return { resolved: false as const, reason: `git merge-file failed for ${relPath}` };
-      }
-      const res = resolveMechanicalConflictText({
-        filePath: relPath,
-        baseText,
-        oursText: stages.oursText,
-        theirsText: stages.theirsText,
-        diff3Text,
-      });
-      if (!res.ok) {
-        return { resolved: false as const, reason: `${relPath}: ${res.reason}` };
-      }
-      const delta = countDiffLineDelta(stages.oursText, res.content);
-      totalAdded += delta.added;
-      totalRemoved += delta.removed;
-      if (totalAdded + totalRemoved > cfg.merge.conflictFixerMaxLines) {
-        return {
-          resolved: false as const,
-          reason: `mechanical resolution exceeds conflictFixerMaxLines (${cfg.merge.conflictFixerMaxLines})`,
-        };
-      }
-      resolvedContents.set(relPath, res.content);
-    }
-
-    // Write, stage, verify C0 invariants, and commit; restore conflict markers if anything fails.
-    const restoreConflicts = async () => {
-      await execFileAsync(
-        "git",
-        ["-C", p.worktreePath, "checkout", "--conflict=merge", "--", ...p.conflictedFiles],
-        { timeout: 10_000 },
-      ).catch(() => undefined);
-    };
-
-    return yield* Effect.promise(async () => {
+    return yield* Effect.promise(async (): Promise<DetachedConflictResolution> => {
+      const tmpDir = await mkdtemp(join(tmpdir(), "aftermath-merge-idx-"));
+      const indexFile = join(tmpDir, "index");
+      const idxEnv = { GIT_INDEX_FILE: indexFile };
       try {
-        for (const [relPath, content] of resolvedContents) {
-          await writeFile(join(p.worktreePath, relPath), content, "utf8");
+        const mbOut = await safeGit(realRoot, ["merge-base", p.targetSha, p.headSha], { timeout: 10_000 });
+        const mergeBase = mbOut.stdout.trim();
+        if (mergeBase === "") {
+          return { resolved: false, reason: "no common merge base between target and card" };
         }
-        // Verify C0 invariants BEFORE staging (`git add`) so unmerged index stages (:1/:2/:3)
-        // stay intact for `restoreConflicts` if verification rejects!
-        const diffOut = await execFileAsync(
-          "git",
-          ["-C", p.worktreePath, "diff", "--unified=0", "HEAD", "--", ...p.conflictedFiles],
-          { maxBuffer: 4 * 1024 * 1024, timeout: 10_000, encoding: "utf8" },
-        );
+
+        // Build 3-way merge index in temp file (stage 1 = mergeBase, stage 2 = headSha (ours), stage 3 = targetSha (theirs)).
+        await safeGit(realRoot, ["read-tree", "-m", mergeBase, p.headSha, p.targetSha], { env: idxEnv, timeout: 15_000 });
+        const unmergedOut = await safeGit(realRoot, ["ls-files", "--unmerged", "-z"], { env: idxEnv, timeout: 10_000 });
+        const unmerged = parseUnmergedIndexEntries(unmergedOut.stdout);
+        if (unmerged === null) {
+          return { resolved: false, reason: "conflict touches symlink, submodule, or non-regular file" };
+        }
+        const conflictedFiles = [...unmerged.keys()].sort();
+        if (conflictedFiles.length === 0) {
+          return { resolved: false, reason: "no conflicted files found in merge index" };
+        }
+
+        // Evaluate card + conflicted-file risk at BOTH baseSha AND targetSha (fail-closed — B6).
+        const cardChangedOut = await safeGit(realRoot, ["diff", "--name-only", `${p.baseSha}..${p.headSha}`], {
+          timeout: 10_000,
+        });
+        const cardChangedPaths = cardChangedOut.stdout.trim().split("\n").filter(Boolean);
+        const allPaths = [...new Set([...cardChangedPaths, ...conflictedFiles])];
+        const [baseRiskInfo, targetRiskInfo] = await Promise.all([
+          strictPathsAtRef(realRoot, p.baseSha, allPaths),
+          strictPathsAtRef(realRoot, p.targetSha, allPaths),
+        ]);
+        const strictPaths = new Set<string>([...baseRiskInfo.strictPaths, ...targetRiskInfo.strictPaths]);
+        const effectiveCardRisk = stricterRisk(p.cardRisk, stricterRisk(baseRiskInfo.level, targetRiskInfo.level));
+
+        const eligibility = canAutoResolveConflict({
+          risk: effectiveCardRisk,
+          config: cfg.merge,
+          conflictedFiles,
+          strictPaths,
+        });
+        if (!eligibility.eligible) {
+          return { resolved: false, reason: eligibility.reason };
+        }
+
+        const resolvedContents = new Map<string, string>();
+        const resolvedModes = new Map<string, string>();
+        let totalAdded = 0;
+        let totalRemoved = 0;
+        const diffChunks: string[] = [];
+
+        for (const relPath of conflictedFiles) {
+          if (isRuleFile(relPath)) {
+            return { resolved: false, reason: `conflict touches rule file: ${relPath}` };
+          }
+          const entry = unmerged.get(relPath)!;
+          if (entry.stage2Sha === undefined || entry.stage3Sha === undefined) {
+            return { resolved: false, reason: `delete/modify conflict in ${relPath}` };
+          }
+          const [baseText, oursText, theirsText] = await Promise.all([
+            entry.stage1Sha === undefined ? Promise.resolve("") : readBlobText(realRoot, entry.stage1Sha),
+            readBlobText(realRoot, entry.stage2Sha),
+            readBlobText(realRoot, entry.stage3Sha),
+          ]);
+          if (baseText === null || oursText === null || theirsText === null) {
+            return { resolved: false, reason: `binary or unreadable conflict in ${relPath}` };
+          }
+          const diff3Text = await runGitMergeFileDiff3(baseText, oursText, theirsText);
+          if (diff3Text === null) {
+            return { resolved: false, reason: `git merge-file failed for ${relPath}` };
+          }
+          const res = resolveMechanicalConflictText({
+            filePath: relPath,
+            baseText,
+            oursText,
+            theirsText,
+            diff3Text,
+          });
+          if (!res.ok) {
+            return { resolved: false, reason: `${relPath}: ${res.reason}` };
+          }
+          // Real secret diff-gate check on resolved content (B6).
+          if (findSecrets(res.content).length > 0) {
+            return { resolved: false, reason: `resolved content in ${relPath} triggered secret diff gate` };
+          }
+          // Measure conflict delta against the closer side so unrelated main edits don't penalize budget (m1).
+          const dOurs = countDiffLineDelta(oursText, res.content);
+          const dTheirs = countDiffLineDelta(theirsText, res.content);
+          const delta = dOurs.added + dOurs.removed <= dTheirs.added + dTheirs.removed ? dOurs : dTheirs;
+          totalAdded += delta.added;
+          totalRemoved += delta.removed;
+          if (totalAdded + totalRemoved > cfg.merge.conflictFixerMaxLines) {
+            return {
+              resolved: false,
+              reason: `mechanical resolution exceeds conflictFixerMaxLines (${cfg.merge.conflictFixerMaxLines})`,
+            };
+          }
+          resolvedContents.set(relPath, res.content);
+          resolvedModes.set(relPath, entry.mode);
+          diffChunks.push(`--- a/${relPath}\n+++ b/${relPath}\n+${res.content.split("\n").join("\n+")}`);
+        }
+
         const stats: ConflictResolutionStats = {
-          conflictedFiles: p.conflictedFiles,
-          modifiedFiles: [...p.conflictedFiles],
+          conflictedFiles,
+          modifiedFiles: conflictedFiles,
           addedLines: totalAdded,
           removedLines: totalRemoved,
           resolvedContents,
-          unifiedDiff: diffOut.stdout,
+          unifiedDiff: diffChunks.join("\n"),
           diffGatesPassed: true,
           checksPassed: true,
         };
         const verified = verifyConflictResolution({
           stats,
           maxLines: cfg.merge.conflictFixerMaxLines,
+          strictPaths,
         });
         if (!verified.accepted) {
-          await restoreConflicts();
-          return { resolved: false as const, reason: verified.reason };
+          return { resolved: false, reason: verified.reason };
         }
-        await execFileAsync("git", ["-C", p.worktreePath, "add", "--", ...p.conflictedFiles], { timeout: 10_000 });
-        await execFileAsync(
-          "git",
-          ["-C", p.worktreePath, ...HARNESS_GIT_NO_HOOKS, "commit", "--no-edit"],
-          { timeout: 15_000 },
-        );
-        const headOut = await execFileAsync("git", ["-C", p.worktreePath, "rev-parse", "HEAD"], {
-          timeout: 5_000,
-          encoding: "utf8",
-        });
-        const newHeadSha = headOut.stdout.trim();
-        if (newHeadSha === "") {
-          return { resolved: false as const, reason: "could not read resolved merge commit SHA" };
+
+        // Write resolved blobs to object DB & update temp index (card worktree & branch stay 100% untouched!).
+        for (const relPath of conflictedFiles) {
+          const content = resolvedContents.get(relPath)!;
+          const mode = resolvedModes.get(relPath)!;
+          const blobSha = (await safeGitStdin(realRoot, ["hash-object", "-w", "--stdin"], content, idxEnv)).trim();
+          if (!/^[0-9a-f]{40,64}$/.test(blobSha)) {
+            return { resolved: false, reason: `failed to hash resolved blob for ${relPath}` };
+          }
+          await safeGit(realRoot, ["update-index", "--cacheinfo", `${mode},${blobSha},${relPath}`], {
+            env: idxEnv,
+            timeout: 10_000,
+          });
         }
-        return { resolved: true as const, newHeadSha, stats, maxLines: cfg.merge.conflictFixerMaxLines };
-      } catch (err) {
-        await restoreConflicts();
+
+        const remainingUnmerged = await safeGit(realRoot, ["ls-files", "--unmerged", "-z"], { env: idxEnv, timeout: 10_000 });
+        if (remainingUnmerged.stdout.trim() !== "") {
+          return { resolved: false, reason: "unresolved entries remain in merge index" };
+        }
+        const treeOut = await safeGit(realRoot, ["write-tree"], { env: idxEnv, timeout: 10_000 });
+        const resolvedTreeSha = treeOut.stdout.trim();
+        if (!/^[0-9a-f]{40,64}$/.test(resolvedTreeSha)) {
+          return { resolved: false, reason: "could not write resolved merge tree" };
+        }
         return {
-          resolved: false as const,
-          reason: err instanceof Error ? err.message : "mechanical conflict commit failed",
+          resolved: true,
+          resolvedTreeSha,
+          stats,
+          maxLines: cfg.merge.conflictFixerMaxLines,
+          strictPaths,
         };
+      } catch (err) {
+        return {
+          resolved: false,
+          reason: err instanceof Error ? err.message : "detached conflict resolution failed",
+        };
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
       }
     });
   });

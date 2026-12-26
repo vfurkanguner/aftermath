@@ -10,6 +10,7 @@ import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as StackDb from "../db/card-stacks.js";
+import * as SlotDb from "../db/worktree-slots.js";
 import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
@@ -24,6 +25,7 @@ import { projectProfileState } from "./project-profile-store.js";
 import * as ScheduledStore from "../scheduled/store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
+import { cardRiskOfRow, effectiveRisk } from "./risk-policy.js";
 import {
   computeEnvFingerprint,
   computeInputsHash,
@@ -37,7 +39,7 @@ import {
 import {
   acquireMergeWarmSlot,
   mergeBatchSizeFor,
-  resolveMechanicalConflictInWorktree,
+  resolveMechanicalConflictDetached,
   runHiddenHoldoutChecks,
 } from "./workflow-v2-runtime.js";
 import { harnessGit } from "../git/worktree.js";
@@ -71,9 +73,13 @@ export const startMergeQueue = (
   scope: Scope.Scope,
   /** AFT-629: where each merge check runs (its placement) and its run on a runner. Absent: this Mac. */
   runner?: MergeQueueDeps["runner"],
+  /** Server's resolved dataDir (used to enforce sandbox-denied containment for hidden holdout checks — B3). */
+  dataDir?: string,
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
+    // Board Workflow v2.1 (M2): recover any stale busy/broken warm worktree slots from a prior crash/restart.
+    yield* SlotDb.recoverStaleSlots(new Date().toISOString()).pipe(withDb, Effect.catchCause(() => Effect.void));
     const orElse =
       <A>(fallback: A) =>
       <E>(effect: Effect.Effect<A, E>): Effect.Effect<A> =>
@@ -98,6 +104,7 @@ export const startMergeQueue = (
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
           hadWorktree: Option.isSome(w),
+          risk: effectiveRisk(cardRiskOfRow(row)),
           worktree:
             active === null
               ? null
@@ -311,6 +318,7 @@ export const startMergeQueue = (
               queuedBy: row.mergeQueuedBy,
               mergeQueuedAt: row.mergeQueuedAt,
               hadWorktree: w !== undefined,
+              risk: effectiveRisk(cardRiskOfRow(row)),
               worktree:
                 active === null
                   ? null
@@ -436,38 +444,43 @@ export const startMergeQueue = (
             };
           }).pipe(orElse<{ readonly slotId: string; readonly path: string; readonly release: (poisoned: boolean) => Effect.Effect<void> } | null>(null)),
       },
-      // Board Workflow v2.1 (Phase 4): Bounded C0-safe deterministic in-queue mechanical conflict fixer.
-      resolveConflict: ({ projectId, worktreePath, conflictedFiles, baseSha, targetSha }) =>
+      // Board Workflow v2.1 (Phase 4, B5/B6): Detached-index C0-safe deterministic in-queue conflict fixer.
+      resolveConflict: ({ projectId, baseSha, headSha, targetSha, cardRisk }) =>
         Effect.gen(function* () {
           const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
           if (project === null) return { resolved: false as const, reason: "project not found" };
-          return yield* resolveMechanicalConflictInWorktree({
+          return yield* resolveMechanicalConflictDetached({
             repoRoot: project.path,
-            worktreePath,
-            conflictedFiles,
             baseSha,
+            headSha,
             targetSha,
+            cardRisk,
           });
         }).pipe(
-          orElse<Effect.Success<ReturnType<typeof resolveMechanicalConflictInWorktree>>>({
+          orElse<Effect.Success<ReturnType<typeof resolveMechanicalConflictDetached>>>({
             resolved: false,
             reason: "conflict fixer failed",
           }),
         ),
-      // Board Workflow v2.1 (Phase 5): Repo-external Hidden Holdout Verification Checks when configured.
+      // Board Workflow v2.1 (Phase 5, B3): Repo-external Hidden Holdout Verification Checks (fail-closed).
       hiddenChecks: ({ projectId, treePath }) =>
         Effect.gen(function* () {
           const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
-          if (project === null) return { passed: true };
+          if (project === null) return { passed: false, label: "hidden-checks", sanitizedNote: "Project not found for hidden checks." };
           const policy = yield* chat.harnessSandbox(projectId, treePath);
-          if (policy === undefined) return { passed: true };
           return yield* runHiddenHoldoutChecks({
             repoRoot: project.path,
-            dataDir: process.env.AFTERMATH_DATA_DIR,
+            dataDir: dataDir ?? process.env.AFTERMATH_DATA_DIR,
             treePath,
             sandbox: policy,
           });
-        }).pipe(orElse<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }>({ passed: true })),
+        }).pipe(
+          orElse<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }>({
+            passed: false,
+            label: "hidden-checks",
+            sanitizedNote: "Hidden verification checks encountered an unexpected error.",
+          }),
+        ),
       // Board Workflow v2.1 (Phase 4): Merge Train batching + binary-search bisect when batchSize > 1.
       mergeTrain: {
         batchSize: (projectId) =>

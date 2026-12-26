@@ -710,11 +710,24 @@ const commandOnPath = (binary: string): Promise<boolean> =>
     execFile(cmd, [binary], { timeout: 5_000 }, (err) => resolve(err === null));
   });
 
+const commandAvailable = async (worktree: string, binary: string): Promise<boolean> => {
+  if (await commandOnPath(binary)) return true;
+  if (!/^[\w.-]+$/.test(binary)) return false;
+  const localCandidates =
+    process.platform === "win32"
+      ? [join(worktree, "node_modules", ".bin", `${binary}.cmd`), join(worktree, "node_modules", ".bin", binary)]
+      : [join(worktree, "node_modules", ".bin", binary)];
+  for (const candidate of localCandidates) {
+    if (await fileExists(candidate)) return true;
+  }
+  return false;
+};
+
 export const defaultCapabilityProbe = (worktree: string): CapabilityProbe => ({
   platform: process.platform,
   fileExists: (rel) => fileExists(join(worktree, rel)),
   tcpListening: (host, port) => probeService({ kind: "tcp", host, port }),
-  hasCommand: commandOnPath,
+  hasCommand: (bin) => commandAvailable(worktree, bin),
 });
 
 export interface ResolvedWorkflowCheck {
@@ -856,6 +869,10 @@ export const resolveWorkflowChecks = async (p: {
     let command = def.command;
     if (def.affectedCommand !== undefined && matchingFiles.length > 0) {
       const targets = affectedTargetsForFiles(matchingFiles, p.knownUnitDirs);
+      const existingFiles: string[] = [];
+      for (const f of targets.files) {
+        if (await p.probe.fileExists(f)) existingFiles.push(f);
+      }
       const unitNames = targets.unitPaths
         .map((u) => p.unitNameByPath?.get(u))
         .filter((n): n is string => n !== undefined && n !== "");
@@ -872,7 +889,7 @@ export const resolveWorkflowChecks = async (p: {
             ? targets.unitPaths.map((u) => `--filter ${quote(`./${u}`)}`).join(" ")
             : null,
         dirs: targets.dirs.length > 0 && safeForWin(targets.dirs) ? targets.dirs.map(quote).join(" ") : null,
-        files: targets.files.length > 0 && safeForWin(targets.files) ? targets.files.map(quote).join(" ") : null,
+        files: existingFiles.length > 0 && safeForWin(existingFiles) ? existingFiles.map(quote).join(" ") : null,
       };
 
       const usedKeys = [...def.affectedCommand.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!);

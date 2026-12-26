@@ -68,11 +68,29 @@ export const evaluateStackEligibility = (p: {
   return { eligible: true, parentId: p.parent.id, parentSha: p.parent.branchSha };
 };
 
+const SAFE_STACK_GIT_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "commit.gpgsign=false",
+] as const;
+
 const runGit = (cwd: string, args: ReadonlyArray<string>): Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }> =>
   new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: err === null, stdout: stdout.trim(), stderr: stderr.trim() });
-    });
+    execFile(
+      "git",
+      ["-C", cwd, ...SAFE_STACK_GIT_ARGS, ...args],
+      {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" },
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        resolve({ ok: err === null, stdout: stdout.trim(), stderr: stderr.trim() });
+      },
+    );
   });
 
 export type StackSyncOutcome =

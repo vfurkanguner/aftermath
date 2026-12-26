@@ -2624,7 +2624,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** Board Workflow v2.1: tracks bounded In-Place Steward fix runs for C0 post-edit verification. */
     const stewardRuns = new Map<
       string,
-      { readonly worktreePath: string; readonly beforeSha: string; readonly allowedFiles: ReadonlyArray<string>; readonly maxLines: number }
+      {
+        readonly worktreePath: string;
+        readonly beforeSha: string;
+        readonly allowedFiles: ReadonlyArray<string>;
+        readonly maxLines: number;
+        readonly strictPaths?: ReadonlySet<string>;
+      }
     >();
     /**
      * AFT-600: the cards whose `board_install_dependencies` install is running, by card: settles
@@ -3815,6 +3821,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     repoRoot: project.path,
                     risk: effectiveRisk(cardRiskOfRow(card.value)),
                     findings: reviewFix.report.findings,
+                    baseRef: wt.baseSha,
                   });
                   if (evaluated === null || !evaluated.eligibility.eligible) return null;
                   const beforeSha = yield* Effect.promise(() =>
@@ -3825,6 +3832,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     beforeSha: beforeSha === "" ? wt.baseSha : beforeSha,
                     allowedFiles: evaluated.eligibility.allowedFiles,
                     maxLines: evaluated.maxLines,
+                    strictPaths: evaluated.strictPaths,
                   });
                   return formatStewardFixGuidance(evaluated.eligibility, evaluated.maxLines);
                 }).pipe(Effect.catchCause(() => Effect.succeed(null)))
@@ -4167,9 +4175,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           unitTestsStandIn: presence?.unitTestsStandIn ?? false,
         });
         // Board Workflow v2.1: when a project declares `aftermath.workflow.json`, Testing Trophy
-        // (`planVerification`) may skip the per-card LLM E2E turn once Tier 0/1 suffice.
+        // (`planVerification`) may skip the per-card LLM E2E turn ONLY for non-strict cards when
+        // `requireE2e` is false AND all planned Tier 0/1 checks have passing attestations on HEAD (B2).
         let trophySkipLine: string | null = null;
-        if (skip === null) {
+        if (skip === null && level !== "strict" && presence?.requireE2e !== true) {
           const project = Option.getOrNull(yield* Projects.get(row.projectId).pipe(withDb));
           if (project !== null) {
             const diffPaths = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
@@ -4177,11 +4186,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.catch(() => Effect.succeed([] as string[])),
             );
             const trophy = yield* shouldSkipE2eViaTestingTrophy({
+              projectId: row.projectId,
+              cardId,
               repoRoot: project.path,
               worktreePath: review.worktreePath,
+              baseSha: review.baseSha,
               changedFiles: diffPaths,
               risk: level,
-            });
+              requireE2e: presence?.requireE2e ?? false,
+            }).pipe(withDb);
             if (trophy.skip) trophySkipLine = trophy.line;
           }
         }
@@ -6164,6 +6177,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.map((fs) => fs.map((f) => f.path)),
               Effect.catch(() => Effect.succeed([] as string[])),
             );
+            const readOnlyVerifySandbox = {
+              ...verifyPolicy,
+              allowWrite: [],
+              denyWrite: [...new Set([...verifyPolicy.denyWrite, worktree.path])],
+            };
             const verifyFiber = yield* runParallelTier1Checks({
               projectId: card.value.projectId,
               cardId: card.value.id,
@@ -6172,7 +6190,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               baseSha: worktree.baseSha,
               changedFiles: verifyPaths,
               risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
-              sandbox: verifyPolicy,
+              sandbox: readOnlyVerifySandbox,
             }).pipe(
               withDb,
               Effect.catchCause(() => Effect.void),
@@ -10276,28 +10294,38 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
           }
         }
-        // Board Workflow v2.1 (Phase 4): turn-boundary stack sync for idle stacked child cards.
+        // Board Workflow v2.1 (Phase 4): turn-boundary stack sync for idle stacked child cards
+        // strictly in `todo` or `in_progress` (never `review`/`test`/`merge` — M3), guarded by project lock.
         if (tracked !== undefined && activity.outcome === "completed" && tracked.kind !== "setup") {
           const parentWt = Option.getOrNull(yield* Worktrees.byCard(tracked.cardId).pipe(withDb));
           if (parentWt !== null && parentWt.state === "active") {
-            const syncOutcome = yield* syncStackedChildrenForParent({
-              projectId: tracked.projectId,
-              parentCardId: tracked.cardId,
-              parentWorktreePath: parentWt.path,
-              childWorktreeOf: (cid) =>
-                Worktrees.byCard(cid).pipe(
-                  withDb,
-                  Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
-                  Effect.catchCause(() => Effect.succeed(null)),
-                ),
-              childHasLiveRun: (cid) => [...runs.values()].some((r) => r.cardId === cid),
-              childTitleOf: (cid) =>
-                Cards.get(cid).pipe(
-                  withDb,
-                  Effect.map((c) => (Option.isSome(c) ? c.value.title : cid)),
-                  Effect.catchCause(() => Effect.succeed(cid)),
-                ),
-            }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: [], conflicts: [] })));
+            const syncOutcome = yield* withProject(
+              tracked.projectId,
+              syncStackedChildrenForParent({
+                projectId: tracked.projectId,
+                parentCardId: tracked.cardId,
+                parentWorktreePath: parentWt.path,
+                childWorktreeOf: (cid) =>
+                  Worktrees.byCard(cid).pipe(
+                    withDb,
+                    Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                    Effect.catchCause(() => Effect.succeed(null)),
+                  ),
+                childHasLiveRun: (cid) => [...runs.values()].some((r) => r.cardId === cid),
+                childEligibleForSync: (cid) =>
+                  Cards.get(cid).pipe(
+                    withDb,
+                    Effect.map((c) => Option.isSome(c) && (c.value.column === "todo" || c.value.column === "in_progress")),
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  ),
+                childTitleOf: (cid) =>
+                  Cards.get(cid).pipe(
+                    withDb,
+                    Effect.map((c) => (Option.isSome(c) ? c.value.title : cid)),
+                    Effect.catchCause(() => Effect.succeed(cid)),
+                  ),
+              }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: [], conflicts: [] }))),
+            );
             for (const notice of syncOutcome.conflicts) {
               wakeBus.emit(notice);
             }
