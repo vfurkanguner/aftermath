@@ -1,16 +1,19 @@
-import { MOVE_COPY, type MoveRefusal, type Thread, type ThreadMoveView } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { MOVE_COPY, NIGHT_COPY, type MoveRefusal, type Thread, type ThreadMoveView } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
-import { call, onConnected } from "@/data/connection";
-import { followThread, openThread } from "@/dock/dock-store";
-import { isRemoteWindow, localCall, watchLocal } from "@/remote/remote-config";
+import { call } from "@/data/connection";
+import { followThread, openThread, openThreadReview } from "@/dock/dock-store";
+import { isRemoteWindow, localCall } from "@/remote/remote-config";
 import { AgentTile, connectTitle, isSignInAgent } from "./draft-machine";
 import { fill, isLiveMove, isOf, movesOf, moveStep, refusalOf } from "./moves";
 import { useMachines } from "./move-targets";
+import { useMoves } from "./use-moves";
+import { useDiffSummary } from "@/data/diff";
+import { useThreadSelector } from "@/data/use-thread";
+import { backLine } from "@/night/night";
 import { connectAgentsOn } from "@/machines/cloud-setup";
 import { useAgents } from "@/data/store";
 import { Message, MessageContent } from "@/components/ai-elements/message";
@@ -24,16 +27,6 @@ import { ThreadEmpty } from "./thread-empty";
  * composer was: its progress with Cancel, then where it went, with the way back. Copy is fixed text
  * (`MOVE_COPY`).
  */
-
-/** This Mac's moves: its own (`WatchThreadMoves`), or in a host's window its moves from that host. */
-export function useMoves(): ReadonlyArray<ThreadMoveView> {
-  const [moves, setMoves] = useState<ReadonlyArray<ThreadMoveView>>([]);
-  useEffect(() => {
-    if (isRemoteWindow()) return watchLocal((client) => client.WatchHostMoves({}).pipe(Stream.runForEach((v) => Effect.sync(() => setMoves(v)))));
-    return onConnected((client) => client.WatchThreadMoves({}).pipe(Stream.runForEach((v) => Effect.sync(() => setMoves(v)))));
-  }, []);
-  return moves;
-}
 
 const errorText = (error: string | null): string => (error !== null && error in MOVE_COPY.errors ? MOVE_COPY.errors[error as MoveRefusal] : MOVE_COPY.errors.failed);
 
@@ -59,6 +52,54 @@ const writeDismissed = (ids: ReadonlyArray<string>): void => {
     // Storage is full or off: the notice shows again after a restart.
   }
 };
+
+/** A thread that came back stays marked so until it is looked at, or goes on. */
+const BACK_MS = 24 * 60 * 60_000;
+
+/** Over the composer of a thread that came back: what is here again (Cloud-morning-3-thread.dc.html). */
+export function BackBanner({ thread }: { readonly thread: Thread }) {
+  const moves = useMoves();
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const move = moves.find((m) => m.direction === "in" && m.threadId === thread.id && m.state === "done");
+  // It came back, rather than came: this Mac has the thread it left as.
+  const returned = move !== undefined && moves.some((m) => m.direction === "out" && m.peerThreadId !== undefined && m.peerThreadId === move.sourceThreadId);
+  const began = useThreadSelector(thread.id, (v) => v.turns.at(-1)?.startedAt ?? 0);
+  const shown = move !== undefined && returned && !isRemoteWindow() && !dismissed.includes(move.moveId) && Date.now() - (move.at ?? 0) < BACK_MS && began < (move.at ?? 0);
+  return shown ? <BackHere thread={thread} onDismiss={() => {
+    const next = [...readDismissed(), move.moveId];
+    writeDismissed(next);
+    setDismissed(next);
+  }} /> : null;
+}
+
+function BackHere({ thread, onDismiss }: { readonly thread: Thread; readonly onDismiss: () => void }) {
+  const branch = thread.worktree !== undefined;
+  const summary = useDiffSummary(thread.id, thread.projectId, branch).summary;
+  const files = summary?.state === "ok" ? summary.totals.files : null;
+  const copy = NIGHT_COPY.back;
+  return (
+    <Banner state="back" icon="check" tone="text-status-success" title={copy.title} text={backLine(branch, files)}>
+      {files === null || files === 0 ? (
+        <Button type="button" variant="chip" size="sm" data-testid="thread-back-dismiss" onClick={onDismiss}>
+          {copy.dismiss}
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="chip"
+          size="sm"
+          data-testid="thread-back-review"
+          onClick={() => {
+            onDismiss();
+            openThreadReview(thread.id);
+          }}
+        >
+          {copy.review}
+        </Button>
+      )}
+    </Banner>
+  );
+}
 
 const percentOf = (m: ThreadMoveView): number => (m.bytesTotal === 0 ? 0 : Math.min(100, Math.floor((100 * m.bytesDone) / m.bytesTotal)));
 

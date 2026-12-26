@@ -20,7 +20,7 @@ import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
 import { QuoteMenu } from "./quote-menu";
 import { ThreadFind } from "./thread-find";
-import { MoveBanner, ThreadStart } from "./thread-move";
+import { BackBanner, MoveBanner, ThreadStart } from "./thread-move";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
 
@@ -165,6 +165,7 @@ export function ChatArea({
               )}
             />
           )}
+          {thread === undefined || thread.move !== undefined ? null : <BackBanner thread={thread} />}
           {thread?.move !== undefined ? null : (
             <ThreadComposer
               threadId={threadId}

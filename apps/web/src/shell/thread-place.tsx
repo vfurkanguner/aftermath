@@ -1,6 +1,7 @@
-import { type Machine, MOVE_COPY, type Thread } from "@aftermath/contracts";
+import { type Machine, MOVE_COPY, type Thread, type ThreadMoveView } from "@aftermath/contracts";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { MACHINE_ICON, useMachines } from "@/chat/move-targets";
+import { useMoves } from "@/chat/use-moves";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
@@ -31,6 +32,14 @@ export const threadPlace = (thread: Pick<Thread, "move">, machines: ReadonlyArra
   return { icon: MACHINE_ICON[kind], label: kind === "cloud" ? MOVE_COPY.picker.cloud : peer.name, here: false };
 };
 
+const Moves = createContext<ReadonlyArray<ThreadMoveView>>([]);
+
+/** What a thread does on the machine it was sent to; undefined: it is here, or that isn't known. */
+export function useAwayState(thread: Pick<Thread, "id" | "move">): NonNullable<ThreadMoveView["away"]>["state"] | undefined {
+  const moves = useContext(Moves);
+  return thread.move?.state === "moved" ? moves.find((m) => m.direction === "out" && m.threadId === thread.id && m.state === "done")?.away?.state : undefined;
+}
+
 const Machines = createContext<ReadonlyArray<Machine> | null>(null);
 
 /** One list for every row under it. */
@@ -41,7 +50,11 @@ export function ThreadPlaces({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     if (live !== null) setLast(live);
   }, [live]);
-  return <Machines value={live ?? last}>{children}</Machines>;
+  return (
+    <Moves value={useMoves()}>
+      <Machines value={live ?? last}>{children}</Machines>
+    </Moves>
+  );
 }
 
 export function ThreadPlaceIcon({ thread }: { readonly thread: Thread }) {

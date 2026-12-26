@@ -9,6 +9,7 @@ import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
 import { openFromTerminal, openThread } from "@/dock/dock-store";
 import { addLocalProject } from "./add-local-project";
 import { useIsHostOwner } from "@/remote/remote-config";
+import { Morning, useMorning } from "@/night/night-morning";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import type { ProjectLists } from "./global-list-words";
 import { outsideCount } from "./global-list-words";
@@ -78,6 +79,7 @@ export function HomeScreen({
   const runningPart = statusPillParts(running, 0)[0];
   const needsYouPart = statusPillParts(0, waiting.length)[0];
   const recent = recentChats(projects);
+  const morning = useMorning();
   // The terminal sessions are the owner's (an owner-only RPC): a grantee's window reads none.
   const outside = useOutsideLists(projectIds, hostOwner);
   const terminal = terminalRowText(outsideCount(outside));
@@ -160,7 +162,9 @@ export function HomeScreen({
             </div>
           )}
 
-          {recent.length === 0 ? null : (
+          {morning !== null ? (
+            <Morning morning={morning} />
+          ) : recent.length === 0 ? null : (
             <section data-testid="home-recent" aria-label={PICK_UP} className="mt-10 flex w-full flex-col gap-3">
               <div className="flex items-center gap-3">
                 <h3 className="text-ui-sm font-medium text-text-muted">{PICK_UP}</h3>
