@@ -130,7 +130,7 @@ const GLYPH_TONE: Readonly<Record<StatusGlyphState, string>> = {
   scheduled: "text-text-muted",
 };
 
-const GLYPH_LABEL: Readonly<Record<StatusGlyphState, string>> = {
+export const STATUS_GLYPH_LABEL: Readonly<Record<StatusGlyphState, string>> = {
   running: "Running",
   "needs-you": "Needs you",
   failed: "Failed",
@@ -185,7 +185,7 @@ export function StatusGlyph({
   /** Overrides the state's default name. */
   label?: string;
 } & Omit<ComponentProps<"span">, "children">) {
-  const name = label ?? GLYPH_LABEL[state];
+  const name = label ?? STATUS_GLYPH_LABEL[state];
   return (
     <span
       role="img"

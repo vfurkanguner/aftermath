@@ -1,7 +1,6 @@
 import { type DockPanelParams, decodeDockPanelParams, isBoardIcon } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useCardAwaitsApproval, useCardRunsLive, useProject } from "@/data/store";
-import { StatusGlyph } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
 
 const LABEL = "Board";
@@ -33,11 +32,7 @@ export function BoardTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPar
       label={label}
       title={title}
       attrs={{ "data-kind": "board", "data-project-id": projectId || undefined }}
-      leading={
-        needsApproval ? (
-          <StatusGlyph state="needs-you" data-testid="dock-tab-needs-approval" label={APPROVAL_HINT} />
-        ) : null
-      }
+      status={needsApproval ? { state: "needs-you", testId: "dock-tab-needs-approval", label: APPROVAL_HINT } : null}
       trailing={
         live > 0 ? (
           <span

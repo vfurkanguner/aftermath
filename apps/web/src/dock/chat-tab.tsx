@@ -1,7 +1,6 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useThreadMeta } from "@/data/store";
-import { StatusGlyph } from "@/components/run-lamp";
 import { agentLogoId } from "@/components/agent-logo";
 import { BrandLogo } from "@/components/brand-logo";
 import { DockTab } from "./dock-tab";
@@ -27,17 +26,13 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
       icon="chat"
       title={title}
       attrs={{ "data-thread-id": threadId }}
-      leading={
-        thread !== undefined && thread.status !== "idle" ? (
-          <StatusGlyph
-            data-testid="dock-tab-status"
-            data-status={thread.status}
-            state={thread.status === "running" ? "running" : "needs-you"}
-          />
-        ) : thread !== undefined ? (
-          <BrandLogo id={agentLogoId(thread.agent)} size="sm" />
-        ) : null
+      status={
+        thread === undefined || thread.status === "idle"
+          ? null
+          : { state: thread.status === "running" ? "running" : "needs-you", testId: "dock-tab-status", attrs: { "data-status": thread.status } }
       }
+      leading={thread === undefined ? null : <BrandLogo id={agentLogoId(thread.agent)} size="sm" />}
+      pinnedMark={thread === undefined ? undefined : <BrandLogo id={agentLogoId(thread.agent)} size="md" />}
     />
   );
 }

@@ -2,7 +2,6 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useProject } from "@/data/store";
 import { useTerminalExited, useTerminalInputLost } from "@/terminal/terminal-client";
-import { StatusGlyph } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
 
 const TITLE_PREFIX = "Terminal";
@@ -34,12 +33,12 @@ export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanel
         "data-terminal-id": terminalId,
         "data-input-lost": inputLost ? "true" : undefined,
       }}
-      leading={
-        inputLost ? (
-          <StatusGlyph state="failed" data-testid="dock-tab-input-lost" label={INPUT_LOST_HINT} />
-        ) : exited ? (
-          <StatusGlyph state="idle" data-testid="dock-tab-exited" label={EXITED_HINT} />
-        ) : null
+      status={
+        inputLost
+          ? { state: "failed", testId: "dock-tab-input-lost", label: INPUT_LOST_HINT }
+          : exited
+            ? { state: "idle", testId: "dock-tab-exited", label: EXITED_HINT }
+            : null
       }
     />
   );

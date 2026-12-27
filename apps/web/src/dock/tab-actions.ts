@@ -31,6 +31,9 @@ const panelOf = (panelId: string): IDockviewPanel | undefined => getDockApi()?.g
 /** Whether a panel is pinned (its params' `pinned`). */
 export const isPanelPinned = (panel: IDockviewPanel | undefined): boolean => panelParams(panel)?.pinned === true;
 
+/** `isPanelPinned` by id. */
+export const isTabPinned = (panelId: string): boolean => isPanelPinned(panelOf(panelId));
+
 const pinnedFlags = (group: DockviewGroupPanel): boolean[] => group.panels.map(isPanelPinned);
 
 /** Where a panel sits in its group, and how its group's tabs are pinned. */
