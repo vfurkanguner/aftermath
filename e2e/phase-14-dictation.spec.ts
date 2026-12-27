@@ -518,9 +518,9 @@ test("composer-hide-in-input", async () => {
   await show.click();
   await expect(input).toBeVisible({ timeout: UI_MS });
   await expect(show).toBeHidden();
-  // Unfolded, back in place on the Home v2 screen, with its controls row and the hide button again.
+  // Unfolded, back in place on the Home v2 screen, with the row under it and the hide button again.
   await expect(home.getByTestId("composer")).toBeVisible();
-  await expect(home.getByTestId("composer-controls").getByTestId("composer-project")).toBeVisible();
+  await expect(home.getByTestId("composer-under").getByTestId("composer-project")).toBeVisible();
   await expect(hide).toBeVisible();
 });
 

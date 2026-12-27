@@ -51,6 +51,8 @@ export interface AskWords {
   readonly title: string;
   /** Under the title: the whole path a file call names. */
   readonly line: string | null;
+  /** What allowing it lets happen, where that is not plain from the title. */
+  readonly note?: string;
   /** What the toggle opens. */
   readonly details: "command" | "change" | "details";
   /** The details start open: the words alone are not enough to answer on. */
@@ -91,13 +93,14 @@ export const askWords = (part: { readonly toolName: string; readonly input: unkn
   if (part.toolName === "WebSearch" && query !== undefined) return { title: question(`Search the web for “${clip(query, 80)}”`), line: null, details: "details", open: false };
   if (part.toolName === `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`) {
     const target = stringField(call, "agent");
-    const who = target === undefined || target === "other" ? "another agent" : target;
+    const known = target !== undefined && target !== "other";
+    const who = known ? target.charAt(0).toUpperCase() + target.slice(1) : "another agent";
     const q = stringField(call, "question");
-    return { title: question(`Consult ${who} (read-only)`), line: q === undefined ? null : clip(q, 140), details: "details", open: false };
+    return { title: question(`Ask ${who}`), line: q === undefined ? null : clip(q, 280), note: `${known ? who : "It"} can read this project. It cannot change anything.`, details: "details", open: false };
   }
   if (part.toolName === `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`) {
     const q = stringField(call, "question");
-    return { title: question("Ask another thread (read-only)"), line: q === undefined ? null : clip(q, 140), details: "details", open: false };
+    return { title: question("Ask another thread"), line: q === undefined ? null : clip(q, 280), note: "Its agent can read this project. It cannot change anything.", details: "details", open: false };
   }
   // A tool this app has no words for: its own name, and what it is given.
   return { title: question(`Use ${part.toolName.startsWith("mcp__") ? mcpWords(part.toolName) : part.toolName}`), line: null, details: "details", open: true };

@@ -1,5 +1,6 @@
 import type { IconName } from "@/components/ui/icon-names";
 import type { PartView } from "@/data/thread-view";
+import { isConsultTool } from "./consult";
 import { editDiff } from "./edit-diff";
 import { baseName, type BatchKind, batchText, describedStep, hostOf, isCheckCommand, mcpWords, pathsOf, plainCommand, quoted, stepState, type StepState, stepText, stringField, type ToolPart } from "./steps";
 import { toolSummary } from "./tool-summary";
@@ -36,7 +37,7 @@ const ICON: Readonly<Record<string, IconName>> = {
   Write: "edit",
   Grep: "search",
   Glob: "search",
-  WebSearch: "search",
+  WebSearch: "web",
   WebFetch: "web",
   Think: "thought",
   Skill: "skills",
@@ -210,7 +211,7 @@ export const activityLine = (parts: readonly PartView[]): Pick<StepWords, "label
   const last = parts.at(-1);
   if (last?.kind === "text") return { label: "Writing" };
   const running = parts.findLast((p) => p.kind === "tool" && p.output === null);
-  if (running?.kind === "tool") return running.name === "Agent" || running.name === "Task" ? { label: "Working with a helper" } : stepLine(running, "running");
+  if (running?.kind === "tool") return isConsultTool(running.name) ? { label: "Waiting for an answer" } : running.name === "Agent" || running.name === "Task" ? { label: "Working with a helper" } : stepLine(running, "running");
   return { label: "Thinking" };
 };
 

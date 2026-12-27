@@ -116,7 +116,7 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
   if (name === `mcp__${CONSULT_SERVER_NAME}__${AGENT_CONSULT_TOOL}`) {
     const who = field(input, "agent");
     const label = who === null || who === "other" ? "another agent" : who;
-    return `${completed ? "Consulted" : "Consult"} ${label}`;
+    return `${completed ? "Asked" : "Ask"} ${label}`;
   }
   if (name === `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`) {
     return completed ? "Asked another thread" : "Ask another thread";

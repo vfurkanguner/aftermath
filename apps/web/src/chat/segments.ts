@@ -1,5 +1,6 @@
 import { artifactOfToolCall, isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import type { PartView } from "@/data/thread-view";
+import { isConsultPart } from "./consult";
 import { type BatchKind, batchKind, type ToolPart } from "./steps";
 
 /*
@@ -81,11 +82,12 @@ export const segmentParts = (parts: readonly PartView[], without: PartView | nul
 /**
  * The running call a live line speaks for: the last part of the turn (or of the helper `parent`),
  * when that is a plain call. Drawing its row too would say the same thing twice. Others still
- * running keep their rows. An answered request comes after the call it was for.
+ * running keep their rows, and so does a question to another agent: its row shows the two talking.
+ * An answered request comes after the call it was for.
  */
 export const liveCall = (parts: readonly PartView[], parent?: string): ToolPart | null => {
   const last = parts.findLast((p) => p.kind !== "approval" || p.decision === null);
-  return last?.kind === "tool" && last.output === null && last.app === undefined && last.parent === parent && !isSubagentPart(last) ? last : null;
+  return last?.kind === "tool" && last.output === null && last.app === undefined && last.parent === parent && !isSubagentPart(last) && !isConsultPart(last) ? last : null;
 };
 
 export type SegmentRole = "text" | "work" | "shown" | "threads";

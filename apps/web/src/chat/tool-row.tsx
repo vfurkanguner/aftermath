@@ -2,8 +2,9 @@ import { memo, type ReactNode, useRef, useState } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { useArrival } from "@/motion/arrivals";
+import { LiveTime } from "./live-time";
 import { batchLine, failurePeek, nestedLine, stepLine, stepTitle } from "./step-line";
-import { STEP_DETAILS_CLASS, STEP_INDENT, type StepMarkState, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { DenseSteps, STEP_DETAILS_CLASS, type StepMarkState, useStepIndent, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
 import { type BatchKind, stepState, stepTime, stringField, type ToolPart } from "./steps";
 import { ToolDetails } from "./tool-details";
 
@@ -61,18 +62,20 @@ export const ToolRow = memo(function ToolRow({ part, turnOpen = true, within }: 
   const row = useRef<HTMLDivElement>(null);
   const glyph = useRef<HTMLSpanElement>(null);
   useArrival(part.toolCallId, row, glyph);
+  const indent = useStepIndent();
   const { icon, ...words } = within === undefined ? stepLine(part, state) : { ...nestedLine(within, part, state), icon: "close" as const };
   return (
-    <Collapsible ref={row} open={chosen ?? peek} onOpenChange={setChosen} data-testid="tool-row" data-state={stepState(part)} className="not-prose flex w-full min-w-0 flex-col">
+    <Collapsible ref={row} open={chosen ?? peek} onOpenChange={setChosen} data-rail="step" data-testid="tool-row" data-state={stepState(part)} className="not-prose flex w-full min-w-0 flex-col">
       <StepTrigger
         // In a batch only what is not simply done has a mark.
-        glyph={within !== undefined && mark === "done" ? undefined : <WorkGlyph ref={glyph} icon={within !== undefined ? "minus" : icon} state={mark} />}
+        glyph={within !== undefined && mark === "done" ? undefined : <WorkGlyph ref={glyph} icon={within !== undefined ? "minus" : icon} state={mark} bare={within !== undefined} />}
+        className={within === undefined ? undefined : "h-8 text-ui-base"}
         words={<StepWordsLine {...words} small={within === "read" || within === "edit"} />}
-        time={mark === "stopped" ? STOPPED : stepTime([part])}
+        time={mark === "stopped" ? STOPPED : mark === "running" ? <LiveTime id={`step:${part.toolCallId}`} from={part.at} /> : stepTime([part])}
         // The exact command (or the whole path) is one hover away, and the first line of the details.
         title={stepTitle(part, mark === "done")}
       />
-      <CollapsibleContent className={within === undefined ? STEP_INDENT : undefined}>
+      <CollapsibleContent className={within === undefined ? indent : undefined}>
         {peek ? (
           <FailurePeek
             output={part.output!}
@@ -102,6 +105,7 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
   const row = useRef<HTMLDivElement>(null);
   const glyph = useRef<HTMLSpanElement>(null);
   useArrival(id, row, glyph);
+  const indent = useStepIndent();
   const { icon, ...line } = batchLine(kind, parts);
   // A call the owner is reading stays in view when the next one joins it.
   const open = chosen ?? (failed > 0 || parts.some((p) => rowChoice.get(p.toolCallId) === true));
@@ -114,6 +118,7 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
       onOpenChange={setChosen}
       data-testid={kind === "command" ? "command-group" : "step-batch"}
       data-kind={kind}
+      data-rail="step"
       className="not-prose flex w-full min-w-0 flex-col"
     >
       <StepTrigger
@@ -121,7 +126,7 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
         words={<StepWordsLine {...words} />}
         time={mark === "stopped" ? STOPPED : stepTime(parts)}
       />
-      <CollapsibleContent className={STEP_INDENT}>
+      <CollapsibleContent className={cn(indent, "pb-1.5")}>
         {parts.map((p) => (
           <ToolRow key={p.toolCallId} part={p} turnOpen={turnOpen} within={kind} />
         ))}
@@ -153,6 +158,7 @@ export function SubagentGroup({
   report: ReactNode;
 }) {
   const state = markOf(part, turnOpen);
+  const indent = useStepIndent();
   // Until the owner toggles it: open while it runs, closed once it is done. Their choice wins.
   const [chosen, setChosen] = useState<boolean | undefined>(() => subagentOpen.get(part.toolCallId));
   const open = chosen ?? state === "running";
@@ -166,7 +172,7 @@ export function SubagentGroup({
   const status =
     state === "running" ? (steps === 0 ? "Starting…" : `Working · ${stepsLabel}`) : state === "error" ? `Failed · ${stepsLabel}` : state === "stopped" ? `Stopped · ${stepsLabel}` : `Done · ${stepsLabel}`;
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} data-testid="subagent-group" data-run-state={state} className="not-prose flex w-full min-w-0 flex-col">
+    <Collapsible open={open} onOpenChange={onOpenChange} data-rail="step" data-testid="subagent-group" data-run-state={state} className="not-prose flex w-full min-w-0 flex-col">
       <StepTrigger
         data-testid="subagent-toggle"
         glyph={<WorkGlyph icon="agent" state={state} />}
@@ -182,14 +188,16 @@ export function SubagentGroup({
         }
       />
       <CollapsibleContent>
-        <div className={cn(STEP_INDENT, "flex flex-col gap-1 pb-3")}>
+        <div className={cn(indent, "flex flex-col gap-1 pb-3")}>
           {prompt === undefined ? null : (
             <details data-testid="subagent-prompt" className="text-ui-sm text-text-muted">
               <summary className="flex min-h-6 w-fit cursor-pointer items-center outline-none select-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring">Instructions</summary>
               <p className="mt-1.5 whitespace-pre-wrap break-words">{prompt}</p>
             </details>
           )}
-          {children}
+          <DenseSteps.Provider value={true}>
+            <div data-dense="" className="am-rail flex min-w-0 flex-col">{children}</div>
+          </DenseSteps.Provider>
           {state === "running" || state === "stopped" || report === null ? null : (
             <div data-testid="subagent-report" className="flex flex-col gap-1 pt-1">
               <span className="text-ui-xs font-semibold text-text-muted">{state === "error" ? "Error" : "Report"}</span>

@@ -15,7 +15,7 @@ export const swapIn = (el: Element | null | undefined): void => {
   if (canMove(el)) el.animate([{ opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1 }], { duration: MOTION_BASE_MS, easing: MOTION_EASING });
 };
 
-/** Something new in a row the owner is looking at: it fades in from a few pixels below. */
-export const riseIn = (el: Element | null | undefined): void => {
-  if (canMove(el)) el.animate([{ opacity: 0, translate: `0 ${ENTER_OFFSET_PX}px` }, { opacity: 1, translate: "0 0" }], { duration: MOTION_BASE_MS, easing: MOTION_EASING });
+/** Something new in a row the owner is looking at: it fades in from a few pixels below, after `delay` ms. */
+export const riseIn = (el: Element | null | undefined, delay = 0): void => {
+  if (canMove(el)) el.animate([{ opacity: 0, translate: `0 ${ENTER_OFFSET_PX}px` }, { opacity: 1, translate: "0 0" }], { duration: MOTION_BASE_MS, easing: MOTION_EASING, delay, fill: "backwards" });
 };

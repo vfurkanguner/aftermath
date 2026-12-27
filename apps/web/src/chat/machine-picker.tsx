@@ -4,8 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxAction, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { isRemoteWindow, remoteHost } from "@/remote/remote-config";
+import { isRemoteWindow, remoteHost, useRemoteLink } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
+import { UNDER_CLASS, UNDER_NAME_CLASS, UNDER_PROBLEM_CLASS } from "./composer-controls";
 import { MoveThreadDialog } from "./move-dialog";
 import { type MoveTarget, useMoveRows } from "./move-targets";
 import { fill } from "./moves";
@@ -22,32 +23,39 @@ const COPY = MOVE_COPY.picker;
 /** The current machine's row value (another machine's row is its id). */
 const HERE = "\u0000here";
 
+const machineHere = (): { readonly name: string; readonly icon: IconName } => (isRemoteWindow() ? { name: remoteHost()?.hostName ?? "", icon: "monitor" } : { name: COPY.thisMac, icon: "computer" });
+
+/** A new thread starts on the machine this window shows: said, not picked. */
+export function MachineHere() {
+  const { name, icon } = machineHere();
+  return (
+    <span data-testid="machine-here" title={fill(COPY.label, { name })} className="flex h-7 min-w-0 shrink items-center gap-1.5 px-1.5 text-ui-sm text-text-muted">
+      <Icon name={icon} size="sm" aria-hidden="true" />
+      <span className={cn("min-w-0 truncate", UNDER_NAME_CLASS)}>{name}</span>
+    </span>
+  );
+}
+
 /**
- * The picker in the composer's footer, on a root chat. `triggerClassName`: the composer's control
- * look, so it sits with the account and model pickers. `labelClassName`: hides the name and the
- * chevron in a narrow panel, leaving an icon-only trigger (its name stays in aria-label and title).
- * It is the one control in the row that shrinks: in a tight row it gives up width first, so the
- * permission toggle and send never get clipped.
+ * The picker in the row under the composer, on a root chat. It shrinks: in a tight row it gives up
+ * width first, so the permission toggle never gets clipped.
  */
 export function MachinePicker({
   threadId,
   running,
-  triggerClassName,
-  labelClassName,
 }: {
   threadId: string;
   running: boolean;
-  triggerClassName?: string;
-  labelClassName?: string;
 }) {
   const remote = isRemoteWindow();
+  const link = useRemoteLink();
+  const offline = link?.state === "reconnecting";
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<MoveTarget | null>(null);
   const rows = useMoveRows(open);
   const moving = useMovingNow(threadId);
 
-  const here = remote ? (remoteHost()?.hostName ?? "") : COPY.thisMac;
-  const hereIcon: IconName = remote ? "monitor" : "computer";
+  const { name: here, icon: hereIcon } = machineHere();
   const options: ComboboxOption[] = [
     { value: HERE, label: here, description: COPY.here, icon: hereIcon, group: COPY.yours, testId: "machine-picker-current", data: { "data-current": "true" } },
     // Cloud hosts after a hairline (ungrouped rows after the first group).
@@ -96,11 +104,12 @@ export function MachinePicker({
             data-testid="machine-picker"
             aria-label={fill(COPY.label, { name: here })}
             title={running ? COPY.busy : fill(COPY.label, { name: here })}
-            className={cn(triggerClassName, "min-w-0 shrink gap-1.5 overflow-hidden")}
+            data-problem={offline ? "offline" : undefined}
+            className={cn(UNDER_CLASS, "min-w-0 shrink overflow-hidden", offline && UNDER_PROBLEM_CLASS)}
           >
-            <Icon name={hereIcon} size="sm" className="text-text-muted" aria-hidden="true" />
-            <span className={cn("min-w-0 truncate", labelClassName)}>{here}</span>
-            <Icon name="chevronDown" size="sm" className={cn("text-text-muted", labelClassName)} aria-hidden="true" />
+            <Icon name={offline ? "warning" : hereIcon} size="sm" aria-hidden="true" />
+            <span className={cn("min-w-0 truncate", !offline && UNDER_NAME_CLASS)}>{offline ? `${here} is offline` : here}</span>
+            <Icon name="chevronDown" size="sm" aria-hidden="true" />
           </Button>
         }
       />

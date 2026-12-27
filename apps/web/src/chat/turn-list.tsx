@@ -1,4 +1,4 @@
-import { parseCommand } from "@aftermath/contracts";
+import { type CommandSource, parseCommand } from "@aftermath/contracts";
 import type { TurnView } from "@/data/thread-view";
 import { useThreadCommandNames } from "@/data/composer-commands";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
@@ -135,7 +135,7 @@ const LiveTurn = memo(function LiveTurn({
   showAgent: boolean;
   showAccount: boolean;
   /** AFT-620: the thread's catalog names; only these render as command chips. */
-  knownCommands: ReadonlySet<string>;
+  knownCommands: ReadonlyMap<string, CommandSource>;
 }) {
   const born = useBornLive(turn.turnId);
   return (
@@ -302,7 +302,7 @@ type ListProps = {
   visible: boolean;
   ctx: StickContext;
   kept: RefObject<KeptScroll | null>;
-  knownCommands: ReadonlySet<string>;
+  knownCommands: ReadonlyMap<string, CommandSource>;
 };
 
 /**

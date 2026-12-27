@@ -32,16 +32,58 @@
   }
 }
 
-/* The folded composer's floating button: it rises into place, once per fold. */
-@media (prefers-reduced-motion: no-preference) {
-  .am-composer-fab {
-    animation: am-composer-fab-in var(--motion-fast) var(--motion-easing);
-  }
+/*
+ * The hidden composer's button: a raised pill with its agent's logo. Opened, a box with the same
+ * face travels from it to the composer's frame (`composer-fold.ts`), which has none of its own
+ * until the box is there.
+ */
+.am-composer-pill,
+.am-composer-shell > i {
+  --pill-top: color-mix(in srgb, var(--text) 14%, var(--surface));
+  --pill-end: color-mix(in srgb, var(--text) 4%, var(--surface));
+  background: linear-gradient(var(--pill-top), var(--pill-end));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text) 16%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
 }
-@keyframes am-composer-fab-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.92);
+:root[data-scheme="light"] :is(.am-composer-pill, .am-composer-shell > i) {
+  --pill-top: var(--surface);
+  --pill-end: color-mix(in srgb, var(--text) 5%, var(--surface));
+}
+.am-composer-pill {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text) 16%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
+    0 1px 2px rgb(0 0 0 / 24%),
+    0 8px 20px rgb(0 0 0 / 20%);
+}
+.am-composer-pill:hover {
+  --pill-top: color-mix(in srgb, var(--text) 19%, var(--surface));
+  --pill-end: color-mix(in srgb, var(--text) 8%, var(--surface));
+}
+.am-composer-shell {
+  position: absolute;
+  overflow: hidden;
+  border: 1px solid var(--control-ring);
+  background: var(--bg);
+  pointer-events: none;
+}
+.am-composer-shell > i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.am-composer-frame[data-growing] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-composer-pill {
+    transition: scale var(--motion-fast) var(--motion-easing);
+  }
+  .am-composer-pill:active {
+    scale: 0.97;
   }
 }
 
@@ -296,4 +338,63 @@
   50% {
     opacity: 0.35;
   }
+}
+
+/* A chip in the sentence (`tag-highlight.tsx`): opaque, so the characters under it do not show through. */
+.am-chip {
+  --chip-fg: var(--text);
+  --chip-tint: color-mix(in srgb, var(--text) 12%, transparent);
+  position: relative;
+  border-radius: 4px;
+  background: linear-gradient(var(--chip-tint), var(--chip-tint)), var(--bg);
+  box-shadow: 0 0 0 1px var(--chip-tint);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  color: var(--chip-fg);
+  cursor: default;
+  pointer-events: auto;
+}
+.am-chip[data-tone="claude"] {
+  --chip-fg: var(--brand-claude);
+}
+.am-chip[data-tone="blue"] {
+  --chip-fg: var(--hue-blue-fg);
+}
+.am-chip[data-tone="teal"] {
+  --chip-fg: var(--hue-teal-fg);
+}
+.am-chip[data-tone="green"] {
+  --chip-fg: var(--hue-green-fg);
+}
+.am-chip[data-tone="amber"] {
+  --chip-fg: var(--hue-amber-fg);
+}
+.am-chip[data-tone="orange"] {
+  --chip-fg: var(--hue-orange-fg);
+}
+.am-chip[data-tone="red"] {
+  --chip-fg: var(--hue-red-fg);
+}
+.am-chip[data-tone="pink"] {
+  --chip-fg: var(--hue-pink-fg);
+}
+.am-chip[data-tone="violet"] {
+  --chip-fg: var(--hue-violet-fg);
+}
+.am-chip:not([data-tone="plain"]) {
+  --chip-tint: color-mix(in srgb, var(--chip-fg) 15%, transparent);
+}
+.am-chip[data-selected] {
+  --chip-tint: color-mix(in srgb, var(--chip-fg) 26%, transparent);
+  box-shadow: 0 0 0 1.5px var(--chip-fg);
+}
+.am-chip[data-gone] {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+.am-chip-icon {
+  position: absolute;
+  inset: 0 auto 0 3px;
+  display: flex;
+  align-items: center;
 }

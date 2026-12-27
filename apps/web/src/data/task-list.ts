@@ -1,4 +1,4 @@
-import type { ThreadView } from "./thread-view";
+import type { PartView, ThreadView } from "./thread-view";
 
 /*
  * The agent's task list (side panels, Tasks), folded from the thread's tool calls in order. Two
@@ -94,48 +94,75 @@ export const isTaskListWrite = (name: string, input: unknown): boolean =>
     ? (parseTodos(input)?.length ?? 0) > 0
     : name === TASK_CREATE_TOOL && text(record(input)?.["subject"]) !== null;
 
+/** A task as it is followed through the calls: `key` stays the same while its words or state change. */
 interface Draft {
+  readonly key: number;
   id: string | null;
   content: string;
   status: TaskStatus;
   activeForm: string | null;
 }
 
-/** The thread's task list now, `null` while its agent has written none. */
-export const latestTaskList = (view: ThreadView): TaskList | null => {
+/** Follows the agent's list call by call. `apply` says whether the call wrote or changed it; `tasks` is null while there is none. */
+export const taskTracker = () => {
   let list: Draft[] | null = null;
   let created = 0;
-  for (const turn of view.turns) {
-    for (const part of turn.parts) {
-      // The main agent's list only: a subagent's own task list never replaces it.
-      if (part.kind !== "tool" || part.parent !== undefined) continue;
-      if (part.name === TODO_WRITE_TOOL) {
-        const tasks = parseTodos(part.input);
-        if (tasks !== null) list = tasks.map((t) => ({ id: null, ...t }));
-      } else if (part.name === TASK_CREATE_TOOL) {
-        const content = text(record(part.input)?.["subject"]);
-        if (content === null || part.isError) continue;
-        created += 1;
-        const id = createdTaskId(part.output) ?? String(created);
-        const activeForm = text(record(part.input)?.["activeForm"]);
-        (list ??= []).push({ id, content, status: "pending", activeForm });
-      } else if (part.name === TASK_UPDATE_TOOL && list !== null && !part.isError) {
-        const input = record(part.input);
-        const taskId = input?.["taskId"];
-        const i = list.findIndex((t) => t.id !== null && t.id === String(taskId));
-        if (input === null || i === -1) continue;
-        const status = input["status"];
-        if (status === "deleted") {
-          list.splice(i, 1);
-          continue;
-        }
-        const task = list[i]!;
-        task.content = text(input["subject"]) ?? task.content;
-        task.activeForm = text(input["activeForm"]) ?? task.activeForm;
-        if (typeof status === "string" && STATUSES.has(status)) task.status = status as TaskStatus;
-      }
+  let keys = 0;
+  /** A list sent whole: a task keeps its key by its words, or by its place when only its words changed. */
+  const replace = (tasks: readonly AgentTask[]): void => {
+    const left: Draft[] = [...(list ?? [])];
+    const taken = tasks.map((t) => {
+      const i = left.findIndex((d) => d.content === t.content);
+      return i === -1 ? undefined : left.splice(i, 1)[0];
+    });
+    const before = list;
+    list = tasks.map((t, i) => {
+      const renamed = before !== null && before.length === tasks.length && left.includes(before[i]!) ? before[i] : undefined;
+      return { id: null, ...t, key: (taken[i] ?? renamed)?.key ?? ++keys };
+    });
+  };
+  const apply = (part: PartView): boolean => {
+    // The main agent's list only: a subagent's own task list never replaces it.
+    if (part.kind !== "tool" || part.parent !== undefined) return false;
+    if (part.name === TODO_WRITE_TOOL) {
+      const tasks = parseTodos(part.input);
+      if (tasks === null) return false;
+      replace(tasks);
+      return true;
     }
-  }
+    if (part.name === TASK_CREATE_TOOL) {
+      const content = text(record(part.input)?.["subject"]);
+      if (content === null || part.isError) return false;
+      created += 1;
+      const id = createdTaskId(part.output) ?? String(created);
+      const activeForm = text(record(part.input)?.["activeForm"]);
+      (list ??= []).push({ key: ++keys, id, content, status: "pending", activeForm });
+      return true;
+    }
+    if (part.name !== TASK_UPDATE_TOOL || list === null || part.isError) return false;
+    const input = record(part.input);
+    const taskId = input?.["taskId"];
+    const i = list.findIndex((t) => t.id !== null && t.id === String(taskId));
+    if (input === null || i === -1) return false;
+    const status = input["status"];
+    if (status === "deleted") {
+      list.splice(i, 1);
+      return true;
+    }
+    const task = list[i]!;
+    task.content = text(input["subject"]) ?? task.content;
+    task.activeForm = text(input["activeForm"]) ?? task.activeForm;
+    if (typeof status === "string" && STATUSES.has(status)) task.status = status as TaskStatus;
+    return true;
+  };
+  return { apply, tasks: (): readonly Readonly<Draft>[] | null => list };
+};
+
+/** The thread's task list now, `null` while its agent has written none. */
+export const latestTaskList = (view: ThreadView): TaskList | null => {
+  const tracker = taskTracker();
+  for (const turn of view.turns) for (const part of turn.parts) tracker.apply(part);
+  const list = tracker.tasks();
   if (list === null) return null;
   const tasks = list.map((t): AgentTask => ({
     content: t.content,

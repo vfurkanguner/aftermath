@@ -90,7 +90,7 @@ describe("screens", () => {
     ["board/goal-plan-section.tsx", "plan box 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
     ["board/share/share-board-dialog.tsx", "where-it-lives option 12 px", "gap-3 rounded-card border", "gap-3 rounded-xl border"],
     ["chat/ask-card.ts", "a request 12 px, on the surface", "rounded-card border border-control-ring bg-surface p-4.5", "rounded-xl"],
-    ["chat/step-row.tsx", "a step's words 14 px, its row 32 px", "min-h-8 w-full min-w-0 items-center gap-3 text-left text-ui-md", `text-${"["}14px]`],
+    ["chat/step-row.tsx", "a step's words 14 px, its row 46 px", 'dense ? "h-9 text-ui-base" : "h-11.5"', `text-${"["}14px]`],
     ["side/side-tab-strip.tsx", "side tab 28 px, 13 px", "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base", "h-6 items-center gap-1"],
     ["side/changes/changes-tab.tsx", "diff file header 38 px", "flex h-9.5 shrink-0 items-center gap-2 border-y border-sidebar-line pr-2.5 pl-3.5", "flex h-9 shrink-0"],
     ["onboarding/onboarding.tsx", "step title 22/28 (UI v3)", 'DialogTitle className="text-ui-moment leading-(--line-height-ui-moment)', 'DialogTitle className="text-ui-title'],

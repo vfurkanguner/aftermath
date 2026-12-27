@@ -1,25 +1,26 @@
-import type { AgentId, ComposerCommand } from "@aftermath/contracts";
+import type { AgentId, CommandSource, ComposerCommand } from "@aftermath/contracts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { call } from "./connection";
 
 const EMPTY_LIST: ReadonlyArray<ComposerCommand> = [];
-const EMPTY_NAMES: ReadonlySet<string> = new Set();
+const EMPTY_NAMES: ReadonlyMap<string, CommandSource> = new Map();
 
 interface CachedCatalog {
   readonly list: ReadonlyArray<ComposerCommand>;
-  readonly names: ReadonlySet<string>;
+  /** Each command's name, and where it comes from. */
+  readonly names: ReadonlyMap<string, CommandSource>;
 }
 
 /** By `scopeKey`: a thread's id, or a draft's choices. */
 const cache = new Map<string, CachedCatalog>();
 const listeners = new Set<() => void>();
 
-const sameNames = (a: ReadonlySet<string>, b: ReadonlyArray<ComposerCommand>): boolean =>
-  a.size === b.length && b.every((c) => a.has(c.name));
+const sameNames = (a: ReadonlyMap<string, CommandSource>, b: ReadonlyArray<ComposerCommand>): boolean =>
+  a.size === b.length && b.every((c) => a.get(c.name) === c.source);
 
 const setCached = (key: string, list: ReadonlyArray<ComposerCommand>): void => {
   const prev = cache.get(key);
-  const names = prev !== undefined && sameNames(prev.names, list) ? prev.names : new Set(list.map((c) => c.name));
+  const names = prev !== undefined && sameNames(prev.names, list) ? prev.names : new Map(list.map((c) => [c.name, c.source]));
   cache.set(key, { list, names });
   for (const fn of listeners) fn();
 };
@@ -72,7 +73,7 @@ export const useComposerCommands = (scope: CommandScope, open: boolean): Readonl
  * when a visible user message starts with `/word`), so sent messages render a command chip only
  * for real commands and leave plain text like `/tmp is full` alone.
  */
-export const useThreadCommandNames = (threadId: string, needed: boolean): ReadonlySet<string> => {
+export const useThreadCommandNames = (threadId: string, needed: boolean): ReadonlyMap<string, CommandSource> => {
   const names = useSyncExternalStore(
     subscribe,
     () => cache.get(threadId)?.names ?? EMPTY_NAMES,

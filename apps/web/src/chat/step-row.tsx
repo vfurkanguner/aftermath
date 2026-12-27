@@ -1,5 +1,7 @@
-import { type ComponentProps, type ReactNode, type RefObject, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import "./steps.css";
+import { type ComponentProps, createContext, type ReactNode, type RefObject, useContext, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
+import { type Hue, HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
 import type { IconName } from "@/components/ui/icon-names";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,8 +12,8 @@ import type { DiffCount } from "./step-line";
 
 /*
  * One step of a turn's work, as a line: the kind of work, what it was in plain words, to what, and
- * how long it took. Colour is only for what needs the owner: a step that failed. A step with
- * details is a button that opens them under it.
+ * how long it took. Its tile's hue says the kind of work; red is only for a step that failed. A
+ * step with details is a button that opens them under it.
  */
 
 export type StepMarkState = "running" | "done" | "error" | "stopped" | "pending";
@@ -43,11 +45,27 @@ export function StepGlyph({ state }: { state: StepMarkState }) {
   );
 }
 
-/** The mark of work done: its kind. The live line's dots while it runs, a cross once it failed. */
-export function WorkGlyph({ icon, state, ref }: { icon: IconName; /** Left out where the words say it all (a thought). */ state?: StepMarkState; ref?: RefObject<HTMLSpanElement | null> }) {
+/** What each kind of work is coloured by; a kind not named here stays grey. */
+export const WORK_HUE: Partial<Record<IconName, Hue>> = {
+  terminal: "teal",
+  fileText: "blue",
+  edit: "violet",
+  search: "amber",
+  web: "pink",
+  mcp: "orange",
+  skills: "teal",
+};
+
+/** Steps inside a task or another step: the same rows, smaller. */
+export const DenseSteps = createContext(false);
+
+/** The mark of work done: its kind, on a tile. The live line's dots while it runs, a cross once it failed. `bare`: no tile (a row of a batch). */
+export function WorkGlyph({ icon, state, bare = false, ref }: { icon: IconName; /** Left out where the words say it all (a thought). */ state?: StepMarkState; bare?: boolean; ref?: RefObject<HTMLSpanElement | null> }) {
   const own = useRef<HTMLSpanElement>(null);
   useImperativeHandle<HTMLSpanElement | null, HTMLSpanElement | null>(ref, () => own.current);
+  const dense = useContext(DenseSteps);
   const shows = state === "running" ? "dots" : state === "error" ? "close" : icon;
+  const hue = state === "error" ? "red" : WORK_HUE[icon];
   const shown = useRef(shows);
   useLayoutEffect(() => {
     if (shown.current === shows) return;
@@ -55,21 +73,41 @@ export function WorkGlyph({ icon, state, ref }: { icon: IconName; /** Left out w
     swapIn(own.current);
   }, [shows]);
   return (
-    <span data-slot="step-glyph" data-state={state} className="flex size-4 shrink-0 items-center justify-center">
+    <span
+      data-slot="step-glyph"
+      data-state={state}
+      className={cn(
+        "flex shrink-0 items-center justify-center",
+        bare ? "size-4" : dense ? "size-6 rounded-md" : "size-7 rounded-lg",
+        hue === undefined ? "text-text-muted" : HUE_TEXT[hue],
+        !bare && state === "running" && "am-live-tile",
+        !bare && icon !== "thought" && (hue === undefined ? "bg-s3-fill" : HUE_TINT[hue]),
+      )}
+    >
       <span ref={own} className="flex">
-        {shows === "dots" ? <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="text-text" /> : <Icon name={shows} size="md" aria-hidden className={state === "error" ? "text-danger-text" : "text-text-muted"} />}
+        {shows === "dots" ? (
+          <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3" />
+        ) : icon === "thought" ? (
+          <span className="size-1.25 rounded-full bg-current opacity-70" />
+        ) : (
+          <Icon name={shows} size="sm" aria-hidden />
+        )}
       </span>
       {state === undefined ? null : <span className="sr-only">{MARK_LABEL[state]}</span>}
     </span>
   );
 }
 
-const ROW = "flex min-h-8 w-full min-w-0 items-center gap-3 text-left text-ui-md";
-
-/** A row of the work list: 28 px, its hover fill 8 px past the text on both sides (its parent is a flex column, which stretches it). */
-const WORK_ROW = "-mx-2 flex h-7 min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-ui-md";
+/** A row of the work list, its hover fill 8 px past the text on both sides (its parent is a flex column, which stretches it). */
+const WORK_ROW = "-mx-2 flex min-w-0 shrink-0 items-center rounded-lg px-2 text-left text-ui-md";
 /** A row that is a button. */
 export const WORK_ROW_BUTTON = cn(WORK_ROW, "outline-none transition-colors duration-(--motion-fast) hover:bg-s3-fill focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset");
+
+/** How tall a row is: a step (its tile and room around it), one inside a task or another step, or a thought. */
+export const useRowSize = (quiet = false): string => {
+  const dense = useContext(DenseSteps);
+  return cn(quiet ? "h-8.5 text-ui-sm" : dense ? "h-9 text-ui-base" : "h-11.5", dense ? "gap-3" : "gap-3.5");
+};
 
 /** What a row says after its mark. The spaces are for whoever reads or copies it as text. */
 export function StepWordsLine({ label, detail, diff, small = false }: { label: string; detail?: string | undefined; diff?: DiffCount | undefined; small?: boolean }) {
@@ -107,9 +145,10 @@ export function StepTrigger({
   quiet = false,
   className,
   ...props
-}: { glyph?: ReactNode; words: ReactNode; time?: string | null; /** Said in passing (a thought). */ quiet?: boolean } & Omit<ComponentProps<typeof CollapsibleTrigger>, "children">) {
+}: { glyph?: ReactNode; words: ReactNode; time?: ReactNode; /** Said in passing (a thought). */ quiet?: boolean } & Omit<ComponentProps<typeof CollapsibleTrigger>, "children">) {
+  const size = useRowSize(quiet);
   return (
-    <CollapsibleTrigger className={cn(WORK_ROW_BUTTON, "group/trigger", quiet ? "text-text-muted" : "text-text", className)} {...props}>
+    <CollapsibleTrigger className={cn(WORK_ROW_BUTTON, size, "group/trigger", quiet ? "text-text-muted" : "text-text", className)} {...props}>
       {glyph}
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {words}
@@ -125,18 +164,6 @@ export function StepTrigger({
   );
 }
 
-/** A task of the agent's list: nothing to open. */
-export function StepLine({ state, words }: { state: StepMarkState; words: string }) {
-  return (
-    <div className={cn(ROW, state === "running" ? "text-text" : "text-text-muted")}>
-      <StepGlyph state={state} />
-      <span className="min-w-0 truncate" title={words}>
-        {words}
-      </span>
-    </div>
-  );
-}
-
 /** Under a row's words, past its mark. */
-export const STEP_INDENT = "ml-6.5";
+export const useStepIndent = (): string => (useContext(DenseSteps) ? "ml-9" : "ml-10.5");
 export const STEP_DETAILS_CLASS = "pt-0.5 pb-2 flex min-w-0 flex-col gap-2";
