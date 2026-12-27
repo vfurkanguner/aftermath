@@ -844,3 +844,30 @@ it("a whole answer, a partial one, an error and a timeout are not asked again; b
   expect((await slow.call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" })).text).toContain("timed out");
   expect(hung).toBe(1);
 });
+
+it("an answered peer_ask leaves one note in the asked chat; a failed, late or refused one and agent_consult leave none", async () => {
+  const notes: unknown[] = [];
+  const noteAsked: PeerConsultDeps["noteAsked"] = (p) => Effect.sync(() => void notes.push(p));
+  // Asked twice inside (the first try was empty), noted once.
+  await askedPeer([refusedCommand, words("Two of three.")], { noteAsked }).ask();
+  expect(notes).toEqual([{ threadId: "t-peer", question: "Done?", answer: "Two of three.", answeredBy: "antigravity", incomplete: null }]);
+  notes.length = 0;
+  await askedPeer([[{ type: "text-delta", partId: "p", text: "Half" }, { type: "turn-failed", message: "cut" } as Events[number]]], { noteAsked }).ask();
+  expect(notes).toMatchObject([{ answer: "Half", incomplete: "cut" }]);
+  notes.length = 0;
+
+  await askedPeer([refusedCommand], { noteAsked }).ask();
+  await askedPeer([[{ type: "turn-failed", message: "no login" } as Events[number]]], { noteAsked }).ask();
+  await askedPeer([words("ok")], { noteAsked, isInstalled: () => Effect.succeed(false) }).ask();
+  await askedPeer([words("ok")], { noteAsked, checkBudget: () => "over budget" }).ask();
+  await askedPeer([words("ok")], { noteAsked }).consult();
+  const late = toolsWith({ noteAsked, timeoutMs: 40, listProjectThreads: () => Effect.succeed([{ id: "t-peer", projectId: "p1", title: "Peer", agent: "codex", model: "m", cwd: "/tmp", branch: null, running: false, isCard: false, updatedAt: "" }]) }, () => Stream.never);
+  expect((await late.call(PEER_ASK_TOOL, { threadId: "t-peer", question: "?" })).text).toContain("timed out");
+  await late.call(PEER_LIST_TOOL);
+  expect(notes).toEqual([]);
+});
+
+it("the answer comes back when its note cannot be written", async () => {
+  const res = await askedPeer([words("Two of three.")], { noteAsked: () => Effect.die(new Error("disk full")) }).ask();
+  expect(res.json?.answer).toBe("Two of three.");
+});

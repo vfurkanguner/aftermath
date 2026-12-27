@@ -56,6 +56,8 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
         case workFold(steps: [TurnStep], worked: TimeInterval?, live: Bool, turnRunning: Bool)
         case approval(ApprovalPart, turnRunning: Bool)
         case notice(text: String)
+        /// `title`: the asking chat's now, from the screen; nil once it is gone.
+        case peerAsked(PeerAsked, title: String?)
         case turnEnding(turn: TurnView, last: Bool, queueStopped: Bool, agentName: String, answerText: String?)
     }
 
@@ -116,6 +118,8 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
             return 160.0
         case .notice:
             return 28.0
+        case .peerAsked:
+            return 44.0
         case let .turnEnding(turn, _, _, _, answerText):
             if turn.state == .failed { return 140.0 }
             if answerText != nil, turn.changes?.count ?? 0 > 0 { return 88.0 }
@@ -331,6 +335,15 @@ public final class TranscriptBuilder {
                 turnId: turn.id,
                 topSpacing: spacing(.block),
                 kind: .turnEnding(turn: turn, last: last, queueStopped: queueStopped, agentName: agentName, answerText: answer)
+            ))
+        }
+
+        for (i, note) in (turn.asked ?? []).enumerated() {
+            rows.append(TranscriptItem(
+                id: "q:\(turn.id):\(note.seq)",
+                turnId: turn.id,
+                topSpacing: i == 0 ? spacing(.block) : .none,
+                kind: .peerAsked(note.asked, title: nil)
             ))
         }
 

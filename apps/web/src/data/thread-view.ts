@@ -1,5 +1,5 @@
 import { UNPROMPTED_TURN_NOTICE } from "@aftermath/contracts";
-import type { Actor, AgentId, EndedJob, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, AgentId, EndedJob, InterruptReason, PeerAsked, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -85,12 +85,17 @@ export interface TurnView {
   undone?: number;
   /** The owner made room after this turn: older messages were summed up for the agent. */
   summedUp?: true;
+  /** Other chats' questions about this one, answered while this turn was its last (apart from `parts`: never the agent's). */
+  asked?: readonly PeerAskedView[];
   /** AFT-651: the chat switched agent before this turn (its divider); absent when it did not. */
   switched?: AgentSwitchedView;
   /** When the turn began and ended (epoch ms, the host's clock); absent until known. */
   startedAt?: number;
   endedAt?: number;
 }
+
+/** A `peer-asked` note; `seq` names it. */
+export type PeerAskedView = Omit<PeerAsked, "type"> & { readonly seq: number };
 
 /** AFT-651: the `agent-switched` event, as the transcript's divider shows it. */
 export interface AgentSwitchedView {
@@ -451,6 +456,11 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         turn.summedUp = true;
         room = undefined;
         break;
+      case "peer-asked": {
+        const { type: _type, ...asked } = body;
+        turn.asked = [...(turn.asked ?? []), { ...asked, seq: e.seq }];
+        break;
+      }
       case "notice":
         // The job's own line says what finished: the bare notice beside it would say it twice.
         if (body.text === UNPROMPTED_TURN_NOTICE && endsOnJob(turns.at(-2))) break;

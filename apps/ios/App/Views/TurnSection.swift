@@ -333,6 +333,78 @@ private struct StepRow: View {
     }
 }
 
+/// Another chat asked about this one: one quiet line that opens to the question and the answer. Its
+/// chat's name opens that chat while it is there.
+struct PeerAskedRow: View {
+    let asked: PeerAsked
+    /// The asking chat's title now; nil once it is gone.
+    let title: String?
+    let open: Binding<Bool>
+    let openThread: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+            HStack(spacing: Theme.Space.s2) {
+                toggle {
+                    HStack(spacing: Theme.Space.s2) {
+                        AgentLogo(agent: asked.agent, size: IconSize.sm.rawValue)
+                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
+                        AgentLogo(agent: asked.answeredBy, size: IconSize.sm.rawValue)
+                        Text("Asked by")
+                    }
+                }
+                .accessibilityLabel("Question from \(name)")
+                .accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("peer-asked")
+                if title == nil {
+                    Text(name).lineLimit(1)
+                } else {
+                    Button(action: openThread) {
+                        Text(name).foregroundStyle(Theme.text).lineLimit(1).frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the chat")
+                    .accessibilityIdentifier("peer-asked-from")
+                }
+                toggle {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Icon(.chevronRight, size: .sm).rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            .messageFont(.step)
+            .foregroundStyle(Theme.textTertiary)
+            if open.wrappedValue {
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    SelectableWords(text: asked.question, role: .sub, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
+                    MarkdownView(text: asked.answer, prose: true)
+                    if let why = asked.incomplete {
+                        Text("It stopped before the end: \(why)").messageFont(.meta).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.Space.s4)
+                .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private var name: String { title ?? asked.title }
+
+    private func toggle<L: View>(@ViewBuilder label: () -> L) -> some View {
+        Button {
+            withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.wrappedValue.toggle() }
+        } label: {
+            label().frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// What a tool was asked and what it said, in mono, scrolling inside its box.
 private struct ToolLog: View {
     let tool: ToolPart

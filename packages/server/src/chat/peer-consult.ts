@@ -19,7 +19,7 @@ import {
   type TurnToolResult,
   type TurnToolServer,
 } from "@aftermath/contracts";
-import { Duration, Effect, Stream } from "effect";
+import { Cause, Duration, Effect, Stream } from "effect";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { AFTERMATH_DIR } from "../workdir.js";
 import { buildHandoff, handoffTurnsFromEvents } from "./handoff.js";
@@ -127,6 +127,17 @@ export interface PeerConsultTurnInfo {
   readonly unattended: boolean;
 }
 
+/** A `peer_ask` that was answered: what the asked chat's note says. */
+export interface PeerAnswered {
+  /** The chat asked about. */
+  readonly threadId: string;
+  readonly question: string;
+  readonly answer: string;
+  readonly answeredBy: AgentId;
+  /** Why the answer is partial; null for a whole one. */
+  readonly incomplete: string | null;
+}
+
 export interface PeerConsultDeps {
   /** Lists non-archived threads in `projectId` (excluding the caller thread is done by this module). */
   readonly listProjectThreads: (projectId: string) => Effect.Effect<ReadonlyArray<PeerThreadSnapshot>>;
@@ -164,6 +175,8 @@ export interface PeerConsultDeps {
   readonly recordSpend?: (p: { readonly projectId: string; readonly accountId: string; readonly model: string; readonly usd: number }) => void;
   /** Optional team allowed-model predicate. */
   readonly isModelAllowed?: (model: string) => boolean;
+  /** Leaves a note in the chat an answered `peer_ask` was about; the answer does not depend on it. */
+  readonly noteAsked?: (p: PeerAnswered) => Effect.Effect<void>;
   /** Optional timeout override (ms), mainly for deterministic unit tests. */
   readonly timeoutMs?: number;
 }
@@ -767,6 +780,17 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
             });
 
             if (!res.ok) return refused(res);
+
+            if (deps.noteAsked !== undefined) {
+              yield* deps
+                .noteAsked({ threadId: target.id, question, answer: res.answer, answeredBy: res.provider, incomplete: res.incomplete })
+                .pipe(// Its name only: a database error can quote the question.
+                  Effect.catchCause((cause) => {
+                    const error = Cause.squash(cause);
+                    return Effect.logError(`${CONSULT_SERVER_NAME}: the asked chat's note was not written (${error instanceof Error ? error.name : "unknown error"})`);
+                  }),
+                );
+            }
 
             return {
               isError: false,

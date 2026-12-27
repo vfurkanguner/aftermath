@@ -439,7 +439,22 @@ public enum EventBody: Equatable, Sendable {
     case turnChanges(TurnChanges)
     /// They were put back.
     case turnUndone
+    /// Another chat asked about this one: a note, never a part.
+    case peerAsked(PeerAsked)
     case unknown(String)
+}
+
+/// Another chat's question about this one, and what it was told.
+public struct PeerAsked: Codable, Equatable, Sendable {
+    /// The chat that asked, its title and agent then: it may be gone since.
+    public let threadId: String
+    public let title: String
+    public let agent: String
+    public let question: String
+    public let answer: String
+    public let answeredBy: String
+    /// Why the answer is partial; nil for a whole one.
+    public let incomplete: String?
 }
 
 /// The files that differ between a turn's start and its end. `undo`: the Mac can put them back.
@@ -562,6 +577,9 @@ extension EventBody {
             guard let changes = try? b.decode(TurnChanges.self) else { break }
             return .turnChanges(changes)
         case "turn-undone": return .turnUndone
+        case "peer-asked":
+            guard let asked = try? b.decode(PeerAsked.self) else { break }
+            return .peerAsked(asked)
         case "turn-failed": return .turnFailed(message: s("message") ?? "", reason: s("reason"), accountId: s("accountId"))
         case "turn-interrupted": return .turnInterrupted(reason: s("reason") ?? "user")
         case "notice":

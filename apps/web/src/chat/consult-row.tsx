@@ -68,7 +68,8 @@ const useAsked = (part: ToolPart, turnOpen: boolean): Asked | null => {
 
 const FAILED: Readonly<Record<"late" | "denied" | "failed", string>> = { late: "did not answer in time", denied: "was not asked", failed: "could not answer" };
 
-function Exchange({ asked, from, scopeId }: { asked: Asked; from: AgentId; scopeId: string }) {
+/** The question and the answer. `why`: what cut a partial answer short, when known. */
+export function Exchange({ asked, from, scopeId, why }: { asked: Pick<Consult, "agent" | "question" | "answer" | "partial">; from: AgentId; scopeId: string; why?: string | undefined }) {
   return (
     <div data-testid="consult-exchange" className="mb-2 flex flex-col gap-3.5 rounded-xl bg-text/4 p-3.5 text-ui-base">
       <div className="flex min-w-0 gap-3">
@@ -80,7 +81,7 @@ function Exchange({ asked, from, scopeId }: { asked: Asked; from: AgentId; scope
           <Logo agent={asked.agent} size="sm" />
           <div className="min-w-0 flex-1 pt-0.5 text-text">
             <RichMarkdown text={asked.answer} scopeId={scopeId} streaming={false} holdDiagrams={false} variant="reasoning" components={answerParts} />
-            {asked.partial ? <p className="pt-1.5 text-ui-sm text-status-waiting">It stopped before the end</p> : null}
+            {asked.partial ? <p className="pt-1.5 text-ui-sm text-status-waiting">{why === undefined ? "It stopped before the end" : `It stopped before the end: ${why}`}</p> : null}
           </div>
         </div>
       )}
@@ -90,7 +91,7 @@ function Exchange({ asked, from, scopeId }: { asked: Asked; from: AgentId; scope
 
 /** Rows the owner opened, by call (a virtualised turn remounts and keeps the choice). */
 const openRows = new Set<string>();
-const useOpen = (id: string): readonly [boolean, (next: boolean) => void] => {
+export const useOpen = (id: string): readonly [boolean, (next: boolean) => void] => {
   const [open, setOpen] = useState(() => openRows.has(id));
   return [
     open,

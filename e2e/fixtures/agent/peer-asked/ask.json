@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-consult",
+      "tool": "peer_ask",
+      "input": { "threadId": "{{promptLast}}", "question": "Is the login work finished, and what is left before I write the release notes?" }
+    },
+    { "type": "text", "text": "Asked." }
+  ]
+}

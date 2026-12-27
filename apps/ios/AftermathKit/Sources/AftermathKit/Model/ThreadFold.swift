@@ -120,6 +120,13 @@ func unique(_ items: [String]) -> [String] {
     return items.filter { seen.insert($0).inserted }
 }
 
+/// A `peer-asked` note; `seq` names it.
+public struct PeerAskedNote: Codable, Equatable, Sendable, Identifiable {
+    public let seq: Int
+    public let asked: PeerAsked
+    public var id: Int { seq }
+}
+
 public struct TurnView: Codable, Equatable, Sendable, Identifiable {
     public var turnId: String
     public var userText = ""
@@ -141,6 +148,9 @@ public struct TurnView: Codable, Equatable, Sendable, Identifiable {
     public var changes: TurnChanges?
     /// They were put back.
     public var undone = false
+    /// Other chats' questions about this one, answered while this turn was its last; nil when none
+    /// (optional, so a copy saved before it still reads).
+    public var asked: [PeerAskedNote]?
 
     public var id: String { turnId }
 
@@ -233,6 +243,8 @@ public struct ThreadView: Codable, Equatable, Sendable {
             changeTools(t, id) { $0.app = ToolApp(server: server, resourceUri: uri) }
         case let .suggestion(text):
             turns[t].suggestion = text
+        case let .peerAsked(asked):
+            turns[t].asked = (turns[t].asked ?? []) + [PeerAskedNote(seq: e.seq, asked: asked)]
         case let .turnsRewound(from):
             // The turns from there up to this one were edited away.
             if let i = turns.firstIndex(where: { $0.turnId == from }), i < t {

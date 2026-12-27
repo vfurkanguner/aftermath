@@ -352,7 +352,15 @@ extension TranscriptCollectionView {
                     agentName: parent.agentName
                 )
                 out.reserveCapacity(items.count + parent.waiting.count + 4)
-                for item in items { out.append(.item(item)) }
+                for item in items {
+                    // Its chat's title is part of the row, so a rename or a deletion draws it again.
+                    if case let .peerAsked(asked, _) = item.kind {
+                        let title = parent.host.thread(asked.threadId)?.title
+                        out.append(.item(TranscriptItem(id: item.id, turnId: item.turnId, topSpacing: item.topSpacing, kind: .peerAsked(asked, title: title))))
+                    } else {
+                        out.append(.item(item))
+                    }
+                }
             }
             if !parent.children.isEmpty {
                 out.append(.children(parent.children))
@@ -461,6 +469,24 @@ extension TranscriptCollectionView {
 
         // MARK: hosted cell configuration
 
+        /// Whether a row that opens is open; a change measures it again.
+        private func foldBinding(_ id: String) -> Binding<Bool> {
+            Binding(
+                get: { [weak self] in self?.expandedWorkFolds.contains(id) ?? false },
+                set: { [weak self] isOpen in
+                    guard let self else { return }
+                    if isOpen { self.expandedWorkFolds.insert(id) } else { self.expandedWorkFolds.remove(id) }
+                    self.measuredHostedHeights.removeValue(forKey: id)
+                    if let cv = self.collectionView {
+                        DispatchQueue.main.async { [weak self, weak cv] in
+                            guard let self, let cv else { return }
+                            self.refreshHostedCellHeight(id: id, in: cv)
+                        }
+                    }
+                }
+            )
+        }
+
         private func configureHostedCell(_ cell: HostedTranscriptCell, entry: TranscriptEntry) {
             let id = entry.id
             let topPad = entry.topInset
@@ -515,20 +541,7 @@ extension TranscriptCollectionView {
                     case .rule:
                         return AnyView(Hairline())
                     case let .workFold(steps, worked, live, turnRunning):
-                        let binding = Binding<Bool>(
-                            get: { [weak self] in self?.expandedWorkFolds.contains(id) ?? false },
-                            set: { [weak self] isOpen in
-                                guard let self else { return }
-                                if isOpen { self.expandedWorkFolds.insert(id) } else { self.expandedWorkFolds.remove(id) }
-                                self.measuredHostedHeights.removeValue(forKey: id)
-                                if let cv = self.collectionView {
-                                    DispatchQueue.main.async { [weak self, weak cv] in
-                                        guard let self, let cv else { return }
-                                        self.refreshHostedCellHeight(id: id, in: cv)
-                                    }
-                                }
-                            }
-                        )
+                        let binding = foldBinding(id)
                         return AnyView(
                             WorkFold(steps: steps, worked: worked, live: live, externalOpen: binding)
                                 .environment(\.turnRunning, turnRunning)
@@ -546,6 +559,8 @@ extension TranscriptCollectionView {
                                 .frame(maxWidth: .infinity)
                                 .multilineTextAlignment(.center)
                         )
+                    case let .peerAsked(asked, title):
+                        return AnyView(PeerAskedRow(asked: asked, title: title, open: foldBinding(id)) { openChild(asked.threadId) })
                     case let .turnEnding(turn, last, queueStopped, agentName, answerText):
                         return AnyView(
                             TurnEndingView(

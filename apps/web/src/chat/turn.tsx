@@ -47,6 +47,7 @@ import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
 import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
 import { isConsultPart } from "./consult";
 import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
+import { PeerAskedNotes } from "./peer-asked";
 import { doneOf, TaskCard, TaskProgress } from "./task-card";
 import { segmentsByTask, turnTasks } from "./task-work";
 import { Fold, StepsCard } from "./turn-steps";
@@ -821,6 +822,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
         </MessageActions>
       )}
+      {turn.asked === undefined ? null : <PeerAskedNotes threadId={threadId} asked={turn.asked} />}
       {turn.summedUp !== true ? null : (
         <div role="separator" aria-label={SUMMED_UP} data-testid="thread-summed-up" className="flex items-center gap-3 text-ui-base text-text-muted">
           <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />

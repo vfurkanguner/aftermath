@@ -8,11 +8,13 @@ import {
   DbError,
   DEFAULT_MODEL_ID,
   DEFAULT_PERMISSION_MODE,
+  isOwnerOnlyEvent,
   type NewChatOptions,
   newChatMode,
   NotGitRepo,
   type PermissionMode,
   OwnerOnlySetting,
+  type ThreadEvent,
   WorktreeError,
 } from "@aftermath/contracts";
 import { AccountService } from "../accounts/account-service.js";
@@ -25,6 +27,7 @@ import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
 import { LOCAL_QUEUE_CALLER, type QueueCaller } from "../chat/message-queue.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import type { RemoteCaller } from "../remote/signing.js";
 import { RemoteAccessRegistry } from "../remote/registry.js";
 import { BoardService } from "../kanban/board-service.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
@@ -102,6 +105,10 @@ export const getNewChatOptions = <E, R>(
     const live = nonOwner ? [] : yield* listAccounts;
     return newChatOptions(agents, live, nonOwner, ownerMode);
   });
+
+/** A thread's events, stored and live, as `caller` may read them: a guest's are without the owner's own notes. */
+export const threadEventsFor = <E, R>(caller: RemoteCaller | undefined, events: Stream.Stream<ThreadEvent, E, R>): Stream.Stream<ThreadEvent, E, R> =>
+  caller === undefined || caller.isOwner === true ? events : Stream.filter(events, (e) => !isOwnerOnlyEvent(e.body));
 
 /** The queue's view of the caller: this Mac and the owner's remote Mac are the owner. */
 const queueCaller: Effect.Effect<QueueCaller> = Effect.map(currentRemote, (remote) =>
@@ -283,7 +290,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SubscribeThread: ({ threadId, afterSeq }) =>
         Stream.unwrap(
           Effect.map(currentRemote, (caller) => {
-            const stream = Stream.unwrap(chat.subscribeThread(threadId, afterSeq));
+            const stream = threadEventsFor(caller, Stream.unwrap(chat.subscribeThread(threadId, afterSeq)));
             return caller === undefined || Option.isNone(watchers) ? stream : watchers.value.track(caller.deviceId, threadId, stream);
           }),
         ).pipe(dbBoundaryStream("SubscribeThread")),

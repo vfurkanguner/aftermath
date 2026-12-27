@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "text", "chunkSize": 4, "chunkMs": 120, "text": "Adding the rate limit now: five tries a minute for each address, counted in the session store, with a clear message once the limit is reached and a test that covers both sides of it, so nothing slips through when the clock turns over." }] }

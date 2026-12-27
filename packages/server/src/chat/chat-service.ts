@@ -107,7 +107,7 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
 import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from "./peer-consult.js";
-import { latestPeerEvents, listPeerThreads } from "./peer-threads.js";
+import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -489,6 +489,7 @@ const forkedBody = (body: EventBody): EventBody | null => {
     case "mcp-app":
     case "turns-rewound":
     case "thread-summed-up":
+    case "peer-asked":
       return null;
     case "turn-changes":
       return { ...body, undo: false };
@@ -1311,6 +1312,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           getAdapter: (id) => registry.get(id),
           readLatestEvents: (id) => latestPeerEvents(id).pipe(withDb),
           isInstalled: (id) => (registry.get(id).info.scripted === true ? Effect.succeed(true) : Effect.promise(() => agentCliInstalled(id))),
+          noteAsked: (p) => notePeerAsked(hub, t.threadId, p).pipe(withDb),
           sandboxFor: (p) => readOnlyPolicy({ ...p, threadId: t.threadId }),
           resolveAccount: (agentId) =>
             accounts.defaultFor(agentId).pipe(
