@@ -363,6 +363,11 @@ export const Thread = Schema.Struct({
   queueResumesAt: Schema.optionalKey(Schema.String),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
+  /**
+   * Its place among the pinned threads, or among the others, where the owner put it by hand
+   * (`PlaceThread`), smallest first; absent until then. Threads without one come before those with one.
+   */
+  position: Schema.optionalKey(Schema.Number),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
   subagents: Schema.optionalKey(Schema.Array(SubagentRun)),
   /** AFT-571: the thread's background jobs still running, oldest first; absent when none. */

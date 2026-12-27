@@ -85,6 +85,16 @@ export const toolInputOf = (call: ToolCallFields): Json => {
 };
 
 /**
+ * What the chat is told of a call. One of no known kind is only named by its title, so that goes
+ * along with the arguments; the gate never sees it (`permissionAsks`).
+ */
+const shownInputOf = (call: ToolCallFields): Json => {
+  const input = toolInputOf(call);
+  const title = str(call.title);
+  return toolNameOf(call.kind) !== UNKNOWN_TOOL || title === undefined || !isRecord(input) || "description" in input ? input : { ...(input as Record<string, Json>), description: title };
+};
+
+/**
  * The gate's asks for a permission request: one per path for a change of files (each path is the
  * gate's to judge; all must be allowed), one otherwise. Empty: nothing the gate could classify (a
  * file change naming no path), which is refused without asking.
@@ -212,7 +222,7 @@ export class UpdateMapper {
     const events: AgentEvent[] = [];
     if (!this.shown.has(id)) {
       this.shown.add(id);
-      events.push({ type: "tool-call", toolCallId: id, name: toolNameOf(merged.kind), input: toolInputOf(merged) });
+      events.push({ type: "tool-call", toolCallId: id, name: toolNameOf(merged.kind), input: shownInputOf(merged) });
     }
     if ((merged.status === "completed" || merged.status === "failed") && !this.finished.has(id)) {
       this.finished.add(id);

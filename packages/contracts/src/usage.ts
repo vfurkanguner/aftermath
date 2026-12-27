@@ -49,6 +49,8 @@ export type RateLimitStatus = typeof RateLimitStatus.Type;
  * plus the server's display name for the bucket (`seven_day_model:Fable`).
  */
 export const MODEL_WINDOW_PREFIX = "seven_day_model:";
+/** The same for a 5-hour window of one model group (Antigravity meters Claude and GPT apart from Gemini). */
+export const FIVE_HOUR_MODEL_WINDOW_PREFIX = "five_hour_model:";
 
 /**
  * The plain windows a usage check reports (in the names the rate-limit events use). With the
@@ -57,7 +59,9 @@ export const MODEL_WINDOW_PREFIX = "seven_day_model:";
  */
 export const PLAN_CHECK_WINDOWS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] as const;
 export const planCheckCovers = (window: string): boolean =>
-  (PLAN_CHECK_WINDOWS as ReadonlyArray<string>).includes(window) || window.startsWith(MODEL_WINDOW_PREFIX);
+  (PLAN_CHECK_WINDOWS as ReadonlyArray<string>).includes(window) ||
+  window.startsWith(MODEL_WINDOW_PREFIX) ||
+  window.startsWith(FIVE_HOUR_MODEL_WINDOW_PREFIX);
 
 /**
  * UI 3: an account's extra usage this month (spend beyond the plan, billed monthly), as the last

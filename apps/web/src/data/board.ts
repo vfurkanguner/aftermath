@@ -245,7 +245,7 @@ const notifySet = (set: Set<() => void> | undefined): void => {
   for (const l of [...set]) l();
 };
 
-const addListener = <K>(map: Map<K, Set<() => void>>, key: K, cb: () => void): (() => void) => {
+const addListener = <K, F>(map: Map<K, Set<F>>, key: K, cb: F): (() => void) => {
   let set = map.get(key);
   if (set === undefined) {
     set = new Set();
@@ -356,9 +356,36 @@ export const placed = (lists: ColumnLists, id: string, toColumn: BoardColumn, to
   return next;
 };
 
+/** A card shown in one column that is about to show in another. */
+export interface CardMove {
+  readonly id: string;
+  readonly to: BoardColumn;
+}
+const moveWatchers = new Map<string, Set<(moves: readonly CardMove[]) => void>>();
+
+/** Told right before cards show in another column, while the page still has them where they were. */
+export const onBeforeCardsMove = (projectId: string, cb: (moves: readonly CardMove[]) => void): (() => void) => addListener(moveWatchers, projectId, cb);
+
+const movesTo = (entry: Entry, next: ColumnLists): CardMove[] => {
+  const moves: CardMove[] = [];
+  for (const to of BOARD_COLUMNS) {
+    if (entry.shown[to] === next[to]) continue;
+    const here = entry.shownIndex[to];
+    for (const id of next[to]) {
+      if (!here.has(id) && BOARD_COLUMNS.some((c) => entry.shownIndex[c].has(id))) moves.push({ id, to });
+    }
+  }
+  return moves;
+};
+
 /** Puts `next` on screen, replacing only the columns whose ids changed. */
 const showLists = (entry: Entry, next: ColumnLists): void => {
   const changed: BoardColumn[] = [];
+  const watchers = moveWatchers.get(entry.projectId);
+  if (watchers !== undefined) {
+    const moves = movesTo(entry, next);
+    if (moves.length > 0) for (const w of [...watchers]) w(moves);
+  }
   for (const column of BOARD_COLUMNS) {
     const ids = next[column];
     if (entry.shown[column] === ids || sameIds(entry.shown[column], ids)) continue;

@@ -1,9 +1,13 @@
-import { BOARD_COLUMN_LABELS, type Note, type SearchHit } from "@aftermath/contracts";
-import { Fragment, useEffect, useMemo, useRef } from "react";
-import { Icon } from "@/components/ui/icon";
+import { type AgentId, BOARD_COLUMN_LABELS, type Note, type SearchHit, type ThreadStatus } from "@aftermath/contracts";
+import { type ReactNode, useEffect, useMemo } from "react";
+import { agentLogoId } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
+import { RUN_LAMP_LABEL, StatusGlyph } from "@/components/run-lamp";
+import { HUE_TEXT, type Hue } from "@/components/ui/hue";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { useBoardCard } from "@/data/board";
 import { noteTitleOf } from "@/data/notes";
-import { useWorkspaceSelector } from "@/data/store";
+import { useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { fileIconOf as pathIconOf } from "@/scm/file-icon";
 import { longAgo } from "@/shell/sidebar-details";
@@ -11,6 +15,7 @@ import { useSearch } from "@/spotlight/use-search";
 import { fileIconOf } from "./attachment-kind";
 import { AttachmentTag } from "./attachment-tray";
 import type { TrayItem } from "./attachments";
+import { PickMenu } from "./pick-menu";
 
 /** A row of the `@` menu: an attachment in the tray, a note, or a file, thread or card the search found. */
 export type MentionItem =
@@ -30,9 +35,6 @@ const HERE = ["file", "card"] as const;
 const THREADS = ["thread"] as const;
 const HIT_GROUP = { file: "Files", thread: "Threads", card: "Cards", turn: "Threads" } as const;
 const groupOf = (m: MentionItem): string => (m.kind === "file" ? "Attachments" : m.kind === "note" ? "Notes" : HIT_GROUP[m.hit.kind]);
-
-/** What a pick writes: a path the agent can open, or the name it can look up with its own tools. */
-export const mentionText = (hit: SearchHit): string => (hit.kind === "file" ? `\`${hit.path ?? hit.title}\`` : `the ${hit.kind} “${hit.title}”`);
 
 /** This project's files and cards, and any project's threads, once something is typed after the `@`. */
 const useMentionHits = (query: string, projectId: string | null, threadId: string | null, worktree: boolean): readonly MentionItem[] => {
@@ -64,6 +66,44 @@ export function MentionSearch({
   return null;
 }
 
+/** A file's hue by its family; a family not named here keeps the muted text colour. */
+export const FILE_HUE: Partial<Record<IconName, Hue>> = {
+  fileCode: "blue",
+  fileData: "amber",
+  fileText: "teal",
+  fileImage: "pink",
+  fileVideo: "pink",
+  filePdf: "red",
+  fileConfig: "violet",
+};
+
+function KindIcon({ name, hue }: { readonly name: IconName; readonly hue: Hue | undefined }) {
+  return <Icon name={name} size="sm" className={cn("shrink-0", hue === undefined ? "text-text-muted" : HUE_TEXT[hue])} aria-hidden="true" />;
+}
+
+/** The logo of the agent that runs a thread, named for a hover and a screen reader. */
+function AgentOf({ agent }: { readonly agent: AgentId }) {
+  const label = useAgents().find((a) => a.id === agent)?.label ?? agent;
+  return (
+    <span role="img" aria-label={label} title={label} data-testid="mention-agent" data-agent={agent} className="inline-flex shrink-0">
+      <BrandLogo id={agentLogoId(agent)} size="sm" />
+    </span>
+  );
+}
+
+/** What a thread's agent is doing now, in its colour; else where the thread or card is. */
+export function NowOr({ status, children }: { readonly status: ThreadStatus | undefined; readonly children: ReactNode }) {
+  if (status === undefined || status === "idle") return children;
+  const state = status === "running" ? "running" : "needs-you";
+  const tone = state === "running" ? "text-status-running" : "text-status-waiting";
+  return (
+    <span data-testid="mention-status" data-status={status} className={cn("flex items-center gap-1.5", tone)}>
+      <StatusGlyph state={state} aria-hidden="true" className={tone} />
+      {RUN_LAMP_LABEL[state]}
+    </span>
+  );
+}
+
 function CardColumn({ hit }: { readonly hit: SearchHit }) {
   const card = useBoardCard(hit.projectId, hit.id);
   return card === undefined ? null : BOARD_COLUMN_LABELS[card.column];
@@ -78,7 +118,7 @@ function Row({ m }: { readonly m: MentionItem }) {
   if (m.kind === "file") {
     return (
       <>
-        <Icon name={fileIconOf(m.item.kind, m.item.name)} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+        <KindIcon name={fileIconOf(m.item.kind, m.item.name)} hue={FILE_HUE[fileIconOf(m.item.kind, m.item.name)]} />
         <AttachmentTag tag={m.item.tag} />
         <span className="min-w-0 truncate">{m.item.name}</span>
       </>
@@ -87,32 +127,48 @@ function Row({ m }: { readonly m: MentionItem }) {
   if (m.kind === "note") {
     return (
       <>
-        <Icon name={m.note.pinned ? "pin" : "note"} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+        <KindIcon name={m.note.pinned ? "pin" : "note"} hue="amber" />
         <span className="min-w-0 truncate font-medium">{noteTitleOf(m.note)}</span>
         <span className="shrink-0 text-text-muted">{m.note.projectId === null ? "Global note" : "Note"}</span>
       </>
     );
   }
-  const { hit } = m;
+  return m.hit.kind === "file" ? <FileRow hit={m.hit} /> : <WorkRow hit={m.hit} />;
+}
+
+function FileRow({ hit }: { readonly hit: SearchHit }) {
   const path = hit.path ?? hit.title;
   const slash = path.lastIndexOf("/");
+  const icon = pathIconOf(path);
   return (
     <>
-      <Icon name={hit.kind === "file" ? pathIconOf(path) : hit.kind === "card" ? "card" : "chat"} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
-      <span className="min-w-0 truncate font-medium">{hit.kind === "file" ? path.slice(slash + 1) : hit.title}</span>
-      <span className="min-w-0 shrink-2 truncate text-text-muted">
-        {hit.kind === "file" ? path.slice(0, Math.max(0, slash)) : hit.kind === "card" ? <CardColumn hit={hit} /> : <ThreadPlace hit={hit} />}
+      <KindIcon name={icon} hue={FILE_HUE[icon]} />
+      <span className="min-w-0 truncate font-medium">{path.slice(slash + 1)}</span>
+      <span className="min-w-0 shrink-2 truncate text-text-muted">{path.slice(0, Math.max(0, slash))}</span>
+    </>
+  );
+}
+
+/** A thread (its agent's logo first) or a card (the logo beside its column): the title gives way, never who runs it. */
+function WorkRow({ hit }: { readonly hit: SearchHit }) {
+  const thread = useThreadMeta(hit.threadId);
+  const card = hit.kind === "card";
+  const agent = thread === undefined ? null : <AgentOf agent={thread.agent} />;
+  return (
+    <>
+      {card ? <KindIcon name="card" hue="violet" /> : (agent ?? <KindIcon name="chat" hue={undefined} />)}
+      <span className="min-w-0 truncate font-medium">{hit.title}</span>
+      <span className="flex max-w-2/5 shrink-0 items-center gap-1.5 text-text-muted">
+        {card ? agent : null}
+        <span className="min-w-0 truncate">
+          <NowOr status={thread?.status}>{card ? <CardColumn hit={hit} /> : <ThreadPlace hit={hit} />}</NowOr>
+        </span>
       </span>
     </>
   );
 }
 
-/**
- * The `@` menu, by kind: the tray's attachments, then what the search found, then the notes
- * (attached as a text file when chosen). The input keeps focus throughout (the arrows, Enter and
- * Escape are read there, `aria-activedescendant` names the active row), so a row is chosen on mouse
- * down before the input could blur.
- */
+/** The `@` menu, by kind: the tray's attachments, then what the search found, then the notes (attached as a text file when chosen). */
 export function MentionMenu({
   id,
   items,
@@ -126,46 +182,21 @@ export function MentionMenu({
   readonly onHover: (i: number) => void;
   readonly onChoose: (item: MentionItem) => void;
 }) {
-  const list = useRef<HTMLDivElement>(null);
-  // The list scrolls past its height; the arrows must never move the active row out of sight.
-  useEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, items.length]);
   return (
-    <div
-      ref={list}
+    <PickMenu
+      name="mention"
+      label="Mention"
       id={id}
-      role="listbox"
-      aria-label="Mention"
-      data-testid="mention-menu"
-      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-80 w-full flex-col overflow-y-auto rounded-card border border-control-ring bg-surface p-1.5 shadow-lg [scrollbar-width:none]"
-    >
-      {items.map((m, i) => (
-        <Fragment key={mentionKey(m)}>
-          {i > 0 && groupOf(items[i - 1]!) === groupOf(m) ? null : (
-            <div role="presentation" className="flex h-7.5 shrink-0 items-center px-2.5 text-ui-base text-text-muted">
-              {groupOf(m)}
-            </div>
-          )}
-          <div
-            id={mentionOptionId(id, i)}
-            role="option"
-            aria-selected={i === active}
-            data-testid="mention-option"
-            data-kind={m.kind === "hit" ? m.hit.kind : m.kind}
-            data-note-id={m.kind === "note" ? m.note.id : undefined}
-            className={cn("flex h-8.5 shrink-0 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-ui-base text-text", i === active && "bg-s3-fill")}
-            onMouseEnter={() => onHover(i)}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onChoose(m);
-            }}
-          >
-            <Row m={m} />
-            {i === active ? <Icon name="enter" size="sm" aria-hidden="true" className="ml-auto shrink-0 text-text-muted" /> : null}
-          </div>
-        </Fragment>
-      ))}
-    </div>
+      optionId={(i) => mentionOptionId(id, i)}
+      rows={items.map((m) => ({
+        key: mentionKey(m),
+        group: groupOf(m),
+        data: { "data-kind": m.kind === "hit" ? m.hit.kind : m.kind, "data-note-id": m.kind === "note" ? m.note.id : undefined },
+        content: <Row m={m} />,
+      }))}
+      active={active}
+      onHover={onHover}
+      onChoose={(i) => onChoose(items[i]!)}
+    />
   );
 }

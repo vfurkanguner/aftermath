@@ -102,6 +102,8 @@ export const PROJECT_READ_TAGS: ReadonlySet<string> = new Set([
   "WatchBoard",
   "WatchViewers",
   "GetCard",
+  "GetCardWorkflow",
+  "GetBoardWorkflow",
   "ListOrphanWorktrees",
   "GetBoardAutoPull",
   "GetTestSettings",

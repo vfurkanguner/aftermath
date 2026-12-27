@@ -18,7 +18,7 @@ import { openAccountTerminal } from "@/dock/panel-openers";
 import { cn } from "@/lib/utils";
 import { useAddAccount } from "@/settings/accounts-section";
 import { useSignIn } from "@/settings/sign-in-section";
-import { planName } from "@/usage/plan-left";
+import { planName } from "@/usage/plan-math";
 import { type AgentState, agentState, type OrgMatch, pickedWorkspace, RUNNABLE_AGENTS, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
 import { Chip, Group, GROUP_ROW } from "./onboarding-ui";

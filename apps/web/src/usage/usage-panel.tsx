@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, accountName, type DockPanelParams, type UsageRange, type UsageSummary, type UsageTotals } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, accountLabel, accountName, accountSignedIn, type DockPanelParams, type UsageRange, type UsageSummary, type UsageTotals } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,8 @@ import { type BreakdownRow, BreakdownList, costText, totalTokens } from "./break
 import { type ChartMetric, DailyChart } from "./daily-chart";
 import { formatPct, formatTokens } from "./format";
 import { openAddAccount } from "@/settings/settings-store";
-import { PlanLeft, planName, USAGE_BUTTON, usePlanChecks } from "./plan-left";
+import { PlanLeft, USAGE_BUTTON, usePlanChecks } from "./plan-left";
+import { planName } from "./plan-math";
 
 const DEFAULT_RANGE: UsageRange = "30d";
 const RANGES: ReadonlyArray<{ readonly value: UsageRange; readonly label: string }> = [
@@ -33,7 +34,11 @@ const EMPTY_COPY = "Totals appear after an agent turn finishes.";
 const FAILED_COPY = "Could not load usage.";
 
 const ALL_ACCOUNTS = "all";
-const accountLabel = (a: { name: string; removed: boolean }): string => (a.removed ? `${accountName(a)} (removed)` : accountName(a));
+/** One name for an account all over the page: the live account's label, else (removed) its stored name. */
+const spendLabel = (a: { accountId: string; name: string; removed: boolean }, live: ReadonlyArray<Account> | null): string => {
+  const account = live?.find((x) => x.id === a.accountId);
+  return account !== undefined ? accountLabel(account) : a.removed ? `${accountName(a)} (removed)` : accountName(a);
+};
 
 /** A usage card (UI v3): 14 px corners, the card face, a quiet hairline, 16 px in. */
 const CARD = "flex flex-col rounded-panel border border-sidebar-line bg-surface p-4";
@@ -169,14 +174,14 @@ function Body({
       const used = modelsByAccount.get(a.accountId) ?? [];
       return {
         key: a.accountId,
-        label: accountLabel(a),
+        label: spendLabel(a, accounts),
         sub: used.length === 0 ? plan : `${plan} · ${used.join(", ")}`,
         agent: a.kind,
         totals: a.totals,
         attrs: { "data-account-id": a.accountId },
       };
     });
-    const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, accountLabel(a)]));
+    const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, spendLabel(a, accounts)]));
     const accountKinds = new Map(summary.byAccount.map((a) => [a.accountId, a.kind]));
     return { byProject, byModel, threads, byAccount, accountNames, accountKinds, modelsByAccount };
   }, [summary, agents, accounts]);
@@ -293,19 +298,25 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const checks = usePlanChecks();
   const timeZone = summary?.timeZone ?? currentTimeZone();
   // Merge live accounts with summary accounts so switching ranges (e.g. 30d -> Today) never hides
-  // the filter dropdown or traps the user on an account with zero turns in the new range.
+  // the filter dropdown or traps the user on an account with zero turns in the new range. A signed-out
+  // account is listed only for what it already spent.
   const filterAccounts = useMemo(() => {
     const byId = new Map<string, { accountId: string; label: string }>();
     for (const a of liveAccounts ?? []) {
-      byId.set(a.id, { accountId: a.id, label: a.identity?.name ?? a.identity?.email ?? a.name });
+      if (accountSignedIn(a) || a.id === accountId) byId.set(a.id, { accountId: a.id, label: accountLabel(a) });
     }
     for (const a of summary?.byAccount ?? []) {
-      const live = (liveAccounts ?? []).find((x) => x.id === a.accountId);
-      const label = live !== undefined ? accountName(live) : accountLabel(a);
-      byId.set(a.accountId, { accountId: a.accountId, label });
+      byId.set(a.accountId, { accountId: a.accountId, label: spendLabel(a, liveAccounts) });
     }
-    return [...byId.values()];
-  }, [liveAccounts, summary]);
+    // One email often signs in to several agents: those say which.
+    const list = [...byId.values()];
+    const kindOf = (id: string) => (liveAccounts ?? []).find((a) => a.id === id)?.kind ?? summary?.byAccount.find((a) => a.accountId === id)?.kind;
+    return list.map((a) => {
+      const kind = kindOf(a.accountId);
+      const shared = list.some((o) => o.accountId !== a.accountId && o.label === a.label);
+      return shared && kind !== undefined ? { ...a, label: `${a.label} · ${ACCOUNT_KIND_INFO[kind].label}` } : a;
+    });
+  }, [liveAccounts, summary, accountId]);
   const filters = (
     <>
         {filterAccounts.length > 0 || accountId !== null ? (

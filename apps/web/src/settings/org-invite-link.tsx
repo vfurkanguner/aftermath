@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -109,7 +110,7 @@ export function InviteLinkRow({ teamId, link, onChanged }: { readonly teamId: st
                 Turn off
               </Button>
               <Button type="button" size="sm" variant="secondary" data-testid="org-invite-link-copy" data-url={link.url} onClick={() => copy(link.url)}>
-                <Icon name={copied ? "check" : "link"} size="sm" />
+                <SwapIcon name={copied ? "check" : "link"} size="sm" />
                 {copied ? "Copied" : "Copy link"}
               </Button>
             </>

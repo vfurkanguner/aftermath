@@ -21,6 +21,7 @@ import { PendingApprovals } from "./pending-approvals";
 import { QuoteMenu } from "./quote-menu";
 import { ThreadFind } from "./thread-find";
 import { BackBanner, MoveBanner, ThreadStart } from "./thread-move";
+import { ThreadReturn, ThreadSummaryCard } from "./thread-return";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
 
@@ -172,7 +173,12 @@ export function ChatArea({
               suggestNext={suggestNext}
               agents={agents}
               fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-              above={<PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />}
+              above={
+                <>
+                  <ThreadReturn threadId={threadId} />
+                  <PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />
+                </>
+              }
               target={{
                 kind: "thread",
                 threadId,
@@ -292,6 +298,7 @@ export function ThreadConversation({
         )}
       >
         <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
+        <ThreadSummaryCard threadId={threadId} />
       </ConversationContent>
     ),
     [threadId, agentLabel, visible, empty, composerHidden],

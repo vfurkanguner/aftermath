@@ -15,8 +15,10 @@ export const harnessCwdSockets = (projectRoot: string, cwd: string, heldPaths: R
   const real = realpathCached(cwd);
   const within = (dir: string) => real === dir || real.startsWith(`${dir}/`);
   if (heldPaths.some((held) => within(realpathCached(held)))) return true;
-  const mergeRoot = join(realpathCached(projectRoot), MERGE_DIR);
-  return real.startsWith(`${mergeRoot}/`);
+  const realRoot = realpathCached(projectRoot);
+  const mergeRoot = join(realRoot, MERGE_DIR);
+  const slotsRoot = join(realRoot, ".aftermath", "slots");
+  return real.startsWith(`${mergeRoot}/`) || real.startsWith(`${slotsRoot}/`);
 };
 
 /**

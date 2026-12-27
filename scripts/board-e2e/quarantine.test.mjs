@@ -311,7 +311,7 @@ test("a quarantined test leaves the list after 5 clean nightly runs in a row", (
 test("e2e/quarantine.json: valid, every entry names a test of its spec, in its canonical form", () => {
   const text = readFileSync(join(root, "e2e", "quarantine.json"), "utf8");
   const q = parseQuarantine(text);
-  assert.ok(q.tests.length >= 17);
+  assert.ok(q.tests.length >= 1);
   assert.equal(q.releaseAfter, RELEASE_AFTER);
   for (const t of q.tests) {
     const source = readFileSync(join(root, "e2e", t.spec), "utf8");

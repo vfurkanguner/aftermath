@@ -289,6 +289,33 @@ export const ThreadSummedUp = Schema.Struct({
   type: Schema.Literal("thread-summed-up"),
 });
 
+/** The longest question and answer kept in a `peer-asked` note (characters), and why the answer is partial. */
+export const PEER_ASKED_QUESTION_MAX = 2_000;
+export const PEER_ASKED_ANSWER_MAX = 8_000;
+export const PEER_ASKED_REASON_MAX = 200;
+/**
+ * Another chat asked about this one (`peer_ask`) and was answered: a note for the owner, under the
+ * turn that was last then. The agent never gets it, and a guest is never sent it: it names, and
+ * quotes, a chat they may not see. Question and answer are untrusted text.
+ */
+export const PeerAsked = Schema.Struct({
+  type: Schema.Literal("peer-asked"),
+  /** The chat that asked, its title and agent then: it may be gone since. */
+  threadId: Schema.String,
+  title: Schema.String,
+  agent: AgentId,
+  question: Schema.String,
+  answer: Schema.String,
+  /** The agent that answered. */
+  answeredBy: AgentId,
+  /** Why the answer is partial; absent on a whole one. */
+  incomplete: Schema.optionalKey(Schema.String),
+});
+export type PeerAsked = typeof PeerAsked.Type;
+
+/** What a remote account that does not own this Mac is never sent of a thread it may read. */
+export const isOwnerOnlyEvent = (body: { readonly type: string }): boolean => body.type === "peer-asked";
+
 export const EventBody = Schema.Union([
   UserMessage,
   TurnStarted,
@@ -315,6 +342,7 @@ export const EventBody = Schema.Union([
   TurnUndone,
   TurnsRewound,
   ThreadSummedUp,
+  PeerAsked,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];

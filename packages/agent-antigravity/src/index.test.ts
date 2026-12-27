@@ -136,6 +136,34 @@ describe("Antigravity usage", () => {
     ]);
   });
 
+  test("reads agy's own report: Gemini's allowance as the account's windows, the other group's under its name", () => {
+    const bucket = (id: string, window: string, remaining_fraction: number, reset_time: string, disabled = false) => ({
+      id, name: "Limit Remaining", window, remaining_fraction, reset_time, disabled,
+    });
+    const untouched = "1970-01-01T00:00:00Z";
+    const report = (groups: ReadonlyArray<unknown>) => ({ status: "SUCCESS", response: "", usage: { input_tokens: 0 }, command: { name: "usage", data: { groups } } });
+    expect(
+      usageWindows(
+        report([
+          { name: "Gemini Models", buckets: [bucket("gemini-weekly", "weekly", 0.62, "2026-12-30T00:00:00Z"), bucket("gemini-5h", "5h", 0.004, "2026-12-27T15:00:00Z")] },
+          { name: "Claude and GPT models", buckets: [bucket("3p-weekly", "weekly", 1, untouched), bucket("3p-5h", "5h", 0, "2026-12-27T14:00:00Z"), bucket("3p-x", "5h", 0.5, untouched, true)] },
+        ]),
+      ),
+    ).toEqual([
+      { window: "seven_day", usedPct: 38, resetsAt: "2026-12-30T00:00:00Z" },
+      { window: "five_hour", usedPct: 99, resetsAt: "2026-12-27T15:00:00Z" },
+      { window: "seven_day_model:Claude and GPT", usedPct: 0, resetsAt: null },
+      { window: "five_hour_model:Claude and GPT", usedPct: 100, resetsAt: "2026-12-27T14:00:00Z" },
+    ]);
+    expect(usageWindows(report([]))).toEqual([]);
+  });
+
+  test("a report without any allowance is a failed check, not an empty one", async () => {
+    const adapter = makeAntigravityAdapter({ baseEnv: {}, runUsage: async () => JSON.stringify({ status: "ERROR" }) });
+    const error = await Effect.runPromise(Effect.flip(adapter.planUsage!(account)));
+    expect(error.message).toBe("agy usage reported no plan allowance");
+  });
+
   test("a Google account's usage comes from agy; a key account has no plan", async () => {
     const seen: Array<Record<string, string>> = [];
     const google = makeAntigravityAdapter({

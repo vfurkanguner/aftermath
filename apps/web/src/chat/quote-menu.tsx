@@ -1,8 +1,12 @@
-import { type RefObject, useEffect, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { focusComposerIn } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
+import { riseIn } from "@/motion/small-motion";
 import { setQuote } from "./quote";
+import { announceCopy } from "./turn-chrome";
 
 /** What holds a thread and its composer: a dock panel, or the side panel's thread. */
 const PANEL = '[data-testid="chat-panel"], [data-testid="side-thread"]';
@@ -53,43 +57,83 @@ export function QuoteMenu({ threadId, log }: { threadId: string; log: RefObject<
     };
   }, [log]);
   if (at === null) return null;
-  const done = (): void => window.getSelection()?.removeAllRanges();
   return (
-    <div
-      role="toolbar"
-      aria-label="Selected words"
-      data-testid="quote-menu"
-      className="absolute z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-control-ring bg-surface p-1 shadow-menu data-[below=false]:-translate-y-full"
-      data-below={at.below}
-      style={{ left: at.x, top: at.y }}
-    >
-      <Button
-        type="button"
-        variant="chip"
-        size="row"
-        data-testid="quote-reply"
-        onClick={() => {
+    <div className="absolute z-20 -translate-x-1/2 data-[below=false]:-translate-y-full" data-below={at.below} style={{ left: at.x, top: at.y }}>
+      <Menu
+        text={at.text}
+        below={at.below}
+        onReply={() => {
           setQuote(threadId, at.text);
-          done();
+          clearSelection();
           const panel = log.current?.closest<HTMLElement>(PANEL);
           if (panel != null && !focusComposerIn(panel)) panel.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus();
         }}
-      >
+      />
+    </div>
+  );
+}
+
+const clearSelection = (): void => window.getSelection()?.removeAllRanges();
+
+/** How long "Copied" stays before the menu goes with the selection. */
+const COPIED_MS = 900;
+const COPY_WORDS = { idle: "Copy", copied: "Copied", failed: "Could not copy" } as const;
+
+/** Reply leads: it goes on in the conversation. Copy is a small tool beside it. */
+function Menu({ text, below, onReply }: { text: string; below: boolean; onReply: () => void }) {
+  const [copy, setCopy] = useState<keyof typeof COPY_WORDS>("idle");
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => riseIn(box.current), []);
+  // Other words picked meanwhile were not copied.
+  useEffect(() => setCopy("idle"), [text]);
+  useEffect(() => {
+    if (copy === "idle") return;
+    const timer = setTimeout(() => (copy === "copied" ? clearSelection() : setCopy("idle")), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copy]);
+  const settle = (next: "copied" | "failed"): void => {
+    setCopy(next);
+    announceCopy(COPY_WORDS[next]);
+  };
+  return (
+    <div ref={box} role="toolbar" aria-label="Selected words" data-testid="quote-menu" className="flex items-center gap-1 rounded-xl border border-control-ring bg-surface p-1 shadow-menu">
+      <Button type="button" variant="primary" size="row" className="h-8 rounded-lg pr-3 text-ui-base has-[>svg]:pl-2.5" data-testid="quote-reply" onClick={onReply}>
         <Icon name="reply" size="sm" aria-hidden />
-        Reply to this
+        Reply
       </Button>
-      <Button
-        type="button"
-        variant="quiet"
-        size="row"
-        data-testid="quote-copy"
-        onClick={() => {
-          void navigator.clipboard.writeText(at.text);
-          done();
-        }}
-      >
-        Copy
-      </Button>
+      <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-sidebar-line" />
+      <span className="group/copy relative flex">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="rounded-lg"
+          data-testid="quote-copy"
+          data-result={copy}
+          aria-label={COPY_WORDS[copy]}
+          onClick={() => {
+            // A missing clipboard throws instead of rejecting: both end as "Could not copy".
+            Promise.resolve()
+              .then(() => navigator.clipboard.writeText(text))
+              .then(
+                () => settle("copied"),
+                () => settle("failed"),
+              );
+          }}
+        >
+          <SwapIcon name={copy === "copied" ? "check" : copy === "failed" ? "close" : "copy"} size="sm" aria-hidden className={copy === "copied" ? "text-ok" : copy === "failed" ? "text-danger" : undefined} />
+        </Button>
+        <span
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-md bg-surface px-2 py-1 text-ui-sm whitespace-nowrap shadow-hairline transition-opacity duration-(--motion-fast)",
+            below ? "top-full mt-2.5" : "bottom-full mb-2.5",
+            copy === "idle" ? "text-text opacity-0 group-hover/copy:opacity-100" : copy === "copied" ? "text-ok" : "text-danger",
+          )}
+        >
+          {COPY_WORDS[copy]}
+        </span>
+      </span>
     </div>
   );
 }

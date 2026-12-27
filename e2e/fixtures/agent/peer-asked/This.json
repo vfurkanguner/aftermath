@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "text", "text": "Not yet.\n\n- **Done:** the form keeps its email after a failed try.\n- **Left:** the rate limit, and a test for it.\n\nLeave the rate limit out of the notes for now." }] }

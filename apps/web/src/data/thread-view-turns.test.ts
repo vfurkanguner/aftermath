@@ -40,3 +40,18 @@ test("undoing the changes since a message: only when every changed turn can go b
   expect(undoSince(view(true, true), "a")).toBe("can");
   expect(undoSince(view(true, false), "a")).toBe("cannot");
 });
+
+test("a note that another chat asked lands in a running turn without splitting its text or ending it", () => {
+  const asked = (question: string): EventBody => ({ type: "peer-asked", threadId: "from", title: "Release notes", agent: "claude", question, answer: "Two of three.", answeredBy: "codex" });
+  const text = (t: string): EventBody => ({ type: "text-delta", partId: "p", text: t });
+  const events = [at("a", { type: "user-message", text: "go" }), at("a", text("Half a ")), at("a", asked("Done?")), at("a", text("sentence.")), at("a", asked("And now?"))];
+  // As stored history (one batch) and live (event by event).
+  for (const view of [foldEvents(emptyThreadView, events), events.reduce((v, e) => foldEvents(v, [e]), emptyThreadView)]) {
+    expect(view.turns).toHaveLength(1);
+    expect(view.turns[0]).toMatchObject({ state: "running", parts: [{ kind: "text", text: "Half a sentence." }] });
+    expect(view.turns[0]!.asked?.map((n) => [n.seq, n.question, n.title])).toEqual([
+      [events[2]!.seq, "Done?", "Release notes"],
+      [events[4]!.seq, "And now?", "Release notes"],
+    ]);
+  }
+});

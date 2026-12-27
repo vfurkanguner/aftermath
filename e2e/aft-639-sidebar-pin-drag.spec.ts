@@ -10,6 +10,10 @@
 //  - row-click-dblclick-contextmenu-still-work: click opens, double-click renames, right-click
 //    opens the menu; a row dragged over a chat never raises the file drop overlay.
 //
+//  - put-in-order-by-hand: a thread held over the list has a slot there, and dropped it stays at that
+//    place: in Pinned, in Threads (the sort turns to Manual), from one to the other, and after a
+//    relaunch. Escape puts it back. Alt+Up/Down moves it too.
+//
 // How this can fail (written before the code): the row is not draggable (or rename's input is);
 // the drop zone never shows while Pinned is empty or stays after the drag; a drop on the same
 // section toggles the pin; the file overlay opens for a sidebar drag; the drag swallows clicks.
@@ -36,7 +40,7 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 /** The demo workspace with no pins, then `pin` of its plain chats pinned. Returns two plain chats' ids. */
-async function launchWithPins(pin: number): Promise<{ page: Page; ids: string[] }> {
+async function launchWithPins(pin: number, count = 2): Promise<{ page: Page; ids: string[]; relaunch: () => Promise<Page> }> {
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
   await closeApp(tr, { launched: first } as P10Env);
@@ -50,18 +54,23 @@ async function launchWithPins(pin: number): Promise<{ page: Page; ids: string[] 
           `SELECT id FROM threads WHERE parent_thread_id IS NULL AND hidden_at IS NULL
              AND id NOT IN (SELECT thread_id FROM cards WHERE thread_id IS NOT NULL)
              AND id NOT IN (SELECT thread_id FROM card_runs WHERE thread_id IS NOT NULL)
-           ORDER BY updated_at DESC LIMIT 2`,
+           ORDER BY updated_at DESC LIMIT ?`,
         )
-        .all() as { id: string }[]
+        .all(count) as { id: string }[]
     ).map((r) => r.id);
     db.prepare("UPDATE threads SET pinned_at = NULL").run();
     for (const id of ids.slice(0, pin)) db.prepare("UPDATE threads SET pinned_at = ? WHERE id = ?").run(new Date().toISOString(), id);
   } finally {
     db.close();
   }
-  const { page } = await launchTracked(tr, h);
+  const launched = await launchTracked(tr, h);
+  const { page } = launched;
   await showSidebarTab(page, "recents", UI_MS);
-  return { page, ids };
+  const relaunch = async (): Promise<Page> => {
+    await closeApp(tr, { launched } as P10Env);
+    return (await launchTracked(tr, h)).page;
+  };
+  return { page, ids, relaunch };
 }
 
 const inTree = (page: Page, tree: "Pinned" | "Recent", id: string) =>
@@ -144,4 +153,85 @@ test("row-click-dblclick-contextmenu-still-work", async () => {
   await inTree(page, "Recent", b).dblclick();
   await expect(page.getByTestId("thread-rename-input")).toBeVisible();
   await page.keyboard.press("Escape");
+});
+
+/** The threads of `ids` a tree shows, from top to bottom. */
+const shown = (page: Page, tree: "Pinned" | "Recent", ids: ReadonlyArray<string>): Promise<string[]> =>
+  page
+    .locator(`[data-testid="thread-tree"][aria-label="${tree}"] [data-testid="thread-row"]`)
+    .evaluateAll((rows, wanted) => rows.map((r) => (r as HTMLElement).dataset["threadId"]!).filter((id) => wanted.includes(id)), [...ids]);
+
+/** Holds `from` over the upper (or lower) end of `to`; `during` sees the list before the drop. */
+async function dragBeside(page: Page, from: Locator, to: Locator, side: "above" | "below", during?: () => Promise<void>, drop = true): Promise<void> {
+  const a = (await from.boundingBox())!;
+  await page.mouse.move(a.x + 60, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 60, a.y + a.height / 2 + 6, { steps: 3 });
+  await expect(page.locator('[data-held="true"]')).toHaveCount(1, { timeout: UI_MS });
+  const b = (await to.boundingBox())!;
+  await page.mouse.move(b.x + 60, side === "above" ? b.y + 4 : b.y + b.height - 4, { steps: 12 });
+  // The browser says where the drag is every 350 ms while it rests.
+  await page.waitForTimeout(500);
+  await during?.();
+  if (!drop) await page.keyboard.press("Escape");
+  await page.mouse.up();
+  const dropped = Date.now();
+  await expect(page.locator("[data-held], [data-testid=thread-slot]")).toHaveCount(0, { timeout: UI_MS });
+  // The host has it at once: a drop that waits out `awaitPlace` is not one it took as shown.
+  expect(Date.now() - dropped).toBeLessThan(1_500);
+}
+
+test("put-in-order-by-hand", async () => {
+  test.setTimeout(180_000);
+  const { page, ids, relaunch } = await launchWithPins(3, 6);
+  expect(ids).toHaveLength(6);
+  const all = (tree: "Pinned" | "Recent") => shown(page, tree, ids);
+  await expect(inTree(page, "Pinned", ids[2]!)).toBeVisible({ timeout: UI_MS });
+  const [p, q, r] = (await all("Pinned")) as [string, string, string];
+  const [x, y, z] = (await all("Recent")) as [string, string, string];
+
+  // In Pinned: the slot is there before the drop.
+  await dragBeside(page, inTree(page, "Pinned", p), inTree(page, "Pinned", r), "below", async () => {
+    expect(await all("Pinned")).toEqual([q, r, p]);
+    await screenshot(page, "put-in-order-by-hand", "held-in-pinned");
+  });
+  await expect.poll(() => all("Pinned")).toEqual([q, r, p]);
+
+  // Escape: as it was.
+  await dragBeside(page, inTree(page, "Pinned", q), inTree(page, "Pinned", p), "below", undefined, false);
+  await expect.poll(() => all("Pinned")).toEqual([q, r, p]);
+
+  // Threads to a place in Pinned: a slot in Pinned, no row in Threads.
+  await dragBeside(page, inTree(page, "Recent", y), inTree(page, "Pinned", r), "above", async () => {
+    await expect(page.getByTestId("sidebar-pinned").getByTestId("thread-slot")).toHaveCount(1);
+    await expect(inTree(page, "Recent", y)).toBeHidden();
+    await screenshot(page, "put-in-order-by-hand", "held-from-threads");
+  });
+  await expect.poll(() => all("Pinned")).toEqual([q, y, r, p]);
+  await expect(page.getByTestId("thread-slot")).toHaveCount(0);
+
+  // In Threads: the owner's order becomes the sort.
+  await dragBeside(page, inTree(page, "Recent", z), inTree(page, "Recent", x), "above");
+  await expect.poll(() => all("Recent")).toEqual([z, x]);
+  await page.getByTestId("sidebar-view").click();
+  await expect(page.getByTestId("view-sort")).toContainText("Manual");
+  await page.keyboard.press("Escape");
+
+  // Pinned to a place in Threads.
+  await dragBeside(page, inTree(page, "Pinned", r), inTree(page, "Recent", x), "above");
+  await expect.poll(() => all("Recent")).toEqual([z, r, x]);
+  await expect.poll(() => all("Pinned")).toEqual([q, y, p]);
+
+  // The keyboard.
+  await inTree(page, "Pinned", q).focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(() => all("Pinned")).toEqual([y, q, p]);
+  await expect(inTree(page, "Pinned", q)).toBeFocused();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(() => all("Pinned")).toEqual([q, y, p]);
+
+  const again = await relaunch();
+  await expect(inTree(again, "Pinned", q)).toBeVisible({ timeout: UI_MS });
+  expect(await shown(again, "Pinned", ids)).toEqual([q, y, p]);
+  expect(await shown(again, "Recent", ids)).toEqual([z, r, x]);
 });

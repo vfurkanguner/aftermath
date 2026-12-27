@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "type": "reasoning", "text": "Looking at where the queue keeps its time limit.", "chunkMs": 60 },
+    { "type": "tool", "name": "mcp__linear__get_issue", "input": { "id": "AFT-712" }, "output": "{}" },
+    { "type": "tool", "name": "Tool", "input": { "path": "docs", "description": "List open tabs" }, "output": "ok" },
+    { "type": "tool", "name": "Read", "input": { "file_path": "packages/server/src/kanban/queue.ts" }, "output": "a" },
+    { "type": "tool", "name": "Read", "input": { "file_path": "apps/web/src/data/board.ts" }, "output": "b" },
+    { "type": "tool", "name": "Read", "input": { "file_path": "packages/server/src/git/merge.ts" }, "output": "c", "holdMs": 1500 },
+    { "type": "tool", "name": "Grep", "input": { "pattern": "runOn" }, "output": "queue.ts", "holdMs": 2500 },
+    { "type": "tool", "name": "Edit", "input": { "file_path": "src/app.ts", "old_string": "export const a = 1;", "new_string": "export const a = 2;\nexport const b = 3;" }, "output": "ok" },
+    { "type": "tool", "name": "Bash", "input": { "command": "pnpm test queue" }, "output": "Exit code 1\n> vitest run\nFAIL  queue.test.ts > keeps the time limit\nexpected 120000, received 0\nTests  1 failed | 47 passed (48)", "isError": true, "holdMs": 2500 },
+    { "type": "hang" }
+  ]
+}

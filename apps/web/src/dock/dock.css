@@ -123,3 +123,44 @@
   background-color: var(--s3-fill);
   color: var(--text);
 }
+
+/*
+ * Pinned tabs: a hairline between the last of them and the first unpinned tab, centred in
+ * the 12 px between them.
+ */
+.dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab:has([data-pinned="true"]) + .dv-tab:has([data-pinned="false"]) {
+  position: relative;
+  margin-left: calc(var(--space-2) + var(--space-0_5));
+}
+.dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab:has([data-pinned="true"]) + .dv-tab:has([data-pinned="false"])::before {
+  content: "";
+  position: absolute;
+  width: 1px;
+  pointer-events: none;
+  top: 50%;
+  left: calc(-1 * (var(--space-1) + var(--space-0_5)));
+  height: var(--space-4);
+  translate: 0 -50%;
+  background-color: var(--sidebar-line);
+}
+
+/* A pinned tab's status dot, cut out of its icon by a ring in the colour the tab lies on. */
+.dock-tab-lamp {
+  box-shadow: 0 0 0 2px var(--dock-tab-face, var(--bg));
+}
+.dockview-theme-aftermath .dv-tab:hover {
+  --dock-tab-face: color-mix(in srgb, var(--text) 6%, var(--bg));
+}
+.dockview-theme-aftermath .dv-tab.dv-active-tab {
+  --dock-tab-face: color-mix(in srgb, var(--text) 10%, var(--bg));
+}
+@keyframes am-tab-lamp {
+  50% {
+    background-color: color-mix(in srgb, var(--text) 45%, var(--bg));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-tab-lamp-running {
+    animation: am-tab-lamp 1.6s ease-in-out infinite;
+  }
+}

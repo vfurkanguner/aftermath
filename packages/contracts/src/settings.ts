@@ -305,6 +305,34 @@ export type PowerPrefs = typeof PowerPrefs.Type;
 export const POWER_DEFAULTS: PowerPrefs = { keepAwake: "while-working" };
 
 /**
+ * The agents' own command-line tools (Codex, Antigravity): a CLI that is out of date hides new
+ * models. `autoUpdate`: each is updated by its own `update` command at start and once a day, while
+ * no thread uses it (default on). Claude and Muse need none: Claude ships with the app, Muse
+ * updates itself.
+ */
+export const AGENT_CLI_SETTINGS_KEY = "agentCli";
+export const AgentCliPrefs = Schema.Struct({ autoUpdate: Schema.Boolean });
+export type AgentCliPrefs = typeof AgentCliPrefs.Type;
+export const AGENT_CLI_DEFAULTS: AgentCliPrefs = { autoUpdate: true };
+
+export const AGENT_CLI_STATES = ["updating", "current", "failed"] as const;
+export const AgentCliStatus = Schema.Struct({
+  clis: Schema.Array(
+    Schema.Struct({
+      agent: Schema.String,
+      label: Schema.String,
+      state: Schema.Literals(AGENT_CLI_STATES),
+      version: Schema.optionalKey(Schema.String),
+      /** `failed`: the last line the CLI's updater printed. */
+      message: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** Grows each time an agent's model list changed: the apps then ask for the agents again. */
+  modelsRevision: Schema.Number,
+});
+export type AgentCliStatus = typeof AgentCliStatus.Type;
+
+/**
  * Release updates (owner decision 2026-12-15): the app's one update path, the public GitHub
  * Releases. `idle`: no newer published release (or none checked yet); `available`: `version` is
  * newer; once `downloaded` (and verified) it waits for the owner's Restart; `downloading`: it comes by
@@ -411,6 +439,10 @@ export const AppSettings = Schema.Struct({
   sessionSearch: SessionSearchPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS))),
   /** Settings › Chat (AFT-530); absent from an older host: the defaults. */
   chat: ChatPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ChatPrefs>(CHAT_DEFAULTS))),
+  /** The agent CLIs' updates; absent from an older host: the defaults. */
+  agentCli: AgentCliPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AgentCliPrefs>(AGENT_CLI_DEFAULTS))),
+  /** The agent CLIs as last checked (absent: not a packaged app, or an older host). Not stored. */
+  agentCliStatus: Schema.optionalKey(AgentCliStatus),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Desktop onboarding's progress; absent from an older host: nothing to show. */
@@ -465,6 +497,7 @@ export const SettingsRpcs = RpcGroup.make(
       onboarding: Schema.optionalKey(OnboardingPrefs),
       sessionSearch: Schema.optionalKey(SessionSearchPrefs),
       chat: Schema.optionalKey(ChatPrefs),
+      agentCli: Schema.optionalKey(AgentCliPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

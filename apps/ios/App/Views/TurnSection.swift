@@ -118,16 +118,78 @@ private struct LiveLine: View {
     }
 }
 
+/// The footer/ending row of a turn, used directly by virtualized transcript cells as well as `TurnSection`.
+struct TurnEndingView: View {
+    let turn: AftermathKit.TurnView
+    let last: Bool
+    let queueStopped: Bool
+    let agentName: String
+    let answerText: String?
+
+    var body: some View {
+        let running = turn.state == .running
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            ending
+            if !running, let answer = answerText { TurnFoot(turn: turn, text: answer, last: last) }
+        }
+        .environment(\.turnRunning, running)
+    }
+
+    @ViewBuilder private var ending: some View {
+        switch turn.state {
+        case .running:
+            LiveLine(turn: turn)
+        case .failed:
+            if last { FailedCard(turn: turn, agentName: agentName) } else { endLine(.failed, turn.error ?? "The turn failed") }
+        case .interrupted:
+            if !(last && queueStopped) { endLine(.queued, interruptedText) }
+        case .completed:
+            EmptyView()
+        }
+    }
+
+    private func endLine(_ state: WorkState, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
+            StateShape(state, size: Theme.Size.pillShape)
+            Text(text)
+        }
+        .messageFont(.worked)
+        .foregroundStyle(Theme.textTertiary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var interruptedText: String {
+        switch turn.interruptedBy {
+        case "app-restart": return "Stopped when Aftermath restarted"
+        case "watchdog-idle", "watchdog-total": return "Stopped, the turn ran too long"
+        default:
+            if let actor = turn.interruptActor { return "Stopped by \(actor.name)" }
+            return "Stopped"
+        }
+    }
+}
+
 /// The work of a turn. Ended: "Worked for 1m 12s ›". Running: its last steps, the rest folded.
 struct WorkFold: View {
     let steps: [TurnStep]
     let worked: TimeInterval?
     let live: Bool
-    @State private var open = false
+    var externalOpen: Binding<Bool>? = nil
+    @State private var localOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// While it runs, this many steps stay in view.
     private static let shown = 3
+
+    private var open: Bool { externalOpen?.wrappedValue ?? localOpen }
+
+    private func toggleOpen() {
+        if let externalOpen {
+            externalOpen.wrappedValue.toggle()
+        } else {
+            localOpen.toggle()
+        }
+    }
 
     var body: some View {
         // What runs now has its own line under the turn.
@@ -139,7 +201,7 @@ struct WorkFold: View {
         VStack(alignment: .leading, spacing: 0) {
             if !folded.isEmpty {
                 Button {
-                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.toggle() }
+                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { toggleOpen() }
                 } label: {
                     HStack(spacing: Theme.Space.s1_5) {
                         Text(title(folded.count))
@@ -271,6 +333,107 @@ private struct StepRow: View {
     }
 }
 
+/// Another chat asked about this one: one quiet line that opens to the question and the answer. Its
+/// chat's name opens that chat while it is there.
+struct PeerAskedRow: View {
+    let asked: PeerAsked
+    /// The asking chat's title now; nil once it is gone.
+    let title: String?
+    let open: Binding<Bool>
+    let openThread: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+            HStack(spacing: Theme.Space.s2) {
+                toggle {
+                    HStack(spacing: 0) {
+                        badge(asked.agent)
+                        Theme.hairlineStrong.frame(width: Theme.Space.s2, height: 1)
+                        badge(asked.answeredBy)
+                        Text("Asked by").lineLimit(1).padding(.leading, Theme.Space.s2)
+                    }
+                    .fixedSize()
+                }
+                .accessibilityLabel("Question from \(name)")
+                .accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("peer-asked")
+                if title == nil {
+                    Text(name).lineLimit(1)
+                } else {
+                    Button(action: openThread) {
+                        Text(name)
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, Theme.Space.s2)
+                            .padding(.vertical, Theme.Space.s0_5)
+                            .background(ink.opacity(0.1), in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                            .frame(minHeight: Theme.Size.touch)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the chat")
+                    .accessibilityIdentifier("peer-asked-from")
+                }
+                toggle {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Icon(.chevronRight, size: .sm).rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                    }
+                }
+                .layoutPriority(-1)
+                .accessibilityHidden(true)
+            }
+            .messageFont(.step)
+            .foregroundStyle(Theme.textTertiary)
+            if open.wrappedValue {
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    said(asked.agent) {
+                        SelectableWords(text: asked.question, role: .step, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
+                    }
+                    said(asked.answeredBy) {
+                        MarkdownView(text: asked.answer, prose: true)
+                        if let why = asked.incomplete {
+                            Text("It stopped before the end: \(why)").messageFont(.meta).foregroundStyle(Theme.textTertiary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.Space.s4)
+                .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private var name: String { title ?? asked.title }
+    private var ink: Color { asked.agent == "claude" ? Theme.brandClaude : Theme.text }
+
+    private func badge(_ agent: String) -> some View {
+        AgentLogo(agent: agent, size: Theme.Space.s3)
+            .padding(Theme.Space.s1_5)
+            .background(Theme.hover, in: Circle())
+    }
+
+    /// Who said it, beside the words.
+    private func said<C: View>(_ agent: String, @ViewBuilder words: () -> C) -> some View {
+        HStack(alignment: .top, spacing: Theme.Space.s3) {
+            badge(agent)
+            VStack(alignment: .leading, spacing: Theme.Space.s2, content: words)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func toggle<L: View>(@ViewBuilder label: () -> L) -> some View {
+        Button {
+            withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.wrappedValue.toggle() }
+        } label: {
+            label().frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// What a tool was asked and what it said, in mono, scrolling inside its box.
 private struct ToolLog: View {
     let tool: ToolPart
@@ -329,6 +492,11 @@ enum ToolWords {
         case "WebSearch": return says("Searching for", "Searched for", input["query"]?.stringValue ?? "the web")
         case "Task", "Agent": return input["description"]?.stringValue ?? "Subagent"
         case "TodoWrite": return says("Updating", "Updated", "the plan")
+        case "mcp__aftermath-consult__peer_list": return says("Checking", "Checked", "other threads")
+        case "mcp__aftermath-consult__peer_ask": return says("Asking", "Asked", "another thread")
+        case "mcp__aftermath-consult__agent_consult":
+            let who = input["agent"]?.stringValue.flatMap { $0 == "other" || $0.isEmpty ? nil : $0 } ?? "another agent"
+            return says("Consulting", "Consulted", who)
         default: return says("Using", "Used", ToolAsk.shortName(tool.name))
         }
     }

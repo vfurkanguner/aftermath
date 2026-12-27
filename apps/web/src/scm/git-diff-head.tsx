@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Icon, type IconName } from "@/components/ui/icon";
+import type { IconName } from "@/components/ui/icon-names";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
@@ -50,7 +51,7 @@ export function HeadButton({ icon, label, className, ...props }: { readonly icon
     <Tooltip>
       <TooltipTrigger asChild>
         <Button type="button" variant="quiet" size="icon-compact" aria-label={label} className={cn("size-7 aria-pressed:bg-s3-fill aria-pressed:text-text", className)} {...props}>
-          <Icon name={icon} size="sm" />
+          <SwapIcon name={icon} size="sm" />
         </Button>
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>

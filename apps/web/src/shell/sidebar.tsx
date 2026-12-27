@@ -1,5 +1,5 @@
 import { isGeneralProject } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useSidebarError, useWorkspace } from "@/data/store";
 import { activeProjectId, openArtifacts, openDraft, openScheduled, openSkills, useDockState } from "@/dock/dock-store";
 import { peekProjectHead } from "@/data/project-head";
@@ -21,7 +21,7 @@ import {
   WorkspaceHeader,
 } from "./sidebar-panel";
 import { NeedsYouBell } from "./needs-you-bell";
-import { buildSidebarTree } from "./sidebar-tree";
+import { buildSidebarTree, type SidebarNode } from "./sidebar-tree";
 import { pruneExpandedChoices, setExpandedChoice } from "./sidebar-expanded";
 import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
@@ -52,6 +52,7 @@ import {
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { addLocalProject } from "./add-local-project";
+import { useMoveMotion } from "./sidebar-move-motion";
 import { useThreadDrag } from "./sidebar-pin-drag";
 
 import { ThreadsSection } from "./sidebar-threads";
@@ -156,10 +157,10 @@ function AutomationsRow({ count, current }: { count: number; current: boolean })
  * Pinned (UI v3): above Threads, whatever its grouping and filters; its heading folds it (a caret
  * shows on hover, and while it is folded). Pinned threads (with their card threads) leave Threads for it.
  */
-function PinnedSection({ children }: { children: ReactNode }) {
+function PinnedSection({ nodes, ...tree }: { nodes: ReadonlyArray<SidebarNode> } & Pick<Parameters<typeof ThreadTree>[0], "projectNames" | "activeThreadId" | "openThreadIds">) {
   const [open, setOpen] = useState(true);
   // A chat dropped anywhere on it (its heading too, folded or not) is pinned.
-  const [over, drop] = usePinDrop("pinned");
+  const [over, drop, move] = usePinDrop({ zone: "pinned", nodes, sortBy: "activity", placed: true });
   return (
     <section
       data-testid="sidebar-pinned"
@@ -189,8 +190,8 @@ function PinnedSection({ children }: { children: ReactNode }) {
           )}
         />
       </button>
-      <div hidden={!open} className="flex flex-col">
-        {children}
+      <div hidden={!open} className="flex flex-col [&[hidden]]:hidden">
+        <ThreadTree label="Pinned" nodes={nodes} sortBy="activity" part="pinned" onMove={move} {...tree} />
       </div>
     </section>
   );
@@ -201,7 +202,7 @@ function PinnedSection({ children }: { children: ReactNode }) {
  * a Pinned drop zone stands in for it; it goes with the drag.
  */
 function PinnedDropZone() {
-  const [over, drop] = usePinDrop("pinned");
+  const [over, drop] = usePinDrop({ zone: "pinned", nodes: [], sortBy: "activity", placed: false });
   return (
     <section
       data-testid="sidebar-pinned-drop"
@@ -316,6 +317,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   };
   const hasAnyChats = pinned.length > 0 || recent.length > 0;
   const dragging = useThreadDrag();
+  const lists = useRef<HTMLDivElement>(null);
+  useMoveMotion(lists);
   return (
     <aside
       id={SIDEBAR_ID}
@@ -408,7 +411,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       </div>
       {/* One arrow-key walk over Pinned and Threads (hidden rows are skipped). */}
       <ThreadPlaces>
-      <div onKeyDown={moveAcrossRows} className="mt-7 flex shrink-0 grow flex-col gap-4.5 px-2">
+      <div ref={lists} onKeyDown={moveAcrossRows} className="relative mt-7 flex shrink-0 grow flex-col gap-4.5 px-2">
         {error ? (
           <div data-testid="sidebar-error" className="text-xs text-danger">
             {error}
@@ -459,19 +462,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             {pinned.length === 0 ? (
               dragging !== null && !dragging.pinned ? <PinnedDropZone /> : null
             ) : (
-              <PinnedSection>
-                <ThreadTree
-                  label="Pinned"
-                  nodes={pinned}
-                  sortBy="activity"
-                  projectNames={projectNames}
-                  activeThreadId={dock.activeThreadId}
-                  openThreadIds={dock.openThreadIds}
-                />
-              </PinnedSection>
+              <PinnedSection nodes={pinned} projectNames={projectNames} activeThreadId={dock.activeThreadId} openThreadIds={dock.openThreadIds} />
             )}
             <ThreadsSection
               nodes={recent}
+              pinned={pinned}
               projects={sourceProjects}
               currentProjectId={activeIsGeneral ? (activeId ?? undefined) : current?.project.id}
               canAddProject={!currentWorkspace.organization}

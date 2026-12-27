@@ -6,11 +6,14 @@ import SwiftUI
 /// or runs, when something does.
 struct ComposerCard<Rim: View, Content: View>: View {
     let rimmed: Bool
+    /// The voice gradient frames the box. The field in it stays the same one, so the keyboard does too.
+    let dictating: Bool
     let rim: Rim
     let content: Content
 
-    init(rimmed: Bool = false, @ViewBuilder rim: () -> Rim = { EmptyView() }, @ViewBuilder content: () -> Content) {
+    init(rimmed: Bool = false, dictating: Bool = false, @ViewBuilder rim: () -> Rim = { EmptyView() }, @ViewBuilder content: () -> Content) {
         self.rimmed = rimmed
+        self.dictating = dictating
         self.rim = rim()
         self.content = content()
     }
@@ -23,6 +26,12 @@ struct ComposerCard<Rim: View, Content: View>: View {
                 .padding(.bottom, Theme.Space.s1_5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous))
+                .padding(dictating ? Theme.Size.dictationRim : 0)
+                .background {
+                    RoundedRectangle(cornerRadius: Theme.Radius.composer + Theme.Size.dictationRim, style: .continuous)
+                        .fill(VoiceGradient.line)
+                        .opacity(dictating ? 1 : 0)
+                }
                 .padding(rimmed ? Theme.Size.composerRim : 0)
         }
         .background {
@@ -40,6 +49,8 @@ struct MessageField: View {
     var lines: ClosedRange<Int> = 1 ... 8
     var identifier = "composer-input"
     var focused: FocusState<Bool>.Binding
+    /// Lets dictation write into the field without moving the caret.
+    var finder: FieldFinder?
 
     var body: some View {
         TextField(text: $text, axis: .vertical) { Text(placeholder).foregroundStyle(Theme.iconMuted) }
@@ -47,6 +58,7 @@ struct MessageField: View {
             .foregroundStyle(Theme.text)
             .lineLimit(lines)
             .focused(focused)
+            .background { if let finder { FieldProbe(finder: finder) } }
             .padding(.horizontal, Theme.Space.s5)
             .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
             .contentShape(Rectangle())
@@ -122,48 +134,43 @@ enum VoiceGradient {
     static let line = LinearGradient(colors: Theme.voice, startPoint: .leading, endPoint: .trailing)
 }
 
-/// Dictating: the words so far, the time and the voice, inside the voice gradient's frame.
-struct DictationCard: View {
-    let text: String
-    let level: Double
+/// Under the message while dictating, in place of the tools: the time, the voice, and how to end it.
+struct DictationRow: View {
+    let listener: SpeechListener
     let startedAt: Date
+    let sendLabel: String
+    let canSend: Bool
     let cancel: () -> Void
     let done: () -> Void
+    let send: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s2) {
-            Text(text.isEmpty ? "Listening" : text)
-                .messageFont(leading: MessageText.bubbleLeading)
-                .foregroundStyle(text.isEmpty ? Theme.textTertiary : Theme.text)
-                .lineLimit(8)
-                .truncationMode(.head)
-                .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-                .accessibilityIdentifier("dictation-text")
-            HStack(spacing: Theme.Space.s3) {
-                TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                    let s = max(0, Int(context.date.timeIntervalSince(startedAt)))
-                    Text("\(s / 60):\(s % 60 < 10 ? "0" : "")\(s % 60)")
-                }
-                .font(Theme.Typeface.md.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.textTertiary)
-                VoiceBars(level: level, moving: !reduceMotion).frame(height: Theme.Space.s6)
-                Button("Cancel", action: cancel)
-                    .buttonStyle(.ghost)
-                    .accessibilityIdentifier("dictation-cancel")
-                Button("Done", action: done)
-                    .buttonStyle(.neutral)
-                    .accessibilityIdentifier("dictation-done")
+        HStack(spacing: Theme.Space.s2) {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                let s = max(0, Int(context.date.timeIntervalSince(startedAt)))
+                Text("\(s / 60):\(s % 60 < 10 ? "0" : "")\(s % 60)")
             }
+            .font(Theme.Typeface.md.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(Theme.textTertiary)
+            .fixedSize()
+            VoiceBars(level: listener.level, moving: !reduceMotion).frame(height: Theme.Space.s6)
+            Button("Cancel", action: cancel)
+                .buttonStyle(.ghost)
+                .fixedSize()
+                .accessibilityHint("Removes what you said and keeps what you typed")
+                .accessibilityIdentifier("dictation-cancel")
+            Button("Done", action: done)
+                .buttonStyle(.neutral)
+                .fixedSize()
+                .accessibilityIdentifier("dictation-done")
+            RoundAction(icon: .arrowUp, label: sendLabel, action: send)
+                .disabled(!canSend)
+                .accessibilityIdentifier("dictation-send")
         }
         .padding(.leading, Theme.Space.s5)
-        .padding(.trailing, Theme.Space.s2)
-        .padding(.top, Theme.Space.s2)
-        .padding(.bottom, Theme.Space.s1_5)
-        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous))
-        .padding(Theme.Size.dictationRim)
-        .background(VoiceGradient.line, in: RoundedRectangle(cornerRadius: Theme.Radius.composer + Theme.Size.dictationRim, style: .continuous))
+        .padding(.trailing, Theme.Space.s1_5)
     }
 }
 
@@ -228,76 +235,5 @@ struct MicOffCard: View {
         .background(Theme.state(.needsYou), in: RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mic-off")
-    }
-}
-
-/// Dictation into a message: starts, streams the words after what was already there, and puts the
-/// old words back on Cancel.
-@MainActor
-@Observable
-final class Dictation {
-    private(set) var listener: SpeechListener?
-    private(set) var startedAt = Date()
-    var denied = false
-    /// What the message held at the start, and with the runs before this one.
-    @ObservationIgnored private var original = ""
-    @ObservationIgnored private var before = ""
-    /// The recognizer started over at least once.
-    @ObservationIgnored private var continued = false
-    @ObservationIgnored private var runAt = Date()
-    @ObservationIgnored private var task: Task<Void, Never>?
-
-    var on: Bool { listener != nil }
-
-    func start(_ draft: String, failed: @escaping (String) -> Void) {
-        task?.cancel()
-        task = Task {
-            let allowed = await VoiceSupport.authorize()
-            guard !Task.isCancelled else { return }
-            guard allowed else { denied = true; return }
-            denied = false
-            before = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            original = before
-            startedAt = Date()
-            continued = false
-            let l = SpeechListener()
-            // The recognizer ends by itself after a silence or a while: it goes on after the words so
-            // far. One that ends at once, or fails, ends the dictation and keeps them.
-            l.onEnd = { [weak self, weak l] end in
-                guard let self, let l, self.listener === l else { return }
-                if end == .finished, Date().timeIntervalSince(self.runAt) > 1 {
-                    self.before = self.draft ?? self.before
-                    self.continued = true
-                    self.runAt = Date()
-                    l.start()
-                    if l.failure == nil { return }
-                }
-                if let failure = l.failure { failed(failure) }
-                self.done()
-            }
-            runAt = Date()
-            l.start()
-            if let failure = l.failure { failed(failure) } else { listener = l }
-        }
-    }
-
-    /// The message with what was heard so far.
-    var draft: String? {
-        guard let heard = listener?.text else { return nil }
-        if heard.isEmpty { return continued ? before : nil }
-        return before.isEmpty ? heard : before + " " + heard
-    }
-
-    func done() {
-        task?.cancel()
-        task = nil
-        listener?.stop()
-        listener = nil
-    }
-
-    /// The words from before.
-    func cancel() -> String {
-        done()
-        return original
     }
 }

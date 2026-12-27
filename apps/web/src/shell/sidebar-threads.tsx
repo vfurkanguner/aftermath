@@ -38,6 +38,7 @@ import {
   type GroupBy,
   GROUPS,
   isFiltered,
+  orderNodes,
   type ProjectGroup,
   projectGroups,
   setThreadsView,
@@ -409,9 +410,13 @@ function AddProjectRow() {
   );
 }
 
-/** A dragged pinned thread dropped anywhere on the list is unpinned (AFT-639). */
+/**
+ * A dragged pinned thread dropped anywhere on the list is unpinned (AFT-639). The plain list also
+ * takes a thread at a place; one of its own put elsewhere makes the owner's order the sort.
+ */
 export function ThreadsSection({
   nodes,
+  pinned,
   projects,
   currentProjectId,
   canAddProject,
@@ -419,6 +424,8 @@ export function ThreadsSection({
 }: {
   /** Every unpinned thread the workspace shows. */
   nodes: ReadonlyArray<SidebarNode>;
+  /** The pinned ones, which may be dragged here. */
+  pinned: ReadonlyArray<SidebarNode>;
   /** The workspace's projects, the daily threads' among them. */
   projects: ReadonlyArray<Project>;
   /** The project in front: its group is open until the owner folds it. */
@@ -430,7 +437,16 @@ export function ThreadsSection({
   const shown = useMemo(() => filterNodes(nodes, view), [nodes, view]);
   const agents = useMemo(() => [...new Set(nodes.flatMap((n) => [n.thread, ...n.children]).map((t) => t.agent))], [nodes]);
   const accordions = useProjectAccordions();
-  const [over, drop] = usePinDrop("chats");
+  const plain = view.groupBy === "none";
+  /** While the list sorts itself, a thread unpinned goes where the sort has it. */
+  const sortedBefore = (id: string): string | null => {
+    const node = pinned.find((n) => n.thread.id === id);
+    if (node === undefined) return null;
+    const { pinnedAt: _pin, position: _place, ...thread } = node.thread;
+    const order = orderNodes([...shown, { ...node, thread }], view.sortBy);
+    return order[order.indexOf(id) + 1] ?? null;
+  };
+  const [over, drop, move] = usePinDrop({ zone: "chats", nodes, sortBy: view.sortBy, placed: plain, ...(view.sortBy === "manual" ? {} : { sortedBefore }) });
   const tree: TreeContext = { ...rest, sortBy: view.sortBy };
   const byProject = view.groupBy === "project";
   const filtered = isFiltered(view);
@@ -443,7 +459,7 @@ export function ThreadsSection({
       {...drop}
       className={cn("flex shrink-0 grow flex-col gap-0.5 rounded-lg", over && DROP_OVER)}
     >
-      <div data-testid="sidebar-threads-header" className="flex h-7 shrink-0 items-center gap-0.5 pr-0.5 pl-2.5">
+      <div data-testid="sidebar-threads-header" data-move="threads-header" className="flex h-7 shrink-0 items-center gap-0.5 pr-0.5 pl-2.5">
         <h2 className="flex min-w-0 flex-1 items-center gap-2.5 text-ui-sm font-normal text-s3-muted">
           <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center">
             <Icon name="chatCircle" size="sm" />
@@ -467,7 +483,7 @@ export function ThreadsSection({
         </Tooltip>
         <ViewMenu view={view} projects={projects} agents={agents} />
       </div>
-      <div data-testid="sidebar-list" className="mt-1 flex flex-col">
+      <div data-testid="sidebar-list" data-move={plain ? undefined : "threads-list"} className="mt-1 flex flex-col">
         {filtered && shown.length === 0 ? (
           <div data-testid="sidebar-no-match" className="flex flex-col items-start gap-2 py-2 pl-9.5 text-ui-sm text-s3-muted">
             No threads match these filters
@@ -487,7 +503,7 @@ export function ThreadsSection({
         ) : view.groupBy === "date" ? (
           <ByDate nodes={shown} tree={tree} />
         ) : (
-          <ThreadTree label="Recent" nodes={shown} {...tree} />
+          <ThreadTree label="Recent" nodes={shown} part="chats" onMove={move} {...tree} />
         )}
         {nodes.length === 0 && !byProject && !filtered ? (
           <p className="px-2.5 pl-9.5 text-ui-sm leading-8 text-s3-muted">No threads yet</p>

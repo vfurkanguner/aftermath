@@ -1,21 +1,25 @@
 import { ArtifactCard } from "./artifact-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { getThreadMeta, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
+import { getThreadMeta, interrupt, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
 import { AgentMark } from "@/components/agent-mark";
 import { modelLabelOf } from "./composer-controls";
 import { ApprovalCard } from "./approval-card";
 import { sentTags, splitTags } from "./attachment-tags";
+import { CommandIcon, commandTone } from "./command-menu";
+import { copySentWords, MentionChip } from "./mention-chip";
+import { splitMentions } from "./mentions";
+import { Token } from "./token";
 import { AttachmentTag } from "./attachment-tray";
 import { fileIconOf, formatBytes } from "./attachment-kind";
 import { Button } from "@/components/ui/button";
@@ -31,14 +35,23 @@ import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
-import { type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
+import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
-import { activityLabel, stringField, workedText } from "./steps";
+import { activityLine } from "./step-line";
+import { StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { spentTime, stringField, type ToolPart, workedText } from "./steps";
 import { subagentTitle, type SubagentSegment } from "./sub-threads";
 import { SubThreads } from "./sub-threads-card";
 import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
-import { Fold, StepsCard, TaskCard, TasksLeft, useTurnTasks } from "./turn-steps";
+import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
+import { isConsultPart } from "./consult";
+import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
+import { PeerAskedNotes } from "./peer-asked";
+import { doneOf, TaskCard, TaskProgress } from "./task-card";
+import { segmentsByTask, turnTasks } from "./task-work";
+import { Fold, StepsCard } from "./turn-steps";
+import { WorkCounts } from "./work-counts";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
 import { MessageEditor } from "./message-edit";
@@ -165,14 +178,23 @@ function FileCard({ attachment, tag }: { attachment: StoredAttachmentRef; tag: s
   );
 }
 
-function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
+/** A thought's row, quieter than a step's. The turn's live line says "Thinking"; the row only names itself meanwhile. */
+function ReasoningRow() {
+  const { isStreaming, duration } = useReasoning();
+  const words = isStreaming || duration === 0 ? "Reasoning" : duration === undefined ? "Thought" : `Thought for ${spentTime(duration * 1000)}`;
+  return <StepTrigger quiet glyph={<WorkGlyph icon="thought" />} words={<StepWordsLine label={words} />} />;
+}
+
+function ReasoningPart({ id, text, streaming, scopeId, turnOpen }: { id: string; text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
   // so a block that streamed live collapses once, and a historical one starts closed.
   const [openAtMount] = useState(streaming);
+  const row = useRef<HTMLDivElement>(null);
+  useArrival(id, row);
   return (
-    <div data-testid="reasoning">
-      <Reasoning isStreaming={streaming} defaultOpen={openAtMount}>
-        <ReasoningTrigger />
+    <div ref={row} data-rail="quiet" data-testid="reasoning">
+      <Reasoning isStreaming={streaming} defaultOpen={openAtMount} className="flex flex-col">
+        <ReasoningRow />
         <ReasoningContent scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
           {text}
         </ReasoningContent>
@@ -229,12 +251,12 @@ const Part = memo(function Part({
       );
     case "reasoning":
       return (
-        <ReasoningPart text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
+        <ReasoningPart id={part.partId} text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
       );
     case "tool":
       return (
         <>
-          <ToolRow part={part} turnOpen={turnOpen} />
+          {isConsultPart(part) ? <ConsultRow part={part} turnOpen={turnOpen} /> : <ToolRow part={part} turnOpen={turnOpen} />}
           {/* A page the agent wrote or published: behind the fold only its row stays, the Render or card moves beside the answer. */}
           {turnOpen || part.parent !== undefined ? (
             <>
@@ -415,11 +437,39 @@ function SubagentReport({ turn, segment: { part } }: { turn: TurnView; segment: 
 }
 
 /** A level of the turn: parts, folded commands, and a subagent's own subagents with their steps inside. */
+/** Questions to other agents asked one after another, before anything else was done, are drawn as one. */
+const consultRuns = (list: readonly PartSegment[]): readonly (PartSegment | { kind: "consults"; parts: ToolPart[] })[] => {
+  const out: (PartSegment | { kind: "consults"; parts: ToolPart[] })[] = [];
+  for (const s of list) {
+    const last = out.at(-1);
+    if (s.kind === "part" && isConsultPart(s.part) && last !== undefined) {
+      if (last.kind === "consults") {
+        last.parts.push(s.part);
+        continue;
+      }
+      // At once: asked before the one above had its answer.
+      if (last.kind === "part" && isConsultPart(last.part) && s.part.at !== undefined && (last.part.endedAt === undefined || last.part.endedAt > s.part.at)) {
+        out[out.length - 1] = { kind: "consults", parts: [last.part, s.part] };
+        continue;
+      }
+    }
+    out.push(s);
+  }
+  return out;
+};
+
+/** Who works in a turn: its own agent, or the thread's while the turn does not name one. */
+const useTurnAgent = (threadId: string, turn: TurnView | undefined): AgentId => {
+  const agent = useWorkspaceSelector(useCallback(() => getThreadMeta(threadId)?.agent, [threadId]));
+  return turn?.agent ?? agent ?? "claude";
+};
+
 const drawSegments = (at: DrawnIn, list: readonly PartSegment[]): ReactNode => {
   const { threadId, turn, agentLabel } = at;
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
-  return list.map((s) => {
+  return consultRuns(list).map((s) => {
+    if (s.kind === "consults") return <ConsultGroup key={`consults:${s.parts[0]!.toolCallId}`} parts={s.parts} turnOpen={running} />;
     if (s.kind === "batch") return <BatchRow key={`batch:${s.parts[0]!.toolCallId}`} kind={s.batch} parts={s.parts} turnOpen={running} />;
     if (s.kind === "subagent") {
       return (
@@ -452,7 +502,9 @@ const drawSegments = (at: DrawnIn, list: readonly PartSegment[]): ReactNode => {
 export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolCallId: string }) {
   const select = useCallback((view: ThreadView) => view.turns.findLast((t) => t.parts.some((p) => p.kind === "tool" && p.toolCallId === toolCallId)), [toolCallId]);
   const turn = useThreadSelector(threadId, select);
-  const segment = useMemo(() => (turn === undefined ? undefined : segmentParts(turn.parts).find((s) => s.kind === "subagent" && s.part.toolCallId === toolCallId)), [turn, toolCallId]);
+  const agent = useTurnAgent(threadId, turn);
+  const own = useMemo(() => turn?.parts.filter((p) => "parent" in p && p.parent === toolCallId), [turn, toolCallId]);
+  const segment = useMemo(() => (turn === undefined ? undefined : segmentParts(turn.parts, own === undefined || turn.state !== "running" ? null : liveCall(own, toolCallId)).find((s) => s.kind === "subagent" && s.part.toolCallId === toolCallId)), [turn, own, toolCallId]);
   if (turn === undefined || segment?.kind !== "subagent") return <p className="m-auto text-ui-base text-text-muted">This helper is gone.</p>;
   const { part } = segment;
   const prompt = stringField(part, "prompt");
@@ -464,7 +516,7 @@ export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolC
           {prompt}
         </p>
       )}
-      <div data-testid="subagent-steps" className="flex min-w-0 flex-col gap-2 text-text">
+      <div data-testid="subagent-steps" className="am-rail flex min-w-0 flex-col text-text">
         {drawSegments({ threadId, turn, agentLabel: subagentTitle(part) }, segment.children)}
       </div>
       {!hasReport(segment) ? null : (
@@ -472,12 +524,22 @@ export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolC
           <SubagentReport turn={turn} segment={segment} />
         </div>
       )}
-      {running ? <TurnRunning hint={false} turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} label={activityLabel(turn.parts.filter((p) => "parent" in p && p.parent === toolCallId))} /> : null}
+      {running ? <TurnRunning turnId={`sub:${toolCallId}`} agent={agent} startedAt={isRemoteWindow() ? undefined : part.at} {...activityLine(own ?? [])} /> : null}
     </div>
   );
 }
 
 const NO_SUBAGENTS: readonly SubagentSegment[] = [];
+
+/** How far the agent's list got, at the far end of a finished turn's folded line. */
+function TasksDone({ tasks }: { tasks: NonNullable<ReturnType<typeof turnTasks>>["tasks"] }) {
+  return (
+    <span data-testid="turn-tasks-summary" className="ml-auto flex shrink-0 items-center gap-2.5 pl-4 text-ui-sm text-text-muted tabular-nums">
+      <TaskProgress tasks={tasks} className="w-22 @max-sm/panel:hidden" />
+      {doneOf(tasks)}
+    </span>
+  );
+}
 
 /** "1 of 3 done" while the turn waits for several subagents; null when it does something else. */
 const threadsLabel = (segments: readonly PartSegment[]): string | null => {
@@ -497,12 +559,13 @@ interface TurnProps {
   /** The account changed since the turn before: the message names it. */
   showAccount?: boolean;
   /** AFT-620: the thread's known command names; only these show as a command chip. */
-  knownCommands?: ReadonlySet<string>;
+  knownCommands?: ReadonlyMap<string, CommandSource>;
 }
 
 function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false, knownCommands }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
+  const agent = useTurnAgent(threadId, turn);
   const edit = useEdit(threadId, turn.turnId);
   const afterEdit = useAfterEdit(threadId, turn.turnId);
   const waitingOn = running ? turn.parts.filter((p) => p.kind === "approval" && p.decision === null) : [];
@@ -511,25 +574,42 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const awaitingAnswer = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === QUESTION_TOOL);
   // Only a plan open (plan mode's ExitPlanMode): it waits for the owner to review it.
   const awaitingPlan = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === PLAN_TOOL);
-  const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
+  const plan = useMemo(() => turnTasks(turn.parts), [turn.parts]);
+  // On a task: its card says what goes on, for how long, and holds Stop. The live line is not drawn.
+  const onTask = running && plan !== null && plan.tasks.some((t) => t.status === "in_progress");
+  // The call the live line speaks for: its row takes that line's place once it is done.
+  // While helpers work it counts them instead, and every other call keeps its row.
+  const helpers = useMemo(() => threadsLabel(segmentParts(turn.parts)), [turn.parts]);
+  const live = running && !awaitingApproval && !onTask && helpers === null ? liveCall(turn.parts) : null;
+  const segments = useMemo(() => segmentParts(turn.parts, live), [turn.parts, live]);
+  const rowIds = useMemo(() => turn.parts.flatMap((p) => (p === live ? [] : p.kind === "tool" ? [p.toolCallId] : p.kind === "reasoning" ? [p.partId] : [])), [turn.parts, live]);
+  const arrived = useArrivals(running, rowIds);
+  const doing = activityLine(turn.parts);
+  const waiting = awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined;
+  const byTask = useMemo(() => (plan === null ? null : segmentsByTask(segments, plan)), [segments, plan]);
   const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
-  const tasks = useTurnTasks(turn);
   /**
    * One flat, keyed list, so the text a turn ends on keeps its place (and its element) when the
    * turn's work folds away above it.
    */
   const renderBody = (): ReactNode[] => {
     if (!running) {
-      const { work, threads, shown, answered, pages, artifacts } = splitTurn(segments);
+      const { work: all, threads, shown, answered, pages, artifacts } = splitTurn(segments);
+      const tasks = plan === null ? null : segmentsByTask(all, plan);
+      const work = tasks === null ? all : tasks.rest;
       // A turn that stopped early, or said nothing, opens on what it did, unless its card (a
       // restart, a limit, an account) already says why and what is kept.
       const explained = marker !== null && marker.kind !== "stopped" && marker.kind !== "no-reply" && !(marker.kind === "failed" && turn.failureReason === null);
-      const open = work.length > 0 && !explained && (turn.state !== "completed" || !answered);
+      const open = all.length > 0 && !explained && (turn.state !== "completed" || !answered);
       return [
-        work.length === 0 ? null : (
-          <Fold key="work" id={turn.turnId} label={webWorkText(work) ?? workedText(turn)} byDefault={open}>
+        all.length === 0 ? null : (
+          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? <WorkCounts segments={all} /> : <TasksDone tasks={plan.tasks} />}>
             {renderSegments(work)}
-            {turn.state === "completed" || tasks === null ? null : <TasksLeft tasks={tasks} />}
+            {plan === null || tasks === null ? null : (
+              <TaskCard id={turn.turnId} tasks={plan.tasks} stepsOf={tasks.of} turn={turn.state === "completed" ? "over" : "stopped"}>
+                {renderSegments}
+              </TaskCard>
+            )}
           </Fold>
         ),
         <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
@@ -554,20 +634,52 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       const list = run;
       const id = `${turn.turnId}:${list[0]!.index}`;
       out.push(
-        tasks === null ? (
+        plan === null ? (
           <StepsCard key={`steps:${id}`} id={id} segments={list}>
             {renderSegments}
           </StepsCard>
         ) : (
           // The agent's own list is on show below; the steps behind it stay one click away.
-          <Fold key={`steps:${id}`} id={id} label={`${list.length} ${list.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far">
+          <Fold key={`steps:${id}`} id={id} label={`${list.length} ${list.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far" end={<WorkCounts segments={list} />}>
             {renderSegments(list)}
           </Fold>
         ),
       );
       run = [];
     };
-    for (const s of segments) {
+    const card =
+      plan === null || byTask === null ? null : (
+        <TaskCard
+          key="tasks"
+          id={turn.turnId}
+          tasks={plan.tasks}
+          stepsOf={byTask.of}
+          turn={awaitingApproval ? "waiting" : "running"}
+          live={
+            onTask
+              ? {
+                  turnId: turn.turnId,
+                  startedAt: isRemoteWindow() ? undefined : turn.startedAt,
+                  activity: waiting ?? [doing.label, doing.detail].filter(Boolean).join(" "),
+                  doing: turn.parts.some((p) => p.kind === "tool" && p.output === null) ? undefined : doing.label,
+                  onStop: () => void interrupt(threadId),
+                }
+              : undefined
+          }
+        >
+          {renderSegments}
+        </TaskCard>
+      );
+    // Every task done: what the agent says next follows the card.
+    const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((_, i) => plan.wrote(i)) : null;
+    let drawn = card === null;
+    for (const s of byTask?.rest ?? segments) {
+      if (!drawn && closed !== null && s.index > closed) {
+        flush();
+        flushThreads();
+        out.push(card);
+        drawn = true;
+      }
       // An open request is drawn above the composer, not here: it never breaks a run of steps.
       if (s.kind === "part" && s.part.kind === "approval" && s.part.decision === null) continue;
       if (s.kind === "subagent") {
@@ -587,7 +699,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     // The keys keep their order once the turn ends: a row that jumps ahead makes React move an app's
     // view (mcp-app-view.tsx), and a moved iframe loads again, empty.
     out.push(<SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
-    if (tasks !== null) out.push(<TaskCard key="tasks" tasks={tasks} />);
+    if (!drawn) out.push(card);
     return out;
   };
   const sources = useMemo(() => (running ? [] : turnSources(turn.parts)), [running, turn.parts]);
@@ -651,16 +763,15 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             </span>
           )}
           {userText === "" ? null : (
-            <span data-testid="message-user-text" className="whitespace-pre-wrap break-words">
+            <span data-testid="message-user-text" className="whitespace-pre-wrap break-words" onCopy={copySentWords}>
               {userCommand === null ? null : (
-                <span
-                  data-testid="message-command"
-                  className="mr-1 inline-flex items-center rounded-md bg-surface-2 px-1.5 py-px font-mono text-ui-sm text-text"
-                >
-                  /{userCommand.name}
+                <span data-testid="message-command" className="mr-1.5 inline-flex align-middle">
+                  <Token tone={commandTone(knownCommands?.get(userCommand.name) ?? "builtin", turn.agent ?? undefined)} icon={<CommandIcon source={knownCommands?.get(userCommand.name) ?? "builtin"} agent={turn.agent ?? "claude"} />}>
+                    /{userCommand.name}
+                  </Token>
                 </span>
               )}
-              {userSegments.map((s, i) => (s.tag ? <AttachmentTag key={i} tag={s.text} /> : s.text))}
+              {userSegments.map((s, i) => (s.tag ? <AttachmentTag key={i} tag={s.text} /> : splitMentions(s.text).map((m, n) => (m.mention === null ? m.text : <MentionChip key={`${i}:${n}`} mention={m.mention} />))))}
             </span>
           )}
           {/* Attribution (remote-access Task 11): a message another Mac sent, named as this Mac stored it. */}
@@ -684,13 +795,18 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ) : null}
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full gap-4 overflow-visible">
-            {renderBody()}
-            {running ? (
+            <TurnAgentContext.Provider value={agent}>
+              <ArrivalsContext.Provider value={arrived}>{renderBody()}</ArrivalsContext.Provider>
+            </TurnAgentContext.Provider>
+            {running && !onTask ? (
               <TurnRunning
                 turnId={turn.turnId}
+                agent={agent}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
-                label={threadsLabel(segments) ?? activityLabel(turn.parts)}
-                waiting={awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined}
+                label={helpers ?? doing.label}
+                detail={helpers === null ? doing.detail : undefined}
+                onStop={() => void interrupt(threadId)}
+                waiting={waiting}
               />
             ) : null}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
@@ -706,6 +822,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
         </MessageActions>
       )}
+      {turn.asked === undefined ? null : <PeerAskedNotes threadId={threadId} asked={turn.asked} />}
       {turn.summedUp !== true ? null : (
         <div role="separator" aria-label={SUMMED_UP} data-testid="thread-summed-up" className="flex items-center gap-3 text-ui-base text-text-muted">
           <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />

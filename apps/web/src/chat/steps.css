@@ -1,0 +1,178 @@
+/*
+ * A turn's work (step-row, plan-card, turn-chrome): the short line between one step's tile and the
+ * next, and the small movements of the live line and the plan card.
+ */
+.am-rail > :is([data-rail]) {
+  position: relative;
+}
+.am-rail > [data-rail]:has(+ [data-rail])::after {
+  content: "";
+  position: absolute;
+  top: 41px;
+  bottom: -5px;
+  left: 13.25px;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--sidebar-line);
+  pointer-events: none;
+}
+.am-rail > [data-rail="quiet"]:has(+ [data-rail])::after {
+  top: 24px;
+}
+/* A helper's or a task's steps: smaller tiles, closer rows. */
+.am-rail[data-dense] > [data-rail]:has(+ [data-rail])::after {
+  top: 33px;
+  bottom: -3px;
+  left: 11.25px;
+}
+.am-rail[data-dense] > [data-rail="quiet"]:has(+ [data-rail])::after {
+  top: 24px;
+}
+
+/* The word that was here, on its way out: drawn from an attribute, so the line reads as one word. */
+.am-words {
+  position: relative;
+}
+.am-words[data-was]::before {
+  content: attr(data-was) / "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .am-words[data-was]::before {
+    animation: am-word-out var(--motion-base) ease-in;
+  }
+  .am-letter {
+    display: inline-block;
+    white-space: pre;
+    animation: am-letter-in var(--motion-slow) var(--motion-easing) backwards;
+  }
+  .am-digit {
+    display: inline-block;
+    animation: am-digit-in var(--motion-base) var(--motion-easing);
+  }
+  /* The agent at work: its own logo breathes. */
+  .am-breathe {
+    animation: am-breathe 2.4s ease-in-out infinite;
+  }
+  .am-task-ring {
+    transform-origin: center;
+    animation: am-task-ring 1.1s linear infinite;
+  }
+  .am-task-check {
+    stroke-dasharray: 11;
+    animation: am-task-check var(--motion-slow) var(--motion-easing) 80ms backwards;
+  }
+}
+@keyframes am-word-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px);
+    filter: blur(3px);
+  }
+}
+@keyframes am-letter-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(3px);
+  }
+}
+@keyframes am-digit-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes am-breathe {
+  0%,
+  100% {
+    transform: scale(0.86);
+  }
+  50% {
+    transform: scale(1.04) rotate(45deg);
+  }
+}
+@keyframes am-task-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes am-task-check {
+  from {
+    stroke-dashoffset: 11;
+  }
+}
+/* A step at work: a soft ring around its tile. */
+.am-live-tile {
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* Two agents talking: the line between their logos, and the question on its way. */
+.am-pair {
+  position: relative;
+  width: 18px;
+  height: 1.5px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+}
+.am-pair[data-state="broken"] {
+  background: repeating-linear-gradient(90deg, var(--status-waiting-fg) 0 3px, transparent 3px 6px);
+}
+.am-pair[data-state="live"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -1.75px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--status-running-fg);
+}
+/* Several asked at once: from the asker's logo to each of them. */
+.am-branch::before {
+  content: "";
+  position: absolute;
+  left: -28.75px;
+  top: -6px;
+  width: 20px;
+  height: 26px;
+  border: solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 8px;
+}
+.am-branch:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: -28.75px;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-pair[data-state="live"]::before {
+    animation: am-pair 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+@keyframes am-pair {
+  0% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(13px);
+    opacity: 0;
+  }
+}

@@ -9,6 +9,8 @@ import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as StackDb from "../db/card-stacks.js";
+import * as SlotDb from "../db/worktree-slots.js";
 import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
@@ -23,6 +25,28 @@ import { projectProfileState } from "./project-profile-store.js";
 import * as ScheduledStore from "../scheduled/store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
+import { cardRiskOfRow, effectiveRisk } from "./risk-policy.js";
+import {
+  computeEnvFingerprint,
+  computeInputsHash,
+  isGitWorktreeClean,
+  lookupReusablePass,
+  readGitTreeBlobs,
+  readGitTreeSha,
+  recordAndCompareStep,
+  saveCheckAttestation,
+} from "./workflow-v2.js";
+import {
+  acquireMergeWarmSlot,
+  mergeBatchSizeFor,
+  resolveMechanicalConflictDetached,
+  resolvePreMergeHeavyChecks,
+  runHiddenHoldoutChecks,
+  runPostMergeDeferredChecks,
+} from "./workflow-v2-runtime.js";
+import { harnessGit } from "../git/worktree.js";
+import { mergeTree } from "../git/merge.js";
+import { readHeads } from "../git/sync.js";
 import {
   mainRedHoldLine,
   makeMergeQueue,
@@ -51,9 +75,14 @@ export const startMergeQueue = (
   scope: Scope.Scope,
   /** AFT-629: where each merge check runs (its placement) and its run on a runner. Absent: this Mac. */
   runner?: MergeQueueDeps["runner"],
+  /** Server's resolved dataDir (used to enforce sandbox-denied containment for hidden holdout checks — B3). */
+  dataDir?: string,
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
+    let queueRef: MergeQueue | null = null;
+    // Board Workflow v2.1 (M2): recover any stale busy/broken warm worktree slots from a prior crash/restart.
+    yield* SlotDb.recoverStaleSlots(new Date().toISOString()).pipe(withDb, Effect.catchCause(() => Effect.void));
     const orElse =
       <A>(fallback: A) =>
       <E>(effect: Effect.Effect<A, E>): Effect.Effect<A> =>
@@ -78,6 +107,7 @@ export const startMergeQueue = (
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
           hadWorktree: Option.isSome(w),
+          risk: effectiveRisk(cardRiskOfRow(row)),
           worktree:
             active === null
               ? null
@@ -233,8 +263,62 @@ export const startMergeQueue = (
             // Harness 2026-12-15: a "Flaky: …" fix card's proof (its newest test run repeated its
             // test N times, every one passing first time) counts toward the release once merged.
             yield* flakyFixMergedWrite(cardId).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
+            // Board Workflow v2.1: release any stacked child links whose parent just landed on main.
+            yield* StackDb.removeStackEntry(cardId).pipe(withDb, orElse<void>(undefined));
+            const stackedChildren = yield* StackDb.listChildren(cardId).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string }>>([]));
+            for (const child of stackedChildren) {
+              yield* StackDb.removeStackEntry(child.cardId).pipe(withDb, orElse<void>(undefined));
+            }
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
+            // Board Workflow v2.1: if the project opted into `optimisticPostMerge`, run deferred
+            // heavy/post-merge checks asynchronously in an isolated warm slot after landing.
+            if (card.value.mergedSha !== null) {
+              const mergedSha = card.value.mergedSha;
+              const mergedCard = card.value;
+              yield* Effect.gen(function* () {
+                const project = Option.getOrNull(yield* Projects.get(mergedCard.projectId).pipe(withDb));
+                if (project === null) return;
+                const pm = yield* projectProfileState(mergedCard.projectId).pipe(
+                  withDb,
+                  Effect.map((s) => s.profile.packageManager),
+                  orElse<ProjectPackageManager>("pnpm"),
+                );
+                const projectEnv = yield* board.projectRunEnv(mergedCard.projectId);
+                const postOutcome = yield* runPostMergeDeferredChecks({
+                  projectId: mergedCard.projectId,
+                  cardId: mergedCard.id,
+                  repoRoot: project.path,
+                  mergedSha,
+                  mainRef: Option.isSome(w) ? (w.value.baseRef ?? "HEAD") : "HEAD",
+                  changedFiles: [],
+                  risk: effectiveRisk(cardRiskOfRow(mergedCard)),
+                  packageManager: pm,
+                  projectEnv,
+                  sandboxFor: (treePath) => chat.harnessSandbox(mergedCard.projectId, treePath),
+                }).pipe(withDb);
+                if (postOutcome.ran && !postOutcome.passed) {
+                  yield* CardActivity.add(
+                    mergedCard.id,
+                    `Post-merge verification failed (${postOutcome.failedCheck}): ${postOutcome.detail.slice(0, 300)}`,
+                  ).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void));
+                  yield* board
+                    .emitWakeNotice({
+                      kind: "card-merge-held",
+                      projectId: mergedCard.projectId,
+                      cardId: mergedCard.id,
+                      title: mergedCard.title,
+                      summary: `Post-merge check "${postOutcome.failedCheck}" failed after merge.`,
+                    })
+                    .pipe(Effect.catchCause(() => Effect.void));
+                  if (postOutcome.autoRevert && queueRef !== null) {
+                    yield* queueRef
+                      .revert(mergedCard.id, `Auto-reverted: post-merge check "${postOutcome.failedCheck}" failed`)
+                      .pipe(Effect.catchCause(() => Effect.void));
+                  }
+                }
+              }).pipe(Effect.catchCause(() => Effect.void), Effect.forkIn(scope));
+            }
           }
         }),
       changed: (projectId) => board.changed(projectId),
@@ -285,6 +369,7 @@ export const startMergeQueue = (
               queuedBy: row.mergeQueuedBy,
               mergeQueuedAt: row.mergeQueuedAt,
               hadWorktree: w !== undefined,
+              risk: effectiveRisk(cardRiskOfRow(row)),
               worktree:
                 active === null
                   ? null
@@ -334,8 +419,209 @@ export const startMergeQueue = (
         }).pipe(orElse<string | null>(null)),
       paused: (projectId) =>
         Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
+      // Board Workflow v2.1: live Pass Reuse (merge-clean trust tier ONLY — never reuses
+      // agent-writable worktree attestations), Step/CPU Telemetry, Stack Ordering, and Wake Notices.
+      attestations: {
+        canReuse: ({ projectId, cardId, treePath, baseSha, check }) =>
+          Effect.gen(function* () {
+            const clean = yield* Effect.promise(() => isGitWorktreeClean(treePath));
+            if (!clean) return false;
+            const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
+            const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
+            const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
+            const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
+            const reuse = yield* lookupReusablePass({
+              projectId,
+              cardId,
+              targetTreeSha: treeSha,
+              check: { id: check.label, inputs: undefined },
+              inputsHash,
+              envFingerprint,
+              worktreeClean: clean,
+              mainHeadSha: baseSha,
+            }).pipe(withDb);
+            return reuse.reuse;
+          }).pipe(orElse(false)),
+        record: ({ projectId, cardId, treePath, baseSha, check, passed, durationMs }) =>
+          Effect.gen(function* () {
+            const clean = yield* Effect.promise(() => isGitWorktreeClean(treePath));
+            if (!clean) return;
+            const treeSha = yield* Effect.promise(() => readGitTreeSha(treePath, "HEAD"));
+            const blobs = yield* Effect.promise(() => readGitTreeBlobs(treePath, treeSha));
+            const inputsHash = computeInputsHash({ command: check.command, dir: check.dir, inputs: undefined, blobs });
+            const envFingerprint = computeEnvFingerprint({ extra: { trustTier: "merge-clean" } });
+            yield* saveCheckAttestation({
+              projectId,
+              cardId,
+              treeSha,
+              baseSha,
+              checkId: check.label,
+              inputsHash,
+              envFingerprint,
+              status: passed ? "passed" : "failed",
+              durationMs,
+            }).pipe(withDb);
+          }).pipe(Effect.asVoid, orElse<void>(undefined)),
+      },
+      stepTelemetry: ({ projectId, cardId, stepName, wallMs, passed }) =>
+        recordAndCompareStep({
+          projectId,
+          cardId,
+          runKind: "merge",
+          stepName,
+          wallMs,
+          status: passed ? "passed" : "failed",
+        }).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
+      stacks: (projectId) =>
+        Effect.gen(function* () {
+          const entries = yield* StackDb.listProjectStacks(projectId);
+          if (entries.length === 0) return [];
+          const rows = yield* Cards.listByProject(projectId);
+          const rowById = new Map(rows.map((r) => [r.id, r]));
+          const active: Array<{ readonly cardId: string; readonly parentCardId: string }> = [];
+          for (const e of entries) {
+            const parent = rowById.get(e.parentCardId);
+            const child = rowById.get(e.cardId);
+            const parentDone =
+              parent === undefined ||
+              parent.column === "done" ||
+              parent.attention === "cancelled" ||
+              parent.mergeState === "merged";
+            const dependencyRemoved = child === undefined || !child.dependsOn.includes(e.parentCardId);
+            if (parentDone || dependencyRemoved) {
+              // Permanently clean up obsolete stack links so child cards never wait forever.
+              yield* StackDb.removeStackEntry(e.cardId).pipe(Effect.catchCause(() => Effect.void));
+              continue;
+            }
+            active.push(e);
+          }
+          return active;
+        }).pipe(withDb, orElse<ReadonlyArray<{ readonly cardId: string; readonly parentCardId: string }>>([])),
+      onWakeNotice: (notice) => board.emitWakeNotice(notice).pipe(orElse<void>(undefined)),
+      // Board Workflow v2.1 (Phase 1): Fixed-Path Warm Worktree Slot Pool when enabled in aftermath.workflow.json.
+      worktreePool: {
+        acquire: ({ projectId, cardId, commitSha, mainRef }) =>
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+            if (project === null) return null;
+            const slot = yield* acquireMergeWarmSlot({
+              projectId,
+              repoRoot: project.path,
+              cardId,
+              commitSha,
+              mainRef,
+            }).pipe(withDb);
+            if (slot === null) return null;
+            return {
+              slotId: slot.slotId,
+              path: slot.path,
+              preserveOnReset: slot.preserveOnReset,
+              release: (poisoned: boolean) => slot.release(poisoned).pipe(withDb, orElse<void>(undefined)),
+            };
+          }).pipe(
+            orElse<{
+              readonly slotId: string;
+              readonly path: string;
+              readonly preserveOnReset?: ReadonlyArray<string>;
+              readonly release: (poisoned: boolean) => Effect.Effect<void>;
+            } | null>(null),
+          ),
+      },
+      // Board Workflow v2.1 (Phase 4, B5/B6): Detached-index C0-safe deterministic in-queue conflict fixer.
+      resolveConflict: ({ projectId, baseSha, headSha, targetSha, cardRisk }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return { resolved: false as const, reason: "project not found" };
+          return yield* resolveMechanicalConflictDetached({
+            repoRoot: project.path,
+            baseSha,
+            headSha,
+            targetSha,
+            cardRisk,
+          });
+        }).pipe(
+          orElse<Effect.Success<ReturnType<typeof resolveMechanicalConflictDetached>>>({
+            resolved: false,
+            reason: "conflict fixer failed",
+          }),
+        ),
+      // Board Workflow v2.1: run `tier2PreMerge` heavy checks from `aftermath.workflow.json` pre-merge.
+      workflowHeavyChecks: ({ projectId, treePath, targetSha, changedFiles: files, risk }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) {
+            return { kind: "error" as const, reason: "Project not found while resolving workflow heavy checks." };
+          }
+          return yield* resolvePreMergeHeavyChecks({
+            repoRoot: project.path,
+            treePath,
+            targetSha,
+            changedFiles: files,
+            risk,
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.succeed({
+                  kind: "error" as const,
+                  reason: `Workflow heavy checks failed: ${Cause.pretty(cause).split("\n")[0] ?? "internal error"}`,
+                }),
+          ),
+        ),
+      // Board Workflow v2.1 (Phase 5, B3): Repo-external Hidden Holdout Verification Checks (fail-closed).
+      hiddenChecks: ({ projectId, treePath }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return { passed: false, label: "hidden-checks", sanitizedNote: "Project not found for hidden checks." };
+          const policy = yield* chat.harnessSandbox(projectId, treePath);
+          return yield* runHiddenHoldoutChecks({
+            repoRoot: project.path,
+            dataDir: dataDir ?? process.env.AFTERMATH_DATA_DIR,
+            treePath,
+            sandbox: policy,
+          });
+        }).pipe(
+          orElse<{ readonly passed: boolean; readonly label?: string; readonly sanitizedNote?: string }>({
+            passed: false,
+            label: "hidden-checks",
+            sanitizedNote: "Hidden verification checks encountered an unexpected error.",
+          }),
+        ),
+      // Board Workflow v2.1 (Phase 4): Merge Train batching + binary-search bisect when batchSize > 1.
+      mergeTrain: {
+        batchSize: (projectId) =>
+          Projects.get(projectId).pipe(
+            withDb,
+            Effect.flatMap((p) => (Option.isSome(p) ? mergeBatchSizeFor(p.value.path) : Effect.succeed(1))),
+            orElse(1),
+          ),
+        verifyBatch: ({ projectId, cards }) =>
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+            if (project === null) return { passed: true };
+            const git = Option.getOrNull(yield* harnessGit(project.path).pipe(Effect.option));
+            if (git === null) return { passed: true };
+            const head = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+            if (head === null) return { passed: true };
+            // Verify every card in the batch merges cleanly against current HEAD without conflicts.
+            for (const c of cards) {
+              if (c.worktree === null) continue;
+              const cardHead = yield* git
+                .run(c.worktree.path, ["rev-parse", "HEAD"], { readOnly: true })
+                .pipe(Effect.map((s) => s.trim()), Effect.orElseSucceed(() => ""));
+              if (cardHead === "") continue;
+              const t = Option.getOrNull(yield* mergeTree(git, head.head, cardHead).pipe(Effect.option));
+              if (t !== null && (t.kind === "conflict" || t.kind === "error")) {
+                return { passed: false, reason: `Batch conflict on card ${c.id}` };
+              }
+            }
+            return { passed: true };
+          }).pipe(orElse<{ readonly passed: boolean; readonly reason?: string }>({ passed: true })),
+      },
     };
     const queue = makeMergeQueue(deps, scope);
+    queueRef = queue;
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.
     board.setMergeHooks({
       kick: queue.kick,

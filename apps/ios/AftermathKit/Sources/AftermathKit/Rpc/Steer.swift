@@ -46,6 +46,8 @@ public enum SteerCall: Equatable, Sendable {
     /// nil: the model's default.
     case setEffort(threadId: String, effort: String?)
     case pin(threadId: String, pinned: Bool)
+    /// Pinned or not, and that part of the list as it now stands.
+    case place(threadId: String, pinned: Bool, order: [String])
     case rename(threadId: String, title: String)
     case archive(threadId: String)
     /// `done`, `later` (until something changes in the thread), or nil to clear the mark.
@@ -69,6 +71,7 @@ public enum SteerCall: Equatable, Sendable {
         case .setMode: return RpcTag.setPermissionMode
         case .setEffort: return RpcTag.setThreadEffort
         case .pin: return RpcTag.setThreadPinned
+        case .place: return RpcTag.placeThread
         case .rename: return RpcTag.renameThread
         case .archive: return RpcTag.setThreadArchived
         case .mark: return RpcTag.setThreadTriage
@@ -103,6 +106,8 @@ public enum SteerCall: Equatable, Sendable {
             return .object(["threadId": .string(threadId), "effort": effort.map { .string($0) } ?? .null])
         case let .pin(threadId, pinned):
             return .object(["threadId": .string(threadId), "pinned": .bool(pinned)])
+        case let .place(threadId, pinned, order):
+            return .object(["threadId": .string(threadId), "pinned": .bool(pinned), "order": .array(order.map { .string($0) })])
         case let .rename(threadId, title):
             return .object(["threadId": .string(threadId), "title": .string(title)])
         case let .archive(threadId):

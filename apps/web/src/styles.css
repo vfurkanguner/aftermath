@@ -931,6 +931,13 @@
 [data-turn-state]:not([data-turn-state="running"]) {
   content-visibility: auto;
 }
+/*
+ * The newest turns always render: a chat opens at its end, and turns that first came in at the
+ * 600 px placeholder would jump to their real height a frame after the open.
+ */
+[data-turn-key]:nth-last-child(-n + 4) > * > [data-turn-state] {
+  content-visibility: visible;
+}
 
 /*
  * Inside the virtualized turn list the virtualizer must measure a turn's real height, not the
@@ -1204,6 +1211,20 @@
   color: var(--bg);
 }
 
+/* The words just sent, on their way off the composer (`chat/sent-text-motion.ts`). */
+.am-sent-text {
+  position: fixed;
+  z-index: 30;
+  margin: 0;
+  overflow: hidden;
+  border: 0 solid transparent;
+  pointer-events: none;
+  user-select: none;
+}
+.am-sent-text::before {
+  content: attr(data-text);
+}
+
 /* A turn born live: fades in once from a few pixels below. History never carries the class. */
 .am-enter {
   animation: am-slide-from-bottom var(--motion-base) var(--motion-easing);
@@ -1232,6 +1253,8 @@
 }
 .am-collapse > .am-collapse-inner {
   min-height: 0;
+  /* A grid item is otherwise as wide as its longest unbroken line: a long command would leave its card. */
+  min-width: 0;
 }
 
 /*

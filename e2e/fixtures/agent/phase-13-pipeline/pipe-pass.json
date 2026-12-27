@@ -3,7 +3,9 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "tests/card.e2e.ts" },
+      "input": {
+        "file_path": "tests/card.e2e.ts"
+      },
       "output": "Wrote tests/card.e2e.ts",
       "apply": [
         {
@@ -14,11 +16,26 @@
       ]
     },
     {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'tests/card.e2e.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'tests/card.e2e.ts' || true"
+      ]
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
-      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+      "input": {
+        "verdict": "approve",
+        "summary": "Looks right.",
+        "findings": "[]"
+      }
     },
-    { "type": "text", "text": "Done." }
+    {
+      "type": "text",
+      "text": "Done."
+    }
   ]
 }

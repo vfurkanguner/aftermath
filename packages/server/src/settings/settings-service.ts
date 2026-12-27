@@ -1,4 +1,8 @@
 import {
+  AGENT_CLI_DEFAULTS,
+  AGENT_CLI_SETTINGS_KEY,
+  AgentCliPrefs,
+  type AgentCliStatus,
   ATTACHMENT_CAP_CEILING,
   ATTACHMENT_CAP_FLOOR,
   ATTACHMENT_DEFAULTS,
@@ -79,6 +83,7 @@ export interface SettingsPatch {
   readonly onboarding?: OnboardingPrefs;
   readonly sessionSearch?: SessionSearchPrefs;
   readonly chat?: ChatPrefs;
+  readonly agentCli?: AgentCliPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -99,6 +104,8 @@ export interface SettingsServiceShape {
   readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
   /** The release update's state, published with the settings (the rail's update tile). Not stored. */
   readonly setReleaseUpdate: (view: ReleaseUpdateView) => Effect.Effect<void>;
+  /** The agent CLIs' state, published with the settings. Not stored. */
+  readonly setAgentCliStatus: (status: AgentCliStatus) => Effect.Effect<void>;
   /** The release updater registers the owner's "Restart to update" here once it runs. */
   readonly onInstallRelease: (install: () => void) => void;
   /** `InstallReleaseUpdate`: hands the owner's consent to the release updater (none: a no-op). */
@@ -170,6 +177,7 @@ const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(Attac
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
 const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatPrefs));
+const decodeAgentCli = Schema.decodeUnknownOption(Schema.fromJsonString(AgentCliPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
@@ -302,6 +310,7 @@ export const settingsServiceLayer = (
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
         sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
         chat: yield* load(CHAT_SETTINGS_KEY, decodeChat, CHAT_DEFAULTS),
+        agentCli: yield* load(AGENT_CLI_SETTINGS_KEY, decodeAgentCli, AGENT_CLI_DEFAULTS),
         keepingAwake: false,
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
@@ -391,6 +400,8 @@ export const settingsServiceLayer = (
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
               sessionSearch: patch.sessionSearch ?? current.sessionSearch,
               chat: patch.chat ?? current.chat,
+              agentCli: patch.agentCli ?? current.agentCli,
+              ...(current.agentCliStatus === undefined ? {} : { agentCliStatus: current.agentCliStatus }),
               keepingAwake: current.keepingAwake ?? false,
               ...(current.releaseUpdate === undefined ? {} : { releaseUpdate: current.releaseUpdate }),
               // Every accepted path was just validated; untouched paths keep their last check.
@@ -444,6 +455,9 @@ export const settingsServiceLayer = (
                     if (patch.chat !== undefined) {
                       yield* Settings.set(CHAT_SETTINGS_KEY, encodeJson(next.chat));
                     }
+                    if (patch.agentCli !== undefined) {
+                      yield* Settings.set(AGENT_CLI_SETTINGS_KEY, encodeJson(next.agentCli));
+                    }
                   }),
                 )
                 .pipe(Effect.orDie);
@@ -470,6 +484,13 @@ export const settingsServiceLayer = (
             writes,
             Effect.suspend(() =>
               JSON.stringify(base.releaseUpdate) === JSON.stringify(view) ? Effect.void : publish({ ...base, releaseUpdate: view }),
+            ),
+          ),
+        setAgentCliStatus: (status) =>
+          Semaphore.withPermit(
+            writes,
+            Effect.suspend(() =>
+              JSON.stringify(base.agentCliStatus) === JSON.stringify(status) ? Effect.void : publish({ ...base, agentCliStatus: status }),
             ),
           ),
         onInstallRelease: (install) => {

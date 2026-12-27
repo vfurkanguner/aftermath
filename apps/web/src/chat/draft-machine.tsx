@@ -11,7 +11,7 @@ import { useCloudFrom } from "@/machines/cloud-promo";
 import { useCloudWindow } from "@/machines/cloud-setup";
 import { stateBadge, TONE_TEXT } from "@/machines/machine-words";
 import { openSettingsTab } from "@/settings/settings-store";
-import { CHIP_CLASS } from "./composer-controls";
+import { UNDER_CLASS, UNDER_NAME_CLASS } from "./composer-controls";
 import { type DraftPlace, draftPlace, setNewThreadPlace } from "./draft-place";
 import { blockedBy, groupMachines } from "./machine-groups";
 import { MACHINE_ICON, useMachines } from "./move-targets";
@@ -92,15 +92,15 @@ export function DraftMachinePicker({ place, disabled, onCloud }: { readonly plac
           data-place={place.send}
           aria-label={fill(COPY.label, { name })}
           title={fill(COPY.label, { name })}
-          className={cn(CHIP_CLASS, "min-w-0 shrink gap-1.5 overflow-hidden data-[state=open]:bg-s3-fill")}
+          className={cn(UNDER_CLASS, "min-w-0 shrink overflow-hidden data-[state=open]:bg-s3-fill")}
         >
           {badge === null ? (
-            <Icon name={place.machine === null ? (place.send === "here" ? "computer" : "cloud") : MACHINE_ICON[place.machine.kind]} size="sm" className="text-text-muted" aria-hidden="true" />
+            <Icon name={place.machine === null ? (place.send === "here" ? "computer" : "cloud") : MACHINE_ICON[place.machine.kind]} size="sm" aria-hidden="true" />
           ) : (
             <Icon name={badge.icon} size="sm" className={cn(TONE_TEXT[badge.tone], badge.motion === "spin" && "motion-safe:animate-spin")} aria-hidden="true" />
           )}
-          <span className="min-w-0 truncate @max-md/panel:hidden">{name}</span>
-          <Icon name="chevronDown" size="sm" className="text-text-muted @max-md/panel:hidden" aria-hidden="true" />
+          <span className={cn("min-w-0 truncate", UNDER_NAME_CLASS)}>{name}</span>
+          <Icon name="chevronDown" size="sm" aria-hidden="true" />
         </Button>
       }
     />

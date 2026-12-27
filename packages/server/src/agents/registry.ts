@@ -47,6 +47,28 @@ export const AGY_READ_DIRS = ["antigravity-cli", "config"] as const;
 export const AGY_WRITE_DIRS = ["antigravity-cli/log", "antigravity-cli/conversations"] as const;
 
 /**
+ * Muse and agy resolve host names through the system resolver's socket (measured 2026-12-17 and
+ * 2026-12-27: with every unix-socket connect denied, Muse's model stream retried forever and agy's
+ * turns failed). The suite profile denies those connects (`docker.sock` and the like); this re-opens
+ * only the DNS resolver's own socket, after that deny, so nothing else is reachable.
+ */
+export const DNS_RULE = '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))';
+
+/** The macOS login keychain file (its items stay encrypted, and each one's access list decides which app opens it). */
+const LOGIN_KEYCHAIN = "Library/Keychains/login.keychain-db";
+
+/**
+ * What agy's Google login needs on macOS besides `DNS_RULE` (measured 2026-12-27: without both, every
+ * sandboxed turn fails "not signed in"; owner ruling of that day, as Muse's):
+ * - read only, the login keychain file, where agy keeps the login. The rest of `~/Library/Keychains`
+ *   stays read-denied.
+ * - that `~/.gemini/antigravity-unified-session` exists: an empty marker that sends agy to the
+ *   keychain. Its metadata only; the rest of `~/.gemini` stays as `AGY_READ_DIRS` says.
+ */
+export const AGY_READ_PATHS = [LOGIN_KEYCHAIN] as const;
+export const AGY_LOGIN_MARKER = "antigravity-unified-session";
+
+/**
  * A sandboxed Antigravity turn: the whole `agy acp` child under the turn's policy (seatbelt on
  * macOS, bubblewrap on Linux), as a sandboxed suite runs; `~/.gemini` opened only as
  * `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. Null on any other platform: the turn is refused.
@@ -59,7 +81,14 @@ export const confineAntigravity = (
   home: string = homedir(),
 ): readonly [string, ReadonlyArray<string>] | null => {
   if (platform !== "darwin" && platform !== "linux") return null;
-  return sandboxedArgv(suiteSandboxFor(antigravityPolicy(policy, home), platform), file, args);
+  const sandbox = suiteSandboxFor(antigravityPolicy(policy, home), platform);
+  const marker = join(home, GEMINI_DIR, AGY_LOGIN_MARKER);
+  const markers = [...new Set([marker, realpathOrSelf(marker)])].map((path) => `(literal ${JSON.stringify(path)})`).join(" ");
+  return sandboxedArgv(
+    sandbox.kind === "seatbelt" ? { ...sandbox, profile: `${sandbox.profile}\n${DNS_RULE}\n(allow file-read-metadata ${markers})` } : sandbox,
+    file,
+    args,
+  );
 };
 
 /**
@@ -103,7 +132,7 @@ export const MUSE_WRITE_PATHS = [
  *   stay encrypted and each item's own access list still decides which app may open it. The
  *   rest of `~/Library/Keychains` stays read-denied.
  */
-export const MUSE_READ_PATHS = [".codex/skills", "Library/Keychains/login.keychain-db"] as const;
+export const MUSE_READ_PATHS = [".codex/skills", LOGIN_KEYCHAIN] as const;
 
 /** The turn's policy with Muse's runtime state (`MUSE_WRITE_PATHS`) writable and its skill reads re-opened. */
 export const musePolicy = (policy: SandboxPolicy, home: string = homedir()): SandboxPolicy => {
@@ -116,17 +145,9 @@ export const musePolicy = (policy: SandboxPolicy, home: string = homedir()): San
 };
 
 /**
- * Muse resolves host names through the system resolver's socket (measured 2026-12-17: with every
- * unix-socket connect denied, its model stream retried forever). The suite profile denies those
- * connects (`docker.sock` and the like); this re-opens only the DNS resolver's own socket, after
- * that deny, so nothing else is reachable.
- */
-export const MUSE_DNS_RULE = '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))';
-
-/**
  * A sandboxed Muse turn: the whole `muse acp` child under the turn's policy (seatbelt on macOS,
  * bubblewrap on Linux), as a sandboxed suite runs, with `MUSE_WRITE_PATHS` writable and, on
- * macOS, the DNS resolver's socket (`MUSE_DNS_RULE`). Null on any other platform: the turn is
+ * macOS, the DNS resolver's socket (`DNS_RULE`). Null on any other platform: the turn is
  * refused.
  */
 export const confineMuse = (
@@ -138,12 +159,13 @@ export const confineMuse = (
 ): readonly [string, ReadonlyArray<string>] | null => {
   if (platform !== "darwin" && platform !== "linux") return null;
   const sandbox = suiteSandboxFor(musePolicy(policy, home), platform);
-  return sandboxedArgv(sandbox.kind === "seatbelt" ? { ...sandbox, profile: `${sandbox.profile}\n${MUSE_DNS_RULE}` } : sandbox, file, args);
+  return sandboxedArgv(sandbox.kind === "seatbelt" ? { ...sandbox, profile: `${sandbox.profile}\n${DNS_RULE}` } : sandbox, file, args);
 };
 
 /** The turn's policy with `~/.gemini` opened for agy as `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. */
 export const antigravityPolicy = (policy: SandboxPolicy, home: string = homedir()): SandboxPolicy => {
-  const spellings = (rel: string) => [...new Set([join(home, GEMINI_DIR, rel), realpathOrSelf(join(home, GEMINI_DIR, rel))])];
+  const spellingsOf = (path: string) => [...new Set([path, realpathOrSelf(path)])];
+  const spellings = (rel: string) => spellingsOf(join(home, GEMINI_DIR, rel));
   const gemini = spellings("");
   const writable = AGY_WRITE_DIRS.flatMap(spellings);
   // `~/.gemini` leaves the write denies only: writes there are then refused by the profile's
@@ -154,7 +176,7 @@ export const antigravityPolicy = (policy: SandboxPolicy, home: string = homedir(
     allowWrite: [...policy.allowWrite, ...writable],
     denyWrite: policy.denyWrite.filter((path) => !gemini.some((dir) => atOrUnder(path, dir))),
     denyRead: [...new Set([...policy.denyRead, ...gemini])],
-    allowRead: [...policy.allowRead, ...AGY_READ_DIRS.flatMap(spellings)],
+    allowRead: [...policy.allowRead, ...AGY_READ_DIRS.flatMap(spellings), ...AGY_READ_PATHS.flatMap((rel) => spellingsOf(join(home, rel)))],
   };
 };
 
@@ -209,6 +231,8 @@ export class AgentRegistry extends Context.Service<
      * its accounts' sign-in (sealed JSON, `antigravitySignInOf`) from the same source.
      */
     readonly setApiKeySource: (source: (account: AccountContext) => Promise<string | null>) => void;
+    /** The CLI updater's gate: awaited before each turn of an agent whose CLI it replaces. */
+    readonly setCliGate: (gate: (id: AgentId) => Promise<void>) => void;
   }
 >()("aftermath/AgentRegistry") {}
 
@@ -283,11 +307,13 @@ export const agentRegistryLayer = (
       // Codex: the real `codex app-server`, or (E2E) the scripted agent under Codex's name, so a
       // Codex chat or card replays the same fixtures. Its children go into `agent-pids` as Claude's.
       let apiKeySource: ((account: AccountContext) => Promise<string | null>) | undefined;
+      let cliGate: ((id: AgentId) => Promise<void>) | undefined;
       const codex =
         scriptedAgentDir === undefined
           ? makeCodexAdapter({
               ...agentChildHooks,
               endProcessTree: endThreadTree,
+              beforeSpawn: () => cliGate?.("codex") ?? Promise.resolve(),
               apiKey: (account) => apiKeySource?.(account) ?? Promise.resolve(null),
             })
           : makeScriptedAdapter(scriptedAgentDir, {
@@ -301,6 +327,7 @@ export const agentRegistryLayer = (
           ? makeAntigravityAdapter({
               ...agentChildHooks,
               endProcessTree: endThreadTree,
+              beforeSpawn: () => cliGate?.("antigravity") ?? Promise.resolve(),
               signIn: async (account) => antigravitySignInOf((await apiKeySource?.(account)) ?? null),
               confine: (policy, file, args) => confineAntigravity(policy, file, args),
             })
@@ -341,6 +368,9 @@ export const agentRegistryLayer = (
         },
         setApiKeySource: (source) => {
           apiKeySource = source;
+        },
+        setCliGate: (gate) => {
+          cliGate = gate;
         },
       });
     }),

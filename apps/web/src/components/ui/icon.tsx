@@ -3,6 +3,7 @@
  * `@phosphor-icons/react` (token-check.test.ts enforces it). Each glyph is imported from its own
  * entry (`@phosphor-icons/react/<Name>`), so the bundle holds only the glyphs named below.
  */
+import type { Ref } from "react";
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
 import { ChalkboardSimpleIcon } from "@phosphor-icons/react/ChalkboardSimple";
 import { DiamondIcon } from "@phosphor-icons/react/Diamond";
@@ -45,6 +46,7 @@ import { AtIcon } from "@phosphor-icons/react/At";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
 import { BinocularsIcon } from "@phosphor-icons/react/Binoculars";
 import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
+import { BrainIcon } from "@phosphor-icons/react/Brain";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
 import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
@@ -411,6 +413,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   bug: BugIcon,
   organization: BuildingsIcon,
   tool: WrenchIcon,
+  thought: BrainIcon,
   priorityUrgent: SirenIcon,
   priorityHigh: CellSignalHighIcon,
   priorityMedium: CellSignalMediumIcon,
@@ -467,6 +470,7 @@ const PX: Record<IconSize, number> = { sm: 14, md: 16, lg: 20, auto: 24 };
 export type IconTone = IconWeightName;
 
 export type IconProps = Omit<PhosphorProps, "size" | "weight" | "ref"> & {
+  readonly ref?: Ref<SVGSVGElement>;
   readonly name: IconName;
   readonly size?: IconSize;
   readonly weight?: IconTone;

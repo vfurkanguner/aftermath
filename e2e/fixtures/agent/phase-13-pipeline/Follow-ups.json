@@ -3,9 +3,25 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "src/polish.ts" },
+      "input": {
+        "file_path": "src/polish.ts"
+      },
       "output": "Wrote src/polish.ts",
-      "apply": [{ "op": "write", "path": "src/polish.ts", "text": "export const polish = 1;\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/polish.ts",
+          "text": "export const polish = 1;\n"
+        }
+      ]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'src/polish.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'src/polish.ts' || true"
+      ]
     },
     {
       "type": "turnTool",
@@ -28,6 +44,9 @@
         "previous": "[{\"finding\":1,\"status\":\"not-fixed\"}]"
       }
     },
-    { "type": "text", "text": "Done." }
+    {
+      "type": "text",
+      "text": "Done."
+    }
   ]
 }

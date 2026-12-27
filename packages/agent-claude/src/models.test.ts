@@ -38,3 +38,25 @@ test("the built-in catalog: Opus offers effort with High by default, Haiku none"
   expect(CLAUDE_MODELS.find((m) => m.id === "claude-opus-5-5")?.efforts).toContain("low");
   expect(CLAUDE_MODELS.find((m) => m.id === "claude-haiku-5-5")?.efforts).toBeUndefined();
 });
+
+test("a model the CLI offers and the built-in list lacks is added above its older sibling", () => {
+  const effort = { supportsEffort: true, supportedEffortLevels: ["low", "high"] };
+  const models = claudeModelsFromSdk(CLAUDE_MODELS, [
+    sdkRow("sonnet", { resolvedModel: "claude-sonnet-9-1", ...effort }),
+    sdkRow("claude-sonnet-9-2"),
+    // Older versions the CLI still runs stay out of the picker.
+    sdkRow("claude-opus-4-6", effort),
+    sdkRow("claude-sonnet-5"),
+    sdkRow("nova", { resolvedModel: "claude-nova-1-20270101" }),
+    sdkRow("opus[1m]", { resolvedModel: "claude-opus-9-9[1m]" }),
+    sdkRow("haiku", { resolvedModel: "claude-haiku-5-5-20261001" }),
+  ]);
+  const ids = models.map((m) => m.id);
+  expect(models.filter((m) => !CLAUDE_MODELS.some((b) => b.id === m.id))).toEqual([
+    { id: "claude-sonnet-9-2", label: "Sonnet 9.2" },
+    { id: "claude-sonnet-9-1", label: "Sonnet 9.1", efforts: ["low", "high"], defaultEffort: "high" },
+    { id: "claude-nova-1", label: "Nova 1" },
+  ]);
+  expect(ids.indexOf("claude-sonnet-9-1")).toBe(ids.indexOf("claude-sonnet-5-5") - 1);
+  expect(ids.indexOf("claude-nova-1")).toBe(ids.indexOf("opus") - 1);
+});

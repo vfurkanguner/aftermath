@@ -180,6 +180,11 @@ export const Account = Schema.Struct({
   managed: Schema.Boolean,
   shareSetup: Schema.Boolean,
   status: Schema.Literals(ACCOUNT_STATUSES),
+  /**
+   * Only while `unknown`: this start's check found no login (signed out, or its CLI is missing).
+   * Absent when it was not checked, or the check did not answer.
+   */
+  signedOut: Schema.optionalKey(Schema.Boolean),
   /** When `status` was last set; `null` while `unknown`. */
   statusAt: Schema.NullOr(Schema.String),
   /** "Not this account's login": an init reported a credential source that is not the account's. */
@@ -198,6 +203,10 @@ export const Account = Schema.Struct({
   createdAt: Schema.String,
 });
 export type Account = typeof Account.Type;
+
+/** Whether an account may be shown as signed in: not known to be signed out. */
+export const accountSignedIn = (account: Pick<Account, "status" | "signedOut">): boolean =>
+  account.status !== "needs-login" && account.signedOut !== true;
 
 /** What a turn knows about its account (`TurnContext.account`). */
 export interface AccountContext {

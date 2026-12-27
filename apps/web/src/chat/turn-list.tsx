@@ -1,4 +1,4 @@
-import { parseCommand } from "@aftermath/contracts";
+import { type CommandSource, parseCommand } from "@aftermath/contracts";
 import type { TurnView } from "@/data/thread-view";
 import { useThreadCommandNames } from "@/data/composer-commands";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
@@ -63,6 +63,30 @@ export const TURN_MEASURED_ATTR = "data-turn-measured";
 const PLACEHOLDER_TURN_PX = 600;
 /** Within this of the bottom a reader counts as at the bottom (`use-stick-to-bottom`'s own threshold). */
 const NEAR_BOTTOM_PX = 70;
+/**
+ * A view that moved up this soon after the content changed size, with no input from the reader for
+ * `READER_INPUT_MS`, was moved by the layout: a measured turn shrinks the list for a moment, the
+ * browser clamps the scroll, and the next turn grows it back before the scroll event is read. It
+ * is not the reader leaving the bottom.
+ */
+const LAYOUT_NOISE_MS = 150;
+/** A wheel, touch, key or pointer press this recent explains a scroll (momentum scrolls keep sending wheels). */
+const READER_INPUT_MS = 1_000;
+/** Whether a wheel up over `from` moves `list`, not a block inside it that can still scroll up itself. */
+const wheelsList = (from: EventTarget | null, list: HTMLElement): boolean => {
+  for (let at = from instanceof Element ? from : null; at !== null && at !== list; at = at.parentElement) {
+    if (at.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(at).overflowY)) return false;
+  }
+  return list.scrollTop > 0;
+};
+/** The keys that scroll. Typing in the composer is not the reader moving the chat. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const isScrollKey = (e: KeyboardEvent): boolean => {
+  if (!SCROLL_KEYS.has(e.key)) return false;
+  const at = e.target;
+  const typing = at instanceof HTMLElement && (at.isContentEditable || at.matches("input, textarea"));
+  return !typing || e.key === "PageUp" || e.key === "PageDown";
+};
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
@@ -111,7 +135,7 @@ const LiveTurn = memo(function LiveTurn({
   showAgent: boolean;
   showAccount: boolean;
   /** AFT-620: the thread's catalog names; only these render as command chips. */
-  knownCommands: ReadonlySet<string>;
+  knownCommands: ReadonlyMap<string, CommandSource>;
 }) {
   const born = useBornLive(turn.turnId);
   return (
@@ -166,7 +190,22 @@ function TurnsSkeleton() {
 }
 
 /** Where the reader was when the panel was last shown: escaped up to `top`, or following the bottom. */
-type KeptScroll = { top: number; escaped: boolean };
+type KeptScroll = {
+  top: number;
+  escaped: boolean;
+  /** The first turn in view and how far its top was from the view's: what a re-show puts back. */
+  anchor?: ScrollAnchor | null;
+};
+type ScrollAnchor = { key: string; offset: number };
+
+const anchorOf = (el: HTMLElement): ScrollAnchor | null => {
+  const top = el.getBoundingClientRect().top;
+  for (const node of el.querySelectorAll<HTMLElement>("[data-turn-key]")) {
+    const box = node.getBoundingClientRect();
+    if (box.bottom > top) return { key: node.dataset.turnKey ?? "", offset: box.top - top };
+  }
+  return null;
+};
 
 const toBottom = (el: HTMLElement | null): void => {
   if (el !== null) el.scrollTop = el.scrollHeight;
@@ -192,7 +231,8 @@ function useKeptScroll(ctx: StickContext, visible: boolean): RefObject<KeptScrol
       timer = setTimeout(() => {
         // A detached (hidden) panel or a pane mid-layout-reparent reads as scrolled to 0: never keep that.
         if (!shown.current || !el.isConnected || el.clientHeight === 0 || isMutatingLayout()) return;
-        kept.current = { top: el.scrollTop, escaped: !ctx.state.isAtBottom };
+        const escaped = !ctx.state.isAtBottom;
+        kept.current = { top: el.scrollTop, escaped, anchor: escaped ? anchorOf(el) : null };
       }, ESCAPE_VERDICT_DELAY_MS);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -215,8 +255,12 @@ function useReshow(
   kept: RefObject<KeptScroll | null>,
   /** The list's own writer (`useLibraryWritesGate`'s): the restore is the list's move, never dropped by the gate. */
   write: (top: number) => void,
+  /** Before anything is measured or scrolled: the turns get back the sizes the detach lost. */
+  onBeforeRestore: () => void,
   onShow: (restored: boolean) => void,
 ) {
+  const before = useRef(onBeforeRestore);
+  before.current = onBeforeRestore;
   const writeRef = useRef(write);
   writeRef.current = write;
   const wasVisible = useRef(visible);
@@ -226,12 +270,22 @@ function useReshow(
     const reshown = visible && !wasVisible.current;
     wasVisible.current = visible;
     if (!reshown) return;
+    before.current();
     const saved = kept.current;
     let restored = false;
     if (saved !== null && saved.escaped && ctx.scrollRef.current !== null) {
       // Through the list's own writer: the library's setter (its scroll handler does not read this
       // as the reader's own scroll), past the write gate, which drops only the library's writes.
       writeRef.current(saved.top);
+      // The turn they were reading, not only the number: heights above it may have changed (the
+      // window was resized meanwhile).
+      const el = ctx.scrollRef.current;
+      const { anchor } = saved;
+      const node = anchor ? el.querySelector<HTMLElement>(`[data-turn-key="${CSS.escape(anchor.key)}"]`) : null;
+      if (anchor && node !== null) {
+        const off = node.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(off) >= 1) writeRef.current(el.scrollTop + off);
+      }
       ctx.stopScroll();
       restored = true;
     }
@@ -248,7 +302,7 @@ type ListProps = {
   visible: boolean;
   ctx: StickContext;
   kept: RefObject<KeptScroll | null>;
-  knownCommands: ReadonlySet<string>;
+  knownCommands: ReadonlyMap<string, CommandSource>;
 };
 
 /**
@@ -353,7 +407,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
   useLayoutEffect(() => {
     const grew = count - counted.current;
     counted.current = count;
-    if (virtualRef.current && grew > 1 && visible && !ctx.state.escapedFromLock && !revealing.current)
+    if (grew > 1 && visible && !ctx.state.escapedFromLock && !revealing.current)
       toBottom(scrollElement());
   }, [count, visible, ctx, scrollElement]);
 
@@ -371,6 +425,10 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
   // is over turns, not over measurements: each mounted wrapper counts once with its latest size
   // (a streaming turn resized hundreds of times would otherwise dominate it), and a wrapper that
   // has unmounted no longer counts.
+  // Every flow turn's height as last laid out. Detaching a hidden panel makes the browser forget the
+  // sizes it remembers for skipped turns (`content-visibility`), so each would come back at the
+  // 600 px placeholder and the kept scroll position would point at another turn.
+  const flowSizes = useRef(new Map<string, number>());
   const measuredSizes = useRef(new Map<string, { size: number; node: WeakRef<HTMLElement> }>());
   const meanMeasured = (): number | null => {
     let sum = 0;
@@ -410,6 +468,9 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       const box = entry?.borderBoxSize?.[0];
       const size = Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
       const key = el.getAttribute("data-turn-key");
+      // The observer's own box, so no layout is read; a detached turn reports 0.
+      if (key !== null && !virtualRef.current && entry !== undefined && entry.contentRect.height > 0)
+        flowSizes.current.set(key, entry.contentRect.height);
       // Guard `isPlaceholder` (forced layout read via `checkVisibility` + `getBoundingClientRect`)
       // behind the exact placeholder height band (600 px + optional 40 px `pb-10` gap) so streaming
       // resizes never trigger a synchronous layout read per frame.
@@ -467,6 +528,57 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
   useEffect(() => {
     const el = ctx.scrollRef.current;
     if (el === null) return;
+    let lastInput = -Infinity;
+    let pointerHeld = false;
+    let resizedAt = -Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onInput = (): void => {
+      lastInput = performance.now();
+    };
+    // `use-stick-to-bottom` lets go on a wheel up only where `overflow` is one plain word (this list's
+    // is "hidden auto"), and reads no scroll while the content grows: a reply streaming in pulled
+    // the reader back to the bottom. So the list lets go itself.
+    const onWheel = (e: WheelEvent): void => {
+      onInput();
+      if (e.deltaY < 0 && !e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && !ctx.state.escapedFromLock && wheelsList(e.target, el)) ctx.stopScroll();
+    };
+    const onPointerDown = (): void => {
+      pointerHeld = true;
+      onInput();
+    };
+    const onPointerUp = (): void => {
+      if (pointerHeld) onInput();
+      pointerHeld = false;
+    };
+    // The browser may keep the release of a scrollbar drag to itself: the next move without a
+    // button tells it is over.
+    const onPointerMove = (e: PointerEvent): void => {
+      if (pointerHeld && e.buttons === 0) onPointerUp();
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (isScrollKey(e)) onInput();
+    };
+    // The mutation covers what the size does not show: a code block highlighted in place shrinks and
+    // grows back inside one frame, and only the clamped scroll is left of it.
+    const changed = (): void => {
+      resizedAt = performance.now();
+    };
+    const sizes = new ResizeObserver(changed);
+    const contents = new MutationObserver(changed);
+    if (listRef.current !== null) {
+      sizes.observe(listRef.current);
+      contents.observe(listRef.current, { childList: true, subtree: true });
+    }
+    /** See `LAYOUT_NOISE_MS`. */
+    const isLayoutNoise = (): boolean => {
+      const now = performance.now();
+      if (pointerHeld || revealing.current || now - lastInput <= READER_INPUT_MS) return false;
+      if (settleUntil.current > 0) return true;
+      const changedNow = el.scrollHeight !== lastHeight || now - resizedAt < LAYOUT_NOISE_MS;
+      // A stream changes the content on every frame: there a move of more than a view is a jump.
+      const streaming = turnsRef.current.at(-1)?.state === "running";
+      return changedNow && (!streaming || lastTop - el.scrollTop <= el.clientHeight);
+    };
     let lastTop = el.scrollTop;
     let lastHeight = el.scrollHeight;
     let lastClientWidth = el.clientWidth;
@@ -474,7 +586,23 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     const onScroll = (): void => {
       const { scrollTop, scrollHeight, clientWidth, clientHeight } = el;
       const sameViewport = clientWidth === lastClientWidth && clientHeight === lastClientHeight;
-      if (
+      // Not judged by `lastTop`: the library compares with its own last write, which the clamp may
+      // have undercut before any event told this handler of it.
+      const noise =
+        ctx.state.isAtBottom && !ctx.state.escapedFromLock && el.isConnected && clientHeight > 0 && isLayoutNoise();
+      if (noise) {
+        // `use-stick-to-bottom` reads the same event in a 1 ms timer and would let go: take the
+        // follow back right after it.
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (!visibleRef.current || revealing.current || !el.isConnected || performance.now() - lastInput < READER_INPUT_MS) return;
+          if (ctx.state.isAtBottom && !ctx.state.escapedFromLock) return;
+          ctx.state.escapedFromLock = false;
+          kept.current = { top: el.scrollTop, escaped: false };
+          void ctx.scrollToBottom("instant");
+          pin();
+        }, ESCAPE_VERDICT_DELAY_MS);
+      } else if (
         virtualRef.current &&
         ctx.state.isAtBottom &&
         el.isConnected &&
@@ -490,9 +618,46 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       lastClientWidth = clientWidth;
       lastClientHeight = clientHeight;
     };
+    const jumped = (): void => clearTimeout(timer);
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchmove", onInput, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true, capture: true });
+    document.addEventListener(READER_JUMP_EVENT, jumped);
+    return () => {
+      clearTimeout(timer);
+      sizes.disconnect();
+      contents.disconnect();
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchmove", onInput);
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      document.removeEventListener(READER_JUMP_EVENT, jumped);
+    };
+    // `pin` and the refs below are stable for the list's life.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.scrollRef, ctx.state, ctx.stopScroll]);
+
+  // The scroller turns the browser's scroll anchoring off (this list positions itself), but away from
+  // the bottom in flow nobody does: a skipped turn above the view that renders for the first time
+  // takes its real height and would shift what is being read.
+  const anchored = !virtual && !ctx.isAtBottom;
+  useLayoutEffect(() => {
+    const el = scrollElement();
+    if (el === null || !anchored) return;
+    el.style.overflowAnchor = "auto";
+    return () => {
+      el.style.overflowAnchor = "";
+    };
+  }, [anchored, scrollElement]);
 
   // The flip guard (see `guardFlipFollow` below): set while it holds the follow.
   const flipGuard = useRef<(() => void) | null>(null);
@@ -553,9 +718,16 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     // Once per mount; re-shows start their own settle below.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Turns arriving in bulk (the open, a replay chunk) start the settle again.
+  const settledCount = useRef(count);
+  useLayoutEffect(() => {
+    const grew = count - settledCount.current;
+    settledCount.current = count;
+    if (grew > 1 && followingBottom()) settle();
+  }, [count, followingBottom, settle]);
   // Every commit while settling (a measurement re-render moves the bottom): pinned before paint.
   useLayoutEffect(() => {
-    if (virtualRef.current && settleUntil.current > 0 && followingBottom()) pin();
+    if (settleUntil.current > 0 && followingBottom()) pin();
   });
 
   // The flip from flow to virtual (the 40th turn): the turns mounted in flow were measured at
@@ -737,7 +909,16 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     },
     [writeScrollTop],
   );
-  useReshow(ctx, visible, kept, writeRestored, (restored) => {
+  const restoreSizes = (): void => {
+    const list = listRef.current;
+    if (list === null || virtualRef.current) return;
+    for (const node of list.querySelectorAll<HTMLElement>("[data-turn-key]")) {
+      const size = flowSizes.current.get(node.dataset.turnKey ?? "");
+      const turn = node.querySelector<HTMLElement>("[data-turn-state]");
+      if (size !== undefined && turn !== null) turn.style.containIntrinsicSize = `auto ${size}px`;
+    }
+  };
+  useReshow(ctx, visible, kept, writeRestored, restoreSizes, (restored) => {
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns,
     // in flow mode as well (it runs in both); the same nodes are still mounted, so they are
     // observed (and measured) again, or their sizes would go stale before the switch.

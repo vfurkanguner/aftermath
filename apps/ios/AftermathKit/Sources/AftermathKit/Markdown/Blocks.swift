@@ -56,56 +56,109 @@ public enum Markdown {
         return lines
     }
 
+    /// Stateful O(delta) cursor for `splitStreaming`, so a long streaming message scans only newly
+    /// appended bytes instead of rescanning from byte 0 on every token flush.
+    public struct StreamSplitCursor: Equatable, Sendable {
+        public var scannedByteCount: Int = 0
+        public var lastBoundaryByteOffset: Int = 0
+        public var openFence: String? = nil
+        public var pendingBlankByteOffset: Int? = nil
+
+        public init() {}
+    }
+
     /// Splits a streaming markdown string into a completed block prefix (ending on a blank line
-    /// outside any open code fence) and the active trailing block so streaming only re-parses the
-    /// tail while completed blocks keep stable identity and cached parses.
-    public static func splitStreaming(_ text: String) -> (stable: String, tail: String) {
-        var openFence: Substring? = nil
-        var lastBoundary: String.Index? = nil
+    /// outside any open code fence) and the active trailing block. When called repeatedly as text
+    /// grows monotonically, passing the same `cursor` advances in O(delta) instead of O(N).
+    public static func splitStreaming(_ text: String, cursor: inout StreamSplitCursor) -> (stable: String, tail: String) {
         let utf8 = text.utf8
-        var start = utf8.startIndex
-        var i = start
+        let totalBytes = utf8.count
+        if totalBytes < cursor.scannedByteCount {
+            cursor = StreamSplitCursor()
+        }
+        var offset = cursor.scannedByteCount
+        var i = utf8.index(utf8.startIndex, offsetBy: offset)
+        var lineStart = i
+        var lineStartOffset = offset
+
         while i < utf8.endIndex {
             if utf8[i] == 0x0A { // '\n'
                 let end: String.Index
-                if i > start {
+                if i > lineStart {
                     let prev = utf8.index(before: i)
                     end = utf8[prev] == 0x0D ? prev : i
                 } else {
                     end = i
                 }
-                let line = trimSpaces(text[start ..< end])
+                let rawLine = text[lineStart ..< end]
+                let trimmed = trimSpaces(rawLine)
                 let next = utf8.index(after: i)
-                if let fence = openFence {
-                    if line.hasPrefix(fence) { openFence = nil }
-                } else if let opened = fenceOpen(line) {
-                    openFence = Substring(opened.marker)
-                } else if line.isEmpty {
-                    // Only split on a blank line when the following line does not continue a list.
-                    let rest = text[next...]
-                    let nextLf = rest.utf8.firstIndex(of: 0x0A) ?? utf8.endIndex
-                    let nextLineEnd: String.Index
-                    if nextLf > next {
-                        let prev = utf8.index(before: nextLf)
-                        nextLineEnd = utf8[prev] == 0x0D ? prev : nextLf
-                    } else {
-                        nextLineEnd = nextLf
+                let nextOffset = offset + 1
+
+                if let pending = cursor.pendingBlankByteOffset {
+                    // Resolve the blank line from the previous line once we can inspect the line after it.
+                    if listMarker(rawLine) == nil {
+                        cursor.lastBoundaryByteOffset = pending
                     }
-                    let nextLine = text[next ..< nextLineEnd]
-                    if listMarker(nextLine) == nil {
-                        lastBoundary = next
-                    }
+                    cursor.pendingBlankByteOffset = nil
                 }
+
+                if let fence = cursor.openFence {
+                    if trimmed.hasPrefix(fence) { cursor.openFence = nil }
+                } else if let opened = fenceOpen(trimmed) {
+                    cursor.openFence = opened.marker
+                } else if trimmed.isEmpty {
+                    cursor.pendingBlankByteOffset = nextOffset
+                }
+
+                cursor.scannedByteCount = nextOffset
                 i = next
-                start = next
+                offset = nextOffset
+                lineStart = next
+                lineStartOffset = nextOffset
             } else {
                 i = utf8.index(after: i)
+                offset += 1
             }
         }
-        guard let split = lastBoundary, split > text.startIndex else {
+
+        // If the previous line was blank and there is already a non-empty trailing line (without '\n'
+        // yet), check if that trailing line is a list item; if not (and it has enough chars to tell,
+        // or the string ends right after the blank line), resolve the boundary identically to the
+        // one-shot scanner without advancing `scannedByteCount` past the unfinished line.
+        var effectiveBoundary = cursor.lastBoundaryByteOffset
+        if let pending = cursor.pendingBlankByteOffset {
+            let tailLine = text[lineStart ..< utf8.endIndex]
+            let tailTrimmed = trimSpaces(tailLine)
+            if tailLine.isEmpty {
+                effectiveBoundary = pending
+            } else if listMarker(tailLine) == nil && !tailTrimmed.isEmpty {
+                // Only commit tentatively when the partial line cannot still become a list marker
+                // (e.g. "-", "1", "1.") on the next token.
+                let couldBeListPrefix = tailTrimmed == "-" || tailTrimmed == "*" || tailTrimmed == "+"
+                    || (tailTrimmed.allSatisfy { $0.isASCII && $0.isNumber })
+                    || (tailTrimmed.count >= 2 && (tailTrimmed.last == "." || tailTrimmed.last == ")")
+                        && tailTrimmed.dropLast().allSatisfy { $0.isASCII && $0.isNumber })
+                if !couldBeListPrefix {
+                    effectiveBoundary = pending
+                }
+            }
+        }
+        _ = lineStartOffset
+
+        guard effectiveBoundary > 0, effectiveBoundary <= totalBytes else {
             return ("", text)
         }
-        return (String(text[..<split]), String(text[split...]))
+        let splitIdx = utf8.index(utf8.startIndex, offsetBy: effectiveBoundary)
+        return (String(text[..<splitIdx]), String(text[splitIdx...]))
+    }
+
+    /// Splits a streaming markdown string into a completed block prefix (ending on a blank line
+    /// outside any open code fence) and the active trailing block so streaming only re-parses the
+    /// tail while completed blocks keep stable identity and cached parses.
+    public static func splitStreaming(_ text: String) -> (stable: String, tail: String) {
+        var cursor = StreamSplitCursor()
+        return splitStreaming(text, cursor: &cursor)
     }
 
     /// Splits `text` into blocks. Never fails: anything unrecognised is a paragraph.

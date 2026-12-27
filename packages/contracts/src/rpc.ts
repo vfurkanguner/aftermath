@@ -53,6 +53,17 @@ export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
 export class InvalidTitle extends Schema.TaggedError<InvalidTitle>()("InvalidTitle", {
   reason: Schema.String,
 }) {}
+/** `SummarizeThread` failed; `message` says why, as the thread shows it. */
+export class SummaryFailed extends Schema.TaggedError<SummaryFailed>()("SummaryFailed", {
+  message: Schema.String,
+}) {}
+/** Where a thread stands, for the person coming back to it. Nothing stores it. */
+export const ThreadSummary = Schema.Struct({
+  about: Schema.String,
+  done: Schema.Array(Schema.String),
+  left: Schema.Array(Schema.String),
+});
+export type ThreadSummary = typeof ThreadSummary.Type;
 export class ThreadBusy extends Schema.TaggedError<ThreadBusy>()("ThreadBusy", {
   threadId: Schema.String,
 }) {}
@@ -210,6 +221,18 @@ export const ChatRpcs = RpcGroup.make(
    */
   Rpc.make("SetThreadPinned", {
     payload: { threadId: Schema.String, pinned: Schema.Boolean },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * Puts the thread where the owner dropped it: pinned or not (as `SetThreadPinned`), and at its
+   * place in `order`, the ids of that part of the list as they now stand. A thread of the part that
+   * `order` lacks (it came meanwhile) keeps its place, if it had one. Does not bump `updatedAt`. A
+   * nested or hidden thread cannot be pinned: then nothing changes. A remote non-owner may not
+   * (`OwnerOnlySetting`).
+   */
+  Rpc.make("PlaceThread", {
+    payload: { threadId: Schema.String, pinned: Schema.Boolean, order: Schema.Array(Schema.String) },
     success: Thread,
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
@@ -395,6 +418,15 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("SumUpThread", {
     payload: { threadId: Schema.String },
     error: Schema.Union([NotFound, ThreadBusy, DbError]),
+  }),
+  /**
+   * "Summarize for me": sums the thread up for the caller, in a separate read-only model call on
+   * the thread's own account. The thread, its session and its agent are untouched.
+   */
+  Rpc.make("SummarizeThread", {
+    payload: { threadId: Schema.String },
+    success: ThreadSummary,
+    error: Schema.Union([NotFound, SummaryFailed, DbError]),
   }),
   /**
    * Puts a message at the end of the thread's queue (`Thread.queue`) instead of sending it: the

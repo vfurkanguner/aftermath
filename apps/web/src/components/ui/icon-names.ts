@@ -209,6 +209,8 @@ export const ICON_NAMES = [
   "web",
   "bug",
   "tool",
+  // A step of an agent's work: it thought.
+  "thought",
   // Card fields: a card's priority (signal bars, a siren for Urgent) and its type (bug above).
   "priorityUrgent",
   "priorityHigh",

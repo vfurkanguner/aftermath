@@ -1,5 +1,15 @@
-import type { Account, AccountKind, Machine, McpServersList, RateLimitStatus } from "@aftermath/contracts";
-import { LEFT_LOW_BELOW, windowView } from "@/usage/plan-math";
+import {
+  type Account,
+  type AccountKind,
+  accountLabel,
+  accountSignedIn,
+  FIVE_HOUR_MODEL_WINDOW_PREFIX,
+  type Machine,
+  type McpServersList,
+  MODEL_WINDOW_PREFIX,
+  type RateLimitStatus,
+} from "@aftermath/contracts";
+import { LEFT_LOW_BELOW, planName, windowLabel, windowView } from "@/usage/plan-math";
 import { chipAccounts, selectedAccountOf } from "@/usage/selected-account";
 
 /*
@@ -70,7 +80,7 @@ export interface UsageChipItem {
 }
 
 /**
- * The usage chip (StatusBarSlack): the selected Claude account's 5-hour share (else the first
+ * The usage chip (StatusBarSlack), signed-in accounts only: the selected Claude account's 5-hour share (else the first
  * agent's that has an account), then each other agent's selected account that has a 5-hour
  * reading. Empty without any account.
  */
@@ -79,7 +89,7 @@ export const usageChipItems = (
   limits: ReadonlyArray<RateLimitStatus>,
   now: number,
 ): UsageChipItem[] => {
-  const { primary, others } = chipAccounts(accounts);
+  const { primary, others } = chipAccounts((accounts ?? []).filter(accountSignedIn));
   if (primary === undefined) return [];
   const item = (a: Account): { item: UsageChipItem; known: boolean } => {
     const five = windowOf(limits, a.id, "five_hour");
@@ -116,11 +126,32 @@ const METER_WINDOWS = [
   { window: "seven_day", label: "This week" },
 ] as const;
 
-const capitalised = (s: string): string => (s === "" ? s : `${s[0]!.toUpperCase()}${s.slice(1)}`);
+/**
+ * An account's meters. Antigravity has a separate allowance per model group: Gemini's is the
+ * account's own 5-hour and weekly pair, and every other group's windows follow under their names.
+ */
+const metersOf = (
+  kind: AccountKind,
+  limits: ReadonlyArray<RateLimitStatus>,
+  accountId: string,
+): ReadonlyArray<{ readonly label: string; readonly limit: RateLimitStatus }> => {
+  const groups =
+    kind !== "antigravity"
+      ? []
+      : limits
+          .filter((l) => l.accountId === accountId && (l.window.startsWith(FIVE_HOUR_MODEL_WINDOW_PREFIX) || l.window.startsWith(MODEL_WINDOW_PREFIX)))
+          .map((limit) => ({ label: windowLabel(limit.window), limit }))
+          .sort((a, b) => a.label.localeCompare(b.label));
+  const own = METER_WINDOWS.flatMap(({ window, label }) => {
+    const limit = windowOf(limits, accountId, window);
+    return limit === undefined ? [] : [{ label: groups.length === 0 ? label : `${windowLabel(window)} · Gemini`, limit }];
+  });
+  return [...own, ...groups];
+};
 
 /**
  * The usage popover's accounts (StatusBarSlack `.sb-used-pop`): every signed-in Claude, Codex,
- * Antigravity and Muse account (any status but `needs-login`), with or without a reading (an
+ * Antigravity and Muse account (`accountSignedIn`), with or without a reading (an
  * account without one has no meters), the agents in that order, each agent's selected account
  * ("in use") first when it is listed.
  */
@@ -131,31 +162,27 @@ export const usageAccounts = (
 ): UsageAccount[] =>
   USAGE_KINDS.flatMap((kind) => {
     const selected = selectedAccountOf(accounts, kind);
-    const ofKind = (accounts ?? []).filter((a) => a.kind === kind && a.status !== "needs-login");
+    const ofKind = (accounts ?? []).filter((a) => a.kind === kind && accountSignedIn(a));
     const ordered =
       selected === undefined || !ofKind.includes(selected) ? ofKind : [selected, ...ofKind.filter((a) => a.id !== selected.id)];
     return ordered.flatMap((a) => {
-      const meters = METER_WINDOWS.flatMap(({ window, label }) => {
-        const limit = windowOf(limits, a.id, window);
-        if (limit === undefined) return [];
+      const meters = metersOf(kind, limits, a.id).map(({ label, limit }) => {
         const view = windowView(limit, now);
-        return [{ window, label, reset: view.reset, left: view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW }];
+        return { window: limit.window, label, reset: view.reset, left: view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW };
       });
-      const plan = a.identity?.plan ?? null;
-      const detail = [KIND_NAME[kind], plan === null ? null : capitalised(plan), a.id === selected?.id ? "in use" : null]
+      const detail = [KIND_NAME[kind], planName(a.identity?.plan), a.id === selected?.id ? "in use" : null]
         .filter((s): s is string => s !== null)
         .join(" · ");
-      const label = a.identity?.name ?? a.identity?.email ?? a.name;
-      return [{ accountId: a.id, kind, name: label, detail, meters }];
+      return [{ accountId: a.id, kind, name: accountLabel(a), detail, meters }];
     });
   });
 
 /** The newest reading the popover shows, for its "Updated … ago"; null without one. */
 export const usageUpdatedAt = (limits: ReadonlyArray<RateLimitStatus>, shown: ReadonlyArray<UsageAccount>): string | null => {
-  const ids = new Set(shown.map((a) => a.accountId));
+  const read = new Set(shown.flatMap((a) => a.meters.map((m) => `${a.accountId} ${m.window}`)));
   let newest: string | null = null;
   for (const l of limits) {
-    if (!ids.has(l.accountId) || (l.window !== "five_hour" && l.window !== "seven_day")) continue;
+    if (!read.has(`${l.accountId} ${l.window}`)) continue;
     if (newest === null || Date.parse(l.observedAt) > Date.parse(newest)) newest = l.observedAt;
   }
   return newest;

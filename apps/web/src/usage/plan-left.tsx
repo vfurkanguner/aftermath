@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountName } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountLabel, accountSignedIn } from "@aftermath/contracts";
 import { useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import {
   hasPlanData,
   leftTone,
   planAccounts,
+  planName,
   windowLine,
 } from "./plan-math";
 import { selectedAccountOf } from "./selected-account";
@@ -29,6 +30,7 @@ import { selectedAccountOf } from "./selected-account";
 
 const REMOVED_ACCOUNT = "Removed account";
 const NO_DATA = "No limits yet. They appear after the first turn.";
+const NO_ACCOUNT = "No agent is signed in. Add an account to see its limits.";
 export const NO_DATA_REASON = "Appears after the first Claude turn on this account.";
 export const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this account uses an API key.";
 /** Codex reports its 5-hour and weekly limits for a ChatGPT sign-in; an API key has none. */
@@ -79,9 +81,6 @@ const ago = (iso: string, now: number): string => {
   return "";
 };
 
-export const planName = (plan: string | null | undefined): string | null =>
-  plan === null || plan === undefined || plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
-
 /**
  * UI v2: a share LEFT on a 4 px line in the text colour (the design's neutral bar); a window that
  * is running out (warning, danger) takes its status token instead, so low reads at a glance.
@@ -118,9 +117,9 @@ function LeftMeter({ left, tone, label }: { left: number; tone: StatusTone; labe
 const LEFT_TEXT: Partial<Record<StatusTone, string>> = { warning: "text-status-warning", danger: "text-danger-text" };
 
 /** "5-hour", "58% left", the line, then when it resets, or when it runs out before that. */
-function WindowCell({ view, now }: { readonly view: PlanWindowView; readonly now: number }) {
+function WindowCell({ view, now, group }: { readonly view: PlanWindowView; readonly now: number; /** Whose allowance it is, where the account has several. */ readonly group?: string }) {
   const { left } = view;
-  const label = view.label.replace(" · ", ", ");
+  const label = group === undefined ? view.label.replace(" · ", ", ") : `${view.label}, ${group}`;
   const line = windowLine(view, now);
   return (
     <div
@@ -172,6 +171,8 @@ function ExtraUsageLine({ extra, overage }: { readonly extra: ExtraUsage | null;
 export type CheckState = { readonly kind: "idle" } | { readonly kind: "running" } | { readonly kind: "note"; readonly text: string; readonly failed: boolean };
 const IDLE: CheckState = { kind: "idle" };
 
+const NOT_SIGNED_IN = "This account is not signed in.";
+
 /** Claude names its login (`authMethod`); Codex's API-key state shows only after a check. */
 const usesApiKey = (account: Account | undefined): boolean => account?.kind === "claude" && account.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
 
@@ -204,7 +205,7 @@ export function usePlanChecks(): PlanChecks {
     of: (id) => states[id] ?? IDLE,
     run,
     runAll: () => {
-      for (const a of accounts ?? []) if (a.kind !== "muse" && a.status !== "needs-login" && !usesApiKey(a)) run(a);
+      for (const a of accounts ?? []) if (a.kind !== "muse" && accountSignedIn(a) && !usesApiKey(a)) run(a);
     },
     running: Object.values(states).some((s) => s.kind === "running"),
   };
@@ -237,7 +238,7 @@ function AccountRow({
 }) {
   const [refused, setRefused] = useState<string | null>(null);
   const check = checks.of(view.accountId);
-  const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountName(account);
+  const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountLabel(account);
   const plan = planName(account?.identity?.plan);
   const copy = planCopy(kind);
   const agentLabel = ACCOUNT_KIND_INFO[kind].label;
@@ -251,6 +252,9 @@ function AccountRow({
     ...(view.weekly === null ? [] : [view.weekly]),
     ...view.others.filter((w) => w.window !== "five_hour"),
   ];
+  // Antigravity has an allowance per model group: Gemini's pair on one line, each other group's below.
+  const grouped = kind === "antigravity" && view.others.some((w) => w.label.includes(" · "));
+  if (grouped) windows.sort((a, b) => Number(a.label.includes(" · ")) - Number(b.label.includes(" · ")) || a.label.localeCompare(b.label));
   const use = (): void => {
     if (account === undefined) return;
     setRefused(null);
@@ -283,9 +287,9 @@ function AccountRow({
           </div>
         </div>
         {windows.length > 0 ? (
-          <div className="order-last flex w-full min-w-0 flex-wrap gap-x-7 gap-y-3 @3xl/usage:order-none @3xl/usage:w-auto @3xl/usage:flex-1">
+          <div className={cn("order-last w-full min-w-0 gap-x-7 gap-y-3 @3xl/usage:order-none @3xl/usage:w-auto @3xl/usage:flex-1", grouped ? "grid grid-cols-2" : "flex flex-wrap")}>
             {windows.map((w) => (
-              <WindowCell key={w.window} view={w} now={now} />
+              <WindowCell key={w.window} view={w} now={now} group={grouped && !w.label.includes(" · ") ? "Gemini" : undefined} />
             ))}
           </div>
         ) : (
@@ -323,7 +327,7 @@ function AccountRow({
 }
 
 /**
- * The accounts, a row each (only `accountId`'s when the panel is filtered), then any removed account
+ * The signed-in accounts, a row each (only `accountId`'s when the panel is filtered), then any removed account
  * that still has windows. Relative times re-render once a minute while the panel is visible.
  */
 export function PlanLeft({
@@ -351,13 +355,16 @@ export function PlanLeft({
 }) {
   const now = useMinuteNow(visible);
   const accounts = useAccounts();
+  // An account that is not signed in has no plan to show, nor the last login's readings.
+  const signedOut = new Set((accounts ?? []).filter((a) => !accountSignedIn(a)).map((a) => a.id));
+  const shown = (id: string): boolean => !signedOut.has(id) && (accountId === null || id === accountId);
   const live = (accounts ?? [])
-    .filter((a) => accountId === null || a.id === accountId)
+    .filter((a) => shown(a.id))
     .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
   const views = planAccounts(
     live.map((a) => a.id),
-    limits.filter((l) => accountId === null || l.accountId === accountId),
-    extras.filter((e) => accountId === null || e.accountId === accountId),
+    limits.filter((l) => shown(l.accountId)),
+    extras.filter((e) => shown(e.accountId)),
     now,
   );
   const kindOf = (id: string): AccountKind => live.find((a) => a.id === id)?.kind ?? accountKinds.get(id) ?? "claude";
@@ -366,7 +373,7 @@ export function PlanLeft({
       <h3 className="flex h-8 items-center text-ui-md font-semibold text-text">Accounts</h3>
       {views.length === 0 ? (
         <div data-testid="usage-plan-empty" className="flex min-h-16 items-center rounded-panel border border-sidebar-line bg-surface px-4.5 text-ui-base text-s3-muted">
-          {NO_DATA}
+          {accounts === null ? null : accountId === null ? NO_ACCOUNT : NOT_SIGNED_IN}
         </div>
       ) : (
         views.map((v) => (

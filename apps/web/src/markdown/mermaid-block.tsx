@@ -8,6 +8,7 @@ import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
 import { commandsToLookUp, isShellLanguage, shellBlock, terminalInput } from "./run-command";
 import { HtmlRenderToggle } from "@/frames/html-render";
 import { Icon } from "@/components/ui/icon";
+import { SwapIcon } from "@/components/ui/swap-icon";
 import { chatPathCandidate, parsePathLine, type ChatPathInfo, type PathScope } from "@aftermath/contracts";
 import { openChatPath, PathScopeContext, useChatPath, useCommandsKnown } from "./local-lookups";
 import { openInEditorLater } from "@/side/editor/open-later";
@@ -72,7 +73,7 @@ function CopySource({ source }: { source: string }) {
         );
       }}
     >
-      {copied ? <Icon name="check" size="sm" /> : <Icon name="copy" size="sm" />}
+      <SwapIcon name={copied ? "check" : "copy"} size="sm" />
     </button>
   );
 }

@@ -14,7 +14,8 @@ import { SqlClient } from "effect/sql";
 import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
 import { codexKeysLayer } from "./accounts/codex-keys.js";
 import { accountHandlersLayer } from "./accounts/handlers.js";
-import { agentRegistryLayer } from "./agents/registry.js";
+import { startCliUpdates } from "./agents/cli-update-boot.js";
+import { AgentRegistry, agentRegistryLayer } from "./agents/registry.js";
 import { authRoute, isAuthPath } from "./auth/auth-route.js";
 import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
@@ -117,7 +118,7 @@ import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
 import { makeCommandsHandlers } from "./handlers/commands.js";
-import { claudeCliFile } from "./accounts/account-cli.js";
+import { claudeCliFile, homeIsScratch } from "./accounts/account-cli.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
@@ -1780,7 +1781,7 @@ export const startServer = (
                     signal,
                   ),
                 ),
-            });
+            }, opts.dataDir);
       const releaseUpdater =
         opts.appLaunch === undefined
           ? undefined
@@ -1796,6 +1797,17 @@ export const startServer = (
               swapping: (on) => opts.shellPort.post({ type: "update-swap", on }),
               scope,
             });
+      // The packaged app on the owner's own home only: a dev or test server never touches their
+      // tools (a packaged test run has a scratch home, but the owner's PATH).
+      if (opts.appLaunch !== undefined && !homeIsScratch()) {
+        yield* startCliUpdates({
+          dataDir: opts.dataDir,
+          registry: Context.get(engine, AgentRegistry),
+          accounts: Context.get(engine, AccountService),
+          settings: Context.get(engine, SettingsService),
+          scope,
+        });
+      }
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
       // never starts a card from an unsynced checkout.
       const gitSync = yield* startGitSync(

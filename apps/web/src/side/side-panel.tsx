@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -17,6 +18,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { getThreadMeta, isGeneralProjectId } from "@/data/store";
 import { cn } from "@/lib/utils";
+import { motionAllowed } from "@/motion/reduced";
+import { MOTION_BASE_MS, MOTION_EASING } from "@/motion/tokens";
 import { ensurePinnedTabs } from "./launcher/pinned-tabs";
 import { usePinnedTools } from "./launcher/pin-store";
 import { NewTabPage } from "./new-tab-page";
@@ -183,6 +186,17 @@ export function SidePanel() {
   // A thread of its own opens as its own page from here; anything else fills the window.
   const active = shown?.thread;
   const page = active?.toolCallId === undefined ? active?.threadId : undefined;
+  // Another tab's content fades in. Opacity only, on the frame around it: nothing in it is laid out
+  // again. Not a web page: it is drawn over the window, outside the page's own layers.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const bodyFor = useRef({ activeId, rightOpen });
+  const plain = shown?.kind !== "browser";
+  useLayoutEffect(() => {
+    const was = bodyFor.current;
+    bodyFor.current = { activeId, rightOpen };
+    if (!rightOpen || !was.rightOpen || was.activeId === activeId || !plain || !motionAllowed()) return;
+    bodyRef.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION_BASE_MS, easing: MOTION_EASING });
+  }, [activeId, rightOpen, plain]);
   const tabpanel = rightOpen && shown !== undefined;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
@@ -299,6 +313,7 @@ export function SidePanel() {
           </Button>
         </div>
         <div
+          ref={bodyRef}
           data-testid="side-panel-body"
           id={SIDE_TABPANEL_ID}
           role={tabpanel ? "tabpanel" : undefined}

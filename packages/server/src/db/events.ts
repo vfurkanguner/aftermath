@@ -33,14 +33,16 @@ export const pendingAppRequests = () =>
  * per-row object), in this column order. `actor` (0019) is null on every row but a remote
  * caller's message, approval answer or stop.
  */
-const AFTER_SQL = `
-  SELECT seq, turn_id, at, type,
+const EVENT_COLUMNS = `seq, turn_id, at, type,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN NULL ELSE body END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.partId') END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END,
     actor,
-    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.parentToolCallId') END
-  FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`;
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.parentToolCallId') END`;
+const AFTER_SQL = `SELECT ${EVENT_COLUMNS} FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`;
+/** `+type` keeps SQLite on the primary key: only the thread's end is walked. */
+const WORDS_SQL = `SELECT ${EVENT_COLUMNS} FROM messages
+  WHERE thread_id = ? AND seq >= ? AND +type IN ('user-message', 'text-delta', 'turns-rewound') ORDER BY seq ASC`;
 
 type AfterRow = readonly [
   seq: unknown,
@@ -116,6 +118,23 @@ export const after = (threadId: string, afterSeq: number, limit: number) =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql.unsafe(AFTER_SQL, [request.threadId, request.afterSeq, request.limit]).values;
     return yield* Effect.try(() => rows.map((row) => toEvent(request.threadId, row as unknown as AfterRow)));
+  }).pipe(Effect.orDie);
+
+/**
+ * The words (user messages, replies, rewinds) of the thread's newest `turns` turns, in seq order:
+ * what a preview needs, without reading the tool output or the turns before.
+ */
+export const latestWords = (threadId: string, turns: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const starts = yield* sql<{ first: number }>`
+      SELECT MIN(seq) AS first FROM messages INDEXED BY messages_type_thread_turn
+      WHERE thread_id = ${threadId} AND type IN ('turn-started', 'user-message')
+      GROUP BY turn_id ORDER BY first DESC LIMIT ${turns}`;
+    const from = starts.at(-1)?.first;
+    if (from === undefined) return [];
+    const rows = yield* sql.unsafe(WORDS_SQL, [threadId, from]).values;
+    return yield* Effect.try(() => rows.map((row) => toEvent(threadId, row as unknown as AfterRow)));
   }).pipe(Effect.orDie);
 
 interface OpenTurn {

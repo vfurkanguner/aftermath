@@ -13,10 +13,9 @@ import { ModelMenu } from "./model-menu";
 import { ProjectMenu } from "./project-menu";
 
 /*
- * The composer's controls (UI v3, ComposerSlack.dc.html): inside the message box's bottom row,
- * quiet chips. At the start what the message works on: the project and Worktree (a draft), the mode,
- * the machine (a thread). At the end who answers: the account and the model with its effort. Every
- * chip has one style: 28 px tall, 13 px words, 8 px round, a soft fill only under the pointer.
+ * The composer's controls. Inside the message box stands who answers (the model with its effort),
+ * beside attach; the rest is the quiet row under the box (`composer-under.tsx`). Every chip is 28 px
+ * tall, 8 px round, with a soft fill only under the pointer.
  */
 
 /** A chip of the controls row (a ghost `Button`, or a `SelectTrigger` drawn the same). */
@@ -24,6 +23,12 @@ export const CHIP_CLASS =
   "h-7 gap-1.5 rounded-md border-0 bg-transparent px-2 text-ui-base font-normal text-text shadow-none hover:bg-s3-fill has-[>svg]:px-2 dark:bg-transparent dark:hover:bg-s3-fill";
 /** A chip whose choice is off or at rest (Worktree off, the permission mode): muted until hovered. */
 export const CHIP_QUIET_CLASS = "text-text-muted hover:text-text";
+/** A chip of the row under the box: smaller and muted. */
+export const UNDER_CLASS = cn(CHIP_CLASS, CHIP_QUIET_CLASS, "px-1.5 text-ui-sm has-[>svg]:px-1.5");
+/** Its words, gone from a chat panel at its narrowest (the icon stays, the name is in its label). */
+export const UNDER_NAME_CLASS = "@max-xs/panel:sr-only";
+/** Something about it keeps a message from running. */
+export const UNDER_PROBLEM_CLASS = "text-warn hover:text-warn";
 
 /** The project's mark: its first letter on a small tile, as in the rail. */
 function ProjectTile({ name, className }: { readonly name: string; readonly className?: string }) {
@@ -77,14 +82,17 @@ export function ProjectChip({
         aria-label={isNone ? "No project" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
         title={`${isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`} ${formatShortcut("choose-project")}`}
         aria-keyshortcuts={ariaShortcut("choose-project")}
-        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink data-[state=open]:bg-s3-fill")}
+        // In a tight row the project's name gives way first.
+        className={cn(UNDER_CLASS, "max-w-fit min-w-0 shrink data-[state=open]:bg-s3-fill")}
       >
         {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
-        <span className="min-w-0 truncate">{name}</span>
+        <span className="max-w-48 min-w-0 truncate">{name}</span>
         {branch === null ? null : (
           <span
             data-testid="composer-project-branch"
-            className="min-w-0 truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
+            // A long name and branch: the branch gives way first, and alone: half a pixel off the
+            // name would already cost it two letters.
+            className="max-w-40 min-w-0 shrink-[9999] truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
           >
             {branch}
           </span>

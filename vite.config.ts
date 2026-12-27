@@ -11,4 +11,25 @@ export default defineConfig({
   // (`.aftermath/worktrees/<card>`): it loaded the checkout's config, bundling it into the
   // checkout's `node_modules/.vite-temp`, which the card sandbox may not write (EPERM).
   lint: {},
+  test: {
+    // Run every workspace package with its own Vite config (`@/` alias in web, `direct-git` + 30s
+    // timeout in server, build defines in desktop) while keeping Playwright `e2e/*.spec.ts` and
+    // nested worktrees out of root `vp test run`.
+    projects: [
+      "apps/web",
+      "apps/desktop",
+      "packages/server",
+      {
+        test: {
+          name: "packages",
+          include: [
+            "packages/contracts/src/**/*.test.ts",
+            "packages/agent-*/src/**/*.test.ts",
+            "packages/relay/{src,test}/**/*.test.ts",
+            "infra/auth-worker/test/**/*.test.ts",
+          ],
+        },
+      },
+    ],
+  },
 });

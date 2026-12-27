@@ -1,11 +1,13 @@
 import { useId, useMemo, useState } from "react";
 import { actorLine, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
-import { respond } from "@/data/store";
+import { respond, useThreadMeta } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { ASK_CARD_CLASS } from "./ask-card";
 import { askWords, bashCommand, folderLine, reasonLine, worktreesLine } from "./approval-copy";
+import { consultOf, isConsultTool } from "./consult";
+import { AgentPair } from "./consult-row";
 import { ComputerAccessCard, ComputerAccessDecided } from "./computer-access-card";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
@@ -114,6 +116,14 @@ export function ApprovalCard({
   return <AskCard threadId={threadId} part={part} agentLabel={agentLabel} summary={summary} reason={reason} pinned={pinned} />;
 }
 
+/** Who asks whom, on a request to ask another agent. */
+function ConsultPair({ threadId, part }: { threadId: string; part: ApprovalPart }) {
+  const from = useThreadMeta(threadId)?.agent ?? "claude";
+  const said = consultOf({ name: part.toolName, input: part.input, output: null, isError: false });
+  const thread = useThreadMeta(said?.threadId ?? null);
+  return <AgentPair from={from} to={said?.agent ?? thread?.agent ?? null} />;
+}
+
 const DETAILS_LABEL = { command: "command", change: "change", details: "details" } as const;
 
 /** A pending request: what the agent wants to do as a question, the call itself behind a toggle, the answers. */
@@ -132,15 +142,20 @@ function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { thre
   return (
     <div data-testid="approval-card" data-pinned={pinned ? "" : undefined} className={cn(ASK_CARD_CLASS, "gap-3")}>
       <div className="flex min-w-0 gap-3">
-        <Icon name={toolIcon(part)} aria-hidden="true" className="mt-0.5 shrink-0 text-text" />
+        {isConsultTool(part.toolName) ? <ConsultPair threadId={threadId} part={part} /> : <Icon name={toolIcon(part)} aria-hidden="true" className="mt-0.5 shrink-0 text-text" />}
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div data-testid="approval-title" data-tool={part.toolName} className="text-ui-md font-semibold break-words text-text">
             <span className="sr-only">{`${agentLabel} asks: `}</span>
             {ask.title}
           </div>
           {ask.line === null ? null : (
-            <div data-testid="approval-line" className="text-ui-base break-all whitespace-pre-wrap text-text-muted">
+            <div data-testid="approval-line" className={cn("text-ui-base whitespace-pre-wrap", ask.note === undefined ? "break-all text-text-muted" : "break-words text-text")}>
               {ask.line}
+            </div>
+          )}
+          {ask.note === undefined ? null : (
+            <div data-testid="approval-note" className="text-ui-base text-text-muted">
+              {ask.note}
             </div>
           )}
           {/* The exact call, for screen readers and for the guards that approve only that exact text. */}

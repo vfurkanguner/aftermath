@@ -7,6 +7,7 @@ import { MachinesSection } from "@/machines/machines-section";
 import { PairedHostsSection } from "@/remote/paired-hosts";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
+import { AgentCliSection } from "./agent-cli-section";
 import { AgentAccountSection } from "./agent-account-section";
 import { AppearanceSection } from "./appearance-section";
 import { BackgroundSection } from "./background-section";
@@ -132,6 +133,8 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         {/* UI 13: who owns this Mac first, then the agents' own logins. */}
         <SignInSection />
         <AccountsSection accounts={accounts} />
+        {/* This Mac's own tools: set on the host itself. */}
+        {remote || settings === null ? null : <AgentCliSection prefs={settings.agentCli} status={settings.agentCliStatus} />}
       </>
     ),
     org: () => <OrganizationSection policy={settings?.policy} />,

@@ -46,8 +46,9 @@ final class NewChatModel: TakesAttachments {
         self.host = host
         var d = DraftStore.chat(host.id) ?? NewChatDraft()
         // Opened from a project: that project; else the draft's own (asked first when none).
-        if let projectId { d.projectId = projectId }
-        if let p = d.projectId, !host.projects.contains(where: { $0.id == p }) { d.projectId = nil }
+        if let projectId { d.pick(host.project(for: projectId)?.isGeneral == true ? nil : projectId) }
+        if let p = d.projectId, !host.projects.contains(where: { $0.id == p }) { d.unpick() }
+        if d.withoutProject == true, !host.offersNoProject { d.unpick() }
         draft = d
     }
 
@@ -202,7 +203,8 @@ final class NewChatModel: TakesAttachments {
     /// result says which thread to open (and the words, when the first message didn't go). A text
     /// file the host found secrets in stops the first Send with a warning; the next one sends.
     func send() async -> (threadId: String, unsent: String?, unsentError: String?)? {
-        guard canSend, let choice, let projectId = draft.projectId else { return nil }
+        guard canSend, let choice else { return nil }
+        let projectId = draft.projectId
         sending = true
         error = nil
         defer { sending = false; status = nil }
@@ -238,7 +240,9 @@ final class NewChatModel: TakesAttachments {
             // The attachments went with it; the next chat keeps the project and the choices.
             draftEpoch += 1
             DraftStore.clearChat(host.id)
-            draft = NewChatDraft(projectId: projectId, choice: draft.choice)
+            var next = NewChatDraft(choice: draft.choice)
+            next.pick(projectId)
+            draft = next
             uploaded = [:]
             failures = [:]
             secretsWarned = nil

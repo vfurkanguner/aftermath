@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 /*
- * "Reply to this": the words the owner picked in a reply, held above the composer until the next
+ * "Reply": the words the owner picked in a reply, held above the composer until the next
  * message takes them along. They travel as a Markdown quote ahead of the message, so any agent
  * reads what it answers, and the sent message draws them as a quote again.
  */

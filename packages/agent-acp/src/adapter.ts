@@ -126,6 +126,8 @@ export interface AcpAdapterOptions {
   readonly onChildExited?: (pid: number) => void;
   /** A card turn's failure ends the thread's whole process tree. */
   readonly endProcessTree?: (threadId: string) => Promise<void>;
+  /** Awaited before each turn (the CLI may be being replaced by its updater). */
+  readonly beforeSpawn?: () => Promise<void>;
   /** Reads an attachment (tests). */
   readonly readAttachment?: (path: string) => Promise<Buffer>;
   /** Starts a proxied stdio MCP server (tests pass a fake). */
@@ -293,6 +295,8 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     ...spec.info,
     models: [...spec.info.models, ...models.filter((m) => !spec.info.models.some((d) => d.id === m.id) && m.id !== DEFAULT_MODEL_ID)],
   });
+  /** Counts the CLI's replacements: part of each session's key, so an older child is not reused. */
+  let cliGeneration = 0;
   const starting = new Set<string>();
   const stopped = new Set<string>();
 
@@ -427,13 +431,15 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       if (spec.ownRulesBypassGate === true && unwatchedTurn(ctx) && ctx.sandbox === null) {
         throw new AgentError({ message: UNWATCHED_UNSANDBOXED_MESSAGE(spec.info.label), reason: "sandbox-unavailable" });
       }
+      // Before the session is looked up: a turn on an open session waits for an update too.
+      await opts.beforeSpawn?.();
       const env = await spec.env(ctx);
       // What the child reads only at start: its env (a digest: it may hold a key) and the sandbox.
       // And the session's MCP servers: the tool servers' names, Aftermath's servers (a digest:
       // their configs may hold secrets). A change starts a fresh child, which reloads the session.
       const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
       const envKey = createHash("sha256")
-        .update(JSON.stringify({ env, sandbox: ctx.sandbox, tools: toolNames, mcp: { turn: ctx.turnMcpServers ?? {}, project: ctx.projectMcpServers ?? {} } }))
+        .update(JSON.stringify({ cli: cliGeneration, env, sandbox: ctx.sandbox, tools: toolNames, mcp: { turn: ctx.turnMcpServers ?? {}, project: ctx.projectMcpServers ?? {} } }))
         .digest("hex");
       let session = sessions.get(ctx.threadId);
       if (session !== undefined && (session.accountId !== ctx.account.id || session.envKey !== envKey || session.client.closed)) {
@@ -607,6 +613,10 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
         session.client.notify(METHODS.cancel, { sessionId: session.acpSessionId });
       }),
     closeThread: closeSession,
+    cliBusy: () => starting.size > 0 || [...sessions.values()].some((s) => s.turn !== null),
+    cliReplaced: () => {
+      cliGeneration++;
+    },
     closeAll: () => {
       for (const threadId of [...sessions.keys()]) closeSession(threadId);
     },

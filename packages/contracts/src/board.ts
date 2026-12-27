@@ -1,4 +1,5 @@
 import { ALLOWED_HOSTS_INPUT_MAX, AllowedHosts } from "./allowed-hosts.js";
+import { BoardWorkflowStatus, CardWorkflowView } from "./workflow.js";
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
@@ -188,6 +189,9 @@ export const BOARD_TOOL_NAMES = [
   "board_metrics",
   // Owner 2026-12-16 (AFT-524): the e2e test slots now, who holds and who waits, read-only.
   "board_slots",
+  // Board Workflow v2.1: per-step CI timing vs rolling 10-pass median & local repro commands, read-only.
+  "board_ci_timing",
+  "board_repro_check",
   // 2026-12-11: a card's implement or fix turn runs the e2e tests its change affects before review.
   "board_run_e2e",
   // 2026-12-12: a follow-up card's turn records what each review finding came to.
@@ -3383,6 +3387,18 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     success: CardDetail,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** Board Workflow v2.1: stacked parent, content-addressed attestations, step timing vs median, and local repro commands. */
+  Rpc.make("GetCardWorkflow", {
+    payload: { cardId: Schema.String },
+    success: CardWorkflowView,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** Board Workflow v2.1: project workflow profile, warm slot pool counts, active stacks, and recent wake notices. */
+  Rpc.make("GetBoardWorkflow", {
+    payload: { projectId: Schema.String },
+    success: BoardWorkflowStatus,
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * `CardLocked` for agent/model once the card has a thread. A mode change on a card with a

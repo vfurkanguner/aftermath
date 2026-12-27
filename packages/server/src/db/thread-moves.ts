@@ -43,12 +43,12 @@ export interface MoveRow {
   readonly worktreeId: string | null;
   /** Source (0050): an aborted push whose target has not yet confirmed the abort (retried). */
   readonly peerAbort: boolean;
-  /** 0102: what the thread goes on with (`MoveStart` on the source, the manifest's `start` on the target). */
+  /** 0107: what the thread goes on with (`MoveStart` on the source, the manifest's `start` on the target). */
   readonly start: string | null;
-  /** 0102, source: followed on the machine it went to; what it does there (`AwayRow`). */
+  /** 0107, source: followed on the machine it went to; what it does there (`AwayRow`). */
   readonly follow: boolean;
   readonly away: string | null;
-  /** 0102, source: brought back once it is done there. */
+  /** 0107, source: brought back once it is done there. */
   readonly home: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;

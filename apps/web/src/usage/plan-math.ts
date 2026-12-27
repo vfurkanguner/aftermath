@@ -1,4 +1,4 @@
-import { type ExtraUsage, MODEL_WINDOW_PREFIX, type RateLimitStatus } from "@aftermath/contracts";
+import { type ExtraUsage, FIVE_HOUR_MODEL_WINDOW_PREFIX, MODEL_WINDOW_PREFIX, type RateLimitStatus } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -24,6 +24,10 @@ export const leftPct = (usedPct: number | null): number | null =>
 export const leftTone = (left: number | null): StatusTone =>
   left === null ? "neutral" : left > LEFT_OK_ABOVE ? "success" : left >= LEFT_LOW_BELOW ? "warning" : "danger";
 
+/** A plan as it is written: "Max" for `max`; `null` when not known. */
+export const planName = (plan: string | null | undefined): string | null =>
+  plan === null || plan === undefined || plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
+
 const WINDOW_LABEL: Readonly<Record<string, string>> = {
   five_hour: "5-hour",
   seven_day: "Weekly",
@@ -36,7 +40,14 @@ const WINDOW_LABEL: Readonly<Record<string, string>> = {
 
 export const windowLabel = (window: string): string =>
   WINDOW_LABEL[window] ??
-  (window.startsWith(MODEL_WINDOW_PREFIX) ? `Weekly · ${window.slice(MODEL_WINDOW_PREFIX.length)}` : window);
+  (window.startsWith(MODEL_WINDOW_PREFIX)
+    ? `Weekly · ${window.slice(MODEL_WINDOW_PREFIX.length)}`
+    : window.startsWith(FIVE_HOUR_MODEL_WINDOW_PREFIX)
+      ? `5-hour · ${window.slice(FIVE_HOUR_MODEL_WINDOW_PREFIX.length)}`
+      : window);
+
+/** A 5-hour window: the account's, or one model group's. */
+const isFiveHour = (window: string): boolean => window === "five_hour" || window.startsWith(FIVE_HOUR_MODEL_WINDOW_PREFIX);
 
 /** Weekly first, then the per-model weekly windows, then the rest; the 5-hour window last. */
 const rank = (window: string): number =>
@@ -46,7 +57,7 @@ const rank = (window: string): number =>
       ? 1
       : window === "seven_day_overage_included"
         ? 2
-        : window === "five_hour"
+        : isFiveHour(window)
           ? 4
           : 3;
 
@@ -90,7 +101,7 @@ export interface PlanWindowView {
 
 /** How long a window lasts; `null` where Claude and Codex do not say. */
 const windowLength = (window: string): number | null =>
-  window === "five_hour" ? 5 * HOUR : window.startsWith("seven_day") || window.startsWith(MODEL_WINDOW_PREFIX) ? 7 * DAY : null;
+  isFiveHour(window) ? 5 * HOUR : window.startsWith("seven_day") || window.startsWith(MODEL_WINDOW_PREFIX) ? 7 * DAY : null;
 
 /** Less of a window than this has passed: its pace says nothing yet. */
 const PACE_FROM = 0.05;
@@ -120,7 +131,7 @@ export const windowLine = (v: PlanWindowView, now: number): { readonly warn: str
   if (v.runsOut === null) return { warn: null, text: `Resets ${inWords(v.resetsAt, now, (at) => weekdayLong.format(at).replace(",", ""))}` };
   // A 5-hour window in hours; a weekly one in days, as both have to fit under it.
   const day = (at: number): string => (new Date(at).toDateString() === new Date(now).toDateString() ? "today" : weekdayShort.format(at));
-  const words = (at: number): string => (v.window === "five_hour" ? inWords(at, now, day) : day(at));
+  const words = (at: number): string => (isFiveHour(v.window) ? inWords(at, now, day) : day(at));
   return {
     warn: v.runsOut <= now ? "Runs out soon" : `Runs out ${words(v.runsOut)}`,
     text: `resets ${words(v.resetsAt)}`,

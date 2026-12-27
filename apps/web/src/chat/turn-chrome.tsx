@@ -1,11 +1,14 @@
+import type { AgentId } from "@aftermath/contracts";
+import { agentLogoId } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
-import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "@/lib/use-now";
-import { spentTime } from "./steps";
-import { Icon } from "@/components/ui/icon";
+import { Kbd } from "@/components/ui/kbd";
+import { Elapsed, LiveWords } from "./live-words";
+import { SwapIcon } from "@/components/ui/swap-icon";
 
 /*
  * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
@@ -18,6 +21,7 @@ import { Icon } from "@/components/ui/icon";
  * component state) keeps it across a remount of the turn.
  */
 const firstSeenRunning = new Map<string, number>();
+const MOST_SEEN = 200;
 
 const SECOND_MS = 1000;
 
@@ -26,6 +30,8 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
   const [seen] = useState(() => {
     const at = firstSeenRunning.get(turnId) ?? Date.now();
     firstSeenRunning.set(turnId, at);
+    // Steps and tasks count here too and nobody forgets those: the oldest go.
+    if (firstSeenRunning.size > MOST_SEEN) firstSeenRunning.delete(firstSeenRunning.keys().next().value!);
     return at;
   });
   const [now, setNow] = useState(() => Date.now());
@@ -37,38 +43,45 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
 }
 
 /**
- * The running turn's one live line: the mark at work, what the agent is doing now (`label`), how
- * long the turn has run and how to stop it. While it waits for the owner (`waiting`) it says for
- * what, on an amber dot. Testids `turn-running` / `turn-activity` are the ones e2e reads.
+ * The running turn's one live line, the last row of its work: the agent's logo, breathing, what it is doing now
+ * (`label`, `detail`), how long the turn has run and, at the far end, the way to stop it (`onStop`;
+ * Esc does the same). While it waits for the owner (`waiting`) it says for what, in amber, and the logo is still.
+ * Testids `turn-running` / `turn-activity` are the ones e2e reads.
  */
-export function TurnRunning({ turnId, startedAt, label, waiting, hint = true }: { turnId: string; startedAt?: number; label: string; waiting?: string; /** Esc stops it from here. */ hint?: boolean }) {
+export function TurnRunning({ turnId, agent, startedAt, label, detail, waiting, onStop }: { turnId: string; agent: AgentId; startedAt?: number; label: string; detail?: string | undefined; waiting?: string; onStop?: () => void }) {
   const elapsed = useElapsed(turnId, startedAt);
   return (
-    <div data-testid="turn-running" className="flex min-h-6 min-w-0 items-center gap-2.5 text-ui-base text-text-muted">
-      {waiting === undefined ? (
-        <>
-          <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5 text-text" />
-          <span data-testid="turn-activity" className="min-w-0 truncate text-text">
-            {label}
-          </span>
-        </>
-      ) : (
-        <>
-          <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
-            <span className="size-1.75 rounded-full bg-status-warning" />
-          </span>
-          <span data-testid="turn-awaiting-approval" className="min-w-0 truncate text-text">
-            {waiting}
-          </span>
-        </>
-      )}
+    <div data-testid="turn-running" className="flex h-7 min-w-0 items-center gap-2.5 text-ui-md text-text">
+      <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
+        <BrandLogo id={agentLogoId(agent)} size="md" className={waiting === undefined ? "am-breathe" : "opacity-55"} />
+      </span>
+      <span data-testid={waiting === undefined ? "turn-activity" : "turn-awaiting-approval"} className={cn("flex min-w-0 items-center gap-1.5", waiting !== undefined && "text-status-waiting")}>
+        <LiveWords label={waiting ?? label} detail={waiting === undefined ? detail : undefined} />
+      </span>
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
-      <span aria-hidden="true" className="shrink-0 tabular-nums">
-        <span data-testid="turn-elapsed" aria-hidden="true">{spentTime(elapsed)}</span>
-        {hint ? " · Esc to stop" : null}
+      <span data-testid="turn-elapsed" aria-hidden="true" className="-ml-0.5 shrink-0 text-ui-sm text-text-muted tabular-nums">
+        <Elapsed ms={elapsed} />
       </span>
+      {onStop === undefined ? null : <StopTurn onStop={onStop} />}
     </div>
+  );
+}
+
+/** The way to stop the turn (Esc does the same). */
+export function StopTurn({ onStop }: { onStop: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="turn-stop"
+      className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+      onClick={onStop}
+    >
+      <Kbd aria-hidden="true" className="h-4 border-0 bg-s3-fill px-1.25 text-inherit">
+        esc
+      </Kbd>
+      Stop
+    </button>
   );
 }
 
@@ -109,7 +122,7 @@ const RESULT_TEXT: Record<Exclude<CopyResult, "idle">, string> = { copied: "Copi
  * Emptied first, so the same words twice in a row are still spoken.
  */
 let copyAnnouncer: HTMLElement | null = null;
-const announceCopy = (words: string): void => {
+export const announceCopy = (words: string): void => {
   if (copyAnnouncer === null || !copyAnnouncer.isConnected) {
     copyAnnouncer = document.createElement("div");
     copyAnnouncer.setAttribute("role", "status");
@@ -171,13 +184,12 @@ export function CopyAction({
         className,
       )}
     >
-      {result === "copied" ? (
-        <Icon name="check" size="sm" className="text-ok" aria-hidden />
-      ) : result === "failed" ? (
-        <Icon name="close" size="sm" className="text-danger" aria-hidden />
-      ) : (
-        <Icon name="copy" size="sm" aria-hidden />
-      )}
+      <SwapIcon
+        name={result === "copied" ? "check" : result === "failed" ? "close" : "copy"}
+        size="sm"
+        className={result === "copied" ? "text-ok" : result === "failed" ? "text-danger" : undefined}
+        aria-hidden
+      />
     </button>
   );
 }

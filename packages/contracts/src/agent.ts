@@ -19,6 +19,12 @@ import type { UsageSnapshot } from "./usage-totals.js";
 export const THREAD_TOOLS_SERVER = "aftermath-thread";
 export const THREAD_READ_TOOL = "thread_read";
 
+/** Non-invasive cross-provider consultation and peer-thread knowledge queries (`aftermath-consult`). */
+export const CONSULT_SERVER_NAME = "aftermath-consult";
+export const PEER_LIST_TOOL = "peer_list";
+export const PEER_ASK_TOOL = "peer_ask";
+export const AGENT_CONSULT_TOOL = "agent_consult";
+
 export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "Read",
   "Grep",
@@ -38,6 +44,9 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_metrics`,
   // Owner 2026-12-16 (AFT-524): the e2e test slots now, read-only.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_slots`,
+  // Board Workflow v2.1: per-step CI timing & local repro commands, read-only.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_ci_timing`,
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_repro_check`,
   // Goals 3: the planning run's plan is only recorded (a draft, or applied as the owner's setting
   // says); an unattended planning run never stops to ask.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_propose_plan`,
@@ -45,6 +54,10 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
   // AFT-651: the chat's own history, read-only.
   `mcp__${THREAD_TOOLS_SERVER}__${THREAD_READ_TOOL}`,
+  // Cross-provider consultation discovery (pure read-only metadata, 0 LLM tokens).
+  // `peer_ask` and `agent_consult` intentionally stay outside READ_ONLY_TOOLS so they run
+  // automatically in auto mode and ask approval in ask mode.
+  `mcp__${CONSULT_SERVER_NAME}__${PEER_LIST_TOOL}`,
   // The side panel: opening, closing and reading what it shows changes nothing of the owner's.
   "mcp__aftermath-panel__panel_open",
   "mcp__aftermath-panel__panel_close",
@@ -428,6 +441,11 @@ export interface DraftTextRequest {
   readonly prompt: string;
   /** A model id or alias ("haiku"). */
   readonly model: string;
+  /** As a turn's (`TurnContext`): the project's vars with its own key, and the host's agent credential. */
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  readonly agentCredentialEnv?: Readonly<Record<string, string>>;
+  /** Told what the call cost, when the agent says. */
+  readonly onCost?: (usd: number) => void;
 }
 
 /** UI 3: one plan window from a usage check. `usedPct` 0 to 100. */
@@ -450,6 +468,8 @@ export interface PlanUsageReport {
    * (cached SDK response that omits model-scoped buckets, so existing `seven_day_model:*` rows must be kept).
    */
   readonly modelScopedKnown?: boolean;
+  /** Who the check found signed in, where the agent's status command does not say (Codex). */
+  readonly identity?: { readonly email: string | null; readonly plan: string | null };
   readonly extraUsage: {
     readonly enabled: boolean;
     readonly spent: number | null;
@@ -513,4 +533,10 @@ export interface AgentAdapter {
   readonly closeAccount?: (accountId: string) => void;
   /** Ends everything the agent keeps running between turns, for every thread (server shutdown). */
   readonly closeAll?: () => void;
+  /** Reads `account`'s model list from the agent's CLI now, without a turn. A failed read keeps the list. */
+  readonly refreshModels?: (account: AccountContext) => Promise<void>;
+  /** True while a turn (or a check without one) uses the agent's CLI, so it must not be replaced on disk. */
+  readonly cliBusy?: () => boolean;
+  /** The CLI on disk was replaced: each thread's next turn starts a fresh child, on the new one. */
+  readonly cliReplaced?: () => void;
 }
