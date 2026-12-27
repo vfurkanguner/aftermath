@@ -104,6 +104,15 @@
   will-change: transform;
 }
 
+/* The picture of a card on its way to another column (`board-move-motion.ts`): over the columns, under the drawer. */
+.board-card-traveller {
+  position: absolute;
+  z-index: 10;
+  content-visibility: visible;
+  pointer-events: none;
+  transition: none;
+}
+
 /* Two-line title clamp: a card is its title (two lines at most) and one status row. */
 .board-card-title {
   display: -webkit-box;

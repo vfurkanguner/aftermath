@@ -31,6 +31,9 @@ final class NewChatTests: XCTestCase {
         XCTAssertFalse(HostFeatures.newChat(contract: "2.5"))
         XCTAssertFalse(HostFeatures.newChat(contract: "1"))
         XCTAssertEqual(contractMinor("1.12"), 12)
+        XCTAssertFalse(HostFeatures.placesThreads(contract: "1.2"))
+        XCTAssertTrue(HostFeatures.placesThreads(contract: "1.3"))
+        XCTAssertFalse(HostFeatures.placesThreads(contract: nil))
     }
 
     // MARK: options
@@ -87,6 +90,13 @@ final class NewChatTests: XCTestCase {
                        #"CreateThread {"accountId":"a2","agent":"claude","model":"claude-opus-5-5","permissionMode":"plan","projectId":"p","title":"T","worktree":true}"#)
     }
 
+    /// No project: the key is left out (the host's daily threads), and a kept Worktree choice with it.
+    func testCreateThreadWithoutAProject() {
+        let choice = ChatChoice(agent: "claude", model: "default", mode: .auto, worktree: true)
+        XCTAssertEqual(wire(.createThread(projectId: nil, title: "Hi", choice: choice)),
+                       #"CreateThread {"agent":"claude","model":"default","permissionMode":"auto","title":"Hi"}"#)
+    }
+
     func testFirstMessagePayload() {
         XCTAssertEqual(wire(.send(threadId: "t", text: "hi", attachmentIds: [])), #"SendMessage {"text":"hi","threadId":"t"}"#)
         XCTAssertEqual(wire(.send(threadId: "t", text: "look", attachmentIds: ["x1", "x2"])), #"SendMessage {"attachmentIds":["x1","x2"],"text":"look","threadId":"t"}"#)
@@ -123,7 +133,7 @@ final class NewChatTests: XCTestCase {
     func testDraftsSurviveCodingAndKnowWhenTheyCanGo() throws {
         var d = NewChatDraft(projectId: nil, text: "hi")
         XCTAssertFalse(d.canSend)
-        d.projectId = "p"
+        d.pick("p")
         d.choice = ChatChoice(agent: "claude", model: "default", accountId: "a1", mode: .ask, worktree: true)
         d.attachments = [DraftAttachment(id: "1", file: "1.jpg", name: "IMG.jpg", mime: "image/jpeg")]
         XCTAssertTrue(d.canSend)
@@ -137,6 +147,31 @@ final class NewChatTests: XCTestCase {
         card.title = "Fix login"
         XCTAssertTrue(card.canCreate)
         XCTAssertEqual(try JSONDecoder().decode(NewCardDraft.self, from: JSONEncoder().encode(card)), card)
+    }
+
+    func testADraftGoesWithoutAProjectOnlyOncePicked() throws {
+        var d = NewChatDraft(text: "hi")
+        XCTAssertFalse(d.canSend, "nothing picked yet")
+        d.pick(nil)
+        XCTAssertTrue(d.canSend)
+        d.pickDefault(projects: ["p"], mayGoWithout: true)
+        XCTAssertNil(d.projectId, "a default never replaces No project")
+        XCTAssertEqual(try JSONDecoder().decode(NewChatDraft.self, from: JSONEncoder().encode(d)), d)
+        d.pick("p")
+        XCTAssertEqual(d, NewChatDraft(projectId: "p", text: "hi"))
+        // A draft kept by an earlier build has no such key.
+        XCTAssertEqual(try JSONDecoder().decode(NewChatDraft.self, from: Data(#"{"text":"hi","attachments":[]}"#.utf8)), NewChatDraft(text: "hi"))
+    }
+
+    func testTheDefaultProjectIsTheFirstElseNone() {
+        var d = NewChatDraft(text: "hi")
+        d.pickDefault(projects: [], mayGoWithout: false)
+        XCTAssertFalse(d.canSend, "a guest needs a project")
+        d.pickDefault(projects: ["a", "b"], mayGoWithout: true)
+        XCTAssertEqual(d.projectId, "a")
+        var bare = NewChatDraft(text: "hi")
+        bare.pickDefault(projects: [], mayGoWithout: true)
+        XCTAssertTrue(bare.canSend, "a Mac with no projects still takes a thread")
     }
 
     func testCardDraftsAreKeptPerHostAndProject() {

@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
-import { deleteThread, rename, reportSidebarError, setPinned, setThreadArchived, setThreadTriage } from "@/data/store";
+import { awaitPlace, deleteThread, placeThread, rename, reportSidebarError, setPinned, setThreadArchived, setThreadTriage } from "@/data/store";
 import { openMoveMenu } from "@/chat/move-menu";
 import { closeThreadPanels, openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -41,7 +41,21 @@ import { chatHoverText, shortAgo } from "./sidebar-details";
 import { setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { rowTone } from "./sidebar-panel";
 import { holdOrder } from "./sidebar-panel-words";
-import { endThreadDrag, pinDropHandlers, type PinZone, startThreadDrag } from "./sidebar-pin-drag";
+import {
+  beforeAt,
+  type DropAnswer,
+  endThreadDrag,
+  landThread,
+  orderWith,
+  pinDropHandlers,
+  type PinZone,
+  placeId,
+  startThreadDrag,
+  type ThreadDrag,
+  type ThreadPlace,
+  useThreadDrag,
+} from "./sidebar-pin-drag";
+import { OrderMotion } from "./sidebar-move-motion";
 import {
   childDeletable,
   childState,
@@ -55,7 +69,8 @@ import {
   treeKeyAction,
   type VisibleItem,
 } from "./sidebar-tree";
-import { clockText, laterChoices, laterText, orderNodes, type SortBy } from "./sidebar-view";
+import { clockText, laterChoices, laterText, orderNodes, setThreadsView, type SortBy, useThreadsView } from "./sidebar-view";
+import { currentWorkspaceOf, useWorkspaceState } from "./workspace-store";
 import { SubagentLines } from "./subagent-lines";
 
 /*
@@ -151,6 +166,8 @@ function DeleteThreadDialog({
 
 /** What the tree hands each of its rows: the roving tab stop and the arrow keys. */
 interface TreeItemProps {
+  /** Alt+Up and Alt+Down move it in its list. */
+  readonly movable: boolean;
   readonly tabIndex: 0 | -1;
   readonly onKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
   readonly onFocus: () => void;
@@ -504,17 +521,17 @@ const ThreadRow = memo(function ThreadRow({
       // The options button beside the row is hidden from the tree (`opensMenu`): the row says
       // it has a menu, and how to open it.
       aria-haspopup="menu"
-      aria-keyshortcuts={MENU_KEYS}
+      aria-keyshortcuts={tree.movable ? `${MENU_KEYS} Alt+ArrowUp Alt+ArrowDown` : MENU_KEYS}
       onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
       onFocus={tree.onFocus}
       onClick={(e) =>
         openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
       }
       onDoubleClick={() => setEditing(true)}
-      // AFT-639: dragged to Pinned it pins, to Chats it unpins (the menu's Pin/Unpin stays the
-      // keyboard's way). Card chats move with their parent; rename's input never drags.
+      // AFT-639: dragged to Pinned it pins, to Chats it unpins, each at the place it is dropped on
+      // (the menu's Pin/Unpin and Alt+Up/Down are the keyboard's way). Card chats move with their parent; rename's input never drags.
       draggable
-      onDragStart={(e) => startThreadDrag(e, { id: thread.id, pinned })}
+      onDragStart={(e) => startThreadDrag(e, { id: thread.id, pinned }, thread.title)}
       onDragEnd={endThreadDrag}
       className={cn(
         // The menu's button takes the right edge on hover; the row's end moves in beside it.
@@ -905,7 +922,7 @@ const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown",
  * open (owner 2026-12-14: no row jumps under the pointer). Native pointer events on purpose: a row's
  * menu is a React portal, and React's enter/leave would count the pointer on the menu as on the list.
  */
-function useHeldOrder(nodes: ReadonlyArray<SidebarNode>, sortBy: SortBy, ref: RefObject<HTMLDivElement | null>) {
+function useHeldOrder(nodes: ReadonlyArray<SidebarNode>, sortBy: SortBy, ref: RefObject<HTMLDivElement | null>, landing: boolean) {
   const [hovered, setHovered] = useState(false);
   const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
   const hold = useCallback<HoldRow>(
@@ -933,12 +950,14 @@ function useHeldOrder(nodes: ReadonlyArray<SidebarNode>, sortBy: SortBy, ref: Re
   }, [ref]);
   const sorted = useMemo(() => orderNodes(nodes, sortBy), [nodes, sortBy]);
   const shown = useRef<ReadonlyArray<string>>(sorted);
-  const order = hovered || held.size > 0 ? holdOrder(shown.current, sorted) : sorted;
+  // A thread moved by hand has just landed: the list is sorted anew, the pointer still on it.
+  const landed = useRef(false);
+  const order = (hovered || held.size > 0) && (landing || !landed.current) ? holdOrder(shown.current, sorted) : sorted;
   useLayoutEffect(() => {
     shown.current = order;
+    landed.current = landing;
   });
-  const byId = new Map(nodes.map((n) => [n.thread.id, n]));
-  return { ordered: order.map((id) => byId.get(id)).filter((n) => n !== undefined), hold };
+  return { order, hold };
 }
 
 /**
@@ -955,6 +974,8 @@ export function ThreadTree({
   activeThreadId,
   openThreadIds,
   triage,
+  part,
+  onMove,
 }: {
   /** The tree's name: "Recent" for the plain list, "Pinned", or its group's heading. */
   label: string;
@@ -965,13 +986,28 @@ export function ThreadTree({
   activeThreadId: string | null | undefined;
   openThreadIds: ReadonlySet<string>;
   triage?: TriageActions;
+  /** The part of the sidebar it is all of: a thread held over it shows there. */
+  part?: PinZone;
+  /** A thread moved from the keyboard, ahead of `before` or last. */
+  onMove?: (thread: Thread, before: string | null) => void;
 }) {
   const choices = useExpandedChoices();
+  const workspaceId = currentWorkspaceOf(useWorkspaceState()).id;
+  /** What the owner picked this list by: another pick is another list, not rows that moved. */
+  const chosen = `${workspaceId} ${JSON.stringify(useThreadsView())}`;
   const [focusId, setFocusId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
-  const { ordered, hold } = useHeldOrder(nodes, sortBy, ref);
+  const drag = useThreadDrag();
+  const place = drag?.place ?? null;
+  const here = place !== null && part !== undefined && place.pinned === (part === "pinned");
+  const { order, hold } = useHeldOrder(nodes, sortBy, ref, drag?.landing === true);
+  const byId = new Map(nodes.map((n) => [n.thread.id, n]));
+  const shownOrder = drag !== null && place !== null && here ? placeId(order, drag.id, place.before) : order;
+  const ordered = shownOrder.map((id) => byId.get(id)).filter((n) => n !== undefined);
+  /** In hand: its row is the slot it goes to, what is under it folded away. */
+  const inHand = (id: string): boolean => drag?.id === id && !drag.landing;
   const expandedOf = (node: SidebarNode): boolean =>
-    node.children.length > 0 && (choices[node.thread.id] ?? defaultExpanded(node.children));
+    !inHand(node.thread.id) && node.children.length > 0 && (choices[node.thread.id] ?? defaultExpanded(node.children));
   const items: VisibleItem[] = [];
   for (const node of ordered) {
     const expanded = expandedOf(node);
@@ -987,8 +1023,18 @@ export function ThreadTree({
   const tabStop = shown(focusId) ? focusId : shown(activeThreadId) ? activeThreadId : items[0]?.id;
   const treeItem = (id: string): TreeItemProps => ({
     tabIndex: id === tabStop ? 0 : -1,
+    movable: onMove !== undefined,
     onFocus: () => setFocusId(id),
     onKeyDown: (e) => {
+      const node = byId.get(id);
+      if (onMove !== undefined && node !== undefined && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        // As shown: the move before may still be landing.
+        const i = shownOrder.indexOf(id);
+        const up = e.key === "ArrowUp";
+        if (up ? i > 0 : i < shownOrder.length - 1) onMove(node.thread, (up ? shownOrder[i - 1] : shownOrder[i + 2]) ?? null);
+        return;
+      }
       if (!TREE_KEYS.has(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const action = treeKeyAction(items, id, e.key as TreeKey);
       // At the tree's ends Up and Down go on to the projects around it (`moveAcrossRows`).
@@ -1006,8 +1052,12 @@ export function ThreadTree({
     },
   });
   return (
-    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" className="flex flex-col gap-0.5">
-      {ordered.map((node) => {
+    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" data-part={part} className="relative flex flex-col gap-0.5">
+      {part === undefined ? null : <OrderMotion order={shownOrder.join("\n")} by={chosen} />}
+      {shownOrder.map((id) => {
+        const node = byId.get(id);
+        // From the other part: its row comes with the drop.
+        if (node === undefined) return drag?.id === id ? <Slot key="slot" title={drag.title} landing={drag.landing} /> : null;
         const { thread, children } = node;
         const expanded = expandedOf(node);
         const groupId = `thread-children-${thread.id}`;
@@ -1016,7 +1066,14 @@ export function ThreadTree({
         const name = projectNames?.get(thread.projectId);
         const projectName = name === undefined || name === "" ? undefined : name;
         return (
-          <div key={thread.id} className="flex flex-col">
+          <div
+            key={thread.id}
+            data-move={part === undefined ? undefined : thread.id}
+            data-held={drag?.id !== thread.id ? undefined : drag.landing ? "landing" : "true"}
+            // Held over the other part it leaves this one, but stays in the page: its drag ends on it.
+            hidden={drag?.id === thread.id && place !== null && place.pinned !== (thread.pinnedAt !== undefined)}
+            className={cn("flex flex-col [&[hidden]]:hidden", inHand(thread.id) && "rounded-lg bg-s3-fill [&>*]:opacity-0")}
+          >
             <ThreadRow
               thread={thread}
               active={activeThreadId === thread.id}
@@ -1078,20 +1135,108 @@ export function ThreadTree({
 /** The outline of a section a dragged chat would be dropped on (AFT-639). */
 export const DROP_OVER = "bg-s3-fill ring-1 ring-ring/60 ring-inset";
 
-/**
- * A section's drop handlers for a dragged chat (AFT-639) and whether one is over it: a drop that
- * changes the chat's pin calls `setPinned`, and the keyboard follows the row to its new tree.
- */
-export function usePinDrop(zone: PinZone) {
-  const [over, setOver] = useState(false);
-  const handlers = useMemo(
-    () =>
-      pinDropHandlers(
-        zone,
-        (id, pin) => void setPinned(id, pin).then(() => focusMovedRow(id, pin)),
-        setOver,
-      ),
-    [zone],
+/** Where a thread from the other part goes: empty while it is in hand, its name once let go. */
+function Slot({ title, landing }: { title: string; landing: boolean }) {
+  return (
+    <div data-testid="thread-slot" data-move="slot" aria-hidden="true" className="flex h-8 shrink-0 items-center gap-2.5 rounded-lg bg-s3-fill px-2.5 text-ui-row text-text">
+      <span className={MARK_SLOT} />
+      <span className={cn("min-w-0 truncate", !landing && "opacity-0")}>{title}</span>
+    </div>
   );
-  return [over, handlers] as const;
+}
+
+/** A part of the sidebar threads are moved in by hand. */
+export interface MovePart {
+  readonly zone: PinZone;
+  /** All its threads, a filter's too. */
+  readonly nodes: ReadonlyArray<SidebarNode>;
+  readonly sortBy: SortBy;
+  /** Its list takes a thread at a place; else it only pins or unpins (a grouped or folded list). */
+  readonly placed: boolean;
+  /** The place a thread from the other part has in it while the part sorts itself; undefined: the pointer says. */
+  readonly sortedBefore?: (id: string) => string | null;
+}
+
+const treeOf = (section: Element): HTMLElement | null => {
+  const tree = section.querySelector<HTMLElement>('[role="tree"][data-part]');
+  // Folded away: no place to point at.
+  return tree === null || tree.offsetParent === null ? null : tree;
+};
+
+/** The threads of a list as they stand, the one held among them. Their places at rest: rows still sliding do not count. */
+const rowsOf = (tree: HTMLElement, held: string) =>
+  [...tree.querySelectorAll<HTMLElement>(":scope > [data-move]")]
+    .filter((el) => el.offsetParent !== null)
+    .map((el) => ({ id: el.dataset["move"] === "slot" ? held : el.dataset["move"]!, top: el.offsetTop, height: el.offsetHeight }));
+
+/** One call at a time: each says how its whole part stands. */
+let sent: Promise<unknown> = Promise.resolve();
+const inTurn = <T,>(call: () => Promise<T>): Promise<T> => {
+  const next = sent.then(call);
+  sent = next.catch(() => undefined);
+  return next;
+};
+
+/** Moves the thread there: shown at once, and back where it was when the host does not take it. */
+const moveThread = async (drag: ThreadDrag & { readonly title: string }, place: ThreadPlace, part: MovePart, shown: ReadonlyArray<string>): Promise<void> => {
+  // Pinned always keeps the owner's order; Threads does once it is sorted by hand.
+  const byHand = place.pinned || part.sortBy === "manual" || !drag.pinned;
+  const order = orderWith(orderNodes(part.nodes, part.sortBy), shown, drag.id, place.before);
+  const from = document.activeElement;
+  const done = landThread(drag, place);
+  const placed = byHand ? await inTurn(() => placeThread(drag.id, place.pinned, order)) : null;
+  const ok = byHand ? placed !== null : await inTurn(() => setPinned(drag.id, place.pinned));
+  if (ok) await awaitPlace(drag.id, place.pinned, placed?.position ?? null);
+  done();
+  if (!ok) return;
+  if (byHand && !place.pinned && part.sortBy !== "manual") setThreadsView({ sortBy: "manual" });
+  // The owner may have gone on to a menu or the composer meanwhile: the keyboard stays there.
+  const at = document.activeElement;
+  if (at === null || at === document.body || at === from) focusMovedRow(drag.id, place.pinned);
+};
+
+/**
+ * A section's drop handlers for a dragged chat (AFT-639), whether one that only changes its pin is
+ * over it, and its list's keyboard moves. The keyboard follows the row to its new place.
+ */
+export function usePinDrop(part: MovePart) {
+  const [over, setOver] = useState(false);
+  const latest = useRef(part);
+  useLayoutEffect(() => {
+    latest.current = part;
+  });
+  const { zone } = part;
+  const handlers = useMemo(() => {
+    const pins = zone === "pinned";
+    return pinDropHandlers(
+      zone,
+      (e, drag): DropAnswer => {
+        const { placed, sortedBefore } = latest.current;
+        const tree = placed ? treeOf(e.currentTarget) : null;
+        if (tree === null) return drag.pinned === pins ? null : "pin";
+        if (drag.pinned !== pins && sortedBefore !== undefined) return { pinned: pins, before: sortedBefore(drag.id) };
+        return { pinned: pins, before: beforeAt(rowsOf(tree, drag.id), drag.id, e.clientY - tree.getBoundingClientRect().top) };
+      },
+      (drag, answer) => {
+        if (answer === "pin") {
+          endThreadDrag();
+          void setPinned(drag.id, pins).then(() => focusMovedRow(drag.id, pins));
+          return;
+        }
+        // Let go where it was.
+        if (drag.pinned === pins && drag.home === answer.before) return endThreadDrag();
+        const tree = document.querySelector<HTMLElement>(`#${SIDEBAR_ID} [role="tree"][data-part="${zone}"]`);
+        const rows = tree === null ? [] : rowsOf(tree, drag.id).map((r) => r.id);
+        void moveThread(drag, answer, latest.current, rows);
+      },
+      setOver,
+    );
+  }, [zone]);
+  const move = useCallback((thread: Thread, before: string | null) => {
+    const tree = document.querySelector<HTMLElement>(`#${SIDEBAR_ID} [role="tree"][data-part="${latest.current.zone}"]`);
+    if (tree === null) return;
+    const pinned = latest.current.zone === "pinned";
+    void moveThread({ id: thread.id, pinned, title: thread.title }, { pinned, before }, latest.current, rowsOf(tree, thread.id).map((r) => r.id));
+  }, []);
+  return [over, handlers, move] as const;
 }

@@ -101,7 +101,55 @@ import {
   runnerNoneLine,
   runnerStartLine,
 } from "@aftermath/contracts";
-import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
+import { readBoardAgents } from "./board-agents.js";
+import {
+  AttestationDb,
+  WorkflowWakeBus,
+  buildLocalReproCommand,
+  buildPreReviewPacket,
+  computeEnvFingerprint,
+  computeInputsHash,
+  evaluateStackEligibility,
+  formatPreReviewPacketPrompt,
+  isGitWorktreeClean,
+  loadWorkflowConfig,
+  isWorkflowConfigError,
+  lookupReusablePass,
+  readCardTimingReport,
+  readGitTreeBlobs,
+  readGitTreeSha,
+  recordAndCompareStep,
+  resolveCardChecks,
+  resolveRoleAgent,
+  saveCheckAttestation,
+} from "./workflow-v2.js";
+import { compareStepAgainstHistory } from "./ci-telemetry.js";
+import { generateDiffMutants } from "./micro-mutation.js";
+import { filterAndMergeFindings } from "./review-swarm.js";
+import {
+  acquireMergeWarmSlot,
+  adaptiveReviewSectionFor,
+  evaluateCardSteward,
+  formatStewardFixGuidance,
+  pinnedSlotEnv,
+  prepareSlotDependencies,
+  runParallelTier1Checks,
+  shouldSkipE2eViaTestingTrophy,
+  syncStackedChildrenForParent,
+  syncStackedParentIntoChild,
+  validateStewardFixOnWorktree,
+} from "./workflow-v2-runtime.js";
+import * as StackDb from "../db/card-stacks.js";
+import * as SlotDb from "../db/worktree-slots.js";
+import * as TelemetryDb from "../db/ci-step-telemetry.js";
+import {
+  NotFound,
+  WORKFLOW_CONFIG_FILE,
+  type BoardWorkflowStatus,
+  type CardWorkflowView,
+  type EcosystemKind,
+  type WakeNoticeKind,
+} from "@aftermath/contracts";
 import {
   columnEffort,
   columnTurnAppend,
@@ -1340,6 +1388,24 @@ export interface KanbanEngineShape {
   readonly testRunsRunning: () => number;
   /** Owner 2026-12-16 (AFT-524): the test slots now, who holds and who waits (`board_slots`). */
   readonly slotState: () => SlotState;
+  /** Board Workflow v2.1: live wake-notice bus (replaces polling for stalls/holds/completions). */
+  readonly wakeBus: WorkflowWakeBus;
+  readonly emitWakeNotice: (p: {
+    readonly kind: WakeNoticeKind;
+    readonly projectId: string;
+    readonly cardId?: string | null;
+    readonly goalId?: string | null;
+    readonly title: string;
+    readonly summary: string;
+  }) => Effect.Effect<void>;
+  /** Board Workflow v2.1: per-step wall/CPU timing report vs rolling 10-pass median (`board_ci_timing`). */
+  readonly cardTimingReport: (cardId: string) => Effect.Effect<string>;
+  /** Board Workflow v2.1: local exact repro commands for a card's workflow checks (`board_repro_check`). */
+  readonly cardReproCommands: (cardId: string) => Effect.Effect<string>;
+  /** Board Workflow v2.1: structured workflow view for CardDrawer (`GetCardWorkflow` RPC). */
+  readonly cardWorkflowView: (cardId: string) => Effect.Effect<CardWorkflowView, CardNotFound>;
+  /** Board Workflow v2.1: project workflow status for BoardToolbar (`GetBoardWorkflow` RPC). */
+  readonly boardWorkflowStatus: (projectId: string) => Effect.Effect<BoardWorkflowStatus, NotFound>;
   /** Runs holding the one whole-suite slot now (0 or 1, owner 2026-12-08). */
   readonly wholeSuiteRunning: () => number;
   /** `board.maxTestRuns`: test runs at once (the owner's, else this machine's default from its memory, AFT-632). */
@@ -2483,6 +2549,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
 
     const runs = new Map<string, LiveRun>();
+    /** Board Workflow v2.1: live wake-notice bus for stalls, merge holds, and landings. */
+    const wakeBus = new WorkflowWakeBus();
     /**
      * Harness 2026-12-13: by test run id, the failed tests that run re-runs only (`E2E_RERUN_ENV`),
      * set when the old-main retest requests it. Taken at its suite's start; a run that never gets
@@ -2548,6 +2616,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mainSuites = new Map<string, MainSuiteHolder>();
     /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
     const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
+    /** Board Workflow v2.1: parallel Tier 1 verification fibers forked during Read-Only Review (M2). */
+    const parallelVerifyFibers = new Map<string, Fiber.Fiber<void>>();
+    const stopParallelVerify = (runId: string) =>
+      Effect.gen(function* () {
+        const fiber = parallelVerifyFibers.get(runId);
+        if (fiber === undefined) return;
+        parallelVerifyFibers.delete(runId);
+        yield* Fiber.interrupt(fiber).pipe(Effect.catchCause(() => Effect.void));
+      });
+    /** Board Workflow v2.1: tracks bounded In-Place Steward fix runs for C0 post-edit verification. */
+    const stewardRuns = new Map<
+      string,
+      {
+        readonly worktreePath: string;
+        readonly beforeSha: string;
+        readonly allowedFiles: ReadonlyArray<string>;
+        readonly maxLines: number;
+        readonly strictPaths?: ReadonlySet<string>;
+      }
+    >();
     /**
      * AFT-600: the cards whose `board_install_dependencies` install is running, by card: settles
      * when that install ends (not when its tool call does). One at a time per card, and a run's
@@ -2981,6 +3069,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-11: a pre-review e2e run its turn asked for ends with the run (its tree killed).
         const pre = prechecks.get(run.cardId);
         if (pre !== undefined && pre.runId === run.id && pre.fiber !== undefined) Effect.runFork(Fiber.interrupt(pre.fiber));
+        // Board Workflow v2.1 (M2): interrupt any parallel Tier 1 verification fiber bound to this review run.
+        const pv = parallelVerifyFibers.get(run.id);
+        if (pv !== undefined) {
+          parallelVerifyFibers.delete(run.id);
+          Effect.runFork(Fiber.interrupt(pv));
+        }
+        stewardRuns.delete(run.id);
         // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
         if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
@@ -3477,6 +3572,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           missing.delete(card.id);
           yield* logWorktree("created");
+          // Board Workflow v2.1: if this card was dispatched stacked on a parent, merge the parent's
+          // committed HEAD into the new worktree BEFORE turn 1 so it starts with the parent's code.
+          const stackSync = yield* syncStackedParentIntoChild({
+            projectId: card.projectId,
+            childCardId: card.id,
+            childWorktreePath: row.path,
+            parentWorktreeOf: (pid) =>
+              Worktrees.byCard(pid).pipe(
+                withDb,
+                Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                Effect.catchCause(() => Effect.succeed(null)),
+              ),
+            childHasLiveRun: false,
+            childTitle: card.title,
+          }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: false, conflict: null })));
+          if (stackSync.conflict !== null) wakeBus.emit(stackSync.conflict);
           // C2 §5: the new card's base (and the header) show up without waiting for a fetch.
           yield* refreshGit(card.projectId);
           return { created: row } as const;
@@ -3664,6 +3775,126 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             run.kind === "resume" && run.clearedAttention?.attention === "failed"
               ? uncommittedResumeReport(run.clearedAttention.lastError)
               : null;
+          // Board Workflow v2.1: deterministic Pre-Review Packet (domain reading order, Public API
+          // impact, round-delta context, and verified attestation receipts) for every review turn.
+          const preReviewBriefing =
+            run.kind === "review" && run.review !== null
+              ? yield* Effect.gen(function* () {
+                  const wt = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+                  if (wt === null || wt.state !== "active") return null;
+                  const diffFiles = (yield* changedFiles(wt.path, run.review!.baseSha)).map((f) => f.path);
+                  if (diffFiles.length === 0) return null;
+                  const diffInfo = yield* Effect.promise(
+                    () =>
+                      new Promise<{ readonly diff: string; readonly lines: number }>(async (resolve) => {
+                        const { execFile } = await import("node:child_process");
+                        const safeArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+                        const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
+                        const runGitDiff = (args: ReadonlyArray<string>) =>
+                          new Promise<{ readonly ok: boolean; readonly stdout: string }>((res) => {
+                            execFile(
+                              "git",
+                              ["-C", wt.path, ...safeArgs, ...args],
+                              { env, maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
+                              (err, stdout) => res({ ok: err === null, stdout: err === null ? stdout : "" }),
+                            );
+                          });
+                        const [diffRes, numstatRes] = await Promise.all([
+                          runGitDiff(["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--unified=0", `${run.review!.baseSha}..HEAD`]),
+                          runGitDiff(["diff", "--no-ext-diff", "--ignore-submodules=dirty", "--numstat", `${run.review!.baseSha}..HEAD`]),
+                        ]);
+                        if (!diffRes.ok) {
+                          // Fail closed: diffs > 4 MB or git errors MUST get deepest multi-lane review, never fast-single.
+                          resolve({ diff: "", lines: Number.MAX_SAFE_INTEGER });
+                          return;
+                        }
+                        let lines = 0;
+                        if (numstatRes.ok) {
+                          for (const row of numstatRes.stdout.trim().split("\n").filter(Boolean)) {
+                            const [a, r] = row.split("\t");
+                            const ai = Number.parseInt(a ?? "0", 10);
+                            const ri = Number.parseInt(r ?? "0", 10);
+                            if (Number.isFinite(ai)) lines += ai;
+                            if (Number.isFinite(ri)) lines += ri;
+                          }
+                        } else {
+                          lines = Number.MAX_SAFE_INTEGER;
+                        }
+                        resolve({ diff: diffRes.stdout, lines });
+                      }),
+                  );
+                  const diffOut = diffInfo.diff;
+                  const currentTreeSha = yield* Effect.promise(() => readGitTreeSha(wt.path, "HEAD").catch(() => ""));
+                  const attested = yield* AttestationDb.listForCard(run.cardId).pipe(withDb);
+                  // Show ONLY passed attestations matching the exact current HEAD^{tree} (never stale prior-round passes).
+                  const passedSummaries =
+                    currentTreeSha === ""
+                      ? []
+                      : [
+                          ...new Set(
+                            attested
+                              .filter((a) => a.status === "passed" && a.treeSha === currentTreeSha)
+                              .map((a) => `${a.checkId} passed (${a.durationMs}ms)`),
+                          ),
+                        ].slice(0, 8);
+                  const mutants = generateDiffMutants(diffOut, 6);
+                  const mutationAdvisory =
+                    mutants.length === 0
+                      ? null
+                      : `${mutants.length} mutable boundary/control-flow sites in diff: ${mutants
+                          .slice(0, 4)
+                          .map((m) => `${m.file}:${m.line} (${m.description})`)
+                          .join(", ")}`;
+                  const packet = buildPreReviewPacket({
+                    round: (card.value.autoRounds ?? 0) + 1,
+                    changedFiles: diffFiles,
+                    unifiedDiff: diffOut,
+                    mutationAdvisory,
+                    attestationSummary: passedSummaries,
+                  });
+                  const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+                  const adaptiveNote =
+                    project === null
+                      ? null
+                      : yield* adaptiveReviewSectionFor({
+                          repoRoot: project.path,
+                          risk: run.review!.risk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
+                          unifiedDiff: diffOut,
+                          diffLinesOverride: diffInfo.lines,
+                        });
+                  return [formatPreReviewPacketPrompt(packet), adaptiveNote].filter((s): s is string => s !== null && s !== "").join("\n\n");
+                }).pipe(Effect.catchCause(() => Effect.succeed(null)))
+              : null;
+
+          // Board Workflow v2.1: evaluate bounded In-Place Steward eligibility for `review` → `fix` runs.
+          const reviewFix = run.kind === "fix" && run.fix !== null && run.fix.cause === "review" ? run.fix : null;
+          const stewardSection =
+            reviewFix !== null
+              ? yield* Effect.gen(function* () {
+                  const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+                  const wt = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+                  if (project === null || wt === null || wt.state !== "active") return null;
+                  const evaluated = yield* evaluateCardSteward({
+                    repoRoot: project.path,
+                    risk: effectiveRisk(cardRiskOfRow(card.value)),
+                    findings: reviewFix.report.findings,
+                    baseRef: wt.baseSha,
+                  });
+                  if (evaluated === null || !evaluated.eligibility.eligible) return null;
+                  const beforeSha = yield* Effect.promise(() =>
+                    readGitTreeSha(wt.path, "HEAD").catch(() => wt.baseSha),
+                  );
+                  stewardRuns.set(run.id, {
+                    worktreePath: wt.path,
+                    beforeSha: beforeSha === "" ? wt.baseSha : beforeSha,
+                    allowedFiles: evaluated.eligibility.allowedFiles,
+                    maxLines: evaluated.maxLines,
+                    strictPaths: evaluated.strictPaths,
+                  });
+                  return formatStewardFixGuidance(evaluated.eligibility, evaluated.maxLines);
+                }).pipe(Effect.catchCause(() => Effect.succeed(null)))
+              : null;
+
           // Never told the task (no started run, or only a reply on a never-told thread): the
           // task itself, not an "edited" notice. A review gets the card and the diff to read; a
           // pipeline fix the review's findings or the failed suite's report.
@@ -3679,6 +3910,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   // its light path (no e2e) is earned (its agent may have set the type itself).
                   // AFT-608: and the hand-in checks that still failed when the card was handed in.
                   joinSections(
+                    preReviewBriefing,
                     card.value.cardType === "bug"
                       ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
                       : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
@@ -3694,7 +3926,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
-                ? reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate))
+                ? (() => {
+                    const baseFix = reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate));
+                    return stewardSection === null ? baseFix : `${stewardSection}\n\n${baseFix}`;
+                  })()
                 : run.fix.cause === "checks"
                   ? handInFixPrompt(run.fix.failures, run.fix.attempt, run.fix.max)
                   : testFailurePrompt(run.fix.report)
@@ -3996,7 +4231,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           requireE2e: presence?.requireE2e ?? false,
           unitTestsStandIn: presence?.unitTestsStandIn ?? false,
         });
-        if (skip === null) return;
+        // Board Workflow v2.1: when a project declares `aftermath.workflow.json`, Testing Trophy
+        // (`planVerification`) may skip the per-card LLM E2E turn ONLY for non-strict cards when
+        // `requireE2e` is false AND all planned Tier 0/1 checks have passing attestations on HEAD (B2).
+        let trophySkipLine: string | null = null;
+        if (skip === null && level !== "strict" && presence?.requireE2e !== true) {
+          const project = Option.getOrNull(yield* Projects.get(row.projectId).pipe(withDb));
+          if (project !== null) {
+            const diffPaths = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
+              Effect.map((fs) => fs.map((f) => f.path)),
+              Effect.catch(() => Effect.succeed([] as string[])),
+            );
+            const trophy = yield* shouldSkipE2eViaTestingTrophy({
+              projectId: row.projectId,
+              cardId,
+              repoRoot: project.path,
+              worktreePath: review.worktreePath,
+              baseSha: review.baseSha,
+              changedFiles: diffPaths,
+              risk: level,
+              requireE2e: presence?.requireE2e ?? false,
+            }).pipe(withDb);
+            if (trophy.skip) trophySkipLine = trophy.line;
+          }
+        }
+        if (skip === null && trophySkipLine === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
             Effect.map((a): A | null => a),
@@ -4028,7 +4287,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         review.noE2e =
           level === "light" || skip === "light"
             ? null
-            : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
+            : trophySkipLine !== null
+              ? { level, line: trophySkipLine }
+              : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -5880,9 +6141,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const reviewAgent =
             columnPick !== undefined
               ? columnPick.provider
-              : reviewMode === "same"
-                ? card.value.agent
-                : reviewAgentFor(card.value.agent, reviewMode, registered);
+              : resolveRoleAgent({
+                  role: "review-bug",
+                  policy: reviewMode === "same" ? "default" : "different-from-author",
+                  authorAgent: card.value.agent,
+                  defaultAgent: card.value.agent,
+                  registeredAgents: registered,
+                }).agent;
           const ownAgent = reviewAgent === card.value.agent;
           const reviewAccountId = ownAgent
             ? card.value.accountId
@@ -5960,6 +6225,77 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             ),
           );
           yield* recordGuard(run);
+          // Board Workflow v2.1 (Phase 2): launch Tier 0/1 verification in parallel with Read-Only
+          // Review ONLY when the project opts in via `aftermath.workflow.json`, inside a dedicated
+          // warm slot so the review worktree is NEVER dirtied and tools (Vitest `.vite-temp`,
+          // Cargo `target/`, macOS seatbelt realpaths) run with normal writable slot permissions.
+          const project = Option.getOrNull(yield* Projects.get(card.value.projectId).pipe(withDb));
+          if (project !== null && existsSync(join(project.path, WORKFLOW_CONFIG_FILE))) {
+            const verifyPaths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
+              Effect.map((fs) => fs.map((f) => f.path)),
+              Effect.catch(() => Effect.succeed([] as string[])),
+            );
+            const cardHeadSha = yield* Effect.promise(async () => {
+              try {
+                const { execFile } = await import("node:child_process");
+                const { promisify } = await import("node:util");
+                const { stdout } = await promisify(execFile)(
+                  "git",
+                  ["-C", worktree.path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
+                  { timeout: 5_000, encoding: "utf8" },
+                );
+                return stdout.trim();
+              } catch {
+                return "";
+              }
+            });
+            if (cardHeadSha !== "") {
+              const verifyFiber = yield* Effect.gen(function* () {
+                const slot = yield* acquireMergeWarmSlot({
+                  projectId: card.value.projectId,
+                  repoRoot: project.path,
+                  cardId: card.value.id,
+                  commitSha: cardHeadSha,
+                  mainRef: worktree.baseRef ?? "HEAD",
+                });
+                if (slot === null) return;
+                yield* Effect.gen(function* () {
+                  const pm = yield* projectProfileState(card.value.projectId).pipe(
+                    Effect.map((s) => s.profile.packageManager),
+                    Effect.catchCause(() => Effect.succeed(undefined)),
+                  );
+                  const depsReady = yield* prepareSlotDependencies({
+                    repoRoot: project.path,
+                    slotPath: slot.path,
+                    ...(pm === undefined ? {} : { packageManager: pm }),
+                  });
+                  if (!depsReady.ok) return;
+                  const pin = yield* Effect.promise(() => pinnedSlotEnv(project.path, slot.path));
+                  if (!pin.ok) return;
+                  const slotPolicy = yield* chat.harnessSandbox(card.value.projectId, slot.path);
+                  if (slotPolicy === undefined) return;
+                  const runEnv = yield* projectRunEnv(card.value.projectId);
+                  yield* runParallelTier1Checks({
+                    projectId: card.value.projectId,
+                    cardId: card.value.id,
+                    repoRoot: project.path,
+                    worktreePath: slot.path,
+                    baseSha: worktree.baseSha,
+                    changedFiles: verifyPaths,
+                    risk: reviewRisk?.level ?? effectiveRisk(cardRiskOfRow(card.value)),
+                    sandbox: slotPolicy,
+                    env: { ...runEnv.env, ...checkCacheEnv(slot.path), ...pin.env },
+                  });
+                }).pipe(Effect.ensuring(slot.release(true)));
+              }).pipe(
+                withDb,
+                Effect.catchCause(() => Effect.void),
+                Effect.ensuring(Effect.sync(() => parallelVerifyFibers.delete(run.id))),
+                Effect.forkIn(scope),
+              );
+              parallelVerifyFibers.set(run.id, verifyFiber);
+            }
+          }
           const outcome = yield* send(run, thread.id);
           yield* changed(run.projectId);
           if (outcome === "requeue") yield* promote;
@@ -6392,7 +6728,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return (dispatchCapacity(columns, yield* Cards.listByProject(projectId).pipe(withDb)) ?? 1) > 0;
       });
 
-    const dispatchStart = (cardId: string, projectId: string, depth: number, pickedDependsOn: ReadonlyArray<string>) =>
+    const dispatchStart = (
+      cardId: string,
+      projectId: string,
+      depth: number,
+      pickedDependsOn: ReadonlyArray<string>,
+      stackedParent?: { readonly parentId: string; readonly parentSha: string },
+    ) =>
       withProject(
         projectId,
         Effect.gen(function* () {
@@ -6420,9 +6762,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             autoPull: yield* autoPullOf(projectId),
             wipFree: yield* wipFreeOf(projectId),
             satisfied: reachability.satisfied,
+            ...(stackedParent === undefined ? {} : { canStack: (id, depId) => id === cardId && depId === stackedParent.parentId }),
           });
           if (!allowed || Option.isNone(row)) return false;
           const card = row.value;
+          if (stackedParent !== undefined) {
+            const parentStack = yield* StackDb.getStackEntry(stackedParent.parentId).pipe(withDb, Effect.catchCause(() => Effect.succeed(null)));
+            // Leave `parentSyncedSha` empty until `createWorktree` actually merges `parentSha` into the child worktree.
+            yield* StackDb.upsertStackEntry({
+              cardId: card.id,
+              projectId,
+              parentCardId: stackedParent.parentId,
+              parentSyncedSha: "",
+              stackRootId: parentStack?.stackRootId ?? stackedParent.parentId,
+              updatedAt: new Date().toISOString(),
+            }).pipe(withDb, Effect.catchCause(() => Effect.void));
+          }
           const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
           // P7b: a pulled card lands in the first Started column (the one whose WIP the pull counts).
           yield* placeCard(card, "in_progress", bottom, null).pipe(withDb);
@@ -6458,6 +6813,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       readonly projectId: string;
       readonly depth: number;
       readonly dependsOn: ReadonlyArray<string>;
+      readonly stackedParent?: { readonly parentId: string; readonly parentSha: string };
     };
 
     /**
@@ -6579,11 +6935,45 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       if (agedChanged) for (const project of inputs) yield* changed(project.id);
       if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
+      // Board Workflow v2.1: allow single-parent `dependsOn` stacking when project opts in via `aftermath.workflow.json`.
+      const stackableParents = new Map<string, { readonly parentId: string; readonly parentSha: string }>();
+      for (const project of projects) {
+        if (!existsSync(join(project.path, WORKFLOW_CONFIG_FILE))) continue;
+        const wf = yield* loadWorkflowConfig(project.path).pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (wf === null || isWorkflowConfigError(wf) || !wf.merge.allowStackedDeps) continue;
+        const projCards = yield* Cards.listByProject(project.id).pipe(withDb);
+        const projWts = yield* Worktrees.listByProject(project.id).pipe(withDb);
+        const byId = new Map(projCards.map((c) => [c.id, c]));
+        const wtByCard = new Map(projWts.filter((w) => w.cardId !== null && w.state === "active").map((w) => [w.cardId!, w]));
+        for (const c of projCards) {
+          if (c.column !== "todo" || c.dependsOn.length !== 1) continue;
+          const parent = byId.get(c.dependsOn[0]!);
+          const parentWt = parent === undefined ? undefined : wtByCard.get(parent.id);
+          if (parent === undefined || parentWt === undefined) continue;
+          const parentSha = yield* Effect.promise(
+            () =>
+              new Promise<string | null>((resolve) => {
+                import("node:child_process").then(({ execFile }) => {
+                  execFile("git", ["-C", parentWt.path, "rev-parse", "HEAD"], { timeout: 5_000 }, (err, out) =>
+                    resolve(err === null ? out.trim() : null),
+                  );
+                });
+              }),
+          );
+          const elig = evaluateStackEligibility({
+            card: { id: c.id, column: c.column, dependsOn: c.dependsOn, attention: c.attention },
+            parent: { id: parent.id, column: parent.column, attention: parent.attention, branchSha: parentSha },
+            config: wf.merge,
+          });
+          if (elig.eligible) stackableParents.set(c.id, { parentId: elig.parentId, parentSha: elig.parentSha });
+        }
+      }
       const pick = pickNext({
         freeSlots: dispatchSlotsFree(),
         nowMs,
         projects: inputs,
         satisfied: reachability.satisfied,
+        canStack: (cardId, depId) => stackableParents.get(cardId)?.parentId === depId,
         titleOf: (id) => titles.get(id) ?? id,
         isDone: (id) => doneCards.has(id),
         accountBlock,
@@ -6601,7 +6991,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       return pick.start.flatMap((cardId): DispatchPicked[] => {
         const projectId = projectOfCard.get(cardId);
         if (projectId === undefined) return [];
-        return [{ cardId, projectId, depth: depths.get(cardId) ?? 0, dependsOn: pickedDeps.get(cardId) ?? [] }];
+        const stackedParent = stackableParents.get(cardId);
+        return [
+          {
+            cardId,
+            projectId,
+            depth: depths.get(cardId) ?? 0,
+            dependsOn: pickedDeps.get(cardId) ?? [],
+            ...(stackedParent === undefined ? {} : { stackedParent }),
+          },
+        ];
       });
     });
 
@@ -6609,7 +7008,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const dispatchStarts = (picks: ReadonlyArray<DispatchPicked>) =>
       Effect.gen(function* () {
         for (const p of picks) {
-          const started = yield* dispatchStart(p.cardId, p.projectId, p.depth, p.dependsOn);
+          const started = yield* dispatchStart(p.cardId, p.projectId, p.depth, p.dependsOn, p.stackedParent);
           if (!started) continue;
           lastDispatchedAt.set(p.projectId, Date.now());
           yield* changed(p.projectId);
@@ -9817,7 +10216,86 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         const pin = yield* Effect.promise(() => defaultPinnedCheckEnv(project.path, w.path));
         if (!pin.ok) return { kind: "unchecked", why: pin.reason } as const;
-        return yield* runHandInChecks({ worktree: w.path, checks, run: runIn({ ...checkCacheEnv(w.path), ...pin.env }) });
+        // Board Workflow v2.1: content-addressed hand-in attestation lookup & recording + step telemetry.
+        const envFp = computeEnvFingerprint();
+        const handInTree = yield* Effect.promise(async () => {
+          const clean = await isGitWorktreeClean(w.path);
+          if (!clean) return null;
+          try {
+            const treeSha = await readGitTreeSha(w.path, "HEAD");
+            const blobs = await readGitTreeBlobs(w.path, treeSha);
+            return { treeSha, blobs };
+          } catch {
+            return null;
+          }
+        });
+        return yield* runHandInChecks({
+          worktree: w.path,
+          checks,
+          run: runIn({ ...checkCacheEnv(w.path), ...pin.env }),
+          attestations:
+            handInTree === null
+              ? undefined
+              : {
+                  hasValidPass: (check) => {
+                    const inputsHash = computeInputsHash({
+                      command: check.command,
+                      dir: check.dir,
+                      inputs: undefined,
+                      blobs: handInTree.blobs,
+                    });
+                    return lookupReusablePass({
+                      projectId: card.projectId,
+                      cardId: card.id,
+                      targetTreeSha: handInTree.treeSha,
+                      check: { id: check.label, inputs: undefined },
+                      inputsHash,
+                      envFingerprint: envFp,
+                      worktreeClean: true,
+                    }).pipe(
+                      withDb,
+                      Effect.map((r) => r.reuse),
+                      Effect.catchCause(() => Effect.succeed(false)),
+                    );
+                  },
+                  recordOutcome: (check, passed, durationMs) =>
+                    Effect.gen(function* () {
+                      // Re-verify worktree cleanliness & exact tree SHA after each check so a check that
+                      // mutated files never stamps a stale tree as passed.
+                      const stillClean = yield* Effect.promise(() => isGitWorktreeClean(w.path));
+                      const nowTree = stillClean
+                        ? yield* Effect.promise(() => readGitTreeSha(w.path, "HEAD").catch(() => ""))
+                        : "";
+                      const inputsHash = computeInputsHash({
+                        command: check.command,
+                        dir: check.dir,
+                        inputs: undefined,
+                        blobs: handInTree.blobs,
+                      });
+                      if (stillClean && nowTree === handInTree.treeSha) {
+                        yield* saveCheckAttestation({
+                          projectId: card.projectId,
+                          cardId: card.id,
+                          treeSha: handInTree.treeSha,
+                          baseSha: w.baseSha,
+                          checkId: check.label,
+                          inputsHash,
+                          envFingerprint: envFp,
+                          status: passed ? "passed" : "failed",
+                          durationMs,
+                        });
+                      }
+                      yield* recordAndCompareStep({
+                        projectId: card.projectId,
+                        cardId: card.id,
+                        runKind: "hand-in",
+                        stepName: `hand-in:${check.label}`,
+                        wallMs: durationMs,
+                        status: passed ? "passed" : "failed",
+                      });
+                    }).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void)),
+                },
+        });
       }).pipe(
         Effect.catch(() => Effect.succeed<HandInOutcome>({ kind: "unchecked", why: "the card's change could not be read" })),
         Effect.catchCause((cause) =>
@@ -9904,6 +10382,82 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const { autoPipeline } = projectId === undefined ? globalBoard : cfg(projectId);
         // Spec decision 2: a review that finished its turn is checked against the worktree it
         // found. Git runs here, before the lock; a failed read counts as changed (fail closed).
+        // Board Workflow v2.1 (M2): stop any parallel Tier 1 verification fiber BEFORE reading
+        // `worktreeFingerprint` or running `lightCommit` so verification never races worktree edits.
+        if (tracked !== undefined) yield* stopParallelVerify(tracked.id);
+        // Board Workflow v2.1: deterministic C0 verification for bounded In-Place Steward fix runs.
+        if (tracked !== undefined && activity.outcome === "completed") {
+          const stewardMeta = stewardRuns.get(tracked.id);
+          if (stewardMeta !== undefined) {
+            stewardRuns.delete(tracked.id);
+            const checked = yield* Effect.promise(() => validateStewardFixOnWorktree(stewardMeta));
+            if (!checked.accepted) {
+              yield* CardActivity.add(
+                tracked.cardId,
+                `Steward boundary exceeded (${checked.reason ?? "policy"}): full re-review required`,
+              ).pipe(withDb, Effect.catchCause(() => Effect.void));
+            }
+          }
+        }
+        // Board Workflow v2.1 (Phase 4): turn-boundary stack sync for idle stacked child cards
+        // strictly in `todo` or `in_progress` (never `review`/`test`/`merge` — M3), guarded by project lock.
+        if (tracked !== undefined && activity.outcome === "completed" && tracked.kind !== "setup") {
+          const parentWt = Option.getOrNull(yield* Worktrees.byCard(tracked.cardId).pipe(withDb));
+          if (parentWt !== null && parentWt.state === "active") {
+            const syncOutcome = yield* withProject(
+              tracked.projectId,
+              syncStackedChildrenForParent({
+                projectId: tracked.projectId,
+                parentCardId: tracked.cardId,
+                parentWorktreePath: parentWt.path,
+                childWorktreeOf: (cid) =>
+                  Worktrees.byCard(cid).pipe(
+                    withDb,
+                    Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                    Effect.catchCause(() => Effect.succeed(null)),
+                  ),
+                childHasLiveRun: (cid) => [...runs.values()].some((r) => r.cardId === cid),
+                childEligibleForSync: (cid) =>
+                  Cards.get(cid).pipe(
+                    withDb,
+                    Effect.map((c) => Option.isSome(c) && (c.value.column === "todo" || c.value.column === "in_progress")),
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  ),
+                childTitleOf: (cid) =>
+                  Cards.get(cid).pipe(
+                    withDb,
+                    Effect.map((c) => (Option.isSome(c) ? c.value.title : cid)),
+                    Effect.catchCause(() => Effect.succeed(cid)),
+                  ),
+              }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: [], conflicts: [] }))),
+            );
+            for (const notice of syncOutcome.conflicts) {
+              wakeBus.emit(notice);
+            }
+            // Also catch up `tracked.cardId` itself if it is a stacked child whose earlier parent
+            // sync was deferred while it had a live run (only in `todo`/`in_progress`).
+            const selfRow = Option.getOrNull(yield* Cards.get(tracked.cardId).pipe(withDb));
+            if (selfRow !== null && (selfRow.column === "todo" || selfRow.column === "in_progress")) {
+              const selfSync = yield* withProject(
+                tracked.projectId,
+                syncStackedParentIntoChild({
+                  projectId: tracked.projectId,
+                  childCardId: tracked.cardId,
+                  childWorktreePath: parentWt.path,
+                  parentWorktreeOf: (pid) =>
+                    Worktrees.byCard(pid).pipe(
+                      withDb,
+                      Effect.map((w) => (Option.isSome(w) && w.value.state === "active" ? w.value.path : null)),
+                      Effect.catchCause(() => Effect.succeed(null)),
+                    ),
+                  childHasLiveRun: [...runs.values()].some((r) => r.cardId === tracked.cardId && r.id !== tracked.id),
+                  childTitle: selfRow.title,
+                }).pipe(withDb, Effect.catchCause(() => Effect.succeed({ synced: false, conflict: null }))),
+              );
+              if (selfSync.conflict !== null) wakeBus.emit(selfSync.conflict);
+            }
+          }
+        }
         if (tracked?.kind === "review" && tracked.review !== null && activity.outcome === "completed") {
           const review = tracked.review;
           const before = review.guard;
@@ -10271,7 +10825,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return { text: bugRefusal, isError: true };
             }
           }
-          return yield* recordReview(run, turnId, report);
+          // Board Workflow v2.1: deduplicate & severity-order findings before persisting the review report.
+          const normalizedReport: ReviewReport =
+            report.findings.length > 1
+              ? {
+                  ...report,
+                  findings: filterAndMergeFindings(
+                    report.findings.map((f) => ({ ...f, lane: "review", category: "logic" as const, confidence: "high" as const })),
+                  ).kept.map(({ severity, text, origin, file, line }) => ({
+                    severity,
+                    text,
+                    ...(origin === undefined ? {} : { origin }),
+                    ...(file === undefined ? {} : { file }),
+                    ...(line === undefined ? {} : { line }),
+                  })),
+                }
+              : report;
+          return yield* recordReview(run, turnId, normalizedReport);
         });
     chat.addTurnTools(({ threadId, turnId }) => {
       const run = runs.get(reviewThreads.get(threadId) ?? "");
@@ -10551,6 +11121,119 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           dispatchHeld,
         };
       },
+      wakeBus,
+      emitWakeNotice: (p) =>
+        Effect.sync(() => {
+          wakeBus.emit(p);
+        }),
+      cardTimingReport: (cardId) =>
+        Effect.gen(function* () {
+          const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+          if (card === null) return "Card not found.";
+          return yield* readCardTimingReport(card.projectId, card.id).pipe(withDb);
+        }).pipe(Effect.catchCause(() => Effect.succeed("Could not read CI step telemetry."))),
+      cardReproCommands: (cardId) =>
+        Effect.gen(function* () {
+          const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+          const project = card === null ? null : Option.getOrNull(yield* Projects.get(card.projectId).pipe(withDb));
+          const wt = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+          if (card === null || project === null || wt === null || wt.state !== "active") {
+            return "No active worktree for this card.";
+          }
+          const paths = (yield* changedFiles(wt.path, wt.baseSha)).map((f) => f.path);
+          const resolved = yield* resolveCardChecks({
+            trustedRepoRoot: project.path,
+            worktree: wt.path,
+            changedFiles: paths,
+            risk: card.riskRaised ?? "normal",
+            stage: "verify",
+          });
+          if (!resolved.ok) return `Workflow config error (${resolved.error.file}): ${resolved.error.error}`;
+          const runnable = resolved.checks.filter((c) => c.skipReason === null);
+          if (runnable.length === 0) return "No runnable workflow checks matched this card's changes.";
+          return runnable
+            .map((c) => `# ${c.label} (${c.def.tier})\n${buildLocalReproCommand({ worktree: wt.path, check: c })}`)
+            .join("\n\n");
+        }).pipe(Effect.catchCause(() => Effect.succeed("Could not resolve local repro commands."))),
+      cardWorkflowView: (cardId) =>
+        Effect.gen(function* () {
+          const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+          if (card === null) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const project = Option.getOrNull(yield* Projects.get(card.projectId).pipe(withDb));
+          const wt = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+          const stack = yield* StackDb.getStackEntry(cardId).pipe(withDb, Effect.catchCause(() => Effect.succeed(null)));
+          const attestations = yield* AttestationDb.listForCard(cardId).pipe(withDb, Effect.catchCause(() => Effect.succeed([])));
+          const steps = yield* TelemetryDb.listCardStepTelemetry(cardId).pipe(withDb, Effect.catchCause(() => Effect.succeed([])));
+          const timing = [];
+          for (const s of steps.slice(-12)) {
+            const history = yield* TelemetryDb.recentPassingSteps(card.projectId, s.stepName, 10).pipe(
+              withDb,
+              Effect.catchCause(() => Effect.succeed([])),
+            );
+            timing.push(compareStepAgainstHistory(s, history.filter((h) => h.id !== s.id)));
+          }
+          let reproCommands: Array<{ readonly label: string; readonly tier: "fast" | "integration" | "heavy"; readonly command: string }> = [];
+          if (project !== null && wt !== null && wt.state === "active") {
+            const resolved = yield* Effect.gen(function* () {
+              const paths = (yield* changedFiles(wt.path, wt.baseSha)).map((f) => f.path);
+              return yield* resolveCardChecks({
+                trustedRepoRoot: project.path,
+                worktree: wt.path,
+                changedFiles: paths,
+                risk: card.riskRaised ?? "normal",
+                stage: "verify",
+              });
+            }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+            if (resolved !== null && resolved.ok) {
+              reproCommands = resolved.checks
+                .filter((c) => c.skipReason === null)
+                .map((c) => ({
+                  label: c.label,
+                  tier: c.def.tier,
+                  command: buildLocalReproCommand({ worktree: wt.path, check: c }),
+                }));
+            }
+          }
+          return {
+            cardId: card.id,
+            stackedOn:
+              stack === null
+                ? null
+                : { parentCardId: stack.parentCardId, parentSyncedSha: stack.parentSyncedSha, stackRootId: stack.stackRootId },
+            attestations: attestations.slice(0, 12).map((a) => ({
+              checkId: a.checkId,
+              status: a.status,
+              durationMs: a.durationMs,
+              createdAt: a.createdAt,
+            })),
+            timing,
+            reproCommands,
+          } satisfies CardWorkflowView;
+        }),
+      boardWorkflowStatus: (projectId) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId).pipe(withDb));
+          if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          const hasWorkflowFile = existsSync(join(project.path, WORKFLOW_CONFIG_FILE));
+          const cfg = yield* loadWorkflowConfig(project.path).pipe(Effect.catchCause(() => Effect.succeed(null)));
+          const slots = yield* SlotDb.listSlots(projectId).pipe(withDb, Effect.catchCause(() => Effect.succeed([])));
+          const stacks = yield* StackDb.listProjectStacks(projectId).pipe(withDb, Effect.catchCause(() => Effect.succeed([])));
+          const ecosystems: EcosystemKind[] =
+            cfg !== null && !isWorkflowConfigError(cfg)
+              ? [...new Set(cfg.checks.map((c) => c.ecosystem).filter((e): e is EcosystemKind => e !== undefined))]
+              : [];
+          return {
+            projectId,
+            hasWorkflowFile,
+            configError: cfg !== null && isWorkflowConfigError(cfg) ? cfg.error : null,
+            ecosystems,
+            checksCount: cfg !== null && !isWorkflowConfigError(cfg) ? cfg.checks.length : 0,
+            activeSlots: slots.filter((s) => s.state === "busy").length,
+            idleSlots: slots.filter((s) => s.state === "idle").length,
+            activeStacks: stacks.length,
+            recentWakeNotices: [...wakeBus.recentForProject(projectId, 10)],
+          } satisfies BoardWorkflowStatus;
+        }),
       wholeSuiteRunning: () => wholeSuite.running,
       maxTestRuns: () => activeTests.limit,
       setMaxTestRuns,

@@ -1,13 +1,14 @@
 import AftermathDesign
 import SwiftUI
 
-/// The new thread's project: "folder atlas-web ⌄".
+/// The new thread's project: "folder atlas-web ⌄", or "No project".
 struct ProjectChip: View {
     let name: String
+    var icon: IconName = .folder
 
     var body: some View {
         HStack(spacing: Theme.Space.s1_5) {
-            Icon(.folder, size: .sm).foregroundStyle(Theme.textSecondary)
+            Icon(icon, size: .sm).foregroundStyle(Theme.textSecondary)
             Text(name).lineLimit(1)
             Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textSecondary)
         }

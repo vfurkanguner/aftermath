@@ -18,26 +18,36 @@ public struct StateShape: View {
         _side = ScaledMetric(wrappedValue: size, relativeTo: .body)
     }
 
+    private var spinAnimation: Animation? {
+        guard state == .working, !reduceMotion, turned else { return nil }
+        return .timingCurve(0.6, 0, 0.3, 1, duration: Theme.Motion.pinwheel).repeatForever(autoreverses: false)
+    }
+
     public var body: some View {
         StateOutline(state: state)
             .fill(color ?? Theme.state(state))
             .frame(width: side, height: side)
-            // The pinwheel looks the same after half a turn, so half a turn repeats without a jump.
-            .rotationEffect(.degrees(turned ? 180 : 0))
-            .onAppear(perform: turn)
-            .onChange(of: state) { turn() }
-            .onChange(of: reduceMotion) { turn() }
+            // Scoped animation closure (iOS 17+): isolates `repeatForever` strictly to the pinwheel
+            // rotation so it can never leak into global SwiftUI layout transactions and bounce
+            // sibling views (header, composer, suggestion chip, model effort).
+            .animation(spinAnimation) { view in
+                view.rotationEffect(.degrees(turned ? 180 : 0))
+            }
+            .onAppear(perform: sync)
+            .onChange(of: state) { sync() }
+            .onChange(of: reduceMotion) { sync() }
             .accessibilityElement()
             .accessibilityLabel(label ?? "")
             .accessibilityHidden(label == nil)
     }
 
-    private func turn() {
-        var still = Transaction(animation: nil)
-        still.disablesAnimations = true
-        withTransaction(still) { turned = false }
+    private func sync() {
+        turned = false
         guard state == .working, !reduceMotion else { return }
-        withAnimation(.timingCurve(0.6, 0, 0.3, 1, duration: Theme.Motion.pinwheel).repeatForever(autoreverses: false)) { turned = true }
+        Task { @MainActor in
+            guard state == .working, !reduceMotion else { return }
+            turned = true
+        }
     }
 }
 

@@ -38,23 +38,41 @@ export type HandInOutcome =
 /** Runs one check in `cwd` (sandboxed); null: no sandbox could be built. */
 export type HandInRunner = (cwd: string, command: string) => Effect.Effect<CheckOutcome | null>;
 
+export interface HandInAttestationHook<R = never> {
+  /** Returns true when this check already has a valid passing attestation on the current tree_sha. */
+  readonly hasValidPass: (check: ResolvedCheck) => Effect.Effect<boolean, never, R>;
+  /** Records a completed check outcome as a content-addressed attestation & telemetry step. */
+  readonly recordOutcome: (check: ResolvedCheck, passed: boolean, durationMs: number) => Effect.Effect<void, never, R>;
+}
+
 /**
  * The resolved checks, in order, in the card's worktree (`worktree`; each check's `dir` relative
  * to it). Every check runs (the agent gets all failures at once); a harness failure stops the list.
+ * When `attestations` is supplied (Board Workflow v2.1), checks that already passed on the exact
+ * current `tree_sha` are reused in 0ms without re-execution.
  */
-export const runHandInChecks = (p: {
+export const runHandInChecks = <R = never>(p: {
   readonly worktree: string;
   readonly checks: ReadonlyArray<ResolvedCheck>;
   readonly run: HandInRunner;
-}): Effect.Effect<HandInOutcome> =>
+  readonly attestations?: HandInAttestationHook<R>;
+}): Effect.Effect<HandInOutcome, never, R> =>
   Effect.gen(function* () {
     const checks = runnableChecks(p.checks);
     if (checks.length === 0) return { kind: "none" } as const;
     const failures: HandInFailure[] = [];
     for (const check of checks) {
+      if (p.attestations !== undefined && (yield* p.attestations.hasValidPass(check))) {
+        continue;
+      }
+      const started = Date.now();
       const outcome = yield* p.run(check.dir === "" ? p.worktree : join(p.worktree, check.dir), check.command);
+      const durationMs = Math.max(0, Date.now() - started);
       if (outcome === null) return { kind: "unchecked", why: "no sandbox could be built to run the checks" } as const;
-      if (outcome.kind === "passed") continue;
+      if (outcome.kind === "passed") {
+        if (p.attestations !== undefined) yield* p.attestations.recordOutcome(check, true, durationMs);
+        continue;
+      }
       const classified = classifyCheckFailure({
         label: check.label,
         exitCode: outcome.exitCode,
@@ -64,6 +82,7 @@ export const runHandInChecks = (p: {
       if (classified.origin !== "card") {
         return { kind: "unchecked", why: `${check.label}: ${"detail" in classified ? classified.detail : "the harness failed"}` } as const;
       }
+      if (p.attestations !== undefined) yield* p.attestations.recordOutcome(check, false, durationMs);
       failures.push({ label: check.label, tail: tailLines(outcome.tail, HAND_IN_TAIL_LINES) });
     }
     return failures.length === 0 ? ({ kind: "passed" } as const) : ({ kind: "failed", failures } as const);

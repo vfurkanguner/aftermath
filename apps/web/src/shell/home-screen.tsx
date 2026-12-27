@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { isGeneralProject, type OutsideSession } from "@aftermath/contracts";
-import { RunIcon, RunLamp, threadLampState } from "@/components/run-lamp";
+import { RunLamp } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { AftermathMark } from "@/chat/aftermath-mark";
@@ -9,25 +9,22 @@ import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
 import { openFromTerminal, openThread } from "@/dock/dock-store";
 import { addLocalProject } from "./add-local-project";
 import { useIsHostOwner } from "@/remote/remote-config";
-import { openSpotlight } from "@/spotlight/spotlight-host";
 import type { ProjectLists } from "./global-list-words";
 import { outsideCount } from "./global-list-words";
 import { useOutsideLists } from "./global-lists";
-import { recentCardWords, recentChats, statusPillParts, terminalRowDetail, terminalRowText } from "./home-words";
+import { statusPillParts, terminalRowDetail, terminalRowText } from "./home-words";
 import { activityOf, needsYouChats, nextNeedsYou, shortAgo } from "./sidebar-details";
 
 export const HOME_TITLE = "What should we build?";
 const NO_PROJECT_LINE = "Start a thread right away, or add a git project.";
 const ADD_PROJECT = "Add a project";
-const PICK_UP = "Pick up where you left off";
-const SEE_ALL = "See all";
 const OPEN = "Open";
 const AGO_TICK_MS = 60_000;
 
 /** A new chat's composer target: what the first message starts. */
 export type HomeDraftTarget = Extract<ComposerTarget, { kind: "draft" }>;
 
-/** The current time, read again every minute (the cards' "5m"). */
+/** The current time, read again every minute (the terminal row's "5m"). */
 const useNow = (): number => {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -51,7 +48,7 @@ const newestOutside = (lists: ProjectLists<OutsideSession>): number | null => {
  * Worktree choices, and what happens once the chat exists).
  *
  * UI v3 (HomeSlack.dc.html): centred in a 680 px column over soft beams, the Aftermath mark, the
- * question, the composer, what the agents are doing, then the chats to pick up again and the
+ * question, the composer, what the agents are doing, then the
  * Claude Code sessions found in the terminal. It sizes itself to its own width (a container), not
  * the window's: a narrow split panel gets the narrow layout.
  */
@@ -77,7 +74,6 @@ export function HomeScreen({
   // "3 agents at work" and "2 need you", each on its own (HomeSlack's two quiet buttons).
   const runningPart = statusPillParts(running, 0)[0];
   const needsYouPart = statusPillParts(0, waiting.length)[0];
-  const recent = recentChats(projects);
   // The terminal sessions are the owner's (an owner-only RPC): a grantee's window reads none.
   const outside = useOutsideLists(projectIds, hostOwner);
   const terminal = terminalRowText(outsideCount(outside));
@@ -158,50 +154,6 @@ export function HomeScreen({
                 </button>
               )}
             </div>
-          )}
-
-          {recent.length === 0 ? null : (
-            <section data-testid="home-recent" aria-label={PICK_UP} className="mt-10 flex w-full flex-col gap-3">
-              <div className="flex items-center gap-3">
-                <h3 className="text-ui-sm font-medium text-text-muted">{PICK_UP}</h3>
-                <span className="flex-1" />
-                <Button
-                  data-testid="home-see-all"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 rounded-sm px-1.5 text-ui-sm font-normal text-text-muted"
-                  // Every chat, searchable: the chat search (Spotlight) the sidebar opens too.
-                  onClick={() => openSpotlight()}
-                >
-                  {SEE_ALL}
-                </Button>
-              </div>
-              <div className="grid grid-cols-1 gap-2 @xl/home:grid-cols-3">
-                {recent.map(({ thread, projectName }) => {
-                  const words = recentCardWords(thread, projectName);
-                  return (
-                    <button
-                      key={thread.id}
-                      type="button"
-                      data-testid="home-recent-card"
-                      data-thread-id={thread.id}
-                      onClick={() => openThread(thread.id, thread.projectId)}
-                      className="flex min-w-0 flex-col gap-3 rounded-card bg-surface px-3.5 pt-3 pb-3.5 text-left text-text shadow-hairline hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-tint"
-                    >
-                      <span className="flex w-full items-center gap-2 text-ui-sm text-text-muted">
-                        <RunIcon state={threadLampState(thread.status)} idleIcon="chat" aria-hidden="true" />
-                        <span title={words.status} className="min-w-0 flex-1 truncate">{words.status}</span>
-                        <span className="font-mono text-ui-xs tabular-nums">{shortAgo(thread.updatedAt, now)}</span>
-                      </span>
-                      <span className="flex w-full min-w-0 flex-col gap-1">
-                        <span title={thread.title} className="truncate text-ui-base font-medium">{thread.title}</span>
-                        <span title={words.activity} className="truncate text-ui-sm text-text-muted">{words.activity}</span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
           )}
 
           {/* The Claude Code sessions found in the terminal: one quiet bar (HomeSlack's bottom row). */}

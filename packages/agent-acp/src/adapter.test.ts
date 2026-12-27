@@ -166,6 +166,19 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     expect(agents[0]!.decisions).toEqual(["allow-once", "reject-once"]);
   });
 
+  test("a call of no known kind is told to the chat with its title beside its arguments", async () => {
+    const steps = [
+      { update: { sessionUpdate: "tool_call", toolCallId: "o1", title: "List open tabs", kind: "other", status: "completed", rawInput: { a: 1 } } },
+      { update: { sessionUpdate: "tool_call", toolCallId: "o2", title: "Ask", kind: "other", status: "completed", rawInput: { description: "its own" } } },
+    ];
+    const { adapter } = setup({ prompts: [{ steps }] });
+    const events = await collect(adapter.startTurn(ctxOf({})));
+    expect(events.filter((e) => e.type === "tool-call").map((e) => [e.name, e.input])).toEqual([
+      ["Tool", { a: 1, description: "List open tabs" }],
+      ["Tool", { description: "its own" }],
+    ]);
+  });
+
   test("a tool kind with no Claude tool is gated as `Tool`, never under the agent's title (a read-only turn refuses it unasked)", async () => {
     const asks: ToolAsk[] = [];
     const steps = [
@@ -180,6 +193,7 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     const open = setup({ prompts: [{ steps }] });
     await collect(open.adapter.startTurn(ctxOf({}, asks, "allow")));
     expect(asks.map((a) => a.toolName)).toEqual(["Tool", "Tool"]);
+    expect(asks[0]!.input).toEqual({ anything: 1 });
     expect(asks[1]!.input).toEqual({ description: "mcp__aftermath-board__board_list_cards" });
   });
 

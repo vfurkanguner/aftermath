@@ -16,7 +16,9 @@ final class HostModel: Identifiable {
     /// `ThreadsView`, and tab badges read in O(1) instead of rescanning and re-sorting on every render.
     private(set) var threadsById: [String: ThreadSummary] = [:]
     private(set) var projectsById: [String: Project] = [:]
+    /// The real projects; the home of the threads without one is `generalProject`.
     private(set) var projects: [Project] = []
+    private(set) var generalProject: Project?
     /// The thread list, each thread with the ones it started, in order.
     private(set) var nodes: [ThreadNode] = []
     /// When the shown list left the Mac.
@@ -226,13 +228,14 @@ final class HostModel: Identifiable {
         var byProject: [String: Project] = [:]
         byProject.reserveCapacity(ws.projects.count)
         var projectList: [Project] = []
+        var general: Project?
         projectList.reserveCapacity(ws.projects.count)
         var waiting = 0
         var running = 0
         for entry in ws.projects {
             let project = entry.project
             byProject[project.id] = project
-            projectList.append(project)
+            if project.isGeneral { general = project } else { projectList.append(project) }
             for thread in entry.threads {
                 byThread[thread.id] = thread
                 guard !thread.hidden else { continue }
@@ -243,6 +246,7 @@ final class HostModel: Identifiable {
         threadsById = byThread
         projectsById = byProject
         projects = projectList
+        generalProject = general
         nodes = ThreadList.nodes(ws)
         waitingCount = waiting
         runningCount = running
@@ -269,6 +273,12 @@ final class HostModel: Identifiable {
     /// "New chat" and "New card" (spec §12): only on a host that advertises them (contract ≥ 1.2,
     /// as last read; an older host on the same major keeps working without them).
     var offersNewChat: Bool { HostFeatures.newChat(contract: paired.contract) && updateNeeded == nil }
+
+    /// Whether the Mac keeps threads where the owner puts them.
+    var placesThreads: Bool { HostFeatures.placesThreads(contract: paired.contract) }
+
+    /// A thread without a project is the owner's only: a guest works in the projects shared with them.
+    var offersNoProject: Bool { paired.owner }
 
     /// "Unpair this iPhone": the signed `POST /unpair`; throws when the host can't be reached.
     func unpair() async throws {

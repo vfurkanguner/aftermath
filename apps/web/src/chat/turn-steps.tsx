@@ -4,12 +4,13 @@ import { Icon } from "@/components/ui/icon";
 import { type AgentTask, latestTaskList } from "@/data/task-list";
 import type { TurnView } from "@/data/thread-view";
 import { announceReaderJump } from "./reveal";
+import { cn } from "@/lib/utils";
 import type { PartSegment } from "./segments";
-import { StepLine } from "./step-row";
+import { StepLine, WORK_ROW_BUTTON } from "./step-row";
 
 /*
- * How a turn shows its work. While it runs: a card with the last steps, or with the agent's own
- * task list when it wrote one. Once it ended: one quiet line, "Worked for 1m 12s", that opens it.
+ * How a turn shows its work. While it runs: its last steps as a plain list the live
+ * line ends, or a card with the agent's own task list when it wrote one. Once it ended: one quiet line, "Worked for 1m 12s", that opens it.
  */
 
 /** Folds the owner opened or closed, by id (a virtualised turn remounts and keeps the choice). */
@@ -39,15 +40,13 @@ export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle
         <Icon name="chevronRight" size="sm" aria-hidden className="transition-transform duration-(--motion-fast) group-data-[state=open]/fold:rotate-90" />
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div data-testid="turn-steps" className="flex flex-col gap-0.5 pt-3">
+        <div data-testid="turn-steps" className="flex flex-col pt-2">
           {children}
         </div>
       </CollapsibleContent>
     </Collapsible>
   );
 }
-
-const CARD_CLASS = "not-prose flex w-full min-w-0 flex-col gap-0.5 rounded-card border border-sidebar-line bg-surface px-4 py-3";
 
 /** The agent's own task list in this turn; null when it wrote none. */
 export const useTurnTasks = (turn: TurnView): readonly AgentTask[] | null =>
@@ -60,7 +59,7 @@ const TASK_STATE = { completed: "done", in_progress: "running", pending: "pendin
 
 export function TaskCard({ tasks }: { tasks: readonly AgentTask[] }) {
   return (
-    <div data-testid="turn-tasks" className={CARD_CLASS}>
+    <div data-testid="turn-tasks" className="not-prose flex w-full min-w-0 flex-col gap-0.5 rounded-card border border-sidebar-line bg-surface px-4 py-3">
       {tasks.map((t, i) => (
         <StepLine key={i} state={TASK_STATE[t.status]} words={t.content} />
       ))}
@@ -73,7 +72,7 @@ export function TasksLeft({ tasks }: { tasks: readonly AgentTask[] }) {
   return tasks.map((t, i) => (t.status === "pending" ? <StepLine key={i} state="pending" words={t.content} /> : null));
 }
 
-/** The steps a running turn's card shows before "N earlier steps". */
+/** The steps a running turn shows before "N earlier steps". */
 const LIVE_STEPS = 5;
 
 const isLive = (s: PartSegment): boolean => (s.kind === "batch" ? s.parts.some((p) => p.output === null) : s.part.kind === "tool" && s.part.output === null);
@@ -85,20 +84,22 @@ export function StepsCard({ id, segments, children }: { id: string; segments: re
   const shown = segments.filter((s, i) => i >= cut || isLive(s));
   const hidden = segments.length - shown.length;
   return (
-    <div data-testid="turn-steps-card" className={CARD_CLASS}>
+    <div data-testid="turn-steps-card" data-slot="work-list" className="not-prose flex w-full min-w-0 flex-col">
       {hidden === 0 ? null : (
         <button
           type="button"
           data-testid="turn-steps-earlier"
-          className="flex min-h-8 items-center gap-2 rounded-md text-left text-ui-base text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+          className={cn(WORK_ROW_BUTTON, "text-text-muted")}
           onClick={(e) => {
             announceReaderJump(e.currentTarget);
             foldChoice.set(id, true);
             setAll(true);
           }}
         >
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            <Icon name="chevronRight" size="sm" aria-hidden />
+          </span>
           {`${hidden} earlier ${hidden === 1 ? "step" : "steps"}`}
-          <Icon name="chevronRight" size="sm" aria-hidden />
         </button>
       )}
       {children(shown)}

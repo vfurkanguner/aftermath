@@ -36,6 +36,7 @@ import {
 } from "@/data/board";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
+import { watchBoardMoves } from "./board-move-motion";
 import { BoardColumn, LANE_DROP_PREFIX } from "./board-column";
 import { useBoardColumns } from "@/data/board-columns";
 import { BoardToolbar } from "./board-toolbar";
@@ -579,6 +580,13 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     const target = cardElement(rootRef.current, id) ?? rootRef.current;
     target?.focus();
   }, [drawerCardId]);
+
+  // A card moved by an agent slides to its column (never one the owner drags: see the module).
+  useEffect(() => {
+    const root = rootRef.current;
+    if (root === null) return;
+    return watchBoardMoves(projectId, root, () => drag.current !== null || performance.now() - lastDragEnd.current < DRAG_CLICK_GUARD_MS);
+  }, [projectId]);
 
   const actions = useMemo<BoardActions>(
     () => ({

@@ -1680,7 +1680,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       }
       const query = opts.query ?? (yield* loadSdk()).query;
       const executable = claudeExecutablePath();
-      const env: Options["env"] = childEnvFor(req.account, opts.testApi, childEnvOptionsFor(undefined));
+      const env: Options["env"] = {
+        ...childEnvFor(req.account, opts.testApi, childEnvOptionsFor(undefined)),
+        ...agentCredentialEnvFor(req.agentCredentialEnv, opts.testApi, req.projectEnv),
+        ...projectEnvFor(req.projectEnv ?? {}, opts.testApi),
+      };
       return yield* Effect.tryPromise({
         try: async (signal) => {
           const abort = new AbortController();
@@ -1706,6 +1710,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             });
             for await (const msg of q) {
               if (msg.type !== "result") continue;
+              if (typeof msg.total_cost_usd === "number" && msg.total_cost_usd > 0) req.onCost?.(msg.total_cost_usd);
               if (msg.subtype === "success" && typeof msg.result === "string") return msg.result;
               throw new Error(`the draft ended without text (${msg.subtype})`);
             }

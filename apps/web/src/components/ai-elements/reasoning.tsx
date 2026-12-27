@@ -4,14 +4,12 @@ import { useControllableState } from "@radix-ui/react-use-controllable-state";
 import {
   Collapsible,
   CollapsibleContent,
-  CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import { TextOnlyImage } from "@/media/agent-media";
 import { RichMarkdown } from "@/markdown/rich-markdown";
-import { Icon } from "@/components/ui/icon";
 
 /** Reasoning never loads an image: it renders as text (alt plus the url). */
 const reasoningComponents = { img: TextOnlyImage };
@@ -114,57 +112,6 @@ export const Reasoning = memo(
   }
 );
 
-export type ReasoningTriggerProps = ComponentProps<typeof CollapsibleTrigger> & {
-  getThinkingMessage?: (isStreaming: boolean, duration?: number) => ReactNode;
-};
-
-const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
-  // The turn's status line is the live "Thinking…"; the block only names itself meanwhile.
-  if (isStreaming || duration === 0) {
-    return <span>Reasoning</span>;
-  }
-  if (duration === undefined) {
-    return <span>Thought</span>;
-  }
-  return (
-    <span>
-      Thought for <span className="tabular-nums">{duration}s</span>
-    </span>
-  );
-};
-
-export const ReasoningTrigger = memo(
-  ({ className, children, getThinkingMessage = defaultGetThinkingMessage, ...props }: ReasoningTriggerProps) => {
-    const { isStreaming, isOpen, duration } = useReasoning();
-
-    return (
-      <CollapsibleTrigger
-        className={cn(
-          "flex min-h-8 w-fit items-center gap-3 rounded-md text-muted-foreground text-ui-md outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
-          className
-        )}
-        {...props}
-      >
-        {children ?? (
-          <>
-            {/* In the column of the steps' marks, so the two read as one list. */}
-            <Icon
-              name="chevronRight"
-              size="auto"
-              aria-hidden
-              className={cn(
-                "mx-px size-3.5 shrink-0 transition-transform duration-[var(--motion-fast)]",
-                isOpen ? "rotate-90" : "rotate-0"
-              )}
-            />
-            {getThinkingMessage(isStreaming, duration)}
-          </>
-        )}
-      </CollapsibleTrigger>
-    );
-  }
-);
-
 export type ReasoningContentProps = ComponentProps<
   typeof CollapsibleContent
 > & {
@@ -181,7 +128,7 @@ export const ReasoningContent = memo(
   ({ className, children, scopeId, streaming, holdDiagrams, ...props }: ReasoningContentProps) => (
     <CollapsibleContent
       className={cn(
-        "mt-1 mb-3 ml-7 text-ui-base",
+        "mt-1 mb-3 ml-6.5 text-ui-base",
         "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
         className
       )}
@@ -200,5 +147,4 @@ export const ReasoningContent = memo(
 );
 
 Reasoning.displayName = "Reasoning";
-ReasoningTrigger.displayName = "ReasoningTrigger";
 ReasoningContent.displayName = "ReasoningContent";

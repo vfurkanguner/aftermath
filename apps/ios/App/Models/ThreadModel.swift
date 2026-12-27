@@ -13,9 +13,14 @@ final class ThreadModel {
     private(set) var loaded = false
     @ObservationIgnored private var buffer: [ThreadEvent] = []
     @ObservationIgnored private var flushScheduled = false
+    @ObservationIgnored private var lastFlushAt: ContinuousClock.Instant?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The seq the next subscription resumes after: the last event received, folded or buffered.
     @ObservationIgnored private var received = 0
+    /// Incremented whenever the owner sends a message from this iPhone so the transcript smoothly
+    /// re-pins to the bottom even if the reader was scrolled up reading earlier turns.
+    private(set) var userSendNonce = 0
 
     /// AFT-587: the chat's "/" menu (`ListComposerCommands`), read each time the menu opens.
     private(set) var commands: [ComposerCommand] = []
@@ -99,6 +104,7 @@ final class ThreadModel {
     func stop() {
         task?.cancel()
         task = nil
+        persistNow()
     }
 
     private func receive(_ events: [ThreadEvent]) {
@@ -107,21 +113,52 @@ final class ThreadModel {
         buffer += events
         received = max(received, events.map(\.seq).max() ?? 0)
         guard !flushScheduled else { return }
-        flushScheduled = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(33))
-            self?.flush()
+        let now = ContinuousClock.now
+        let window = Duration.milliseconds(50)
+        // First token (or after an idle gap): flush immediately for 0 ms latency; coalesce rapid
+        // streaming bursts into smooth 20 Hz frames instead of 30 Hz layout storms.
+        if let last = lastFlushAt, now - last < window {
+            flushScheduled = true
+            let remaining = window - (now - last)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: remaining)
+                self?.flush()
+            }
+        } else {
+            flush()
         }
     }
 
     private func flush() {
         flushScheduled = false
         guard !buffer.isEmpty else { return }
+        let wasRunning = turnRunning
+        lastFlushAt = .now
         view.fold(buffer)
         buffer = []
+        derive()
+        if wasRunning && !turnRunning {
+            persistNow()
+        } else {
+            schedulePersist()
+        }
+    }
+
+    private func schedulePersist() {
+        guard saveTask == nil else { return }
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.saveTask = nil
+            self?.persistNow()
+        }
+    }
+
+    private func persistNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard view.lastSeq > 0, !hostId.isEmpty else { return }
         let (copy, id, host) = (view, threadId, hostId)
         Task { await ThreadCache.app.save(copy, thread: id, host: host) }
-        derive()
     }
 
     private func derive() {
@@ -158,7 +195,7 @@ final class ThreadModel {
 
     /// The reader writes in a card of the transcript (what to change in a plan, their own answer).
     var writingInCard = false
-    /// The composer is taking dictation: what it hears replaces the draft.
+    /// The composer is taking dictation: what it hears goes into the draft.
     var dictating = false
     /// The composer's text.
     var draft = ""
@@ -219,6 +256,7 @@ final class ThreadModel {
                 }
                 let outcome = try await Composer.send(text, threadId: id, attachmentIds: ids, queue: queue, via: client)
                 tray.sent(ids)
+                userSendNonce += 1
                 // Words typed while it was sending stay.
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
                 if case .queued = outcome { flashQueued() }
@@ -242,6 +280,7 @@ final class ThreadModel {
             do {
                 let client = try await connection.connectedClient()
                 _ = try await Composer.send(text, threadId: id, queue: queue, via: client)
+                userSendNonce += 1
             } catch { actionError = Self.words(error) }
             finishLeaving(unsent: nil, nil)
             sending = false

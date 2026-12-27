@@ -185,6 +185,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.tap(() => registry.endThread(threadId)),
           dbBoundary("MoveThreadToProject"),
         ),
+      PlaceThread: ({ threadId, pinned, order }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.placeThread(threadId, pinned, order)), dbBoundary("PlaceThread")),
       SetThreadTriage: ({ threadId, mark }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setTriage(threadId, mark)), dbBoundary("SetThreadTriage")),
       // The owner's, or its starter's. Written first, then what other people have open of it ends.
@@ -243,6 +245,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           dbBoundary("EditMessage"),
         ),
       SumUpThread: ({ threadId }) => chat.sumUpThread(threadId).pipe(dbBoundary("SumUpThread")),
+      SummarizeThread: ({ threadId }) =>
+        Effect.flatMap(currentActor, (actor) => chat.summarizeThread(threadId, actor?.accountId)).pipe(dbBoundary("SummarizeThread")),
       ForkThread: ({ threadId, turnId }) => chat.forkThread(threadId, turnId).pipe(dbBoundary("ForkThread")),
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
       QueueMessage: ({ threadId, text, attachmentIds, sendAt }) =>

@@ -178,6 +178,40 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("sent")
     }
 
+    // MARK: 5a. new chat without a project
+
+    /// The project chip offers "No project": picked, the chip says so and Worktree goes; Send opens
+    /// the thread and its reply streams in.
+    func testNewChatNoProject() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        element("new-chat-button").tap()
+        let input = element("new-chat-input")
+        XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the new-chat sheet opens")
+        XCTAssertTrue(element("choice-worktree").waitForExistence(timeout: uiWait), "a project offers Worktree")
+
+        element("new-chat-project").tap()
+        let none = element("new-chat-no-project")
+        XCTAssertTrue(none.waitForExistence(timeout: uiWait), "the project list offers No project")
+        attach("new-chat-no-project-list")
+        none.tap()
+        XCTAssertTrue(waitGone(element("choice-worktree"), timeout: uiWait), "no project: no Worktree")
+        XCTAssertEqual(element("new-chat-project").label, "Project, No project")
+        attach("new-chat-no-project")
+
+        try typeSettled(try Rig.env("AFTERMATH_E2E_NEW_CHAT_TEXT"), into: input)
+        element("new-chat-send").tap()
+        XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the new thread opens")
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@",
+            try Rig.env("AFTERMATH_E2E_REPLY_PREFIX"), try Rig.env("AFTERMATH_E2E_REPLY_MARK")
+        )).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: turnWait), "the new thread's stream shows the host's reply")
+        attach("new-chat-no-project-thread")
+        try await rig.say("sent")
+    }
+
     // MARK: 5b. attach a file
 
     /// Any file from the phone: Attach files adds a PDF as a chip (its kind's icon, name and size);

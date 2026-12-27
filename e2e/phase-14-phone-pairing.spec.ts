@@ -52,7 +52,7 @@ const HTTP_NOT_FOUND = 404;
 const NAMES_SETTLE_MS = 5_000;
 const PHONE_NAME = "E2E iPhone";
 /** `CONTRACT_VERSION` (contracts `remote.ts`): 1.1 `GetHostInfo` (iPhone M2), 1.2 `GetNewChatOptions`. */
-const CONTRACT = "1.2";
+const CONTRACT = "1.3";
 const CLOCK_SLACK_MS = 60_000;
 const THREAD_TITLE = "Phone wire";
 const TURN_TEXT = "hello from the phone test";

@@ -210,6 +210,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("CreateCard"),
         ),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
+      GetCardWorkflow: ({ cardId }) => engine.cardWorkflowView(cardId).pipe(dbBoundary("GetCardWorkflow")),
+      GetBoardWorkflow: ({ projectId }) => engine.boardWorkflowStatus(projectId).pipe(dbBoundary("GetBoardWorkflow")),
       // Attribution (remote-access Task 11): a paired account's edit and move carry its actor.
       // Round 4 (R3-2): a remote non-owner moves a card toward asking only (`auto` also sets the
       // card's thread's mode, and a later thread's): refused before anything is written.

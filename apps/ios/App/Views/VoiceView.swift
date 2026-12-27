@@ -218,7 +218,12 @@ struct VoiceView: View {
     /// with nothing heard, hear again; on an error, show it and wait muted (unmute tries again).
     private func heardEnd(_ ended: SpeechEnd) {
         guard phase == .listening, !muted, !choosing else { return }
-        if !heard.isEmpty {
+        if ended == .interrupted {
+            // Half a sentence is not sent: it waits, muted, and unmuting goes on after it.
+            kept = heard
+            listener.forget()
+            muted = true
+        } else if !heard.isEmpty {
             send(heard)
         } else if ended == .failed {
             muted = true

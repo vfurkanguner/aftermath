@@ -92,6 +92,8 @@ import { getQuote, setQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
 import { ThreadRoom } from "./thread-room";
 import { AttachmentTray } from "./attachment-tray";
+import { liftSentText } from "./sent-text-motion";
+import { swapIn } from "@/motion/small-motion";
 import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
@@ -430,6 +432,9 @@ const FILES_DRAG_TYPE = "Files";
 /** UI v3 (ComposerSlack `.s3-send`): send and stop, 32 by 30, the text colour's flat fill. */
 const SEND_CLASS =
   "h-7.5 w-8 shrink-0 rounded-md bg-text text-bg hover:bg-text/90 disabled:bg-s3-fill-2 disabled:text-text-muted disabled:opacity-100";
+
+/** The glyphs at the end of the composer that change with the turn. */
+const SEND_GLYPHS = ':is([data-testid="composer-send"], [data-testid="composer-stop"], [data-testid="composer-voice-mode"]) > *';
 
 const HIDE_LABEL = "Hide composer";
 const VOICE_MODE_LABEL = "Start voice mode";
@@ -1018,6 +1023,15 @@ export function Composer({
     setText(shown);
     pendingCaret.current = shown.length;
   };
+  // Send and Stop take each other's place as a turn starts and ends: the new glyphs grow in.
+  const threadId = target.kind === "thread" ? target.threadId : null;
+  const sendFor = useRef({ threadId, running });
+  useLayoutEffect(() => {
+    const was = sendFor.current;
+    sendFor.current = { threadId, running };
+    if (was.threadId !== threadId || was.running === running) return;
+    composerRef.current?.querySelectorAll(SEND_GLYPHS).forEach(swapIn);
+  }, [threadId, running]);
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
   useLayoutEffect(() => {
@@ -1143,6 +1157,7 @@ export function Composer({
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
     if (!onlyTags(body)) recordPrompt(body);
     setWalk(null);
+    if (live === null) liftSentText(inputEl());
     setText("");
     setMention(null);
     // On a failed send the held items return to the tray, the refused one marked.

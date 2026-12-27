@@ -18,6 +18,13 @@ struct ThreadScreen: View {
     /// The transcript is scrolled to (near) its end, so new events keep it there. Scrolled up to
     /// read, it stays put instead of being pulled back down on every streamed event.
     @State private var atBottom = true
+    /// Hides the header & composer during fast scrolling and reveals them when scrolling stops.
+    @State private var chromeHidden = false
+    @State private var headerHeight: CGFloat = Theme.Size.touch + Theme.Space.s3
+    @State private var composerHeight: CGFloat = Theme.Size.touch * 2 + Theme.Space.s8
+    /// Imperative scroll request (jump-to-bottom button, send from this phone, or Find in thread).
+    @State private var scrollCommand: TranscriptScrollCommand?
+    @State private var scrollCommandSeq = 0
     /// The replies already there when the reader scrolled up.
     @State private var repliesSeen = 0
     @State private var finding = false
@@ -47,32 +54,64 @@ struct ThreadScreen: View {
     private var summary: ThreadSummary? { host.thread(threadId) }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            transcript(proxy)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        header
-                        if finding {
-                            FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
-                                go(step, proxy)
-                            } close: {
-                                finding = false
-                                query = ""
-                            }
+        let hideChrome = chromeHidden && !finding && !model.dictating && !model.writingInCard
+        ZStack {
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    if finding {
+                        FindBar(query: $query, position: matches.isEmpty ? 0 : match + 1, count: matches.count) { step in
+                            go(step)
+                        } close: {
+                            finding = false
+                            query = ""
                         }
                     }
-                    .background(Theme.bg)
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .background(Theme.bg.ignoresSafeArea(edges: .top))
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    if newHeight > 0, abs(newHeight - headerHeight) > 0.5 { headerHeight = newHeight }
+                }
+                .offset(y: hideChrome ? -(headerHeight + Theme.Space.s16) : 0)
+                .opacity(hideChrome ? 0 : 1)
+                .allowsHitTesting(!hideChrome)
+                .animation(Theme.Motion.animation(Theme.Motion.spring, reduceMotion: reduceMotion), value: hideChrome)
+
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+
+                VStack(spacing: 0) {
+                    ZStack(alignment: .bottom) {
+                        LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Theme.Size.composerFade)
+                            .allowsHitTesting(false)
+                        if !atBottom, model.loaded {
+                            toBottom
+                                .padding(.bottom, Theme.Space.s2)
+                        }
+                    }
                     ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
-                        .overlay(alignment: .top) {
-                            if !atBottom, model.loaded { toBottom(proxy) }
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { newHeight in
+                            if newHeight > 0, abs(newHeight - composerHeight) > 0.5 { composerHeight = newHeight }
                         }
                 }
-                .onChange(of: query) {
-                    match = max(matches.count - 1, 0)
-                    show(proxy)
-                }
+                .offset(y: hideChrome ? (composerHeight + Theme.Space.s16) : 0)
+                .opacity(hideChrome ? 0 : 1)
+                .allowsHitTesting(!hideChrome)
+                .animation(Theme.Motion.animation(Theme.Motion.spring, reduceMotion: reduceMotion), value: hideChrome)
+            }
+        }
+        .onChange(of: query) {
+            match = max(matches.count - 1, 0)
+            showMatch()
         }
         .themedScreen()
         .ownHeader()
@@ -137,7 +176,7 @@ struct ThreadScreen: View {
     private var title: String { summary.map { $0.title.isEmpty ? "New thread" : $0.title } ?? "Thread" }
 
     private var subtitle: String {
-        [cardKey, host.project(for: summary?.projectId)?.name, summary?.worktree?.branch].compactMap { $0 }.joined(separator: " · ")
+        [cardKey, host.project(for: summary?.projectId)?.label, summary?.worktree?.branch].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var menu: some View {
@@ -195,64 +234,54 @@ struct ThreadScreen: View {
 
     // MARK: transcript
 
-    private func transcript(_ proxy: ScrollViewProxy) -> some View {
-        let lastTurnId = model.view.turns.last?.id
+    private func issueScroll(_ target: TranscriptScrollCommand.Target) {
+        scrollCommandSeq += 1
+        scrollCommand = TranscriptScrollCommand(id: scrollCommandSeq, target: target)
+    }
+
+    private var transcript: some View {
         let queueStopped = summary?.queuePaused != nil && summary?.queue.isEmpty == false
         let agent = ThreadAgent(summary: summary, options: options.options, mode: nil).name
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: Theme.Space.s6) {
-                if !model.loaded {
-                    HStack { Spacer(); Spinner(); Spacer() }.padding(.top, Theme.Space.s10)
-                } else if model.view.turns.isEmpty, waiting.isEmpty {
-                    EmptyState(.none, title: "No messages yet").padding(.top, Theme.Space.s16)
-                }
-                ForEach(model.view.turns) { turn in
-                    // Equatable: a streamed event redraws only the turn it changed, not every
-                    // turn's markdown.
-                    TurnSection(turn: turn, last: turn.id == lastTurnId, queueStopped: queueStopped, agentName: agent)
-                        .equatable()
-                }
-                if !children.isEmpty {
-                    ChildThreads(nodes: children) { openedChild = OpenedThread(hostId: host.id, threadId: $0) }
-                }
-                if let error = model.error { InlineNotice(text: error) }
-                ForEach(waiting) { message in
-                    // Not while dictating: the words heard next would write over it.
-                    WaitingBubble(message: message, hostName: host.name, editable: !model.dictating) {
-                        host.outbox.remove(message.id)
-                        model.draft = [message.text, model.draft].filter { !$0.isEmpty }.joined(separator: "\n")
-                    }
-                }
-                Color.clear.frame(height: Theme.hairline).id("bottom")
-                    .modifier(MarksBottom(atBottom: $atBottom))
+        return TranscriptCollectionView(
+            host: host,
+            model: model,
+            turns: model.view.turns,
+            loaded: model.loaded,
+            error: model.error,
+            queueStopped: queueStopped,
+            agentName: agent,
+            children: children,
+            waiting: waiting,
+            dictating: model.dictating,
+            topChromeInset: headerHeight,
+            bottomChromeInset: composerHeight,
+            suppressChromeHide: finding || model.dictating || model.writingInCard,
+            scrollCommand: scrollCommand,
+            atBottom: $atBottom,
+            chromeHidden: $chromeHidden,
+            onOpenChild: { openedChild = OpenedThread(hostId: host.id, threadId: $0) },
+            onEditWaiting: { message in
+                host.outbox.remove(message.id)
+                model.draft = [message.text, model.draft].filter { !$0.isEmpty }.joined(separator: "\n")
             }
-            .padding(.horizontal, Theme.Layout.screenEdge)
-            .padding(.vertical, Theme.Space.s3)
-        }
-        .defaultScrollAnchor(.bottom)
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .modifier(TracksBottom(atBottom: $atBottom))
+        )
         .onChange(of: atBottom) { _, bottom in
             if !bottom { repliesSeen = model.replies }
         }
-        .onChange(of: model.view.lastSeq) {
-            if atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+        // Only a message sent from this phone (or queued offline here) pulls the reader back to
+        // the end; remote events never yank a reader who scrolled up to read earlier turns.
+        .onChange(of: model.userSendNonce) { issueScroll(.bottom(animated: true)) }
+        .onChange(of: waiting.count) { _, count in
+            if count > 0 { issueScroll(.bottom(animated: true)) }
         }
-        // A new turn (a message sent) shows wherever the transcript was.
-        .onChange(of: model.view.turns.count) { proxy.scrollTo("bottom", anchor: .bottom) }
         // The card written in, with its buttons, over the keyboard once that is up.
         .onChange(of: model.writingInCard) { _, writing in
             guard writing else { return }
             Task {
-                try? await Task.sleep(for: .milliseconds(400))
-                withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { proxy.scrollTo("bottom", anchor: .bottom) }
+                try? await Task.sleep(for: .milliseconds(350))
+                issueScroll(.bottom(animated: true))
             }
         }
-        .onChange(of: waiting.count) { proxy.scrollTo("bottom", anchor: .bottom) }
-        // On the transcript only: set on the whole screen, it also replaced the composer's own
-        // identifiers (`composer-input`, `composer-send`) in the bottom inset.
-        .accessibilityIdentifier("thread-screen")
     }
 
     private var waiting: [WaitingMessage] { host.outbox.of(threadId) }
@@ -269,10 +298,10 @@ struct ThreadScreen: View {
         return now
     }
 
-    private func toBottom(_ proxy: ScrollViewProxy) -> some View {
+    private var toBottom: some View {
         let new = max(0, model.replies - repliesSeen)
         return Button {
-            withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { proxy.scrollTo("bottom", anchor: .bottom) }
+            issueScroll(.bottom(animated: true))
         } label: {
             Icon(.arrowDown)
                 .foregroundStyle(Theme.text)
@@ -285,7 +314,6 @@ struct ThreadScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(new > 0 ? "Go to the end, \(new) new" : "Go to the end")
         .accessibilityIdentifier("thread-to-bottom")
-        .offset(y: -Theme.Size.touch - Theme.Space.s2)
         .transition(.opacity)
     }
 
@@ -297,17 +325,17 @@ struct ThreadScreen: View {
         return model.view.turns.filter { $0.userText.localizedCaseInsensitiveContains(q) || $0.assistantText.localizedCaseInsensitiveContains(q) }.map(\.id)
     }
 
-    private func go(_ step: Int, _ proxy: ScrollViewProxy) {
+    private func go(_ step: Int) {
         let count = matches.count
         guard count > 0 else { return }
         match = (match + step + count) % count
-        show(proxy)
+        showMatch()
     }
 
-    private func show(_ proxy: ScrollViewProxy) {
+    private func showMatch() {
         let found = matches
         guard found.indices.contains(match) else { return }
-        withThemeAnimation(reduceMotion: reduceMotion) { proxy.scrollTo(found[match], anchor: .top) }
+        issueScroll(.turn(found[match], animated: true))
     }
 }
 
@@ -342,38 +370,8 @@ private struct FindBar: View {
     }
 }
 
-/// Whether a scroll view shows (near) the end of its content, from its geometry (iOS 18).
-private struct TracksBottom: ViewModifier {
-    @Binding var atBottom: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { g in
-                g.visibleRect.maxY >= g.contentSize.height - Theme.Space.s10 * 2
-            } action: { _, near in
-                atBottom = near
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// The same on iOS 17: whether the lazy stack has its last, empty row made.
-private struct MarksBottom: ViewModifier {
-    @Binding var atBottom: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content
-        } else {
-            content.onAppear { atBottom = true }.onDisappear { atBottom = false }
-        }
-    }
-}
-
 /// A message written while the Mac was away, faint until it goes.
-private struct WaitingBubble: View {
+struct WaitingBubble: View {
     let message: WaitingMessage
     let hostName: String
     let editable: Bool
@@ -403,7 +401,7 @@ private struct WaitingBubble: View {
 }
 
 /// The threads this one split its work into, each with how it goes; under them how many are done.
-private struct ChildThreads: View {
+struct ChildThreads: View {
     let nodes: [ThreadNode]
     let open: (String) -> Void
 

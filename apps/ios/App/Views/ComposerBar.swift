@@ -74,13 +74,6 @@ struct ComposerBar: View {
             }
             if dictation.denied {
                 MicOffCard { dictation.denied = false }
-            } else if let listener = dictation.listener {
-                DictationCard(text: model.draft, level: listener.level, startedAt: dictation.startedAt) {
-                    model.draft = dictation.cancel()
-                } done: {
-                    dictation.done()
-                    focused = true
-                }
             } else if !model.writingInCard {
                 composer(draft: $model.draft)
             }
@@ -88,14 +81,7 @@ struct ComposerBar: View {
         .padding(.horizontal, Theme.Size.composerSide)
         .padding(.top, Theme.Space.s2)
         .padding(.bottom, Theme.Space.s2)
-        .background(alignment: .top) {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Theme.Size.composerFade)
-                Theme.bg
-            }
-            .ignoresSafeArea(edges: .bottom)
-        }
+        .background(Theme.bg.ignoresSafeArea(edges: .bottom))
         .themeAnimation(Theme.Motion.spring, value: dictation.on)
         .sheet(item: $sheet) { which in
             switch which {
@@ -110,17 +96,18 @@ struct ComposerBar: View {
             // The host's mode arrived: it is the truth once it is the one picked, or nothing is pending.
             if summary?.permissionMode == pickedMode || modeCalls == 0 { pickedMode = nil }
         }
-        .onChange(of: dictation.draft) {
-            if let heard = dictation.draft { model.draft = heard }
-        }
+        .onChange(of: model.draft) { dictation.edited() }
         .onChange(of: ComposerCommands.query(model.draft) != nil) { _, open in
             if open { model.loadCommands(on: host.connection) }
         }
         .onChange(of: dictation.on) { _, on in model.dictating = on }
         // The question takes the composer's place, and a picker open over it goes with it.
         .onChange(of: model.questionOpen) { _, open in
+            if open { dictation.done() }
             if open, !voice { covered = false }
         }
+        // The field went away: nothing is heard that can't be seen.
+        .onChange(of: model.writingInCard) { _, writing in if writing { dictation.done() } }
         .onDisappear { dictation.done() }
     }
 
@@ -192,7 +179,7 @@ struct ComposerBar: View {
     private func composer(draft: Binding<String>) -> some View {
         let queues = model.queues(summary)
         let agent = agent
-        return ComposerCard(rimmed: !jobs.isEmpty || !queue.isEmpty) {
+        return ComposerCard(rimmed: !jobs.isEmpty || !queue.isEmpty, dictating: dictation.on) {
             rim
         } content: {
             if model.questionOpen {
@@ -209,30 +196,42 @@ struct ComposerBar: View {
                         .padding(.horizontal, Theme.Space.s4)
                         .padding(.vertical, Theme.Space.s2)
                 }
-                MessageField(placeholder: queues ? "Queue a message" : "Message \(agent.shortName)", text: draft, focused: $focused)
-                HStack(spacing: Theme.Space.s1) {
-                    AttachMenu(to: model.tray, covered: $covered)
-                    if let mode = agent.mode {
-                        ModeButton(mode: mode, open: agent.canChange && host.isConnected ? { sheet = .mode } : nil)
+                MessageField(placeholder: dictation.on ? "Listening" : queues ? "Queue a message" : "Message \(agent.shortName)", text: draft, focused: $focused, finder: dictation.field)
+                if let listener = dictation.listener {
+                    DictationRow(listener: listener, startedAt: dictation.startedAt, sendLabel: queues ? "Queue" : "Send", canSend: sendable) {
+                        dictation.cancel()
+                    } done: {
+                        dictation.done()
+                        focused = true
+                    } send: {
+                        dictation.done()
+                        send()
                     }
-                    Spacer(minLength: Theme.Space.s1)
-                    if let name = agent.model {
-                        let open: (() -> Void)? = host.paired.owner && host.isConnected && options != nil ? { sheet = .model } : nil
-                        ModelButton(agent: summary?.agent, model: name, effort: agent.effort, open: open)
-                    }
-                    if VoiceSupport.available, model.draft.isEmpty {
-                        MicButton {
-                            focused = false
-                            dictation.start(model.draft) { showToast($0) }
+                } else {
+                    HStack(spacing: Theme.Space.s1) {
+                        AttachMenu(to: model.tray, covered: $covered)
+                        if let mode = agent.mode {
+                            ModeButton(mode: mode, open: agent.canChange && host.isConnected ? { sheet = .mode } : nil)
                         }
+                        Spacer(minLength: Theme.Space.s1)
+                        if let name = agent.model {
+                            let open: (() -> Void)? = host.paired.owner && host.isConnected && options != nil ? { sheet = .model } : nil
+                            ModelButton(agent: summary?.agent, model: name, effort: agent.effort, open: open)
+                        }
+                        if VoiceSupport.available {
+                            MicButton { dictation.start(draft) { showToast($0) } }
+                                .disabled(model.sending)
+                        }
+                        mainButton(queues: queues)
                     }
-                    mainButton(queues: queues)
+                    .padding(.leading, Theme.Space.s1_5)
+                    .padding(.trailing, Theme.Space.s1_5)
                 }
-                .padding(.leading, Theme.Space.s1_5)
-                .padding(.trailing, Theme.Space.s1_5)
             }
         }
     }
+
+    private var sendable: Bool { !empty && !model.sending && model.tray.preparing == 0 && canSend }
 
     /// One round button: Stop while a turn runs and nothing is written, Send or Queue once something
     /// is, and voice mode when the thread is idle and the field empty.
@@ -249,7 +248,7 @@ struct ComposerBar: View {
             .accessibilityIdentifier("composer-voice")
         } else {
             RoundAction(icon: .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) { send() }
-                .disabled(empty || model.sending || model.tray.preparing > 0 || !canSend)
+                .disabled(!sendable)
                 .accessibilityIdentifier("composer-send")
         }
     }

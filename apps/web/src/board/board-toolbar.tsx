@@ -19,6 +19,7 @@ import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoar
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
+import { WorkflowChip } from "./workflow-chip";
 
 /*
  * UI v3 (BoardCardsSlack): the board's two rows. The title row: the board's icon and its project's
@@ -329,6 +330,7 @@ export function BoardToolbar({
             <TooltipContent side="bottom">{NEW_GOAL}</TooltipContent>
           </Tooltip>
           <AutoPullToggle projectId={projectId} meta={meta} />
+          <WorkflowChip projectId={projectId} />
           <MergeQueueChip projectId={projectId} />
           <Button
             type="button"

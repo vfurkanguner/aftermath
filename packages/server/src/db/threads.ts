@@ -25,7 +25,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.agent AS agent, threads.model AS model, threads.effort AS effort, threads.permission_mode AS permissionMode,
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
   threads.account_id AS accountId, threads.sandbox AS sandbox,
-  threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
+  threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt, threads.position AS position,
   threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt, threads.origin AS origin,
   card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
   threads.last_seq AS lastSeq,
@@ -55,6 +55,7 @@ const {
   usage: _usage,
   worktree: _worktree,
   pinnedAt: _pinnedAt,
+  position: _position,
   hidden: _hidden,
   card: _card,
   origin: _origin,
@@ -73,6 +74,7 @@ const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
   pinnedAt: Schema.NullOr(Schema.String),
+  position: Schema.NullOr(Schema.Number),
   /** `LAST_TURN_ERRORED`: 1, 0, or NULL (no ended turn). */
   lastTurnErrored: Schema.NullOr(Schema.Number),
   usageTurns: UsageCount,
@@ -160,6 +162,7 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     worktreeOrigin,
     worktreeBaseDirty,
     pinnedAt,
+    position,
     hiddenAt,
     cardId,
     cardTitle,
@@ -187,9 +190,10 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
   const pins = pinnedFilesOf(pinnedFiles);
   // Read leniently: a mark this version cannot read is no mark.
   const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
-  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy"> = {
+  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy"> = {
     ...fields,
     ...(triage === undefined ? {} : { triage }),
+    ...(position === null ? {} : { position }),
     ...(sharedAt === null ? { private: true as const } : {}),
     ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),
     ...(effort === null || effort === "" ? {} : { effort }),
@@ -558,15 +562,54 @@ export const touchParentOf = (id: string) =>
 /**
  * Pins (keeping an existing pin's time) or unpins. Does not bump `updated_at`: pinning moves the
  * chat by its pin, not as activity. Only a shown root is pinned: pinning a nested or hidden thread
- * is a no-op.
+ * is a no-op. It leaves its place by hand when it changes parts (`place` gives it one there).
  */
 export const setPinned = (id: string, pinned: boolean) =>
   update((sql, now) =>
     pinned
-      ? sql`UPDATE threads SET pinned_at = COALESCE(pinned_at, ${now})
+      ? sql`UPDATE threads SET pinned_at = COALESCE(pinned_at, ${now}),
+            position = CASE WHEN pinned_at IS NULL THEN NULL ELSE position END
           WHERE id = ${id} AND parent_thread_id IS NULL AND hidden_at IS NULL`
-      : sql`UPDATE threads SET pinned_at = NULL WHERE id = ${id}`,
+      : sql`UPDATE threads SET pinned_at = NULL, position = CASE WHEN pinned_at IS NULL THEN position END WHERE id = ${id}`,
   );
+
+/**
+ * A part's new order: `order` as given, and between its threads those it lacks that had a place,
+ * each still after the one it followed.
+ */
+export const mergeOrder = (placed: ReadonlyArray<string>, order: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const out = [...new Set(order)];
+  placed.forEach((id, i) => {
+    if (!out.includes(id)) out.splice(i === 0 ? 0 : out.indexOf(placed[i - 1]!) + 1, 0, id);
+  });
+  return out;
+};
+
+/**
+ * `PlaceThread`: pins or unpins the thread and numbers its part of the list as `order` has it. Ids
+ * of other parts, and of threads gone, are passed over. Nothing changes for a thread that cannot be
+ * in that part. Does not bump `updated_at`.
+ */
+export const place = (id: string, pinned: boolean, order: ReadonlyArray<string>) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* setPinned(id, pinned);
+        const rows = yield* sql<{ readonly id: string; readonly position: number | null; readonly pinned: number }>`
+          SELECT id, position, pinned_at IS NOT NULL AS pinned FROM threads
+          WHERE hidden_at IS NULL AND archived_at IS NULL ORDER BY position, id`;
+        const part = new Map(rows.filter((r) => (r.pinned !== 0) === pinned).map((r) => [r.id, r.position]));
+        if (!part.has(id)) return;
+        const placed = [...part].filter(([, position]) => position !== null).map(([key]) => key);
+        const next = mergeOrder(placed, order.filter((key) => part.has(key)));
+        yield* Effect.forEach(
+          next.map((key, i) => [key, i + 1] as const).filter(([key, position]) => part.get(key) !== position),
+          ([key, position]) => sql`UPDATE threads SET position = ${position} WHERE id = ${key}`,
+          { discard: true },
+        );
+      }),
+    ),
+  ).pipe(Effect.orDie);
 
 /**
  * UI v3 P8d: archives (keeping an earlier archive time) or unarchives. Archiving unpins, as hiding
@@ -575,7 +618,7 @@ export const setPinned = (id: string, pinned: boolean) =>
 export const setArchived = (id: string, archived: boolean) =>
   update((sql, now) =>
     archived
-      ? sql`UPDATE threads SET archived_at = COALESCE(archived_at, ${now}), pinned_at = NULL WHERE id = ${id}`
+      ? sql`UPDATE threads SET archived_at = COALESCE(archived_at, ${now}), pinned_at = NULL, position = NULL WHERE id = ${id}`
       : sql`UPDATE threads SET archived_at = NULL WHERE id = ${id}`,
   );
 
@@ -688,7 +731,7 @@ export const remove = (id: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
         // Hidden and unpinned, as `setHidden` does (a sub-chat shown again never comes back pinned).
-        yield* sql`UPDATE threads SET hidden_at = COALESCE(hidden_at, ${Date.now()}), pinned_at = NULL
+        yield* sql`UPDATE threads SET hidden_at = COALESCE(hidden_at, ${Date.now()}), pinned_at = NULL, position = NULL
           WHERE parent_thread_id = ${id}`;
         yield* sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL
           WHERE thread_id = ${id} AND id IN (SELECT attachment_id FROM card_attachments)`;
@@ -713,7 +756,7 @@ export const setHidden = (
   if (ids.length === 0) return Effect.succeed([]);
   const marks = ids.map(() => "?").join(", ");
   const text = hidden
-    ? `UPDATE threads SET hidden_at = ?, pinned_at = NULL WHERE id IN (${marks}) AND hidden_at IS NULL
+    ? `UPDATE threads SET hidden_at = ?, pinned_at = NULL, position = NULL WHERE id IN (${marks}) AND hidden_at IS NULL
        RETURNING id, parent_thread_id AS parentThreadId`
     : `UPDATE threads SET hidden_at = NULL WHERE id IN (${marks}) AND hidden_at IS NOT NULL
        RETURNING id, parent_thread_id AS parentThreadId`;

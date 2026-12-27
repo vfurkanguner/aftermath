@@ -744,11 +744,31 @@ export const setThreadShared = async (threadId: string, shared: boolean): Promis
   if (!r.ok) fail(shared ? "Could not share the thread" : "Could not make the thread private", r.error);
 };
 
-/** Pins the thread to the top of its project in the sidebar, or unpins it. */
-export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
+/** Pins the thread to the top of its project in the sidebar, or unpins it. True once done. */
+export const setPinned = async (threadId: string, pinned: boolean): Promise<boolean> => {
   set({ error: null });
   const r = await call((c) => c.SetThreadPinned({ threadId, pinned }));
   if (!r.ok) fail(pinned ? "Could not pin the thread" : "Could not unpin the thread", r.error);
+  return r.ok;
+};
+
+/** Pins or unpins the thread and keeps that part of the list as `order` has it. The thread, or null when it failed. */
+export const placeThread = async (threadId: string, pinned: boolean, order: ReadonlyArray<string>): Promise<Thread | null> => {
+  set({ error: null });
+  const r = await call((c) => c.PlaceThread({ threadId, pinned, order: [...order] }));
+  if (r.ok) return r.value;
+  fail("Could not move the thread", r.error);
+  return null;
+};
+
+/** Waits (2 s at most) until the workspace shows the thread pinned or not, and placed by hand when asked. */
+export const awaitPlace = async (threadId: string, pinned: boolean, placed: number | null): Promise<void> => {
+  for (let i = 0; i < 40; i += 1) {
+    const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
+    if (thread === undefined) return;
+    if ((thread.pinnedAt !== undefined) === pinned && (placed === null || thread.position === placed)) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
 };
 
 /**

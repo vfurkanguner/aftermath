@@ -1756,7 +1756,7 @@ export const startServer = (
                     signal,
                   ),
                 ),
-            });
+            }, opts.dataDir);
       const releaseUpdater =
         opts.appLaunch === undefined
           ? undefined

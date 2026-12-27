@@ -32,6 +32,7 @@ public enum RpcTag {
     /// A thread's mode (`{ threadId, mode }`), from its next tool decision.
     public static let setPermissionMode = "SetPermissionMode"
     public static let setThreadPinned = "SetThreadPinned"
+    public static let placeThread = "PlaceThread"
     public static let setThreadArchived = "SetThreadArchived"
     public static let setThreadTriage = "SetThreadTriage"
     public static let setThreadEffort = "SetThreadEffort"
@@ -107,6 +108,14 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public let createdAt: String?
     /// Card keys: the project's key ("AFT"), its cards' keys' prefix; nil from an older server.
     public let cardKey: String?
+    /// "general": the Mac's built-in home of the threads without a project; nil for a real project.
+    public var kind: String? = nil
+
+    /// Holds the threads without a project: it has no board and is never offered as a project.
+    public var isGeneral: Bool { kind == "general" }
+
+    /// Its name in the thread list (the Mac's sidebar says "Daily threads" too).
+    public var label: String { isGeneral ? "Daily threads" : name }
 }
 
 public enum ThreadStatus: String, Codable, Equatable, Sendable {
@@ -205,7 +214,9 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: String?
     public let updatedAt: String
     public let lastSeq: Int?
-    public let pinnedAt: String?
+    public internal(set) var pinnedAt: String?
+    /// Where the owner put it by hand in its part of the list, smallest first; nil: nowhere.
+    public internal(set) var position: Int?
     public let parentThreadId: String?
     public let hidden: Bool
     public let card: ThreadCardRef?
@@ -225,7 +236,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let worktree: ThreadWorktree?
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents, backgroundJobs, lastTurnErrored, triage, worktree
+        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, position, parentThreadId, hidden, card, queue, queuePaused, subagents, backgroundJobs, lastTurnErrored, triage, worktree
     }
 
     public init(from decoder: Decoder) throws {
@@ -242,6 +253,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
         lastSeq = try? c.decodeIfPresent(Int.self, forKey: .lastSeq)
         pinnedAt = try? c.decodeIfPresent(String.self, forKey: .pinnedAt)
+        position = try? c.decodeIfPresent(Int.self, forKey: .position)
         parentThreadId = try? c.decodeIfPresent(String.self, forKey: .parentThreadId)
         hidden = (try? c.decodeIfPresent(Bool.self, forKey: .hidden)) ?? false
         card = try? c.decodeIfPresent(ThreadCardRef.self, forKey: .card)
@@ -255,7 +267,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         worktree = try? c.decodeIfPresent(ThreadWorktree.self, forKey: .worktree)
     }
 
-    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = [], parentThreadId: String? = nil, lastTurnErrored: Bool = false, triage: ThreadTriage? = nil) {
+    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, position: Int? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = [], parentThreadId: String? = nil, lastTurnErrored: Bool = false, triage: ThreadTriage? = nil) {
         self.lastTurnErrored = lastTurnErrored
         self.triage = triage
         worktree = nil
@@ -275,6 +287,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         lastSeq = nil
         self.pinnedAt = pinnedAt
+        self.position = position
         self.parentThreadId = parentThreadId
         self.hidden = hidden
         card = nil

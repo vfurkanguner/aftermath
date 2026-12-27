@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { motionAllowed } from "@/motion/reduced";
+import { MOTION_BASE_MS, MOTION_EASING } from "@/motion/tokens";
 import type { ActiveChat } from "@/dock/dock-store";
 import { getThreadMeta } from "@/data/store";
 import { kindIcon } from "@/artifacts/gallery-view";
@@ -43,6 +45,22 @@ export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
   useEffect(() => {
     if (activeId !== null) document.getElementById(sideTabElementId(activeId))?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeId]);
+  // The selected tab's fill slides over from the tab it leaves, behind the titles of both.
+  const fill = useRef<HTMLSpanElement>(null);
+  const filled = useRef(activeId);
+  useLayoutEffect(() => {
+    const from = filled.current === null || filled.current === activeId ? null : document.getElementById(sideTabElementId(filled.current));
+    filled.current = activeId;
+    const to = fill.current?.parentElement;
+    if (from === null || to == null || !motionAllowed()) return;
+    fill.current?.animate(
+      [
+        { left: `${from.offsetLeft - to.offsetLeft}px`, width: `${from.offsetWidth}px` },
+        { left: "0px", width: `${to.offsetWidth}px` },
+      ],
+      { duration: MOTION_BASE_MS, easing: MOTION_EASING },
+    );
+  }, [activeId]);
   // A browser tab shows its page's title and icon: re-render as they change.
   useBrowserStatesVersion();
   // An Artifacts tab shows its artifact's title, and a design's icon.
@@ -72,7 +90,7 @@ export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
           <div
             role="tablist"
             aria-label="Side panel tabs"
-            className="col-span-full row-start-1 grid grid-cols-subgrid items-center"
+            className="isolate col-span-full row-start-1 grid grid-cols-subgrid items-center"
             onKeyDown={(e) => {
               const target = e.target as HTMLElement;
               if (target.getAttribute("role") !== "tab") return;
@@ -115,10 +133,11 @@ export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
                   onClick={() => showPanelTab(tab.id)}
                   className={cn(
                     // The right padding is the close button's room: its 24 px hit target (WCAG 2.5.8).
-                    "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base outline-none focus-visible:ring-1 focus-visible:ring-border",
-                    selected ? "bg-bg text-text" : "text-text-muted hover:text-text",
+                    "relative flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base outline-none focus-visible:ring-1 focus-visible:ring-border",
+                    selected ? "text-text" : "text-text-muted hover:text-text",
                   )}
                 >
+                  {selected ? <span ref={fill} aria-hidden="true" className="absolute inset-y-0 left-0 -z-10 w-full rounded-md bg-bg" /> : null}
                   {favicon !== null ? (
                     <img data-testid="side-tab-favicon" src={favicon} alt="" aria-hidden className="size-3.5 shrink-0 rounded-sm object-contain" />
                   ) : glyph === undefined ? null : (
@@ -132,7 +151,8 @@ export function SideTabStrip({ chat }: { chat: ActiveChat | null }) {
               );
             })}
           </div>
-          <div className="pointer-events-none col-span-full row-start-1 grid grid-cols-subgrid items-center">
+          {/* `relative`: over the tabs, which are a layer of their own for the fill behind their titles. */}
+          <div className="pointer-events-none relative col-span-full row-start-1 grid grid-cols-subgrid items-center">
             {tabs.map((tab) => (
               <button
                 key={tab.id}

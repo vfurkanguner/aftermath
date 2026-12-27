@@ -124,12 +124,15 @@ export const buildHandoff = (p: {
   readonly to: HandoffSide;
   readonly budgetChars?: number;
   readonly recentMax?: number;
+  /** In place of the words to an agent taking the chat over. */
+  readonly header?: string;
 }): Handoff => {
   // The same agent on both sides: its session was ended on purpose (a message edited, a fork, a
   // summing up), and the thread goes on from the turns below.
   const same = p.from.agent === p.to.agent;
   const budget = p.budgetChars ?? HANDOFF_BUDGET_CHARS;
   const header =
+    p.header ??
     (same
       ? `${HANDOFF_HEADING}\nThis chat goes on in a new session of yours. `
       : `${HANDOFF_HEADING} (${p.from.agentLabel} · ${p.from.modelLabel} → ${p.to.agentLabel} · ${p.to.modelLabel})\n` +

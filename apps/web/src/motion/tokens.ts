@@ -11,6 +11,8 @@ export const MOTION_FAST_MS = 120;
 export const MOTION_BASE_MS = 180;
 /** The largest transition in the app. */
 export const MOTION_SLOW_MS = 240;
+/** A board card crossing to another column: it goes further than anything else, and the eye follows it. */
+export const MOTION_TRAVEL_MS = 420;
 /** The one standard easing. */
 export const MOTION_EASING = "cubic-bezier(0.2, 0, 0, 1)";
 /** The same easing as `motion`'s cubic-bezier tuple. */

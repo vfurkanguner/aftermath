@@ -18,6 +18,10 @@ import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { artifactsMigration } from "./artifacts-schema.js";
 import { artifactSharesMigration } from "./artifact-shares-schema.js";
+import { checkAttestationsMigration } from "./check-attestations.js";
+import { worktreeSlotsMigration } from "./worktree-slots.js";
+import { cardStacksMigration } from "./card-stacks.js";
+import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
@@ -1694,6 +1698,13 @@ const threadTriageMigration = Effect.gen(function* () {
   if (!cols.some((c) => c.name === "triage")) yield* sql`ALTER TABLE threads ADD COLUMN triage TEXT`;
 });
 
+/** 0106: `threads.position`, where the owner put the thread by hand in its part of the list (NULL: nowhere). Idempotent. */
+const threadPositionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "position")) yield* sql`ALTER TABLE threads ADD COLUMN position INTEGER`;
+});
+
 /**
  * 0097: who besides the owner reads a thread. `threads.shared_at`: when it was shared with everyone on
  * the project; NULL (how a thread starts, and every plain thread made before): only the owner and
@@ -1834,4 +1845,9 @@ export const migrations = {
   "0099_design_comments": designCommentsMigration,
   "0100_artifact_shares": artifactSharesMigration,
   "0101_card_keep_sandboxed": cardKeepSandboxedMigration,
+  "0102_check_attestations": checkAttestationsMigration,
+  "0103_worktree_slots": worktreeSlotsMigration,
+  "0104_card_stacks": cardStacksMigration,
+  "0105_ci_step_telemetry": ciStepTelemetryMigration,
+  "0106_thread_position": threadPositionMigration,
 };

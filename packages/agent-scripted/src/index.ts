@@ -1038,6 +1038,15 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
    */
   const draftText: NonNullable<AgentAdapter["draftText"]> = (req) =>
     Effect.sync(() => {
+      // "Summarize for me": the turns it was given, counted, in the shape the server reads.
+      if (req.prompt.includes("<thread>")) {
+        const files = /^Uncommitted files in its folder now: (\d+)$/m.exec(req.prompt)?.[1];
+        return JSON.stringify({
+          about: `You were working on ${/^Thread title: (.*)$/m.exec(req.prompt)?.[1] ?? "this"}`,
+          done: ["Read the thread"],
+          left: files === undefined ? [] : [`Commit ${files} changed files`],
+        });
+      }
       const files = [...req.prompt.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1] ?? "");
       const subject = files.length === 1 ? `Update ${files[0]}` : `Update ${files.length} files`;
       return `${subject}\n\nDrafted by the scripted agent (${req.model}).`;

@@ -161,3 +161,45 @@ test("a review run's thread is its card's chat: active while the card is in Revi
   );
   expect(result).toEqual({ inReview: "card-r", isCard: true, inDone: null, other: false });
 });
+
+test("a thread is placed by hand in its part of the list, and leaves its place with it", async () => {
+  const dir = freshDir();
+  const result = await run(
+    dir,
+    Effect.gen(function* () {
+      yield* seed(dir);
+      const places = Effect.gen(function* () {
+        const rows = yield* Effect.forEach(["a", "b", "c"], (id) => Effect.map(Threads.get(id), Option.getOrThrow));
+        return rows.map((r) => `${r.id}${r.pinnedAt === undefined ? "" : "*"}${r.position ?? ""}`);
+      });
+      const updatedAt = Option.getOrThrow(yield* Threads.get("a")).updatedAt;
+      yield* Threads.place("a", false, ["c", "a", "b", "gone"]);
+      const sorted = yield* places;
+      // `order` was read before c had its place: c stays first.
+      yield* Threads.place("b", false, ["b", "a"]);
+      const raced = yield* places;
+      yield* Threads.place("a", true, ["a", "c"]);
+      const pinned = yield* places;
+      yield* Threads.setPinned("a", true);
+      const again = yield* places;
+      yield* Threads.setPinned("a", false);
+      const unpinned = yield* places;
+      yield* Threads.setArchived("c", true);
+      yield* Threads.place("c", false, ["c", "b"]);
+      return { sorted, raced, pinned, again, unpinned, archived: yield* places, updatedAt, after: Option.getOrThrow(yield* Threads.get("a")).updatedAt };
+    }),
+  );
+  expect(result.sorted).toEqual(["a2", "b3", "c1"]);
+  expect(result.raced).toEqual(["a3", "b2", "c1"]);
+  expect(result.pinned).toEqual(["a*1", "b2", "c1"]);
+  expect(result.again).toEqual(result.pinned);
+  expect(result.unpinned).toEqual(["a", "b2", "c1"]);
+  expect(result.archived).toEqual(["a", "b2", "c"]);
+  expect(result.after).toBe(result.updatedAt);
+});
+
+test("mergeOrder keeps a thread the order lacks after the one it followed", () => {
+  expect(Threads.mergeOrder([], ["b", "a", "b"])).toEqual(["b", "a"]);
+  expect(Threads.mergeOrder(["a", "x", "b"], ["b", "a"])).toEqual(["b", "a", "x"]);
+  expect(Threads.mergeOrder(["x", "y", "a"], ["a"])).toEqual(["x", "y", "a"]);
+});
