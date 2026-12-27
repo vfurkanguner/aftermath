@@ -6,11 +6,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -789,18 +785,21 @@ export function AftermathAccountButton({ app }: { readonly app: AppInfoState }) 
   if (!loaded) return <AccountRowButton app={app} mark={<AftermathDisc />} name="Aftermath" detail="" trailing={null} onClick={openAccounts} />;
   if (!state.signedIn) {
     const pending = attempt === "pending";
+    // This Mac has another owner: only Settings can say so and offer their passkey.
+    const refused = attempt === "refused";
+    const detail = pending ? "Continue in your browser…" : refused || attempt === "expired" ? "Sign-in didn't finish" : "Sign in to your account";
     return (
       <AccountRowButton
         app={app}
         data-signed-in="false"
         mark={<AftermathDisc />}
         name="Connect Aftermath"
-        detail={pending ? "Continue in your browser…" : "Sign in to your account"}
+        detail={detail}
         trailing="arrowRight"
         tooltip="Use your projects on your phone and other Macs"
         disabled={starting}
         // One under way is cancelled in Settings.
-        onClick={() => (pending ? openAccounts() : connect("sign-in"))}
+        onClick={() => (pending || refused ? openAccounts() : connect("sign-in"))}
       />
     );
   }

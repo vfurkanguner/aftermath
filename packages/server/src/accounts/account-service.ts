@@ -660,9 +660,11 @@ export const accountServiceLayer = (
               : read;
           // A background read or an inconclusive timeout/spawn error changes nothing: keep last real status.
           if ((mode !== "full" && !ok) || status.inconclusive === true) {
-            // Asked once per login: a turn that reports `ok` must not start another CLI each time.
-            if (row.kind !== "claude" && (identityEpochs.get(id) ?? 0) === epoch) identityCheckedEpoch.set(id, epoch);
-            if (status.inconclusive !== true || status.missing === true) yield* noteSignedOut;
+            // Answered (or no CLI): asked once per login, so a turn that reports `ok` does not start
+            // another one each time. One that timed out is asked again after the next turn.
+            const answered = status.inconclusive !== true || status.missing === true;
+            if (answered && row.kind !== "claude" && (identityEpochs.get(id) ?? 0) === epoch) identityCheckedEpoch.set(id, epoch);
+            if (answered) yield* noteSignedOut;
             return yield* get(id);
           }
           // A login or logout terminal opened meanwhile (or the account went): this read may be

@@ -308,7 +308,14 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
     for (const a of summary?.byAccount ?? []) {
       byId.set(a.accountId, { accountId: a.accountId, label: spendLabel(a, liveAccounts) });
     }
-    return [...byId.values()];
+    // One email often signs in to several agents: those say which.
+    const list = [...byId.values()];
+    const kindOf = (id: string) => (liveAccounts ?? []).find((a) => a.id === id)?.kind ?? summary?.byAccount.find((a) => a.accountId === id)?.kind;
+    return list.map((a) => {
+      const kind = kindOf(a.accountId);
+      const shared = list.some((o) => o.accountId !== a.accountId && o.label === a.label);
+      return shared && kind !== undefined ? { ...a, label: `${a.label} · ${ACCOUNT_KIND_INFO[kind].label}` } : a;
+    });
   }, [liveAccounts, summary, accountId]);
   const filters = (
     <>

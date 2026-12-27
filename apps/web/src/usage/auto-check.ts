@@ -12,6 +12,9 @@ const STALE_AFTER_MS: Readonly<Record<AccountKind, number>> = { claude: 5 * MINU
 /** The least time between two checks the app starts by itself for one account. */
 export const AUTO_CHECK_EVERY_MS: Readonly<Record<AccountKind, number>> = { claude: 2 * MINUTE, codex: 10 * MINUTE, antigravity: 10 * MINUTE, muse: Number.POSITIVE_INFINITY };
 
+/** After a check that found no plan limits (an API key): the login may be another one by then. */
+export const NO_PLAN_RECHECK_MS = 60 * MINUTE;
+
 const KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
 
 /** The accounts Refresh asks: each agent's selected account, when it is signed in. */

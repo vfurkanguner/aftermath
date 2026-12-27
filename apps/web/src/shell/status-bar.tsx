@@ -17,7 +17,7 @@ import { openSettingsTab } from "@/settings/settings-store";
 import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { nextReset } from "@/usage/plan-math";
-import { AUTO_CHECK_EVERY_MS, checkableAccounts, dueChecks } from "@/usage/auto-check";
+import { AUTO_CHECK_EVERY_MS, NO_PLAN_RECHECK_MS, checkableAccounts, dueChecks } from "@/usage/auto-check";
 import { updateTile } from "./rail-update";
 import { useUpdatePutOff } from "./update-toast";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
@@ -221,7 +221,7 @@ function UsagePopover({
   now,
   close,
 }: {
-  readonly accounts: ReadonlyArray<UsageAccount>;
+  readonly accounts: ReadonlyArray<UsageAccount> | null;
   readonly updatedAt: string | null;
   readonly now: number;
   readonly close: () => void;
@@ -237,9 +237,9 @@ function UsagePopover({
           </span>
         )}
       </div>
-      {accounts.length === 0 ? (
+      {accounts === null || accounts.length === 0 ? (
         <div data-testid="status-usage-empty" className="px-3 pt-1 pb-3 text-ui-sm text-text-muted">
-          No agent is signed in.
+          {accounts === null ? "No plan usage reported yet." : "No agent is signed in."}
         </div>
       ) : (
         <div data-testid="status-usage-accounts-list" className="min-h-0 max-h-128 overflow-y-auto">
@@ -306,7 +306,7 @@ function UsagePopover({
  */
 function UsageChip({ items, accounts, updatedAt, now }: {
   readonly items: ReadonlyArray<UsageChipItem>;
-  readonly accounts: ReadonlyArray<UsageAccount>;
+  readonly accounts: ReadonlyArray<UsageAccount> | null;
   readonly updatedAt: string | null;
   readonly now: number;
 }) {
@@ -377,7 +377,8 @@ function UsageChip({ items, accounts, updatedAt, now }: {
 function useUsage(): {
   readonly due: ReadonlyArray<Account>;
   readonly items: UsageChipItem[];
-  readonly accounts: UsageAccount[];
+  /** `null` until the accounts are known; a host's window never learns them. */
+  readonly accounts: UsageAccount[] | null;
   readonly updatedAt: string | null;
   readonly now: number;
 } {
@@ -403,7 +404,7 @@ function useUsage(): {
   const items = usageChipItems(accountList, rateLimits, now);
   const accounts = usageAccounts(accountList, rateLimits, now);
   const due = limits === null ? [] : dueChecks(accountList, rateLimits, now);
-  return { due, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), now };
+  return { due, items, accounts: accountList === null ? null : accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), now };
 }
 
 export function StatusBar() {
@@ -425,14 +426,14 @@ export function StatusBar() {
   const firstProjectId = useFirstProjectId();
 
   // Readings that expired or grew old are asked again (`dueChecks`), each account at most once per
-  // `AUTO_CHECK_EVERY_MS`; one whose login has no plan limits is not asked again by itself.
+  // `AUTO_CHECK_EVERY_MS`; one whose login has no plan limits only after `NO_PLAN_RECHECK_MS`.
   useEffect(() => {
     if (remote || !pageVisible()) return;
     for (const account of usage.due) {
       if (Date.now() - (autoCheckedRef.current.get(account.id) ?? 0) < AUTO_CHECK_EVERY_MS[account.kind]) continue;
       autoCheckedRef.current.set(account.id, Date.now());
       void checkPlanUsage(account.id).then((r) => {
-        if (r.ok && !r.value.available) autoCheckedRef.current.set(account.id, Number.POSITIVE_INFINITY);
+        if (r.ok && !r.value.available) autoCheckedRef.current.set(account.id, Date.now() + NO_PLAN_RECHECK_MS - AUTO_CHECK_EVERY_MS[account.kind]);
       });
     }
   }, [usage.due, remote]);
