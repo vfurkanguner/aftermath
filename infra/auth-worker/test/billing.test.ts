@@ -59,6 +59,11 @@ const world = async (env: Partial<Env> = {}) => {
     const at = over.at ?? w.nowS();
     return w.call("/stripe/webhook", { method: "POST", headers: { "stripe-signature": `t=${at},v1=${await sign(body, at, over.secret)},v0=00` }, body });
   };
+  /** Stripe says something of a dispute; `late`: an event that comes after a newer one. */
+  const dispute = (type: string, object: { id: string; payment_intent: string; amount: number; status: string }, late = false) => {
+    if (!late) stripe.disputes.set(object.id, object);
+    return event(`charge.dispute.${type}`, object);
+  };
   const metaOf = (form: Record<string, string>, prefix: string) =>
     Object.fromEntries(Object.entries(form).flatMap(([k, v]) => (k.startsWith(`${prefix}[`) ? [[k.slice(prefix.length + 1, -1), v]] : [])));
   let n = 0;
@@ -100,7 +105,7 @@ const world = async (env: Partial<Env> = {}) => {
     }
   };
   const subjects = () => w.mail.map((m) => m.subject);
-  return { w, fake, stripe, ada, user, event, page, buy, beat, host, tick, run, days, subjects };
+  return { w, fake, stripe, ada, user, event, dispute, page, buy, beat, host, tick, run, days, subjects };
 };
 
 describe("buying a package", () => {
@@ -323,10 +328,10 @@ describe("a package's hours", () => {
     expect(await left()).toBe(150);
     await t.ada.bill("hours", { packageId: sub, hours: 100 });
     const dispute = { id: "dp_1", payment_intent: "pi_2", amount: 1000 };
-    await t.event("charge.dispute.created", { ...dispute, status: "needs_response" });
+    await t.dispute("created", { ...dispute, status: "needs_response" });
     expect(await left()).toBe(150);
-    await t.event("charge.dispute.closed", { ...dispute, status: "won" });
-    await t.event("charge.dispute.created", { ...dispute, status: "needs_response" });
+    await t.dispute("closed", { ...dispute, status: "won" });
+    await t.dispute("created", { ...dispute, status: "needs_response" }, true);
     expect(await left()).toBe(250);
   });
 
@@ -335,13 +340,37 @@ describe("a package's hours", () => {
     const { sub, host } = await t.buy();
     t.stripe.invoices.set("pi_month", sub);
     const dispute = { id: "dp_1", payment_intent: "pi_month", amount: 2000 };
-    await t.event("charge.dispute.created", { ...dispute, status: "needs_response" });
+    await t.dispute("created", { ...dispute, status: "needs_response" });
     expect((await t.ada.pack()).active).toBe(false);
     await t.beat();
     await t.run(60);
     expect(await t.host(host)).toMatchObject({ state: "asleep", held: "package" });
-    await t.event("charge.dispute.closed", { ...dispute, status: "won" });
+    await t.dispute("closed", { ...dispute, status: "won" });
     expect((await t.ada.pack()).active).toBe(true);
+  });
+
+  it("a bank that only asks about a payment stops nothing, until it becomes a dispute", async () => {
+    const t = await world();
+    const { sub } = await t.buy();
+    t.stripe.invoices.set("pi_month", sub);
+    const dispute = { id: "dp_1", payment_intent: "pi_month", amount: 2000 };
+    await t.dispute("created", { ...dispute, status: "warning_needs_response" });
+    await t.dispute("updated", { ...dispute, status: "warning_under_review" });
+    expect((await t.ada.pack()).active).toBe(true);
+    await t.dispute("updated", { ...dispute, status: "needs_response" });
+    expect((await t.ada.pack()).active).toBe(false);
+  });
+
+  it("hours added after a stop the provider refused keep the host up", async () => {
+    const t = await world({ CLOUD_PACKAGES: SMALL });
+    const { sub, host } = await t.buy({ autoAdd: false });
+    await t.beat();
+    t.fake.failing.add("stop");
+    await t.run(4 * 60);
+    t.fake.failing.delete("stop");
+    await t.ada.bill("hours", { packageId: sub, hours: 4 });
+    await t.run(5);
+    expect((await t.host(host)).state).toBe("running");
   });
 });
 
@@ -510,6 +539,92 @@ describe("changing a package", () => {
     expect((await t.ada.api(`/cloud/hosts/${host}/wake`, "POST")).status).toBe(200);
     expect((await t.ada.billing()).packages.map((p) => p.id)).toEqual([again.sub]);
     expect((await t.ada.bill("buy", { size: "standard", hostId: host })).status).toBe(409);
+  });
+
+  it("a refused renewal can always be stopped, also once the host sleeps for it; a new package leaves none behind", async () => {
+    const t = await world();
+    const { sub, host } = await t.buy();
+    await t.beat();
+    await t.days(30);
+    t.stripe.renew(sub, "past_due");
+    await t.event("invoice.payment_failed", { parent: { subscription_details: { subscription: sub } } });
+    t.w.advance(4 * 86_400);
+    expect((await t.ada.pack()).active).toBe(false);
+    expect((await t.ada.bill("cancel", { packageId: sub, cancel: false })).status).toBe(409);
+    t.stripe.state.down = true;
+    expect((await t.ada.bill("cancel", { packageId: sub, cancel: true })).status).toBe(502);
+    t.stripe.state.down = false;
+    expect((await t.ada.bill("cancel", { packageId: sub, cancel: true })).status).toBe(200);
+    expect(t.stripe.subs.get(sub)!.status).toBe("canceled");
+    // Bought anew while the old one is refused: the old one is over at Stripe too.
+    const second = await t.buy({ hostId: host });
+    t.stripe.renew(second.sub, "past_due");
+    t.w.advance(34 * 86_400);
+    await t.event("invoice.payment_failed", { parent: { subscription_details: { subscription: second.sub } } });
+    const third = await t.buy({ hostId: host });
+    expect(third.host).toBe(host);
+    expect(t.stripe.subs.get(second.sub)!.status).toBe("canceled");
+    // So is one whose host is removed.
+    t.stripe.renew(third.sub, "past_due");
+    t.w.advance(34 * 86_400);
+    await t.event("invoice.payment_failed", { parent: { subscription_details: { subscription: third.sub } } });
+    expect((await t.ada.api(`/cloud/hosts/${host}`, "DELETE")).status).toBe(202);
+    expect(t.stripe.subs.get(third.sub)!.status).toBe("canceled");
+  });
+
+  it("added hours go on with the next package, on the same host or another", async () => {
+    const t = await world();
+    const end = async (sub: string) => {
+      t.stripe.subs.get(sub)!.status = "canceled";
+      await t.event("customer.subscription.deleted", { id: sub, metadata: { aftermath: "cloud_package" } });
+    };
+    const first = await t.buy();
+    await t.ada.bill("hours", { packageId: first.sub, hours: 50 });
+    await end(first.sub);
+    const second = await t.buy({ hostId: first.host });
+    expect((await t.ada.pack()).hoursLeft).toBe(200);
+    await end(second.sub);
+    await t.ada.api(`/cloud/hosts/${first.host}`, "DELETE");
+    await t.tick();
+    await t.buy();
+    expect((await t.ada.pack()).hoursLeft).toBe(200);
+  });
+
+  it("paid twice for one host: the second gets its money back, however often Stripe says so", async () => {
+    const t = await world();
+    const { sub, host } = await t.buy();
+    t.stripe.subs.get(sub)!.status = "canceled";
+    await t.event("customer.subscription.deleted", { id: sub, metadata: { aftermath: "cloud_package" } });
+    const [a, b] = [await t.page({ hostId: host }), await t.page({ hostId: host })];
+    await t.event("checkout.session.completed", a.done);
+    t.stripe.state.down = true;
+    expect((await t.event("checkout.session.completed", b.done)).status).toBe(500);
+    t.stripe.state.down = false;
+    for (let i = 0; i < 2; i++) await t.event("checkout.session.completed", b.done);
+    expect((await t.ada.billing()).packages.map((p) => p.id)).toEqual([a.sub]);
+    expect([t.stripe.subs.get(a.sub)!.status, t.stripe.subs.get(b.sub)!.status]).toEqual(["active", "canceled"]);
+    expect(new Set(t.stripe.refunds)).toEqual(new Set([`pi_of_in_${b.sub}`]));
+  });
+
+  it("a payment page asked for again is the same one; another payment closes it, and waits for one just paid", async () => {
+    const t = await world();
+    const { sub } = await t.buy();
+    t.stripe.state.card = "confirm";
+    const large = async () => ((await (await t.ada.bill("change", { packageId: sub, size: "large" })).json()) as { package?: Package }).package?.paying?.url;
+    const url = await large();
+    expect(await large()).toBe(url);
+    const id = url!.split("/").at(-1)!;
+    t.stripe.pages.set(id, "paid");
+    expect((await t.ada.bill("hours", { packageId: sub, hours: 50 })).status).toBe(409);
+    t.stripe.pages.set(id, "open");
+    t.stripe.state.card = "ok";
+    expect(await (await t.ada.bill("hours", { packageId: sub, hours: 50 })).json()).toMatchObject({ outcome: "paid", package: { paying: null } });
+    expect(t.stripe.pages.get(id)).toBe("expired");
+  });
+
+  it("nothing is sold where no host can be made", async () => {
+    const t = await world({ CLOUD_IMAGE: "" });
+    expect((await t.ada.bill("buy", { size: "standard" })).status).toBe(503);
   });
 
   it("removing the host stops the renewal; the paid time still runs a new one", async () => {

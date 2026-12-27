@@ -306,7 +306,7 @@ a package gives and what is left), `src/cloud/payments.ts` (buying, charging, ch
 Set up: in Stripe, add a webhook endpoint `https://<auth host>/stripe/webhook` for
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.updated`,
 `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `payment_intent.succeeded`,
-`charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`; then
+`charge.refunded`, `charge.dispute.created`, `charge.dispute.updated` and `charge.dispute.closed`; then
 `npx wrangler secret put STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe
 sells and handles tax, accept its terms and use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts
 it and the company files it). Not yet exercised against Stripe itself: try a purchase, added hours, a

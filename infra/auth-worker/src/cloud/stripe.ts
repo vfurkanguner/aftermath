@@ -14,7 +14,7 @@ const API_VERSION = "2026-04-22.dahlia";
 const SIGNATURE_AGE_S = 300;
 
 /** One call to Stripe. It throws only when Stripe did not answer at all. */
-export const stripeCall = async (env: Env, fetchFn: typeof fetch, method: "GET" | "POST", path: string, form?: URLSearchParams, idempotencyKey?: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> => {
+export const stripeCall = async (env: Env, fetchFn: typeof fetch, method: "GET" | "POST" | "DELETE", path: string, form?: URLSearchParams, idempotencyKey?: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> => {
   const response = await fetchFn(`${API}${path}`, {
     method,
     headers: {
@@ -112,15 +112,22 @@ export const stripeWebhook = async (ctx: Ctx): Promise<Response> => {
       break;
     }
     case "charge.dispute.created":
+    case "charge.dispute.updated":
     case "charge.dispute.closed": {
-      const payment = text(object.payment_intent);
       const id = text(object.id);
-      const cents = whole(object.amount);
-      if (payment === null || id === null || cents === null) break;
-      const back = object.status === "won" || object.status === "warning_closed" ? 0 : cents;
-      // A `created` delivered after `closed` was still sent as it was then: only `closed` changes what is known.
-      const known = event.type === "charge.dispute.closed" ? "DO UPDATE SET cents = excluded.cents" : "DO NOTHING";
-      await env.DB.prepare(`INSERT INTO cloud_takebacks (id, payment, kind, cents) VALUES (?, ?, 'dispute', ?) ON CONFLICT (id) ${known}`).bind(`dispute:${id}`, payment, back).run();
+      if (id === null) break;
+      // Read again, since events come out of order: it may be over, or a bank's question that became a dispute.
+      const asked = await stripeCall(env, ctx.fetch, "GET", `/disputes/${encodeURIComponent(id)}`);
+      if (!asked.ok) throw new Error("Stripe did not say what the dispute is");
+      const payment = text(asked.body.payment_intent);
+      const cents = whole(asked.body.amount);
+      if (payment === null || cents === null) break;
+      // `warning_…`: the bank only asks, no money was taken.
+      const back = asked.body.status === "won" || String(asked.body.status).startsWith("warning_") ? 0 : cents;
+      await env.DB
+        .prepare("INSERT INTO cloud_takebacks (id, payment, kind, cents) VALUES (?, ?, 'dispute', ?) ON CONFLICT (id) DO UPDATE SET cents = excluded.cents")
+        .bind(`dispute:${id}`, payment, back)
+        .run();
       // One about a month itself holds the package back until it is won.
       const subscription = await packageOfPayment(env, ctx.fetch, payment);
       if (subscription !== null) {

@@ -11,8 +11,8 @@ import { signedPolicyOf } from "./policy.js";
 import { backupsOn, deleteBackups } from "./backups.js";
 import { countAllHours, countHours } from "./hours.js";
 import { notify } from "./notices.js";
-import { heldBack, heldResponse, isActive, packageOf, type PackageRow, packagesOn, termsOf } from "./packages.js";
-import { freePackages, setCancel, tendPackages } from "./payments.js";
+import { heldBack, heldResponse, packageOf, type PackageRow, packagesOn, termsOf } from "./packages.js";
+import { freePackages, stopPaying, tendPackages } from "./payments.js";
 import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
 import { tendUnpaid } from "./unpaid.js";
 import { reachedLimits } from "./usage.js";
@@ -429,7 +429,7 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     // Whoever removes their host is not charged for another month of it. Until this one ends, the
     // package can still run a new host. One that was never created keeps its package as it is.
     const p = packagesOn(ctx.env) && auth.row.state !== "failed" ? await packageOf(ctx.env, id) : null;
-    if (p !== null && isActive(p, ctx.nowS) && p.cancels === 0 && !(await setCancel(ctx, p.id, true))) {
+    if (p !== null && !(await stopPaying(ctx, p))) {
       return json(502, { error: "not_cancelled", error_description: "Your package could not be cancelled, so nothing was removed. Try again in a minute." });
     }
     await setState(db, id, "removing", null, ctx.nowS);

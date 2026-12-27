@@ -64,6 +64,8 @@ interface ChargeRow {
   period: number;
   status: string;
   url: string | null;
+  /** Stripe's id of the payment page at `url`. */
+  page: string | null;
   at: number;
 }
 
@@ -156,11 +158,12 @@ const notOn = () => json(503, { error: "billing_not_set_up", error_description: 
 const pageFailed = () => json(502, { error: "payment_page_failed", error_description: "The payment page did not open. You haven't paid anything. Try again in a minute." });
 
 /** Opens one of Stripe's payment pages; null when it could not. */
-const openPage = async (ctx: Pick<Ctx, "env" | "fetch" | "issuer">, form: Record<string, string>): Promise<string | null> => {
+const openPage = async (ctx: Pick<Ctx, "env" | "fetch" | "issuer">, form: Record<string, string>): Promise<{ id: string; url: string } | null> => {
   const all = new URLSearchParams({ success_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=${form.mode === "setup" ? "card" : "paid"}`, cancel_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=cancelled`, ...form });
   const answer = await stripeCall(ctx.env, ctx.fetch, "POST", "/checkout/sessions", all).catch(() => null);
   const url = answer?.ok === true ? text(answer.body.url) : null;
-  return url?.startsWith("https://") === true ? url : null;
+  const id = answer?.ok === true ? text(answer.body.id) : null;
+  return id !== null && url?.startsWith("https://") === true ? { id, url } : null;
 };
 
 const taxOf = (env: Env): Record<string, string> => {
@@ -182,7 +185,8 @@ export const buy = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   const { env } = ctx;
-  if (!packagesOn(env)) return notOn();
+  // Nothing is sold where no host could be made for it.
+  if (!packagesOn(env) || ctx.cloud === null || image(env) === null) return notOn();
   const body = await readBody(ctx);
   if (body instanceof Response) return body;
   const owner = ownerFor(who.sub, body.teamId);
@@ -214,7 +218,7 @@ export const buy = async (ctx: Ctx): Promise<Response> => {
     auto_add: body.autoAdd === false || !chargesCard(env) ? "0" : "1",
     ...(host === null ? { host_name: typeof body.name === "string" ? body.name.trim() : "My cloud host" } : { host_id: host.id }),
   };
-  const url = await openPage(ctx, {
+  const page = await openPage(ctx, {
     mode: "subscription",
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": "usd",
@@ -226,7 +230,7 @@ export const buy = async (ctx: Ctx): Promise<Response> => {
     ...Object.fromEntries(Object.entries(meta).flatMap(([k, v]) => [[`metadata[${k}]`, v], [`subscription_data[metadata][${k}]`, v]])),
     ...taxOf(env),
   });
-  return url === null ? pageFailed() : json(200, { url, purchase });
+  return page === null ? pageFailed() : json(200, { url: page.url, purchase });
 };
 
 /** Where Stripe sends the browser back. It says nothing about whose payment, and changes nothing. */
@@ -277,19 +281,37 @@ const storePackage = async (c: Call, sub: Json): Promise<PackageRow | null> => {
   if (before?.host_id != null) await countHours(env, before.host_id, nowS, false);
   const db = env.DB;
   if (before === null) {
-    // The host of a package that ended goes to the new one, unless it found another meanwhile.
+    // The host of a package that ended goes to the new one. One that found another package meanwhile
+    // (two people paid for it), or was removed, needs none: the money goes back.
     const hostId = text(meta.host_id);
     if (hostId !== null) {
       const old = await db.prepare("SELECT * FROM cloud_packages WHERE host_id = ?").bind(hostId).first<PackageRow>();
-      if (old !== null && old.id !== id && !isActive(old, nowS)) await db.prepare("UPDATE cloud_packages SET host_id = NULL WHERE id = ?").bind(old.id).run();
+      if (old !== null && isActive(old, nowS)) return giveBack(c, sub, id);
+      if (old !== null) {
+        // It runs nothing any more, but Stripe may still be trying to charge for it.
+        if (!(await endNow(c, old))) throw new Error("the package before it was not ended");
+        await db.prepare("UPDATE cloud_packages SET host_id = NULL WHERE id = ?").bind(old.id).run();
+      }
     }
-    await db
+    // Added hours stay until they are used: those of the owner's ended packages go to this one.
+    const carried = (table: string, only: string) =>
+      db
+        .prepare(
+          `UPDATE ${table} SET package_id = ?1 WHERE ${only} AND EXISTS (SELECT 1 FROM cloud_packages WHERE id = ?1 AND (?4 IS NULL OR host_id IS NOT NULL))
+             AND package_id IN (SELECT id FROM cloud_packages WHERE owner_kind = ?2 AND owner_id = ?3 AND host_id IS NULL AND id != ?1 AND status IN (${ENDED_SQL}))`,
+        )
+        .bind(id, kind, ownerId, hostId);
+    const stored = db
       .prepare(
         `INSERT OR IGNORE INTO cloud_packages (id, owner_kind, owner_id, account_id, size, priced_size, host_id, wants_host, purchase, status, period_start, period_end, customer, auto_add, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5, (SELECT id FROM cloud_hosts WHERE id = ?6 AND owner_kind = ?2 AND owner_id = ?3 AND NOT EXISTS (SELECT 1 FROM cloud_packages WHERE host_id = ?6)), ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
       )
-      .bind(id, kind, ownerId, account, meta.size, hostId, text(meta.host_name), purchase, status, start, end, customer, meta.auto_add === "0" ? 0 : 1, nowS)
-      .run();
+      .bind(id, kind, ownerId, account, meta.size, hostId, text(meta.host_name), purchase, status, start, end, customer, meta.auto_add === "0" ? 0 : 1, nowS);
+    await db.batch([stored, carried("cloud_charges", "status = 'paid'"), carried("cloud_hours", "bucket = 'added'")]);
+    if (hostId !== null && (await byId(env, id))?.host_id == null) {
+      await db.prepare("DELETE FROM cloud_packages WHERE id = ?").bind(id).run();
+      return giveBack(c, sub, id);
+    }
   }
   await db.batch([
     // A new month: a smaller package chosen for it begins, a refused card is asked again.
@@ -305,7 +327,59 @@ const storePackage = async (c: Call, sub: Json): Promise<PackageRow | null> => {
   ]);
   const now = (await byId(env, id))!;
   if (now.status === "past_due" && before?.status !== "past_due") await notify(env, now, "refused", nowS);
+  // Paid for again: a sleep that was still to come because it was not is off.
+  if (now.host_id !== null && isActive(now, nowS) && (before === null || !isActive(before, nowS))) await stayUp(env, id).run();
   return now;
+};
+
+/** Takes back the sleep of a host whose hours or package had ended (`sleepUnpaid`), when it is still up. */
+const stayUp = (env: Env, packageId: string) =>
+  env.DB.prepare("UPDATE cloud_hosts SET sleep_requested_at = NULL WHERE state = 'running' AND id = (SELECT host_id FROM cloud_packages WHERE id = ?)").bind(packageId);
+
+/** A package paid for a host that needs none: refunded and ended, never stored. Safe to repeat. */
+const giveBack = async (c: Call, sub: Json, id: string): Promise<null> => {
+  const invoice = ref(sub.latest_invoice);
+  if (invoice !== null) {
+    const asked = await stripeCall(c.env, c.fetch, "GET", `/invoice_payments?invoice=${encodeURIComponent(invoice)}`);
+    if (!asked.ok) throw new Error("Stripe did not say how the package was paid");
+    const payment = ref((((asked.body.data as { payment?: Json }[] | undefined) ?? [])[0]?.payment ?? {}).payment_intent);
+    if (payment !== null) {
+      const back = await stripeCall(c.env, c.fetch, "POST", "/refunds", new URLSearchParams({ payment_intent: payment }), `refund-${id}`);
+      if (!back.ok && (back.body.error as Json | undefined)?.code !== "charge_already_refunded") throw new Error("the package was not refunded");
+    }
+  }
+  if (!(await deleteAtStripe(c, id))) throw new Error("the package was not ended");
+  return null;
+};
+
+/* ---- Ending a subscription ---- */
+
+const ENDED = ["canceled", "incomplete_expired"];
+const ENDED_SQL = ENDED.map((s) => `'${s}'`).join(", ");
+/** Stripe may still charge for it, whether or not it runs anything here (`isActive`). */
+const isLive = (p: PackageRow): boolean => !ENDED.includes(p.status);
+
+/** Whether the subscription is over at Stripe: nothing is charged for it again, an unpaid month included. */
+const deleteAtStripe = async (c: Call, id: string): Promise<boolean> => {
+  const path = `/subscriptions/${encodeURIComponent(id)}`;
+  const answer = await stripeCall(c.env, c.fetch, "DELETE", path).catch(() => null);
+  if (answer?.ok === true) return true;
+  // Over already: Stripe refuses to end it twice.
+  const now = await stripeCall(c.env, c.fetch, "GET", path).catch(() => null);
+  return now?.status === 404 || (now?.ok === true && ENDED.includes(String(now.body.status)));
+};
+
+const endNow = async (c: Call, p: PackageRow): Promise<boolean> => {
+  if (!isLive(p)) return true;
+  if (!(await deleteAtStripe(c, p.id))) return false;
+  if ((await syncPackage(c, p.id)) === null) await c.env.DB.prepare("UPDATE cloud_packages SET status = 'canceled' WHERE id = ?").bind(p.id).run();
+  return true;
+};
+
+/** Nothing more is charged for the package: a paid month still runs to its end, an unpaid one ends now. False: Stripe did not take it. */
+export const stopPaying = async (c: Call, p: PackageRow): Promise<boolean> => {
+  if (p.status !== "active" && p.status !== "trialing") return endNow(c, p);
+  return p.cancels === 1 || setCancel(c, p.id, true);
 };
 
 /** Makes the hosts of packages just bought. One that was cut off is made when the app asks next. */
@@ -332,6 +406,7 @@ export const chargePaid = async (env: Env, id: string, payment: string | null, p
           db.prepare("UPDATE cloud_hosts SET size = (SELECT size FROM cloud_packages WHERE id = ?1) WHERE id = (SELECT host_id FROM cloud_packages WHERE id = ?1)").bind(row.package_id),
         ]
       : []),
+    ...(row.kind === "change" ? [] : [stayUp(env, row.package_id)]),
     db.prepare("DELETE FROM cloud_notices WHERE package_id = ?").bind(row.package_id),
     db.prepare(`UPDATE cloud_packages SET card_refused_at = NULL WHERE id = ? AND status != 'past_due' AND ${still}`).bind(row.package_id, id),
     db.prepare("UPDATE cloud_charges SET status = 'paid', url = NULL, payment = ?, paid_cents = ? WHERE id = ? AND status != 'paid'").bind(payment, paidCents, id),
@@ -375,7 +450,7 @@ const ask = async (c: Call, p: PackageRow, row: ChargeRow): Promise<Outcome> => 
 
 /** Stores a charge; null while another one of the package is being made. */
 const startCharge = async (env: Env, p: PackageRow, what: Pick<ChargeRow, "kind" | "hours" | "size" | "cents">, nowS: number): Promise<ChargeRow | null> => {
-  const row: ChargeRow = { id: `charge-${randomToken(18)}`, package_id: p.id, period: periodAt(p, nowS), status: "pending", url: null, at: nowS, ...what };
+  const row: ChargeRow = { id: `charge-${randomToken(18)}`, package_id: p.id, period: periodAt(p, nowS), status: "pending", url: null, page: null, at: nowS, ...what };
   const made = await env.DB
     .prepare("INSERT OR IGNORE INTO cloud_charges (id, package_id, kind, hours, size, cents, period, status, at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)")
     .bind(row.id, row.package_id, row.kind, row.hours, row.size, row.cents, row.period, row.at)
@@ -383,13 +458,37 @@ const startCharge = async (env: Env, p: PackageRow, what: Pick<ChargeRow, "kind"
   return Number(made.meta?.changes ?? 0) === 1 ? row : null;
 };
 
-const endCharge = (env: Env, id: string, status: "failed" | "action", url: string | null = null) =>
-  env.DB.prepare("UPDATE cloud_charges SET status = ?, url = ? WHERE id = ? AND status = 'pending'").bind(status, url, id).run();
+const endCharge = (env: Env, id: string, status: "failed" | "action", page: { id: string; url: string } | null = null) =>
+  env.DB.prepare("UPDATE cloud_charges SET status = ?, url = ?, page = ? WHERE id = ? AND status = 'pending'").bind(status, page?.url ?? null, page?.id ?? null, id).run();
+
+/**
+ * One payment page at a time: the same thing asked for again gets the page it has, anything else
+ * closes it first, so nothing is ever paid twice. `busy`: it can't be closed, since it was just paid.
+ */
+const openCharge = async (ctx: Ctx, p: PackageRow, what: Pick<ChargeRow, "kind" | "hours" | "size" | "cents">): Promise<"same" | "none" | "busy"> => {
+  const { results } = await ctx.env.DB
+    .prepare("SELECT * FROM cloud_charges WHERE package_id = ? AND status = 'action' AND at > ? ORDER BY at DESC, rowid DESC")
+    .bind(p.id, ctx.nowS - PAGE_OPEN_S)
+    .all<ChargeRow>();
+  for (const [i, row] of results.entries()) {
+    if (row.page === null) continue;
+    // Its last minutes are too short to pay in.
+    if (i === 0 && row.kind === what.kind && row.hours === what.hours && row.size === what.size && row.cents === what.cents && row.at > ctx.nowS - PAGE_OPEN_S + 3600) return "same";
+    const closed = await stripeCall(ctx.env, ctx.fetch, "POST", `/checkout/sessions/${encodeURIComponent(row.page)}/expire`).catch(() => null);
+    if (closed?.ok !== true) return "busy";
+    await ctx.env.DB.prepare("UPDATE cloud_charges SET status = 'failed', url = NULL WHERE id = ? AND status = 'action'").bind(row.id).run();
+  }
+  return "none";
+};
 
 /** A person asked for it, in the app: what the card alone cannot pay is finished on a payment page. */
 const chargeNow = async (ctx: Ctx, p: PackageRow, what: Pick<ChargeRow, "kind" | "hours" | "size" | "cents">): Promise<Response> => {
+  const paying = () => json(409, { error: "paying", error_description: "Another payment is still being made. Try again in a minute." });
+  const open = await openCharge(ctx, p, what);
+  if (open === "busy") return paying();
+  if (open === "same") return json(200, { outcome: "action", package: await packageView(ctx.env, p, ctx.nowS) });
   const row = await startCharge(ctx.env, p, what, ctx.nowS);
-  if (row === null) return json(409, { error: "paying", error_description: "Another payment is still being made. Try again in a minute." });
+  if (row === null) return paying();
   const outcome = chargesCard(ctx.env) ? await ask(ctx, p, row) : "action";
   const answer = async (extra: Json = {}) => json(200, { outcome, package: await packageView(ctx.env, (await byId(ctx.env, p.id))!, ctx.nowS), ...extra });
   if (outcome === "declined") {
@@ -397,7 +496,7 @@ const chargeNow = async (ctx: Ctx, p: PackageRow, what: Pick<ChargeRow, "kind" |
     await ctx.env.DB.prepare("UPDATE cloud_packages SET card_refused_at = ? WHERE id = ?").bind(ctx.nowS, p.id).run();
   }
   if (outcome === "action") {
-    const url = await openPage(ctx, {
+    const page = await openPage(ctx, {
       mode: "payment",
       customer: p.customer,
       expires_at: String(ctx.nowS + PAGE_OPEN_S),
@@ -409,11 +508,11 @@ const chargeNow = async (ctx: Ctx, p: PackageRow, what: Pick<ChargeRow, "kind" |
       "metadata[charge]": row.id,
       ...taxOf(ctx.env),
     });
-    if (url === null) {
+    if (page === null) {
       await endCharge(ctx.env, row.id, "failed");
       return pageFailed();
     }
-    await endCharge(ctx.env, row.id, "action", url);
+    await endCharge(ctx.env, row.id, "action", page);
   }
   if (outcome === "paid") ctx.defer(() => syncPrice(ctx, p.id));
   return answer();
@@ -464,14 +563,15 @@ export const change = async (ctx: Ctx): Promise<Response> => {
   return shown(ctx, p.id);
 };
 
-/** `POST /cloud/billing/cancel` `{ packageId, cancel }`: ends it with its month, or goes on after all. */
+/** `POST /cloud/billing/cancel` `{ packageId, cancel }`: ends it with its month (now, when that one is not paid), or goes on after all. */
 export const cancel = async (ctx: Ctx): Promise<Response> => {
   const auth = await paidBy(ctx);
   if (auth instanceof Response) return auth;
   const { p, body } = auth;
   if (typeof body.cancel !== "boolean") return badRequest("cancel is true or false");
-  if (!isActive(p, ctx.nowS)) return ended();
-  if (!(await setCancel(ctx, p.id, body.cancel))) return json(502, { error: "not_changed", error_description: "That did not go through. Nothing changed. Try again in a minute." });
+  // One that runs nothing any more can still be charged for: it can always be stopped.
+  if (!isLive(p) || (!body.cancel && !isActive(p, ctx.nowS))) return ended();
+  if (!(await (body.cancel ? stopPaying(ctx, p) : setCancel(ctx, p.id, false)))) return json(502, { error: "not_changed", error_description: "That did not go through. Nothing changed. Try again in a minute." });
   return shown(ctx, p.id);
 };
 
@@ -496,8 +596,8 @@ export const setAuto = async (ctx: Ctx): Promise<Response> => {
 export const newCard = async (ctx: Ctx): Promise<Response> => {
   const auth = await paidBy(ctx);
   if (auth instanceof Response) return auth;
-  const url = await openPage(ctx, { mode: "setup", currency: "usd", customer: auth.p.customer, "metadata[aftermath]": "cloud_card", "metadata[package]": auth.p.id });
-  return url === null ? pageFailed() : json(200, { url });
+  const page = await openPage(ctx, { mode: "setup", currency: "usd", customer: auth.p.customer, "metadata[aftermath]": "cloud_card", "metadata[package]": auth.p.id });
+  return page === null ? pageFailed() : json(200, { url: page.url });
 };
 
 /** The card given on that page pays for the package from now on, and at once for a month still owed. */

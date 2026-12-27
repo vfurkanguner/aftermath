@@ -53,6 +53,8 @@ CREATE TABLE cloud_charges (
   -- `pending`: Stripe was asked, no answer known; `action`: to be finished in the browser at `url`; `paid`; `failed`.
   status TEXT NOT NULL,
   url TEXT,
+  -- Stripe's id of that page.
+  page TEXT,
   payment TEXT,
   -- What was paid in all, tax included.
   paid_cents INTEGER,
@@ -67,7 +69,7 @@ CREATE TABLE cloud_takebacks (
   payment TEXT NOT NULL,
   -- `refund` or `dispute`.
   kind TEXT NOT NULL,
-  -- Of what was paid, tax included; 0: a dispute that was won.
+  -- Of what was paid, tax included; 0: a dispute that was won, or a bank that only asks.
   cents INTEGER NOT NULL
 );
 CREATE INDEX cloud_takebacks_payment ON cloud_takebacks(payment);

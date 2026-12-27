@@ -9,6 +9,10 @@ export const fakeStripe = (nowS: () => number) => {
   const subs = new Map<string, Json & { status: string; start: number; end: number; cancel: boolean; card: string; cents: number; metadata: Json }>();
   const products = new Set<string>();
   const intents = new Map<string, Json>();
+  const disputes = new Map<string, Json>();
+  const refunds: string[] = [];
+  /** Payment pages: `open` until they are paid or closed. */
+  const pages = new Map<string, "open" | "paid" | "expired">();
   const state = {
     /** `lost`: Stripe charged, but its answer never came. */
     card: "ok" as "ok" | "declined" | "confirm" | "busy" | "lost",
@@ -39,7 +43,23 @@ export const fakeStripe = (nowS: () => number) => {
     const key = headers["idempotency-key"];
     calls.push({ method, path, key, auth: headers.authorization!, form });
     if (state.down) return new Response("busy", { status: 503 });
-    if (path === "/checkout/sessions") return state.pages ? Response.json({ id: "cs_1", url: `https://checkout.stripe.com/c/pay/cs_${calls.length}` }) : refuse(500, "api_error");
+    if (path === "/checkout/sessions") {
+      if (!state.pages) return refuse(500, "api_error");
+      const id = `cs_${calls.length}`;
+      pages.set(id, "open");
+      return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}` });
+    }
+    const expire = /^\/checkout\/sessions\/(.+)\/expire$/.exec(path);
+    if (expire !== null) {
+      if (pages.get(expire[1]!) !== "open") return refuse(400, "invalid_request");
+      pages.set(expire[1]!, "expired");
+      return Response.json({ id: expire[1], status: "expired" });
+    }
+    if (path.startsWith("/disputes/")) return Response.json(disputes.get(path.slice("/disputes/".length)) ?? {});
+    if (path === "/refunds") {
+      refunds.push(form.payment_intent!);
+      return Response.json({ id: "re_1" });
+    }
     if (path === "/payment_intents") {
       if (state.card === "busy") return new Response("busy", { status: 503 });
       if (state.card === "declined") return refuse(402, "card_declined");
@@ -56,6 +76,8 @@ export const fakeStripe = (nowS: () => number) => {
     }
     if (path.startsWith("/setup_intents/")) return Response.json({ id: "seti_1", payment_method: "pm_2" });
     if (path.startsWith("/invoice_payments")) {
+      const invoice = new URL(url).searchParams.get("invoice");
+      if (invoice !== null) return Response.json({ data: [{ payment: { type: "payment_intent", payment_intent: `pi_of_${invoice}` } }] });
       const payment = new URL(url).searchParams.get("payment[payment_intent]")!;
       const sub = invoices.get(payment);
       return Response.json({ data: sub === undefined ? [] : [{ invoice: { id: "in_1", parent: { subscription_details: { subscription: sub } } } }] });
@@ -68,6 +90,10 @@ export const fakeStripe = (nowS: () => number) => {
     const m = /^\/subscriptions\/([^?]+)/.exec(path);
     const sub = m === null ? undefined : subs.get(m[1]!);
     if (m === null || sub === undefined) return refuse(404, "resource_missing");
+    if (method === "DELETE") {
+      if (sub.status === "canceled") return refuse(404, "resource_missing");
+      sub.status = "canceled";
+    }
     if (method === "POST") {
       if (form.cancel_at_period_end !== undefined) sub.cancel = form.cancel_at_period_end === "true";
       if (form.default_payment_method !== undefined) sub.card = form.default_payment_method;
@@ -80,6 +106,9 @@ export const fakeStripe = (nowS: () => number) => {
     subs,
     intents,
     invoices,
+    disputes,
+    refunds,
+    pages,
     state,
     answer,
     /** What finishing a payment page for a package makes: a paid month from now. */

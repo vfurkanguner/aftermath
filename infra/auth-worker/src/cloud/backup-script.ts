@@ -25,7 +25,9 @@ exec 9>/run/aftermath-backup.lock
 flock -n 9 || exit 0
 KEYS="$(mktemp /run/aftermath-backup.XXXXXX)"
 trap 'rm -f "$KEYS"' EXIT
-ask() { printf 'authorization: Bearer %s\\n' "$(cat "$MNT/home/.aftermath/secrets/control-token")" | curl -fsS --max-time 60 -X POST -H @- "$AUTH/cloud/host/backup$1"; }
+# Read once: a restore puts the old token of the backup in its place.
+TOKEN="$(cat "$MNT/home/.aftermath/secrets/control-token" || true)"
+ask() { printf 'authorization: Bearer %s\\n' "$TOKEN" | curl -fsS --max-time 60 -X POST -H @- "$AUTH/cloud/host/backup$1"; }
 restic() { docker run --rm --cpu-shares 128 --env-file "$KEYS" -v "$MNT/home:/home/aftermath" -v /var/cache/aftermath-backup:/root/.cache/restic ${RESTIC_IMAGE} "$@"; }
 
 if [ "\${1:-}" = restore ]; then
