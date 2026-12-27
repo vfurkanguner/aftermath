@@ -73,7 +73,7 @@ export function ShareButton({ detail }: { detail: ArtifactDetail }) {
             <p className="text-ui-sm text-text-muted">{share === undefined ? "A copy of the newest version goes online. You choose who can open it." : "The link shows an older state of this artifact."}</p>
           )}
         </div>
-        {share === undefined ? null : <ShareAccess id={artifact.id} onFailure={setFailure} />}
+        {share === undefined ? null : <ShareAccess key={share.url} id={artifact.id} onFailure={setFailure} />}
         {share === undefined ? null : (
           <div className="flex gap-2">
             <Input readOnly aria-label="Link" data-testid="artifact-share-link" value={share.url} onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1" />

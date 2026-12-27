@@ -108,8 +108,9 @@ const MARGIN = 48;
 
 const encodePath = (path: string): string => path.split("/").map(encodeURIComponent).join("/");
 
-const view = async (ctx: Ctx, origin: string, row: ShareRow): Promise<Response> => {
-  const cap = await signJwt(ctx.keys, TYP.shareFiles, { iss: origin, sub: row.id, key: row.object_key, rev: row.access_rev, exp: ctx.nowS + CAP_S });
+/** `viewer`: the account it is shown to; null for anyone, without a sign-in. */
+const view = async (ctx: Ctx, origin: string, row: ShareRow, viewer: string | null): Promise<Response> => {
+  const cap = await signJwt(ctx.keys, TYP.shareFiles, { iss: origin, sub: row.id, key: row.object_key, rev: row.access_rev, ...(viewer === null ? {} : { viewer }), exp: ctx.nowS + CAP_S });
   const frame = (path: string, name: string, cls = ""): string =>
     `<iframe${cls} sandbox="${SANDBOX}" referrerpolicy="no-referrer" title="${escapeHtml(name)}" src="${FILES}${cap}/${escapeHtml(encodePath(path))}"></iframe>`;
   let body: string;
@@ -194,6 +195,8 @@ const file = async (ctx: Ctx, origin: string): Promise<Response> => {
   const row = await shareRow(ctx, claims.sub);
   // Unshared, replaced or for fewer people since: the capability ends with what it was for.
   if (row === null || row.object_key !== claims.key || row.access_rev !== claims.rev) return notFound();
+  // Asked again for each file: leaving an organization changes nothing of the share itself.
+  if (row.access !== "anyone" && (typeof claims.viewer !== "string" || !(await mayOpen(ctx, row, claims.viewer)))) return notFound();
   let path: string;
   try {
     path = decodeURIComponent(rest.join("/"));
@@ -227,9 +230,9 @@ export const sharePages = async (ctx: Ctx): Promise<Response> => {
   const id = pathname.slice(1);
   if (!SHARE_ID.test(id)) return gone();
   const row = await shareRow(ctx, id);
-  if (row?.access === "anyone") return view(ctx, store.origin, row);
+  if (row?.access === "anyone") return view(ctx, store.origin, row, null);
   const account = ctx.url.searchParams.has("switch") ? null : await signedIn(ctx, store.origin);
   if (account === null) return signIn(ctx, store.origin, id);
   if (row === null) return gone();
-  return (await mayOpen(ctx, row, account.id)) ? view(ctx, store.origin, row) : noAccess(id, account);
+  return (await mayOpen(ctx, row, account.id)) ? view(ctx, store.origin, row, account.id) : noAccess(id, account);
 };

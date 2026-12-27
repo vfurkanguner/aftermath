@@ -1,4 +1,4 @@
-import { normalizeEmail } from "./accounts.js";
+import { accountById, normalizeEmail } from "./accounts.js";
 import { emailHtml, emailParagraph } from "./brand.js";
 import { badRequest, readBody } from "./cloud/access.js";
 import type { Ctx } from "./context.js";
@@ -52,39 +52,58 @@ const peopleOf = async (ctx: Ctx, id: string): Promise<string[]> =>
 export const accessView = async (ctx: Ctx, row: Pick<ShareRow, "id" | "access" | "team_id" | "account_id">, unsent: string[] = []): Promise<Response> =>
   json(200, { access: row.access, teamId: row.team_id, people: await peopleOf(ctx, row.id), teams: await teamsOf(ctx, row.account_id), unsent });
 
-/** An invitation's email. False when none went out: no email here, a limit, or it failed. */
-const tell = async (ctx: Ctx, row: ShareRow, to: string, url: string): Promise<boolean> => {
-  if (!offered(ctx.env, "email")) return false;
+/** At once: what a Worker keeps open to one service. */
+const EMAILS_AT_ONCE = 6;
+const TITLE_SHOWN = 80;
+
+/** Emails the people just added. Answers those none went to: no email here, a limit, or it failed. */
+const tell = async (ctx: Ctx, row: ShareRow, added: readonly string[], url: string): Promise<string[]> => {
+  if (added.length === 0) return [];
+  if (!offered(ctx.env, "email")) return [...added];
   const db = ctx.env.DB;
-  const sent = await db
-    .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(email = ?), 0) AS here FROM share_emails WHERE sent_by = ? AND sent_at > ?")
-    .bind(to, row.account_id, ctx.nowS - SHARE_EMAIL_WINDOW_S)
-    .first<{ n: number; here: number }>();
-  if ((sent?.n ?? 0) >= SHARE_EMAILS_PER_SENDER || (sent?.here ?? 0) >= SHARE_EMAILS_PER_ADDRESS) return false;
-  const from = (await db.prepare("SELECT email FROM accounts WHERE id = ?").bind(row.account_id).first<{ email: string | null }>())?.email ?? "Someone";
-  const title = row.title.replace(/[\u0000-\u001f\u007f]+/g, " ");
-  const how = `Sign in with ${to} to open it.`;
-  const footer = `If you do not know ${from}, ignore this email.`;
+  const { results } = await db
+    .prepare("SELECT email, COUNT(*) AS n FROM share_emails WHERE sent_by = ? AND sent_at > ? GROUP BY email")
+    .bind(row.account_id, ctx.nowS - SHARE_EMAIL_WINDOW_S)
+    .all<{ email: string; n: number }>();
+  const before = new Map(results.map((r) => [r.email, r.n]));
+  const left = Math.max(0, SHARE_EMAILS_PER_SENDER - results.reduce((n, r) => n + r.n, 0));
+  const to = added.filter((e) => (before.get(e) ?? 0) < SHARE_EMAILS_PER_ADDRESS).slice(0, left);
+  if (to.length === 0) return [...added];
+  const owner = await accountById(db, row.account_id);
+  // Only an address the owner proved is theirs.
+  const from = owner?.emailVerified === true && owner.email !== null ? owner.email : "Someone";
+  const named = row.title.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  const title = named.length > TITLE_SHOWN ? `${named.slice(0, TITLE_SHOWN - 1)}…` : named;
+  const footer = from === "Someone" ? "If you did not expect this, ignore this email." : `If you do not know ${from}, ignore this email.`;
   // Counted first: a failed email counts too, so a failing address cannot be tried without end.
-  await db.prepare("INSERT INTO share_emails (email, sent_by, sent_at) VALUES (?, ?, ?)").bind(to, row.account_id, ctx.nowS).run();
-  try {
-    await ctx.env.EMAIL!.send({
-      to,
-      from: sender(ctx.env.EMAIL_FROM!),
-      subject: `${from} shared “${title}” with you`,
-      text: `${from} shared “${title}” with you on Aftermath.\n\n${url}\n\n${how}\n\n${footer}\n`,
-      html: emailHtml({
-        preheader: how,
-        heading: title,
-        body: emailParagraph(`${escapeHtml(from)} shared this with you on Aftermath.`) + emailParagraph(escapeHtml(how), true),
-        button: { href: url, label: "Open" },
-        footer: escapeHtml(footer),
-      }),
-    });
-    return true;
-  } catch {
-    return false;
+  await db.batch(to.map((e) => db.prepare("INSERT INTO share_emails (email, sent_by, sent_at) VALUES (?, ?, ?)").bind(e, row.account_id, ctx.nowS)));
+  const send = async (email: string): Promise<boolean> => {
+    const how = `Sign in with ${email} to open it.`;
+    try {
+      await ctx.env.EMAIL!.send({
+        to: email,
+        from: sender(ctx.env.EMAIL_FROM!),
+        subject: `${from} shared “${title}” with you`,
+        text: `${from} shared “${title}” with you on Aftermath.\n\n${url}\n\n${how}\n\n${footer}\n`,
+        html: emailHtml({
+          preheader: how,
+          // The title is the owner's text: quoted in the body, never the email's own headline.
+          heading: `${from} shared an artifact with you`,
+          body: emailParagraph(`“${escapeHtml(title)}”`) + emailParagraph(escapeHtml(how), true),
+          button: { href: url, label: "Open" },
+          footer: escapeHtml(footer),
+        }),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const sent = new Set<string>();
+  for (let i = 0; i < to.length; i += EMAILS_AT_ONCE) {
+    await Promise.all(to.slice(i, i + EMAILS_AT_ONCE).map(async (e) => void ((await send(e)) && sent.add(e))));
   }
+  return added.filter((e) => !sent.has(e));
 };
 
 /** A list of addresses as they are stored, or null when one is not an address. */
@@ -120,7 +139,5 @@ export const changeAccess = async (ctx: Ctx, row: ShareRow, url: string): Promis
     ...remove.map((e) => db.prepare("DELETE FROM share_people WHERE share_id = ? AND email = ?").bind(row.id, e)),
     ...added.map((e) => db.prepare("INSERT OR IGNORE INTO share_people (share_id, email, created_at) VALUES (?, ?, ?)").bind(row.id, e, ctx.nowS)),
   ]);
-  const unsent: string[] = [];
-  for (const email of added) if (!(await tell(ctx, row, email, url))) unsent.push(email);
-  return accessView(ctx, { ...row, access, team_id: teamId }, unsent);
+  return accessView(ctx, { ...row, access, team_id: teamId }, await tell(ctx, row, added, url));
 };

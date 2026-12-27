@@ -7,7 +7,8 @@
 // - an invitation is shown but not stored, or no email goes out;
 // - a typo is sent as an address, or loses what was typed;
 // - the organizations are not offered, or a choice is not what the server has afterwards;
-// - reopening the panel shows something else than what was chosen.
+// - reopening the panel shows something else than what was chosen;
+// - a link made again after it ended shows no access, or the old link's.
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -88,6 +89,19 @@ test("artifact-share-people-organization-anyone", async () => {
   await expect(access).toHaveAttribute("data-access", "anyone", { timeout: UI_MS });
   await expect(panel.getByTestId("artifact-share-person")).toHaveText(["ayse@example.com"]);
   await shot("5-anyone");
+
+  // The link ended on the server meanwhile: updating makes a new one, and the panel shows that one's access.
+  await page.keyboard.press("Escape");
+  teams.sqlite.exec("DELETE FROM share_people; DELETE FROM shares");
+  const id = await page.getByTestId("artifact-view").getAttribute("data-artifact-id");
+  await waitTurnEnd(a.dataDir, thread.id, await sendRpc(page, thread.id, `again ${id}`), 60_000);
+  await page.getByTestId("artifact-share").click();
+  await expect(panel.getByRole("alert")).toBeVisible({ timeout: UI_MS });
+  await expect(access).toHaveCount(0);
+  await panel.getByTestId("artifact-share-start").click();
+  await expect(access).toHaveAttribute("data-access", "invited", { timeout: UI_MS });
+  await expect(panel.getByTestId("artifact-share-person")).toHaveCount(0);
+  await shot("6-made-again");
   await panel.getByTestId("artifact-unshare").click();
   await expect(panel.getByTestId("artifact-share-start")).toBeVisible({ timeout: UI_MS });
   expect(teams.sqlite.prepare("SELECT (SELECT COUNT(*) FROM shares) + (SELECT COUNT(*) FROM share_people) AS n").get()).toEqual({ n: 0 });

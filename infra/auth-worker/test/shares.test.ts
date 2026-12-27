@@ -236,8 +236,11 @@ describe("who a link opens for", () => {
     const boId = (w.sqlite.prepare("SELECT account_id AS id FROM identities WHERE email = 'bo@example.com'").get() as { id: string }).id;
     w.sqlite.prepare("INSERT INTO team_members (team_id, account_id, permissions, created_at) VALUES (?, ?, 'project.read', 1)").run(acme, boId);
     expect(await opened(w, url, bo)).toBe(200);
+    const [src] = frames(await (await w.call(url, { headers: { cookie: bo } })).text());
+    expect((await w.call(src!)).status).toBe(200);
     w.sqlite.prepare("DELETE FROM team_members WHERE team_id = ? AND account_id = ?").run(acme, boId);
-    expect(await opened(w, url, bo)).toBe(403);
+    // The page they still have open, too.
+    expect([await opened(w, url, bo), (await w.call(src!)).status]).toEqual([403, 404]);
   });
 
   it("a link for anyone needs no sign-in; an update keeps who it opens for", async () => {
@@ -250,6 +253,21 @@ describe("who a link opens for", () => {
     expect(await opened(w, url)).toBe(200);
     await sharing(w, token, id, { access: "invited" });
     expect(await opened(w, url)).toBe(303);
+  });
+
+  it("an invitation says who shared it, from a verified address only, and never leads with the owner's text", async () => {
+    const { w, token } = await start();
+    const long = `Your account is suspended <b>${"x".repeat(200)}`;
+    const { id } = await share(w, token, upload(PAGE, { title: long, access: "invited" }));
+    w.mail.length = 0;
+    await sharing(w, token, id, { add: ["cy@example.com"] });
+    expect(w.mail[0]!.html).toContain(">ada@example.com shared an artifact with you</h1>");
+    expect(w.mail[0]!.html).not.toContain("<b>");
+    expect(w.mail[0]!.subject.length).toBeLessThan(130);
+    w.sqlite.prepare("UPDATE accounts SET email_verified = 0 WHERE email = 'ada@example.com'").run();
+    await sharing(w, token, id, { add: ["di@example.com"] });
+    expect(w.mail[1]!.subject).toMatch(/^Someone shared/);
+    expect(w.mail[1]!.text + w.mail[1]!.html).not.toContain("ada@example.com");
   });
 
   it("is the owner's to read and change, checked, and limited in emails", async () => {
