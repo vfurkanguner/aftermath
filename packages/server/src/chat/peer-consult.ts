@@ -41,7 +41,8 @@ import { buildHandoff, handoffTurnsFromEvents } from "./handoff.js";
  *      or, for a caller without one, its own (`sandboxFor`); with neither it is refused.
  *   4. Project isolation: `peer_list` and `peer_ask` only see non-archived threads inside the
  *      caller's own project, never other projects.
- *   5. Budget & wall-clock bounds: at most `CONSULT_MAX_CALLS_PER_TURN` calls per turn, bounded
+ *   5. An agent that ends without an answer is asked once more, inside the same call and time limit.
+ *   6. Budget & wall-clock bounds: at most `CONSULT_MAX_CALLS_PER_TURN` calls per turn, bounded
  *      response length, and hard timeout with guaranteed session cleanup.
  */
 
@@ -65,6 +66,22 @@ export const PEER_CONSULT_GUIDANCE =
   "When you are genuinely stuck or need information from another active thread/card in this project, " +
   `you may use ${CONSULT_SERVER_NAME} (${PEER_LIST_TOOL}, ${PEER_ASK_TOOL}, ${AGENT_CONSULT_TOOL}). ` +
   "Consultations are strictly read-only and never interrupt or modify the other thread's active workflow.";
+
+/**
+ * What a consulted agent may do, in the prompt as well as in the system prompt: agents reached over
+ * ACP (Antigravity, Muse) get no system prompt. Without it Antigravity starts with `git log`, is
+ * refused, and ends its turn without a word (seen 2026-12-27, agy 1.6.4).
+ */
+export const CONSULT_RULES =
+  "This is a strictly read-only consultation:\n" +
+  "- You cannot run commands (not even git, ls or find) and you cannot create or change files. Such a call is refused, so do not try one.\n" +
+  "- Answer from what this message gives you (the question, any conversation history, git summary and excerpts) and, only if you need more, by reading files.\n" +
+  "- If a permission is refused, do not stop there: write the answer with what you have and say what you could not check.\n" +
+  "- Always end with a written answer.";
+
+/** Added when an agent ended its turn without an answer: asked once more, from the prompt alone. */
+export const CONSULT_RETRY_NOTE =
+  "Your last attempt ended without an answer. This time use no tools at all: run nothing and read nothing. Write your answer now, from what is above, and say what you could not check.";
 
 /** Tools strictly forbidden inside a read-only consult side-query. */
 export const CONSULT_DISALLOWED_TOOLS: ReadonlyArray<string> = [
@@ -322,6 +339,12 @@ const readOnlyGitSummary = async (cwd: string): Promise<string | null> => {
   }
 };
 
+/** Why an agent said nothing: the tools it was refused, by name only (what it wanted to run stays out). */
+const emptyAnswerError = (label: string, refused: ReadonlySet<string>): string =>
+  refused.size === 0
+    ? `${label} returned an empty response.`
+    : `${label} returned an empty response: it tried to use ${[...refused].map((t) => t.replace(/[^\w.-]/g, "").slice(0, 60)).join(", ")}, which a read-only consultation does not allow.`;
+
 const clipText = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 
@@ -356,6 +379,8 @@ export const runEphemeralConsult = (p: {
   readonly sandboxPolicy: SandboxPolicy | null;
   readonly systemPromptAppend: string;
   readonly prompt: string;
+  /** An agent that ends without an answer is asked once more, with no tools, inside the same time limit. */
+  readonly retryEmpty?: boolean;
 }): Effect.Effect<
   | {
       readonly ok: true;
@@ -424,90 +449,110 @@ export const runEphemeralConsult = (p: {
         ? {}
         : yield* p.deps.credentialEnvFor(resolved.context).pipe(Effect.catchCause(() => Effect.succeed({})));
 
-    const ephemeralThreadId = `consult:${randomUUID()}`;
-    const ephemeralTurnId = `consult-turn:${randomUUID()}`;
     const excluded = consultExcludedDirs(p.cwd);
     const sandbox = readOnlySandboxOf(policy, p.cwd);
 
-    const ctx: TurnContext = {
-      threadId: ephemeralThreadId,
-      turnId: ephemeralTurnId,
-      cwd: p.cwd,
-      model,
-      resumeSessionId: null,
-      usageBaseline: null,
-      input: { text: p.prompt, attachments: [] },
-      approve: (ask) => Effect.succeed(approveConsultToolCall(ask, p.cwd, excluded)),
-      isOutsideCwd: (toolName, input) => approveConsultToolCall({ toolName, input }, p.cwd, excluded) !== "allow",
-      account: resolved.context,
-      sandbox,
-      agentEnv: p.deps.agentEnv ?? {},
-      ...(Object.keys(credEnv).length === 0 ? {} : { agentCredentialEnv: credEnv }),
-      ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
-      systemPromptAppend: p.systemPromptAppend,
-      disallowedTools: CONSULT_DISALLOWED_TOOLS,
-      maxTurns: CONSULT_MAX_TURNS,
-      // Explicitly NO turnToolServers, NO projectMcpServers, NO turnMcpServers → depth = 1 guaranteed.
+    const refused = new Set<string>();
+    const judge = (ask: { readonly toolName: string; readonly input: unknown }) => {
+      const outcome = approveConsultToolCall(ask, p.cwd, excluded);
+      if (outcome !== "allow") refused.add(ask.toolName);
+      return outcome;
     };
 
+    /** One turn in a session of its own, ended with it. */
+    const attempt = (prompt: string, limitMs: number) =>
+      Effect.gen(function* () {
+        const threadId = `consult:${randomUUID()}`;
+        const ctx: TurnContext = {
+          threadId,
+          turnId: `consult-turn:${randomUUID()}`,
+          cwd: p.cwd,
+          model,
+          resumeSessionId: null,
+          usageBaseline: null,
+          input: { text: prompt, attachments: [] },
+          approve: (ask) => Effect.sync(() => judge(ask)),
+          isOutsideCwd: (toolName, input) => approveConsultToolCall({ toolName, input }, p.cwd, excluded) !== "allow",
+          account: resolved.context,
+          sandbox,
+          agentEnv: p.deps.agentEnv ?? {},
+          ...(Object.keys(credEnv).length === 0 ? {} : { agentCredentialEnv: credEnv }),
+          ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
+          systemPromptAppend: p.systemPromptAppend,
+          disallowedTools: CONSULT_DISALLOWED_TOOLS,
+          maxTurns: CONSULT_MAX_TURNS,
+          // Explicitly NO turnToolServers, NO projectMcpServers, NO turnMcpServers → depth = 1 guaranteed.
+        };
+        let answer = "";
+        let failure: string | null = null;
+        const calls = new Map<string, string>();
+        const timed = yield* adapter.startTurn(ctx).pipe(
+          Stream.takeUntil((e) => e.type === "turn-completed" || e.type === "turn-failed"),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "text-delta" && event.parentToolCallId === undefined) {
+                if (answer.length < CONSULT_RESPONSE_MAX_CHARS + 512) answer += event.text;
+              } else if (event.type === "tool-call") {
+                calls.set(event.toolCallId, event.name);
+              } else if (event.type === "tool-result" && event.isError) {
+                // An adapter may refuse a write or a command by itself, without asking `approve`.
+                const name = calls.get(event.toolCallId);
+                if (name !== undefined && !CONSULT_ALLOWED_INSPECT_TOOLS.has(name)) refused.add(name);
+              } else if (event.type === "usage" && event.costUsd !== null && event.costUsd > 0) {
+                p.deps.recordSpend?.({
+                  projectId: p.projectId,
+                  accountId: resolved.account.id,
+                  model: event.model ?? model,
+                  usd: event.costUsd,
+                });
+              } else if (event.type === "turn-failed") {
+                failure = event.message;
+              }
+            }),
+          ),
+          Effect.timeoutOption(Duration.millis(limitMs)),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              failure = `Consultation failed: ${String(cause)}`;
+              return { _tag: "Some" as const, value: undefined };
+            }),
+          ),
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* adapter.interrupt(threadId).pipe(Effect.catchCause(() => Effect.void));
+              if (adapter.closeThread !== undefined) {
+                yield* Effect.sync(() => adapter.closeThread?.(threadId)).pipe(Effect.catchCause(() => Effect.void));
+              }
+            }),
+          ),
+        );
+        return { timedOut: timed._tag === "None", answer: answer.trim(), failure: failure as string | null };
+      });
+
     const timeoutMs = p.deps.timeoutMs ?? CONSULT_TIMEOUT_MS;
-    let answer = "";
-    let failureMsg: string | null = null;
-
-    const collect = adapter.startTurn(ctx).pipe(
-      Stream.takeUntil((e) => e.type === "turn-completed" || e.type === "turn-failed"),
-      Stream.runForEach((event) =>
-        Effect.sync(() => {
-          if (event.type === "text-delta" && event.parentToolCallId === undefined) {
-            if (answer.length < CONSULT_RESPONSE_MAX_CHARS + 512) answer += event.text;
-          } else if (event.type === "usage" && event.costUsd !== null && event.costUsd > 0) {
-            p.deps.recordSpend?.({
-              projectId: p.projectId,
-              accountId: resolved.account.id,
-              model: event.model ?? model,
-              usd: event.costUsd,
-            });
-          } else if (event.type === "turn-failed") {
-            failureMsg = event.message;
-          }
-        }),
-      ),
-      Effect.timeoutOption(Duration.millis(timeoutMs)),
-      Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          failureMsg = `Consultation failed: ${String(cause)}`;
-          return { _tag: "Some" as const, value: undefined };
-        }),
-      ),
-      Effect.ensuring(
-        Effect.gen(function* () {
-          yield* adapter.interrupt(ephemeralThreadId).pipe(Effect.catchCause(() => Effect.void));
-          if (adapter.closeThread !== undefined) {
-            yield* Effect.sync(() => adapter.closeThread?.(ephemeralThreadId)).pipe(Effect.catchCause(() => Effect.void));
-          }
-        }),
-      ),
-    );
-
-    const timed = yield* collect;
+    const deadline = Date.now() + timeoutMs;
+    let got = yield* attempt(p.prompt, timeoutMs);
+    if (p.retryEmpty === true && !got.timedOut && got.failure === null && got.answer === "") {
+      const left = deadline - Date.now();
+      // The first attempt may have used up what the team lets this account spend.
+      if (left > 0 && (p.deps.checkBudget?.({ projectId: p.projectId, accountId: resolved.account.id }) ?? null) === null) {
+        got = yield* attempt(`${p.prompt}\n\n${CONSULT_RETRY_NOTE}`, left);
+      }
+    }
     const durationMs = Date.now() - startedAt;
 
-    if (timed._tag === "None") {
+    if (got.timedOut) {
       return { ok: false as const, error: `Consultation with ${adapter.info.label} timed out after ${Math.round(timeoutMs / 1000)}s.`, asked: true };
     }
-    const trimmed = answer.trim();
-    if (failureMsg !== null && trimmed === "") {
-      return { ok: false as const, error: failureMsg, asked: true };
-    }
-    if (trimmed === "") {
-      return { ok: false as const, error: `${adapter.info.label} returned an empty response.`, asked: true };
+    if (got.answer === "") {
+      return { ok: false as const, error: got.failure ?? emptyAnswerError(adapter.info.label, refused), asked: true };
     }
     return {
       ok: true as const,
       provider: p.agent,
       model,
-      answer: clipText(trimmed, CONSULT_RESPONSE_MAX_CHARS),
-      incomplete: failureMsg,
+      answer: clipText(got.answer, CONSULT_RESPONSE_MAX_CHARS),
+      incomplete: got.failure,
       durationMs,
     };
   });
@@ -697,6 +742,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
             const gitSummary = includeDiff ? yield* Effect.promise(() => readOnlyGitSummary(target.cwd)) : null;
 
             const contextSections = [
+              CONSULT_RULES,
               `Target thread: "${target.title || target.id}" (provider: ${target.agent}, status: ${target.running ? "currently running" : "idle"}${target.branch ? `, branch: ${target.branch}` : ""})`,
               handoff.text === "" ? "Conversation history: (no completed turns yet)" : `Conversation history:\n${handoff.text}`,
               ...(gitSummary === null ? [] : [`Workspace git summary (read-only):\n\`\`\`\n${gitSummary}\n\`\`\``]),
@@ -706,7 +752,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
             const systemPromptAppend =
               `You are answering a strictly READ-ONLY side-query on behalf of Aftermath thread "${target.title || target.id}". ` +
               "Answer concisely and accurately based on the thread history and read-only inspection of this workspace. " +
-              "NEVER attempt to edit files, run commands, or modify state. If something is uncertain or still in progress, say so clearly.";
+              `If something is uncertain or still in progress, say so clearly.\n${CONSULT_RULES}`;
 
             const res = yield* runEphemeralConsult({
               deps,
@@ -717,6 +763,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
               sandboxPolicy: turn.sandboxPolicy,
               systemPromptAppend,
               prompt: contextSections.join("\n\n"),
+              retryEmpty: true,
             });
 
             if (!res.ok) return refused(res);
@@ -798,6 +845,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
             const focus = typeof input.focus === "string" && input.focus.trim() !== "" ? input.focus.trim() : null;
 
             const promptParts = [
+              CONSULT_RULES,
               `Consultation request from ${turn.agent}${focus === null ? "" : ` (focus: ${focus})`}:`,
               question,
               ...(excerpts === "" ? [] : [`Relevant workspace files (read-only excerpts):\n${excerpts}`]),
@@ -807,7 +855,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
             const systemPromptAppend =
               `You are providing a strictly READ-ONLY technical consultation / second opinion to another coding agent (${turn.agent}). ` +
               "Diagnose the question directly, inspect files read-only only if needed, and respond concisely with concrete reasoning. " +
-              "NEVER attempt to edit files, run commands, or modify state.";
+              `\n${CONSULT_RULES}`;
 
             const res = yield* runEphemeralConsult({
               deps,
@@ -817,6 +865,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
               sandboxPolicy: turn.sandboxPolicy,
               systemPromptAppend,
               prompt: promptParts.join("\n\n"),
+              retryEmpty: true,
             });
 
             if (!res.ok) return refused(res);

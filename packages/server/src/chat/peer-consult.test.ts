@@ -745,3 +745,87 @@ it("peer_list names the threads past its first ones and counts the rest", async 
   expect(few).not.toHaveProperty("olderThreads");
   expect(few).not.toHaveProperty("threadsNotListed");
 });
+
+type Events = ReadonlyArray<Stream.Success<ReturnType<AgentAdapter["startTurn"]>>>;
+/** A command the adapter refused by itself, then the turn's end without a word (Antigravity, seen 2026-12-27). */
+const refusedCommand: Events = [
+  { type: "tool-call", toolCallId: "c1", name: "Bash", input: { command: "git log --secret-flag" } },
+  { type: "tool-result", toolCallId: "c1", output: "permission check failed", isError: true },
+  { type: "usage", costUsd: 0.01, model: "m" } as unknown as Events[number],
+  { type: "turn-completed" },
+];
+const words = (text: string): Events => [{ type: "text-delta", partId: "p", text }, { type: "turn-completed" }];
+
+/** A chat to ask, and an agent that plays `turns` in order (its last one again and again). */
+const askedPeer = (turns: ReadonlyArray<Events>, over: Partial<PeerConsultDeps> = {}) => {
+  const seen: TurnContext[] = [];
+  const spent: number[] = [];
+  const peer: PeerThreadSnapshot = {
+    id: "t-peer", projectId: "p1", title: "Peer", agent: "antigravity", model: "m", cwd: freshDir("consult-peer-"),
+    branch: null, running: false, isCard: false, updatedAt: "2026-12-27T00:00:00.000Z",
+  };
+  const { call } = toolsWith({ listProjectThreads: () => Effect.succeed([peer]), recordSpend: (q) => spent.push(q.usd), ...over }, (ctx) => {
+    seen.push(ctx);
+    return Stream.fromIterable(turns[Math.min(seen.length, turns.length) - 1]!);
+  });
+  return { ask: () => call(PEER_ASK_TOOL, { threadId: "t-peer", question: "Done?" }), consult: () => call(AGENT_CONSULT_TOOL, { agent: "antigravity", question: "Done?" }), seen, spent };
+};
+
+it.each(["ask", "consult"] as const)("%s: an agent that ends without a word is asked once more, on the same call and just as read-only", async (kind) => {
+  const t = askedPeer([refusedCommand, words("Two of three are done.")]);
+  const res = await t[kind]();
+  expect(res.json?.answer).toBe("Two of three are done.");
+  expect(t.seen).toHaveLength(2);
+  const [first, second] = t.seen as [TurnContext, TurnContext];
+  // The rules reach an agent that never sees the system prompt.
+  expect(first.input.text).toContain("You cannot run commands");
+  expect(first.input.text).toContain("If a permission is refused");
+  expect(first.input.text).not.toContain("use no tools at all");
+  expect(second.input.text).toContain("use no tools at all");
+  expect(second.threadId).not.toBe(first.threadId);
+  expect(second.sandbox).toEqual(first.sandbox);
+  expect(second.sandbox?.allowWrite).toEqual([]);
+  expect(second.disallowedTools).toEqual(CONSULT_DISALLOWED_TOOLS);
+  expect(await Effect.runPromise(second.approve({ toolName: "Bash", input: { command: "ls" } } as never))).not.toBe("allow");
+  expect(t.spent).toEqual([0.01]);
+  // Only one of the turn's calls went.
+  for (let i = 1; i < CONSULT_MAX_CALLS_PER_TURN; i++) expect((await t[kind]()).isError).toBe(false);
+  expect((await t[kind]()).isError).toBe(true);
+});
+
+it("two empty tries name the refused tool, not its command, and there is no third", async () => {
+  const t = askedPeer([refusedCommand]);
+  const res = await t.ask();
+  expect(res.isError).toBe(true);
+  expect(res.text).toContain("Bash");
+  expect(res.text).not.toContain("git log");
+  expect(t.seen).toHaveLength(2);
+  expect(t.spent).toEqual([0.01, 0.01]);
+});
+
+it("a whole answer, a partial one, an error and a timeout are not asked again; both tries share one time limit", async () => {
+  const whole = askedPeer([words("Yes.")]);
+  await whole.ask();
+  const partial = askedPeer([[{ type: "text-delta", partId: "p", text: "Half" }, { type: "turn-failed", message: "cut" } as Events[number]]]);
+  expect((await partial.ask()).json?.incomplete).toBeTruthy();
+  const failed = askedPeer([[{ type: "turn-failed", message: "no login" } as Events[number]]]);
+  expect((await failed.ask()).text).toContain("no login");
+  expect([whole, partial, failed].map((t) => t.seen.length)).toEqual([1, 1, 1]);
+
+  let turns = 0;
+  const { call } = toolsWith({ timeoutMs: 400 }, () => {
+    turns += 1;
+    // The first try takes most of the time and says nothing; the second would never end.
+    return turns === 1 ? Stream.fromEffect(Effect.delay(Effect.succeed({ type: "turn-completed" } as Events[number]), 250)) : Stream.never;
+  });
+  const at = Date.now();
+  const late = await call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" });
+  expect(late.text).toContain("timed out");
+  expect(turns).toBe(2);
+  expect(Date.now() - at).toBeLessThan(620);
+
+  let hung = 0;
+  const slow = toolsWith({ timeoutMs: 60 }, () => ((hung += 1), Stream.never));
+  expect((await slow.call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" })).text).toContain("timed out");
+  expect(hung).toBe(1);
+});
