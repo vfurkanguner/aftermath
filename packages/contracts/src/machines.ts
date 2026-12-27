@@ -656,6 +656,8 @@ export const MACHINES_COPY = {
       keep: "Keep it",
       done: "Your package ends {date}.",
       kept: "Your package renews {date}.",
+      /** A month that was not paid. */
+      unpaid: { note: "This month isn’t paid, so it ends now. You pay nothing more.", now: "Now", done: "Your package has ended." },
     },
   },
   serverLinkLabel: "Pair link",

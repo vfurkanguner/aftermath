@@ -28,6 +28,10 @@ export interface Night {
   readonly closed: boolean;
   /** Threads looked at since. */
   readonly seen: ReadonlyArray<string>;
+  /** Moves refused before they began, by thread. */
+  readonly refused?: Readonly<Record<string, string>>;
+  /** When a thread that stayed was sent again (its earlier move no longer counts), by thread. */
+  readonly again?: Readonly<Record<string, number>>;
 }
 
 /** What a night is expected to take; hosts are paid by the hour, however many agents work. */
@@ -65,9 +69,13 @@ export const moveOut = (since: number, threadId: string, moves: ReadonlyArray<Th
 const whyStayed = (error: string | null): string =>
   error === null ? stayed.cancelled : error === "offline" || error === "failed" || !(error in MOVE_COPY.errors) ? stayed.offline : MOVE_COPY.errors[error as MoveRefusal];
 
-/** How far one thread is. `refusal`: its move was refused before it began. */
-export const stepOf = (move: ThreadMoveView | undefined, refusal: string | undefined): NightStep => {
+/** A move has begun, or was refused, within this; else the app was closed before it was asked for. */
+const BEGIN_MS = 2 * 60_000;
+
+/** How far one thread is. `refusal`: its move was refused before it began; `forMs`: how long ago it was sent. */
+export const stepOf = (move: ThreadMoveView | undefined, refusal: string | undefined, forMs = 0): NightStep => {
   if (refusal !== undefined) return refusal === "agent-signed-out" ? { kind: "connect" } : { kind: "stayed", text: whyStayed(refusal) };
+  if (move === undefined && forMs > BEGIN_MS) return { kind: "stayed", text: stayed.offline };
   if (move === undefined) return { kind: "wait", text: moving.preparing };
   if (move.state === "done") return { kind: "there" };
   if (move.state === "failed" || move.state === "cancelled") return move.error === "agent-signed-out" ? { kind: "connect" } : { kind: "stayed", text: whyStayed(move.error) };

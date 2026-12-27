@@ -84,9 +84,17 @@ function CloudPackageSection({ billing, pack, teamId }: { readonly billing: Clou
             </span>
           </div>
           {!billing.canPay ? null : !pack.active ? (
-            <Button size="sm" data-testid="cloud-buy-again" onClick={() => openCloudWindow(pack.hostId === null ? {} : { forHost: { id: pack.hostId, teamId } })}>
-              {COPY.buyAgain}
-            </Button>
+            <>
+              {/* Its card is still asked for the month that was not paid. */}
+              {pack.pastDue ? (
+                <Button size="sm" variant="quiet" data-testid="cloud-cancel-unpaid" onClick={() => setAsking("cancel")}>
+                  {COPY.cancelDialog.action}
+                </Button>
+              ) : null}
+              <Button size="sm" data-testid="cloud-buy-again" onClick={() => openCloudWindow(pack.hostId === null ? {} : { forHost: { id: pack.hostId, teamId } })}>
+                {COPY.buyAgain}
+              </Button>
+            </>
           ) : (
             <>
               <Button size="sm" variant="quiet" data-testid="cloud-change-package" onClick={() => setAsking("size")}>
@@ -327,9 +335,10 @@ function CancelPackageDialog({ open, pack, teamId, onClose }: { readonly open: b
     if (open) clear();
   }, [open]);
   const day = dayOf(pack.renewsAt);
+  const unpaid = pack.pastDue;
   const steps: readonly { readonly icon: IconName; readonly day: string; readonly text: string }[] = [
-    { icon: "sleep", day, text: copy.sleeps },
-    { icon: "delete", day: dayOf(pack.renewsAt + KEPT_S), text: copy.deleted },
+    { icon: "sleep", day: unpaid ? copy.unpaid.now : day, text: copy.sleeps },
+    { icon: "delete", day: dayOf((unpaid ? Date.now() / 1000 : pack.renewsAt) + KEPT_S), text: copy.deleted },
   ];
   return (
     <CloudDialog
@@ -337,12 +346,12 @@ function CancelPackageDialog({ open, pack, teamId, onClose }: { readonly open: b
       open={open}
       onClose={onClose}
       title={copy.title}
-      note={copy.note.replace("{date}", day)}
+      note={unpaid ? copy.unpaid.note : copy.note.replace("{date}", day)}
       error={error}
       footer={
         <>
           <span className="flex-1" />
-          <Button size="sm" variant="secondary" data-testid="cloud-cancel-confirm" disabled={busy} onClick={() => change(pack.id, { kind: "cancel", cancel: true }, copy.done.replace("{date}", day), onClose)}>
+          <Button size="sm" variant="secondary" data-testid="cloud-cancel-confirm" disabled={busy} onClick={() => change(pack.id, { kind: "cancel", cancel: true }, unpaid ? copy.unpaid.done : copy.done.replace("{date}", day), onClose)}>
             {copy.action}
           </Button>
           <Button size="sm" onClick={onClose}>

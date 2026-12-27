@@ -12,10 +12,6 @@ type NightWindow = "closed" | "choose" | "progress";
 interface NightState {
   readonly night: Night | null;
   readonly window: NightWindow;
-  /** Moves refused before they began, by thread. */
-  readonly refused: Readonly<Record<string, string>>;
-  /** When a thread that stayed was sent again (its earlier move no longer counts), by thread. */
-  readonly again: Readonly<Record<string, number>>;
   /** The card is put away until then (epoch ms). */
   readonly quietUntil: number;
 }
@@ -56,7 +52,7 @@ const stored = (): Night | null => {
   }
 };
 
-let state: NightState = { night: stored(), window: "closed", refused: {}, again: {}, quietUntil: Number(read(QUIET_KEY) ?? 0) || 0 };
+let state: NightState = { night: stored(), window: "closed", quietUntil: Number(read(QUIET_KEY) ?? 0) || 0 };
 const listeners = new Set<() => void>();
 const set = (next: Partial<NightState>): void => {
   state = { ...state, ...next };
@@ -85,12 +81,13 @@ const move = (threadId: string, hostId: string, home: boolean): void =>
   void call((c) => c.MoveThreadTo({ threadId, hostId, running: true, home })).then((r) => {
     if (r.ok) return;
     const e = r.error as { _tag?: unknown; reason?: unknown } | undefined;
-    set({ refused: { ...state.refused, [threadId]: typeof e?.reason === "string" ? e.reason : "failed" } });
+    const { night } = state;
+    if (night !== null) set({ night: { ...night, refused: { ...night.refused, [threadId]: typeof e?.reason === "string" ? e.reason : "failed" } } });
   });
 
 export const startNight = (of: { readonly threads: ReadonlyArray<Thread>; readonly hostId: string; readonly home: boolean; readonly hoursLeft: number | null }): void => {
   const threads = of.threads.map(({ id, projectId, title, agent }) => ({ threadId: id, projectId, title, agent }));
-  set({ night: { at: Date.now(), hostId: of.hostId, home: of.home, hoursLeft: of.hoursLeft, threads, closed: false, seen: [] }, refused: {}, again: {}, window: "progress" });
+  set({ night: { at: Date.now(), hostId: of.hostId, home: of.home, hoursLeft: of.hoursLeft, threads, closed: false, seen: [] }, window: "progress" });
   for (const t of threads) move(t.threadId, of.hostId, of.home);
 };
 
@@ -98,8 +95,8 @@ export const startNight = (of: { readonly threads: ReadonlyArray<Thread>; readon
 export const sendAgain = (threadId: string): void => {
   const { night } = state;
   if (night === null) return;
-  const { [threadId]: _gone, ...refused } = state.refused;
-  set({ refused, again: { ...state.again, [threadId]: Date.now() } });
+  const { [threadId]: _gone, ...refused } = night.refused ?? {};
+  set({ night: { ...night, refused, again: { ...night.again, [threadId]: Date.now() } } });
   move(threadId, night.hostId, night.home);
 };
 

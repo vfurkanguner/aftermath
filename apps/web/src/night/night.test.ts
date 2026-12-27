@@ -107,3 +107,9 @@ test("the hours", () => {
   expect(usedLine(112, 111.8)).toBe("Less than an hour used, 111 left");
   expect(usedLine(3, 53)).toBeNull();
 });
+
+test("a thread nothing is known of long after it was sent stayed here", () => {
+  expect(stepOf(undefined, undefined, 1000).kind).toBe("wait");
+  expect(stepOf(undefined, undefined, 10 * 60_000).kind).toBe("stayed");
+  expect(stepOf(undefined, "agent-signed-out", 10 * 60_000).kind).toBe("connect");
+});

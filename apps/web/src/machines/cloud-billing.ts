@@ -91,7 +91,7 @@ export function useCloudBilling(teamId?: string, wait = false, on = true): Answe
 }
 
 /** Whether a cloud host can be had here: signed in, to an account server that sells or makes them. */
-export const cloudOffered = (b: Answer): boolean => b != null && (b.on || b.setUp !== false);
+export const cloudOffered = (b: Answer): boolean => b != null && b.setUp !== false;
 
 /** The package a host runs on; null: none. */
 export const packageOf = (b: Answer, hostId: string): CloudPackage | null => b?.packages.find((p) => p.hostId === hostId) ?? null;

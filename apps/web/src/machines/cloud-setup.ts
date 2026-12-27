@@ -84,7 +84,8 @@ export const openCloudWindow = (from: { readonly ask?: CloudAsk; readonly forHos
 /** Opens the window to connect agents on a host that is up. */
 export const connectAgentsOn = (hostId: string, ask?: CloudAsk): void =>
   set({ open: true, ask: ask ?? null, forHost: null, bought: { purchase: null, size: "standard", url: null, hostId, at: Date.now() } });
-export const closeCloudWindow = (): void => set({ open: false, ask: null, forHost: null });
+/** Closed on a host that did not start: it goes on in Machines, and the window starts over. */
+export const closeCloudWindow = (): void => set({ open: false, ask: null, forHost: null, ...(current.stage === "failed" ? { bought: null } : {}) });
 export const setCloudBought = (bought: CloudBought | null): void => set({ bought });
 
 export type CloudStage = "pick" | "pay" | "start" | "failed" | "agents" | "ready";
@@ -107,6 +108,8 @@ export const cloudStage = (of: {
 
 /** A host just made is connected to as soon as it is up; it is tried again this often until it answers. */
 const CONNECT_MS = 5_000;
+/** A host just made shows up well within this; one that never does was removed. */
+const GONE_MS = 2 * 60_000;
 const AGENTS_MS = 5_000;
 
 export interface CloudSetup {
@@ -158,6 +161,16 @@ export function useCloudFollow(): CloudSetup {
   const pack = waiting ? (billing?.packages.find((p) => p.purchase === bought.purchase) ?? null) : null;
   const hostId = bought?.hostId ?? pack?.hostId ?? null;
   const host = hostId === null ? null : (machines?.find((m) => m.id === hostId) ?? null);
+  // Removed meanwhile (here or on another device): there is nothing left to follow.
+  const missing = following && machines !== null && (host === null ? !waiting || pack?.active === true : host.cloud?.state === "removing");
+  const met = useRef<string | null>(null);
+  if (host !== null) met.current = bought?.purchase ?? bought?.hostId ?? null;
+  const seen = bought !== null && met.current === (bought.purchase ?? bought.hostId);
+  useEffect(() => {
+    if (!missing) return;
+    const timer = setTimeout(() => setCloudBought(null), seen ? 0 : GONE_MS);
+    return () => clearTimeout(timer);
+  }, [missing, seen]);
   // Admitted by its account once it is up; it may not answer in its first moments.
   const admit = host !== null && !host.connected && host.cloud?.state === "running" ? host.id : null;
   useEffect(() => {

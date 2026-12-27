@@ -8,6 +8,7 @@ test("a cloud host is offered only where one can be had", () => {
   expect(cloudOffered(undefined)).toBe(false);
   expect(cloudOffered(null)).toBe(false);
   expect(cloudOffered(billing({ setUp: false }))).toBe(false);
+  expect(cloudOffered(billing({ on: true, setUp: false }))).toBe(false);
   expect(cloudOffered(billing({ on: true }))).toBe(true);
   expect(cloudOffered(billing({ setUp: true }))).toBe(true);
 });
