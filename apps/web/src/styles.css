@@ -931,6 +931,13 @@
 [data-turn-state]:not([data-turn-state="running"]) {
   content-visibility: auto;
 }
+/*
+ * The newest turns always render: a chat opens at its end, and turns that first came in at the
+ * 600 px placeholder would jump to their real height a frame after the open.
+ */
+[data-turn-key]:nth-last-child(-n + 4) > * > [data-turn-state] {
+  content-visibility: visible;
+}
 
 /*
  * Inside the virtualized turn list the virtualizer must measure a turn's real height, not the
