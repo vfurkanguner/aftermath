@@ -7,7 +7,7 @@ import { ADD_DEVICE_COPY, type ConnectError, type LocalNetworkState, type Pairin
  */
 
 /** `cloud`: the server path with only a cloud host in it, opened from Machines; not one of the three choices. */
-export type DevicePath = "phone" | "mac" | "server" | "cloud";
+export type DevicePath = "phone" | "mac" | "server";
 export const DEVICE_PATHS: readonly DevicePath[] = ["phone", "mac", "server"];
 
 export interface FlowStep {
@@ -22,7 +22,6 @@ export const PATH_STEPS: Readonly<Record<DevicePath, readonly FlowStep[]>> = {
   phone: steps(ADD_DEVICE_COPY.steps.phone),
   mac: steps(ADD_DEVICE_COPY.steps.mac),
   server: steps(ADD_DEVICE_COPY.steps.server),
-  cloud: steps(ADD_DEVICE_COPY.steps.server),
 };
 
 /** Where a sequence stands: the current step and the ones gone through (every step before it). */

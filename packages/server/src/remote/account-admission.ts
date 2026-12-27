@@ -304,8 +304,10 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       const connected = yield* deps.auth.connectedAccount;
       const claimed = connected === undefined && deps.server !== undefined ? yield* deps.server.owner : undefined;
       const owner = connected ?? claimed;
+      // An Aftermath Cloud host signs in to no account: the control plane's roster says whose it is.
+      const managed = owner === undefined && deps.rosterActive?.() === true;
       // A claim code is only for a server nobody owns yet.
-      if (owner === undefined && (request.claim === undefined || deps.server === undefined)) return yield* deny("not-connected", request.deviceName);
+      if (owner === undefined && !managed && (request.claim === undefined || deps.server === undefined)) return yield* deny("not-connected", request.deviceName);
       const hostId = deps.hostId();
       if (hostId === undefined) return yield* deny("no-host", request.deviceName);
       // Cloud 2: a host with a direct endpoint admits only a token minted for it and for this very
@@ -317,7 +319,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       if (verified._tag === "None") return yield* deny("invalid-token", request.deviceName);
       let account = owner;
       let claimedNow = false;
-      if (account === undefined) {
+      if (account === undefined && !managed) {
         const claimant = { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Owner", email: verified.value.email ?? "" };
         if (!(yield* deps.server!.redeem(request.claim!, claimant))) return yield* deny("bad-claim", request.deviceName);
         account = claimant;
@@ -326,16 +328,16 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       // Cloud 4: another account is admitted only as a member of the team this host belongs to; once
       // the host has a roster, the host's own account is admitted only as the roster says too.
       const rosterOn = deps.rosterActive?.() === true;
-      const isHostAccount = verified.value.sub === account.sub;
+      const isHostAccount = verified.value.sub === account?.sub;
       const member = rosterOn || !isHostAccount ? deps.team?.(verified.value.sub) : undefined;
       if ((rosterOn || !isHostAccount) && member === undefined) return yield* deny("other-account", request.deviceName);
       const who =
-        isHostAccount
+        isHostAccount && account !== undefined
           ? account
           : { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Team member", email: verified.value.email ?? "" };
       // A claim whose device is not admitted after all is undone: the server is not left owned by
       // an account with no device on it, and its printed code still works.
-      const unclaim = claimedNow ? deps.server!.release(account.sub) : Effect.void;
+      const unclaim = claimedNow && account !== undefined ? deps.server!.release(account.sub) : Effect.void;
       const registered = yield* register(noisePub, request, who, hostId, member).pipe(Effect.onError(() => unclaim));
       if (registered.refused !== undefined) {
         yield* unclaim;

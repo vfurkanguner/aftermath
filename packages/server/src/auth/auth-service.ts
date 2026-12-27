@@ -230,11 +230,13 @@ export interface AuthServiceShape {
   /** Shared boards: the account's organizations' boards for a `remoteKey` (undefined: not signed in or unread). */
   readonly sharedBoards: (remote: string) => Effect.Effect<readonly SharedBoard[] | undefined>;
   /** Cloud 3: wakes a cloud host through the control plane (a person opened it). */
-  readonly wakeCloudHost: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
+  readonly wakeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["wakeCloudHost"]>>>;
   /** Cloud 3: creates / removes a cloud host on the control plane (undefined: not signed in). */
-  readonly createCloudHost: (name: string) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
+  readonly createCloudHost: (...args: Parameters<AccountClient["createCloudHost"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
   readonly removeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["removeCloudHost"]>> | undefined>;
   readonly cloudUsage: Effect.Effect<unknown>;
+  readonly cloudBilling: (teamId?: string) => Effect.Effect<unknown>;
+  readonly cloudBillingRequest: (...args: Parameters<AccountClient["cloudBillingRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["cloudBillingRequest"]>> | undefined>;
   /** Cloud 4d: the team's signed policy (unchecked; null: none; undefined: not signed in or unreadable). */
   readonly teamPolicyToken: (teamId: string) => Effect.Effect<string | null | undefined>;
   /** Settings › Organization: a teams call as the signed-in account (undefined: not signed in or unreachable). */
@@ -1103,7 +1105,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
         sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),
         wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
-        createCloudHost: (name) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name))),
+        createCloudHost: (name, size) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name, size))),
+        cloudBilling: (teamId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudBilling(teamId))),
+        cloudBillingRequest: (...args) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudBillingRequest(...args))),
         cloudUsage: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudUsage())),
         teamsRequest: (method, path, body) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.teamsRequest(method, path, body))),

@@ -151,6 +151,11 @@ export const ICON_NAMES = [
   "docs",
   "keepAwake",
   "sleep",
+  // A cloud host: asleep, waking, out of hours, its runs paused.
+  "asleep",
+  "wake",
+  "hoursOut",
+  "runsPaused",
   "runs",
   "important",
   "theme",

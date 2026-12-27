@@ -1,21 +1,23 @@
-import { type CloudUsage, type HostHealth, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type HostHealth, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
-import { Section } from "@/components/ui/section";
+import { Section, SectionGroup } from "@/components/ui/section";
 import { call, onConnected } from "@/data/connection";
 import { AddDeviceDialog } from "@/remote/add-device-dialog";
 import type { DevicePath } from "@/remote/add-device-model";
 import { RowNote } from "@/settings/row-note";
 import { AgentSignInDialog, type AgentSignInTarget } from "./agent-sign-in-dialog";
+import { CloudPackageSections } from "./cloud-package";
+import { CloudPromo } from "./cloud-promo";
+import { openCloudWindow } from "./cloud-setup";
 import { MachineCard, MachineTile } from "./machine-card";
 import { type LeavingMachine, MachineLeaveDialog } from "./machine-leave-dialog";
+import { useModelSpend } from "./model-spend";
 import { RemoveSshHostDialog, SshHostsSection } from "./ssh-hosts-section";
-import { limitText, parseLimit, usageTotals } from "./machine-words";
 
 /*
  * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, a card each —
@@ -37,7 +39,6 @@ const HEALTH_MS = 5_000;
 const WAYS: readonly { readonly path: DevicePath; readonly icon: IconName; readonly label: string; readonly note: string }[] = [
   { path: "mac", icon: "computer", ...MACHINES_COPY.ways.mac },
   { path: "server", icon: "server", ...MACHINES_COPY.ways.server },
-  { path: "cloud", icon: "cloud", ...MACHINES_COPY.ways.cloud },
 ];
 
 const useThisMacHealth = (on: boolean): HostHealth | null => {
@@ -97,9 +98,12 @@ export function MachinesSection() {
   }, []);
   const alone = machines !== null && machines.every((m) => m.kind === "this-mac");
   const health = useThisMacHealth(alone);
+  const spend = useModelSpend(machines);
+  const hasCloud = machines?.some((m) => m.kind === "cloud") ?? true;
 
   return (
     <div data-testid="settings-machines" className="flex flex-col gap-8">
+      {spend.banner}
       <Section
         title={MACHINES_COPY.yours}
         grouped={false}
@@ -134,6 +138,7 @@ export function MachinesSection() {
                   forget: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "forget" }) : setRemovingSsh(sshAliases[m.id]!)),
                   remove: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "remove" }) : setRemovingSsh(sshAliases[m.id]!)),
                   removeCloud: () => setLeaving({ machine: m, how: "remove-cloud" }),
+                  buy: () => openCloudWindow({ forHost: { id: m.id, teamId: m.cloud?.teamId ?? undefined } }),
                   signIn: (agent) => setSigningIn({ hostId: m.id, machine: m.name, agent }),
                 }}
               />
@@ -142,7 +147,9 @@ export function MachinesSection() {
         </div>
       </Section>
       {alone ? (
-        <Section data-testid="machines-empty" title={MACHINES_COPY.add}>
+        <Section data-testid="machines-empty" title={MACHINES_COPY.add} grouped={false}>
+          <CloudPromo />
+          <SectionGroup>
           {WAYS.map((w) => (
             <ListItem
               key={w.path}
@@ -157,9 +164,16 @@ export function MachinesSection() {
               }
             />
           ))}
+          </SectionGroup>
         </Section>
-      ) : null}
-      {machines?.some((m) => m.kind === "cloud") ? <CloudUsageSection /> : null}
+      ) : hasCloud || machines === null ? null : (
+        <CloudPromo />
+      )}
+      <CloudPackageSections />
+      {[...new Set((machines ?? []).flatMap((m) => m.cloud?.teamId ?? []))].map((teamId) => (
+        <CloudPackageSections key={teamId} teamId={teamId} />
+      ))}
+      {spend.line}
       {/* AFT-525: the SSH hosts this Mac knows; a connected one is also a machine above. */}
       <SshHostsSection />
       <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
@@ -167,86 +181,5 @@ export function MachinesSection() {
       <AgentSignInDialog target={signingIn} onClose={() => setSigningIn(null)} onDone={() => setSignedInAt(Date.now())} />
       <MachineLeaveDialog leaving={leaving} onClose={() => setLeaving(null)} />
     </div>
-  );
-}
-
-const PERIODS = ["daily", "weekly", "monthly"] as const;
-
-/** Cloud 3: this month's usage of the account's cloud hosts, and its spend limits. */
-function CloudUsageSection() {
-  const [usage, setUsage] = useState<CloudUsage | null | undefined>(undefined);
-  const [drafts, setDrafts] = useState<Partial<Record<(typeof PERIODS)[number], string>>>({});
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    void call((c) => c.GetCloudUsage({})).then((r) => setUsage(r.ok ? r.value : null));
-  }, []);
-  useEffect(load, [load]);
-  if (usage === undefined) return null;
-  if (usage === null) {
-    return (
-      <Section title={MACHINES_COPY.usage.title}>
-        <RowNote data-testid="cloud-usage-unavailable">{MACHINES_COPY.usage.unavailable}</RowNote>
-      </Section>
-    );
-  }
-  const own = (p: (typeof PERIODS)[number]) => usage.limits.find((l) => l.accountId === null && l.period === p);
-  const save = (p: (typeof PERIODS)[number]) => {
-    const value = parseLimit(drafts[p] ?? "");
-    if (value === undefined) return;
-    setError(null);
-    void call((c) => c.SetCloudLimit({ period: p, usd: value })).then((r) => {
-      if (!r.ok) setError((r.error as { message?: string } | undefined)?.message?.trim() || MACHINES_COPY.usage.unavailable);
-      else {
-        setDrafts((d) => ({ ...d, [p]: undefined }));
-        load();
-      }
-    });
-  };
-  return (
-    <Section data-testid="cloud-usage" title={MACHINES_COPY.usage.title} description={MACHINES_COPY.usage.note}>
-      <div className="flex flex-col gap-2 px-4 py-3">
-      <dl className="grid grid-cols-4 gap-2">
-        {usageTotals(usage).map((t) => (
-          <div key={t.label} data-testid="cloud-usage-total" className="flex flex-col">
-            <dt className="text-xs text-text-muted">{t.label}</dt>
-            <dd className="text-sm text-text">{t.value}</dd>
-          </div>
-        ))}
-      </dl>
-      <span className="mt-1 text-sm text-text">{MACHINES_COPY.usage.limitsTitle}</span>
-      <span className="text-xs text-text-muted">{MACHINES_COPY.usage.limitsNote}</span>
-      {PERIODS.map((p) => {
-        const current = own(p);
-        const draft = drafts[p];
-        const parsed = draft === undefined ? undefined : parseLimit(draft);
-        return (
-          <div key={p} data-testid="cloud-limit" data-period={p} className="flex items-center gap-2">
-            <span className="w-24 text-xs text-text-muted">{MACHINES_COPY.usage.periods[p]}</span>
-            <Input
-              data-testid="cloud-limit-input"
-              className="w-28"
-              inputMode="decimal"
-              placeholder={MACHINES_COPY.usage.noLimit}
-              value={draft ?? (current === undefined ? "" : String(current.limitUsd))}
-              onChange={(e) => setDrafts((d) => ({ ...d, [p]: e.target.value }))}
-            />
-            <Button type="button" size="sm" variant="secondary" data-testid="cloud-limit-save" disabled={draft === undefined || parsed === undefined} onClick={() => save(p)}>
-              {MACHINES_COPY.usage.save}
-            </Button>
-            {current === undefined ? null : (
-              <span data-testid="cloud-limit-state" className={current.reached ? "text-xs text-danger" : "text-xs text-text-muted"}>
-                {limitText(current)}
-              </span>
-            )}
-          </div>
-        );
-      })}
-      {error === null ? null : (
-        <span data-testid="cloud-limit-error" className="text-xs text-danger">
-          {error}
-        </span>
-      )}
-      </div>
-    </Section>
   );
 }

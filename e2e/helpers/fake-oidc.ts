@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign as signBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign as signBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
@@ -68,14 +68,45 @@ export type FakeCloudHost = {
   state: "waking" | "running" | "asleep" | "wake_failed" | "failed" | "removing";
   stateDetail: string | null;
   limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
+  /** Asleep with no hours left, or without a package. */
+  held?: "hours" | "package";
   /** Cloud 4d: who owns it (a team's host names its team); absent: the account's own. */
   owner?: { kind: "account" | "team"; id: string };
 };
+
+/** A cloud package as the Worker shows it (`GET /cloud/billing`, `infra/auth-worker/src/cloud/payments.ts`). */
+export type FakeCloudPackage = {
+  id: string;
+  size: "standard" | "large";
+  purchase: string;
+  hostId: string | null;
+  active: boolean;
+  pastDue: boolean;
+  renewsAt: number;
+  cancels: boolean;
+  nextSize: "standard" | "large" | null;
+  hoursLeft: number;
+  free: boolean;
+  adds: { hours: number; cents: number }[];
+  autoAdd: boolean | null;
+  cardLast4: string | null;
+  cardRefused: boolean;
+  paying: { kind: "hours" | "auto" | "change"; hours: number; cents: number; url: string | null } | null;
+  /** A team's package. */
+  teamId?: string;
+};
+const OFFERS = {
+  standard: { monthCents: 2000, hours: 150, agents: 4, addHours: 50, addCents: 500, maxCents: 5500 },
+  large: { monthCents: 3500, hours: 150, agents: 8, addHours: 50, addCents: 1000, maxCents: 10_500 },
+};
+const addsOf = (size: "standard" | "large") => [1, 2, 4].map((n) => ({ hours: n * OFFERS[size].addHours, cents: n * OFFERS[size].addCents }));
 
 /** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
 export type FakeSharedBoard = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
 
 const CLOUD_PREFIX = "/cloud/";
+/** The n-th host's id, in the letters a real one has (`infra/auth-worker/src/cloud/hosts.ts`). */
+const cloudIdOf = (n: number): string => `ce2ecloudhost${[...String(n)].map((d) => "abcdefghij"[Number(d)]).join("")}`;
 
 /** Push through the Worker (AFT-552): one `/push/send` the Worker relayed to (fake) APNs. */
 export type FakePushSend = { sub: string; hostId: string; token: string; priority: number; collapseId?: string; payload: string };
@@ -106,8 +137,25 @@ export type FakeIssuer = {
   setCloudHost(account: FakeAccountName, host: FakeCloudHost): void;
   /** The cloud hosts now (the app's Create and Remove included). */
   cloudHosts(): FakeCloudHost[];
+  /**
+   * The control token of a cloud host the test boots for real (`helpers/cloud-box.ts`). Its
+   * heartbeats are answered like the Worker's: the host runs, its owner is its roster, and the owner's
+   * directory lists it at `endpoint` with the key it reports.
+   */
+  controlToken(hostId: string, endpoint: string): string;
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
+  /** Sells the cloud packages (off until called: cloud hosts are free); each host then runs `agentsAtOnce` (4). */
+  sellCloud(agentsAtOnce?: number): void;
+  /** Pays the last package the app asked a payment page for, as Stripe says it: its host starts. */
+  payCloud(): FakeCloudHost;
+  /** Adds a package, or changes the one with this host. */
+  setCloudPackage(hostId: string, change: Partial<FakeCloudPackage>): void;
+  /** What the app sent to `/cloud/billing/<path>`, in order. */
+  cloudBillingCalls(): { path: string; body: Record<string, unknown> }[];
+  /** The next charge is refused by the bank, or has to be finished in the browser. */
+  nextCloudCharge(outcome: "declined" | "action"): void;
+  cloudSizes(): string[];
   /**
    * Settings › Organization and Share board: the real Worker's teams and boards routes
    * (`/cloud/teams…`, `/cloud/invites…`, `/cloud/boards`), present when started with
@@ -152,7 +200,36 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const revoked: string[] = [];
   const macs = new Map<string, FakeMac>();
   const cloud = new Map<string, FakeCloudHost & { sub: string }>();
+  /** Control tokens of really booted hosts, and what they reported. */
+  const booted = new Map<string, { hostId: string; endpoint: string; noisePub?: string }>();
   const wakes: string[] = [];
+  let sold = false;
+  let agentsAtOnce = 4;
+  const packages: FakeCloudPackage[] = [];
+  const limits: { period: string; limitUsd: number }[] = [];
+  const billingCalls: { path: string; body: Record<string, unknown> }[] = [];
+  let nextCharge: "paid" | "declined" | "action" = "paid";
+  /** January 14, 2027 at noon UTC: that day in most places. */
+  const RENEWS_AT = Date.UTC(2027, 0, 14, 12) / 1000;
+  const packageOn = (hostId: string | null, size: "standard" | "large", purchase: string): FakeCloudPackage => ({
+    id: `sub_${purchase}`,
+    size,
+    purchase,
+    hostId,
+    active: true,
+    pastDue: false,
+    renewsAt: RENEWS_AT,
+    cancels: false,
+    nextSize: null,
+    hoursLeft: 150,
+    free: false,
+    adds: addsOf(size),
+    autoAdd: true,
+    cardLast4: "4242",
+    cardRefused: false,
+    paying: null,
+  });
+  const sizes: string[] = [];
   const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
   const lookups: string[] = [];
   let made = 0;
@@ -277,7 +354,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const sub = token?.accountId;
     if (sub === undefined) return json(res, 401, { error: "invalid_token" });
     const hostId = decodeURIComponent(path.slice(DIRECTORY_PREFIX.length + 1));
-    if (req.method === "GET" && path === DIRECTORY_PREFIX) return json(res, 200, { macs: [...macs.values()].filter((m) => m.sub === sub) });
+    if (req.method === "GET" && path === DIRECTORY_PREFIX) return json(res, 200, { macs: [...macs.values(), ...cloudRows()].filter((m) => m.sub === sub) });
     if (req.method === "PUT" && hostId !== "") {
       const owned = macs.get(hostId);
       if (owned !== undefined && owned.sub !== sub) return json(res, 403, { error: "forbidden" });
@@ -293,6 +370,31 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     }
     json(res, 404, { error: "not_found" });
   };
+
+  /** `POST /cloud/host/heartbeat`, as a really booted host sends it. */
+  const heartbeat = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const from = booted.get(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
+    const host = from === undefined ? undefined : cloud.get(from.hostId);
+    if (from === undefined || host === undefined) return json(res, 401, { error: "invalid_token" });
+    const body = JSON.parse((await bodyOf(req)) || "{}") as { noisePub?: string };
+    from.noisePub = body.noisePub ?? from.noisePub;
+    host.state = "running";
+    json(res, 200, {
+      hostId: host.hostId,
+      idleMinutes: 30,
+      owner: { kind: "account", id: host.sub },
+      members: [{ accountId: host.sub, role: "owner", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null }],
+      limitsReached: [],
+      policy: null,
+      subscriptionSignIn: true,
+      agentsAtOnce,
+    });
+  };
+  const cloudRows = (): FakeMac[] =>
+    [...booted.values()].flatMap((b) => {
+      const host = cloud.get(b.hostId);
+      return host === undefined || b.noisePub === undefined ? [] : [{ hostId: b.hostId, sub: host.sub, name: host.name, noisePub: b.noisePub, routes: [b.endpoint] }];
+    });
 
   /** The Worker's `POST /push/send` (`infra/auth-worker/src/push.ts`), APNs faked behind it. */
   const pushSend = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -338,9 +440,11 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const mine = () => [...cloud.values()].filter((h) => h.sub === sub);
     if (req.method === "GET" && path === "/cloud/hosts") return json(res, 200, { hosts: mine().map(view), cloud: { setUp: true, regions: ["fsn1"] } });
     if (req.method === "POST" && path === "/cloud/hosts") {
-      const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string };
+      const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string; size?: string };
+      if (sold) return json(res, 402, { error: "package_needed", error_description: "Pick a package first." });
       made += 1;
-      const host = { hostId: `c-e2e${String(made).padStart(8, "0")}`, name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub };
+      sizes.push(body.size ?? "");
+      const host = { hostId: cloudIdOf(made), name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub };
       cloud.set(host.hostId, host);
       return json(res, 202, { host: view(host) });
     }
@@ -352,10 +456,63 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
         hosts: mine().map((h) => ({ hostId: h.hostId, name: h.name, hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 })),
         members: [],
         models: [],
-        limits: [],
+        limits: limits.map((l) => ({ accountId: null, ...l, spentUsd: 2.5, resetsAt: Date.UTC(2027, 0, 1, 12) / 1000, reached: false })),
       });
     }
-    if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
+    if (req.method === "GET" && path === "/cloud/billing") {
+      const teamId = new URL(req.url ?? "", issuer).searchParams.get("teamId");
+      return json(res, 200, {
+        teamName: teamId === null ? null : "Lab",
+        on: sold,
+        canPay: teamId === null,
+        hostsMax: 3,
+        hosts: mine().length,
+        offers: OFFERS,
+        autoAdd: true,
+        packages: packages.filter((p) => (p.teamId ?? null) === teamId),
+      });
+    }
+    if (path.startsWith("/cloud/billing/")) {
+      const what = path.slice("/cloud/billing/".length);
+      const body = JSON.parse((await bodyOf(req)) || "{}") as Record<string, unknown>;
+      billingCalls.push({ path: what, body });
+      if (what === "buy") return json(res, 200, { url: `https://checkout.stripe.test/pay/${billingCalls.length}`, purchase: `buy-${billingCalls.length}` });
+      const p = packages.find((x) => x.id === body.packageId);
+      if (p === undefined) return json(res, 404, { error: "not_found" });
+      if (what === "card") return json(res, 200, { url: "https://checkout.stripe.test/card" });
+      if (what === "auto") p.autoAdd = body.on === true;
+      if (what === "cancel") p.cancels = body.cancel === true;
+      const size = body.size as "standard" | "large";
+      const smaller = what === "change" && OFFERS[size].monthCents <= OFFERS[p.size].monthCents;
+      if (smaller) p.nextSize = size === p.size ? null : size;
+      if (what === "hours" || (what === "change" && !smaller)) {
+        const outcome = nextCharge;
+        nextCharge = "paid";
+        if (outcome === "declined") {
+          p.cardRefused = true;
+          return json(res, 200, { outcome, url: null, package: p });
+        }
+        const add = p.adds.find((a) => a.hours === body.hours);
+        const cents = what === "hours" ? (add?.cents ?? 0) : OFFERS[size].monthCents - OFFERS[p.size].monthCents;
+        if (outcome === "action") {
+          p.paying = { kind: what, hours: add?.hours ?? 0, cents, url: "https://checkout.stripe.test/bank" };
+          return json(res, 200, { outcome, url: p.paying.url, package: p });
+        }
+        if (what === "hours") p.hoursLeft += add?.hours ?? 0;
+        else Object.assign(p, { size, adds: addsOf(size) });
+        const host = p.hostId === null ? undefined : cloud.get(p.hostId);
+        if (host !== undefined) delete host.held;
+        return json(res, 200, { outcome, url: null, package: p });
+      }
+      return json(res, 200, { package: p });
+    }
+    if (req.method === "PUT" && path === "/cloud/limits") {
+      const { period, usd } = JSON.parse((await bodyOf(req)) || "{}") as { period: string; usd: number | null };
+      const at = limits.findIndex((l) => l.period === period);
+      if (at >= 0) limits.splice(at, 1);
+      if (usd !== null) limits.push({ period, limitUsd: usd });
+      return json(res, 200, { limits });
+    }
     if (req.method === "GET" && path === "/cloud/boards") {
       const remote = new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "";
       lookups.push(remote);
@@ -367,6 +524,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
     if (req.method === "POST" && match![2] === "/wake") {
       wakes.push(host.hostId);
+      if (host.held !== undefined) return json(res, 402, { error: host.held === "hours" ? "hours_empty" : "package_needed" });
       if (host.state === "asleep" || host.state === "wake_failed") Object.assign(host, { state: "waking", stateDetail: null });
       return json(res, 200, { host: view(host) });
     }
@@ -402,9 +560,16 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
       return;
     }
-    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards")) {
+    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards" || path === "/shares" || path.startsWith("/shares/"))) {
       if (path === "/cloud/boards" && req.method === "GET") lookups.push(new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "");
       teamsRoute(teams, req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
+    if (req.method === "POST" && path === "/cloud/host/heartbeat") {
+      heartbeat(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
         res.end();
       });
@@ -502,7 +667,41 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       cloud.set(host.hostId, { ...host, sub: FAKE_ACCOUNTS[account].sub });
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
+    controlToken: (hostId, endpoint) => {
+      const token = randomBytes(24).toString("base64url");
+      booted.set(token, { hostId, endpoint });
+      return token;
+    },
     cloudWakes: () => [...wakes],
+    sellCloud: (agents = 4) => {
+      agentsAtOnce = agents;
+      sold = true;
+    },
+    payCloud: () => {
+      const n = billingCalls.findLastIndex((c) => c.path === "buy");
+      const body = billingCalls[n]!.body as { size: "standard" | "large"; name?: string; hostId?: string; autoAdd?: boolean };
+      const purchase = `buy-${n + 1}`;
+      const had = body.hostId === undefined ? undefined : cloud.get(body.hostId);
+      const host = had ?? { hostId: cloudIdOf((made += 1)), name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub: FAKE_ACCOUNTS.owner.sub };
+      delete host.held;
+      cloud.set(host.hostId, host);
+      const old = packages.findIndex((p) => p.hostId === host.hostId);
+      if (old >= 0) packages.splice(old, 1);
+      packages.push({ ...packageOn(host.hostId, body.size, purchase), autoAdd: body.autoAdd ?? true });
+      sizes.push(body.size);
+      const { sub: _owner, ...view } = host;
+      return view;
+    },
+    setCloudPackage: (hostId, change) => {
+      const p = packages.find((x) => x.hostId === hostId);
+      if (p !== undefined) Object.assign(p, change);
+      else packages.push({ ...packageOn(hostId, change.size ?? "standard", `had-${hostId}`), ...change });
+    },
+    cloudBillingCalls: () => [...billingCalls],
+    nextCloudCharge: (outcome) => {
+      nextCharge = outcome;
+    },
+    cloudSizes: () => [...sizes],
     teams,
     setSharedBoard: (account, remote, board) => {
       boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });

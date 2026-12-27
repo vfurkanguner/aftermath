@@ -9,7 +9,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
-import { interrupt, lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
+import { stopThere, interrupt, lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
@@ -20,7 +20,7 @@ import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
 import { QuoteMenu } from "./quote-menu";
 import { ThreadFind } from "./thread-find";
-import { MoveBanner } from "./thread-move";
+import { BackBanner, MoveBanner, ThreadStart } from "./thread-move";
 import { ThreadReturn, ThreadSummaryCard } from "./thread-return";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
@@ -101,12 +101,13 @@ export function ChatArea({
 
   /** Esc stops the running turn, unless something in the panel (a menu, a field's own Esc) took the key. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== "Escape" || !running || threadId === null) return;
+    const there = thread?.move?.state === "moved";
+    if (e.key !== "Escape" || (!running && !there) || threadId === null) return;
     if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     // A menu or a dialog opened from here sits in a portal: its keys bubble up in React only.
     if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
     e.preventDefault();
-    void interrupt(threadId);
+    void (there ? stopThere(threadId) : interrupt(threadId));
   };
 
   return (
@@ -150,10 +151,22 @@ export function ChatArea({
             threadId={threadId}
             visible={visible}
             agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-            empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
+            empty={thread?.lastSeq !== 0 ? null : thread.move === undefined ? <ThreadEmpty branch={thread.worktree?.branch ?? null} /> : <ThreadStart thread={thread} />}
             composerHidden={composerHidden}
           />
-          {thread === undefined ? null : <MoveBanner thread={thread} />}
+          {thread === undefined ? null : (
+            <MoveBanner
+              thread={thread}
+              composer={({ name, cloud, working }) => (
+                <Composer
+                  agents={agents}
+                  fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
+                  target={{ kind: "thread", threadId: thread.id, agent: thread.agent, model: thread.model, effort: thread.effort, mode, running: working, accountId: thread.accountId, there: { name, cloud } }}
+                />
+              )}
+            />
+          )}
+          {thread === undefined || thread.move !== undefined ? null : <BackBanner thread={thread} />}
           {thread?.move !== undefined ? null : (
             <ThreadComposer
               threadId={threadId}

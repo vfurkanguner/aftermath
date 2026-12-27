@@ -1,4 +1,4 @@
-import { type CloudUsage, type FoundRepo, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type FoundRepo, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
 import { CloneForm } from "@/components/clone-form";
 import { Effect, Stream } from "effect";
 import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
@@ -11,7 +11,11 @@ import { Switch } from "@/components/ui/switch";
 import { call, onConnected } from "@/data/connection";
 import { addProject, useSidebarError, useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { cloudFailureText, machineSubtitle, parseLimit } from "@/machines/machine-words";
+import { CloudNotice } from "@/machines/cloud-notice";
+import { CloudPromo } from "@/machines/cloud-promo";
+import { connectAgentsOn, openCloudWindow, useCloudWindow, useHostAgents } from "@/machines/cloud-setup";
+import { MachineStateMark } from "@/machines/machine-card";
+import { machineSubtitle, stateBadge } from "@/machines/machine-words";
 import { RowNote } from "@/settings/row-note";
 import { useSignIn } from "@/settings/sign-in-section";
 import { boardWorkspaceOf, currentWorkspaceOf, useWorkspaceState, workspaceLetter } from "@/shell/workspace-store";
@@ -40,17 +44,15 @@ const COPY_OTHERS = "Your other Macs";
 const COPY_OTHERS_NONE = "Sign in with the same account on another Mac and it shows up here";
 const COPY_OTHERS_LOADING = "Looking for your other Macs…";
 const COPY_SIGNED_IN_AS = (email: string) => `Signed in as ${email}`;
-const COPY_CLOUD = "Aftermath Cloud";
-const COPY_CLOUD_META = "When your Macs are asleep or busy";
-const COPY_CLOUD_META_ORG = (org: string) => `${org}'s cloud · when your Macs are asleep or busy`;
-const COPY_CLOUD_TURN_ON = "Turns on a cloud machine for when your Macs are asleep or busy";
 const COPY_MANAGE = "Manage it in Settings › Machines";
-const COPY_LIMIT = "Monthly cloud limit";
-const COPY_LIMIT_META = "New turns wait when it is reached";
-const COPY_CLOUD_LIMIT_FIRST = "Set one before the cloud machine turns on: new turns wait when it is reached";
-const COPY_CLOUD_TURN_ON_BUTTON = "Turn on";
-const COPY_CANCEL = "Cancel";
-const COPY_LIMIT_META_ORG =(org: string) => `New turns wait when it is reached. ${org}'s admins can lower it`;
+const COPY_CLOUD = "Aftermath Cloud";
+const COPY_CLOUD_READY = "Works when your Macs are asleep or busy";
+const COPY_CLOUD_STARTING = "Ready in about a minute. You can continue.";
+const COPY_CLOUD_PAY = "Finish paying in your browser";
+const COPY_CLOUD_CONTINUE = "Continue";
+const COPY_AGENTS = "Connect your agents on your cloud host";
+const COPY_AGENTS_NOTE = "Once, with your own accounts.";
+const COPY_AGENTS_GO = "Connect";
 
 const connectFailure = (error: unknown): string => {
   const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
@@ -64,31 +66,12 @@ export function useMachines(): readonly Machine[] | null {
   return machines;
 }
 
-/** Aftermath Cloud's usage and limits: `undefined` while asking, `null` when this Mac has no cloud (not signed in). */
-function useCloudUsage(): readonly [CloudUsage | null | undefined, () => void] {
-  const [usage, setUsage] = useState<CloudUsage | null | undefined>(undefined);
-  const [asked, setAsked] = useState(0);
-  useEffect(() => {
-    let live = true;
-    void call((c) => c.GetCloudUsage({})).then((r) => {
-      if (live) setUsage(r.ok ? r.value : null);
-    });
-    return () => {
-      live = false;
-    };
-  }, [asked]);
-  return [usage, useCallback(() => setAsked((n) => n + 1), [])];
-}
-
 /** The words after a machine's kind in the Machines view's subtitle ("" when it has none). */
 const subtitleRest = (m: Machine): string => machineSubtitle(m).split(" · ").slice(1).join(" · ");
 
 export function MachinesStep() {
   const machines = useMachines();
-  const [usage, reloadUsage] = useCloudUsage();
   const { state: signIn } = useSignIn();
-  const workspace = currentWorkspaceOf(useWorkspaceState());
-  const org = workspace.organization ? workspace.name : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const { thisMac, others, cloud } = machineGroups(machines ?? []);
@@ -103,42 +86,13 @@ export function MachinesStep() {
     });
   };
   const host = cloud[0] ?? null;
-  const limit = usage?.limits.find((l) => l.accountId === null && l.period === "monthly");
-  // A cloud machine is billed: the switch first asks for a monthly limit (and says what it costs),
-  // and only "Turn on" creates it, with that limit in place.
-  const [confirming, setConfirming] = useState(false);
-  const [draft, setDraft] = useState("");
-  const parsedLimit = parseLimit(draft);
-  const askCloud = () => {
-    setError(null);
-    setDraft(limit === undefined ? "" : String(limit.limitUsd));
-    setConfirming(true);
-  };
-  const createCloud = async (usd: number) => {
-    setBusy("cloud");
-    setError(null);
-    const set = limit?.limitUsd === usd ? null : await call((c) => c.SetCloudLimit({ period: "monthly", usd }));
-    if (set !== null && !set.ok) {
-      setBusy(null);
-      setError(cloudFailureText(set.error));
-      return;
-    }
-    reloadUsage();
-    const r = await call((c) => c.CreateCloudHost({ name: MACHINES_COPY.cloudCreate.namePlaceholder }));
-    setBusy(null);
-    if (!r.ok) setError(cloudFailureText(r.error));
-    else setConfirming(false);
-  };
-  const cloudMeta =
-    usage === null
-      ? MACHINES_COPY.usage.unavailable
-      : host !== null && subtitleRest(host) !== "" && host.cloud?.state !== "running"
-        ? subtitleRest(host)
-        : host === null
-          ? COPY_CLOUD_TURN_ON
-          : org === null
-            ? COPY_CLOUD_META
-            : COPY_CLOUD_META_ORG(org);
+  const { bought } = useCloudWindow();
+  const up = host !== null && host.connected && host.cloud?.state === "running";
+  const [agents, refreshAgents] = useHostAgents(up ? host.id : null);
+  // Read again when the window that connects them closes.
+  useEffect(() => {
+    if (bought === null) refreshAgents();
+  }, [bought, refreshAgents]);
 
   return (
     <div data-testid="onboarding-step-machines" className="flex flex-col gap-5">
@@ -185,75 +139,44 @@ export function MachinesStep() {
             />
           ))
         )}
-        <ListItem
-          data-testid="onboarding-cloud"
-          data-available={usage === null ? "false" : "true"}
-          className={GROUP_ROW}
-          icon={<MachineIcon name="cloud" />}
-          title={COPY_CLOUD}
-          meta={<span data-testid={usage === null ? "onboarding-cloud-unavailable" : undefined}>{cloudMeta}</span>}
-          trailing={
-            // On: a cloud host exists. Removing one (its disk goes) stays in Settings › Machines.
-            <Switch
-              data-testid="onboarding-cloud-switch"
-              aria-label={COPY_CLOUD}
-              title={host !== null ? COPY_MANAGE : undefined}
-              checked={host !== null || confirming}
-              disabled={usage == null || host !== null || busy !== null}
-              onCheckedChange={(on) => (on ? askCloud() : setConfirming(false))}
-            />
-          }
-        />
+        {host !== null ? (
+          <ListItem
+            data-testid="onboarding-cloud"
+            data-cloud-state={host.cloud?.state}
+            className={GROUP_ROW}
+            icon={<MachineIcon name="cloud" />}
+            title={COPY_CLOUD}
+            meta={host.cloud?.state === "waking" ? COPY_CLOUD_STARTING : COPY_CLOUD_READY}
+            trailing={<MachineStateMark badge={stateBadge(host)} />}
+          />
+        ) : bought === null ? null : (
+          <ListItem
+            data-testid="onboarding-cloud"
+            data-cloud-state="buying"
+            className={GROUP_ROW}
+            icon={<MachineIcon name="cloud" />}
+            title={COPY_CLOUD}
+            meta={COPY_CLOUD_PAY}
+            trailing={
+              <Button data-testid="onboarding-cloud-continue" variant="secondary" size="sm" onClick={() => openCloudWindow()}>
+                {COPY_CLOUD_CONTINUE}
+              </Button>
+            }
+          />
+        )}
       </Group>
-      {confirming && host === null && usage != null ? (
-        <Group data-testid="onboarding-cloud-confirm" className="gap-3 divide-y-0 px-3.5 py-3">
-          <span className="text-ui-sm text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
-          <label className="flex items-center gap-4">
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-ui-base text-text">{COPY_LIMIT}</span>
-              <span className="text-ui-sm text-text-muted">{COPY_CLOUD_LIMIT_FIRST}</span>
-            </span>
-            <Input
-              data-testid="onboarding-cloud-limit-input"
-              inputMode="decimal"
-              placeholder="$50"
-              className="w-28 rounded-lg font-mono"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button data-testid="onboarding-cloud-cancel" variant="quiet" size="compact" disabled={busy !== null} onClick={() => setConfirming(false)}>
-              {COPY_CANCEL}
-            </Button>
-            <Button
-              data-testid="onboarding-cloud-turn-on"
-              variant="primary"
-              size="compact"
-              className="font-semibold"
-              disabled={busy !== null || typeof parsedLimit !== "number" || parsedLimit <= 0}
-              onClick={() => (typeof parsedLimit === "number" ? void createCloud(parsedLimit) : undefined)}
-            >
-              {busy === "cloud" ? MACHINES_COPY.cloudCreate.creating : COPY_CLOUD_TURN_ON_BUTTON}
-            </Button>
-          </div>
-        </Group>
+      {host === null && bought === null && machines !== null ? <CloudPromo /> : null}
+      {up && agents !== null && agents.every((a) => a.signedIn === false) ? (
+        <CloudNotice data-testid="onboarding-cloud-agents" title={COPY_AGENTS} note={COPY_AGENTS_NOTE}>
+          <Button data-testid="onboarding-cloud-connect" variant="secondary" size="sm" onClick={() => connectAgentsOn(host.id)}>
+            {COPY_AGENTS_GO}
+          </Button>
+        </CloudNotice>
       ) : null}
       {error === null ? null : (
         <RowNote data-testid="onboarding-machines-error" tone="danger">
           {error}
         </RowNote>
-      )}
-      {usage == null ? null : (
-        <Group data-testid="onboarding-cloud-limit" className="flex-row items-center gap-3 px-3.5 py-2.5">
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-ui-base text-text">{COPY_LIMIT}</span>
-            <span className="text-ui-sm text-text-muted">{org === null ? COPY_LIMIT_META : COPY_LIMIT_META_ORG(org)}</span>
-          </span>
-          <span data-testid="onboarding-cloud-limit-value" className="flex h-7 items-center rounded-md bg-s3-fill px-2 font-mono text-ui-sm text-text">
-            {limit === undefined ? MACHINES_COPY.usage.noLimit : `$${limit.limitUsd}`}
-          </span>
-        </Group>
       )}
     </div>
   );

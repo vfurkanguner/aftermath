@@ -1,0 +1,1358 @@
+{
+ "steps": [
+  {
+   "type": "text",
+   "text": "Replies arrive in chunks today. I will make them appear a word at a time."
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  },
+  {
+   "type": "tool",
+   "name": "Read",
+   "input": {
+    "file_path": "src/app.ts"
+   },
+   "output": "ok",
+   "holdMs": 2500
+  },
+  {
+   "type": "barrier",
+   "name": "night-long-thinks",
+   "count": 100000,
+   "timeoutMs": 900
+  }
+ ]
+}

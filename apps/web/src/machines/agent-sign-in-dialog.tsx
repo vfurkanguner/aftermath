@@ -1,28 +1,23 @@
-import { type RemoteSignIn, SIGN_IN_COPY, type SignInAgent } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type RemoteSignIn, SIGN_IN_COPY } from "@aftermath/contracts";
+import { type ReactNode, useEffect, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { call } from "@/data/connection";
 import { fill } from "@/chat/moves";
+import { type AgentSignInTarget, useAgentSignIn } from "./use-agent-sign-in";
 
 /*
  * AFT-645: signs the agent in on another of the owner's machines (a server reached over SSH) with a
  * link, no terminal. The other machine runs the agent's own login (Claude Code `claude auth login`,
- * Codex `codex login --device-auth`); this dialog shows its link to open in the owner's browser,
- * Codex's code to enter there, and a field for the code Claude's page gives back. The credentials
+ * Codex `codex login --device-auth`, Antigravity `agy login --no-browser`); this dialog shows its link
+ * to open in the owner's browser, Codex's code to enter there, and a field for the code the other
+ * pages give back. The credentials
  * stay there. If the login cannot start there, the terminal (`ssh -t <alias> … login`) is the way.
  */
 
-const POLL_MS = 1000;
-
-export interface AgentSignInTarget {
-  readonly hostId: string;
-  readonly machine: string;
-  readonly agent: SignInAgent;
-}
+export type { AgentSignInTarget };
 
 /** `{agent}`, `{machine}` filled; for the note beside the picker and the dialog's title. */
 export const signInText = (template: string, t: Pick<AgentSignInTarget, "agent" | "machine">, extra: Record<string, string> = {}): string =>
@@ -50,62 +45,14 @@ export function AgentSignInDialog({
   /** The fallback when the link sign-in cannot run: a terminal with the login typed. */
   readonly terminal?: () => void;
 }) {
-  const [state, setState] = useState<RemoteSignIn | null>(null);
+  const { state, sending, sendFailed, send: sendCode, retry } = useAgentSignIn(target, onDone);
   const [code, setCode] = useState("");
-  const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [sendFailed, setSendFailed] = useState(false);
-  /** Raised to start the sign-in again after it failed. */
-  const [attempt, setAttempt] = useState(0);
-  const doneRef = useRef(onDone);
-  doneRef.current = onDone;
-
-  // Start when opened; read it again every second until it ends.
   useEffect(() => {
-    setState(null);
     setCode("");
     setCopied(false);
-    setSendFailed(false);
-    if (target === null) return;
-    let alive = true;
-    let latest = "";
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const apply = (s: RemoteSignIn) => {
-      if (!alive) return;
-      setState(s);
-      if (s.state === "done") doneRef.current?.();
-      else if (s.state !== "failed") timer = setTimeout(poll, POLL_MS);
-    };
-    const poll = () => {
-      void call((c) => c.GetAgentSignIn({ hostId: target.hostId, signInId: latest })).then((r) => {
-        if (r.ok) apply(r.value);
-        else timer = setTimeout(poll, POLL_MS);
-      });
-    };
-    void call((c) => c.StartAgentSignIn({ hostId: target.hostId, agent: target.agent })).then((r) => {
-      if (!alive) return;
-      if (!r.ok) return setState({ id: "", agent: target.agent, state: "failed", url: null, deviceCode: null, failure: "offline", detail: null });
-      latest = r.value.id;
-      apply(r.value);
-    });
-    return () => {
-      alive = false;
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [target, attempt]);
-
-  const send = () => {
-    if (target === null || state === null || code.trim() === "") return;
-    setSending(true);
-    setSendFailed(false);
-    void call((c) => c.SendAgentSignInCode({ hostId: target.hostId, signInId: state.id, code: code.trim() })).then((r) => {
-      setSending(false);
-      if (r.ok) {
-        setState(r.value);
-        setCode("");
-      } else setSendFailed(true);
-    });
-  };
+  }, [target]);
+  const send = () => sendCode(code, () => setCode(""));
 
   const copyCode = (value: string) => {
     void navigator.clipboard
@@ -202,7 +149,7 @@ export function AgentSignInDialog({
             {state?.state === "done" ? SIGN_IN_COPY.close : state?.state === "failed" ? SIGN_IN_COPY.closeFailed : SIGN_IN_COPY.cancel}
           </Button>
           {state?.state === "failed" ? (
-            <Button type="button" size="sm" data-testid="agent-sign-in-retry" onClick={() => setAttempt((n) => n + 1)}>
+            <Button type="button" size="sm" data-testid="agent-sign-in-retry" onClick={retry}>
               {SIGN_IN_COPY.retry}
             </Button>
           ) : null}

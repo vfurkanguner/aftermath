@@ -1,4 +1,4 @@
-import { type Artifact, ArtifactFailed, type ArtifactFailureReason, type ArtifactShare } from "@aftermath/contracts";
+import { type Artifact, ArtifactFailed, type ArtifactFailureReason, type ArtifactShare, type ArtifactSharing, type SharingChange } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountClient } from "../auth/account-client.js";
@@ -6,7 +6,8 @@ import type { ArtifactsShape } from "./service.js";
 
 /*
  * Sharing an artifact by link: a copy of its newest version goes to the account's server (the auth
- * Worker's `/shares`, kept in R2), which shows it to anyone who has the link and signs in. Nothing
+ * Worker's `/shares`, kept in R2), which shows it to whoever the owner lets in: a new link opens for
+ * nobody else until they do (`sharing`), and only the account's server knows for whom. Nothing
  * leaves this Mac before the owner, or an agent they asked, shares it. Sharing again replaces the
  * copy and keeps the link. An artifact is deleted only once its link has ended.
  */
@@ -16,6 +17,8 @@ export interface ArtifactSharesShape {
   /** Shares the newest version, or puts it behind the link there is. `projectId`: only that project's. */
   readonly share: (id: string, projectId?: string) => Effect.Effect<ArtifactShare, ArtifactFailed>;
   readonly unshare: (id: string, projectId?: string) => Effect.Effect<Artifact, ArtifactFailed>;
+  /** Who the link opens for, after `change` when there is one. */
+  readonly sharing: (id: string, change?: SharingChange) => Effect.Effect<ArtifactSharing, ArtifactFailed>;
   /** Ends the link, then deletes the artifact (`ArtifactsShape.remove`). */
   readonly remove: ArtifactsShape["remove"];
   /** Boot: ends the links of artifacts that went with their project; one that fails is tried at the next. */
@@ -42,6 +45,8 @@ const bodyOf = (pack: Effect.Success<ReturnType<ArtifactsShape["pack"]>>): Uint8
         // The server knows two: a design's screens, and one page.
         kind: pack.artifact.kind === "design" ? "design" : "page",
         title: pack.artifact.title,
+        // Of a new link; an update leaves it as it is.
+        access: "invited",
         files: pack.files.map((f) => ({ path: f.path, size: f.bytes.byteLength })),
         ...(pack.artifact.kind === "design" ? { screens: pack.screens } : {}),
       })}\n`,
@@ -109,6 +114,14 @@ export const makeArtifactShares = (opts: {
         if (row !== undefined) yield* end(row);
         return artifact;
       }).pipe(Effect.uninterruptible, one.withPermits(1)),
+    sharing: (id, change) =>
+      Effect.gen(function* () {
+        const row = yield* rowOf(id);
+        if (row === undefined) return yield* failed("not-found");
+        const r = yield* change === undefined ? ask("GET", row.shareId) : ask("PATCH", row.shareId, Buffer.from(JSON.stringify(change), "utf8"));
+        if (r.sharing !== undefined) return r.sharing;
+        return yield* r.status === 409 ? failed("people-full") : r.status === 400 ? failed("refused") : r.status === NOT_FOUND ? failed("not-found") : refusal(r.status);
+      }).pipe(change === undefined ? (e) => e : (e) => e.pipe(Effect.uninterruptible, one.withPermits(1))),
     remove: (projectId, id) =>
       Effect.gen(function* () {
         yield* artifactOf(id, projectId);

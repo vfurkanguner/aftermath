@@ -1,4 +1,5 @@
-import { normalizePermissions, type Permission } from "@aftermath/contracts";
+import { ACCOUNT_PUSH_SEND_PATH, normalizePermissions, type Permission } from "@aftermath/contracts";
+import { type PushAnswer, pushAnswer, type PushSend } from "../auth/account-client.js";
 
 /*
  * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
@@ -60,6 +61,8 @@ export interface ControlAnswer {
    * `true` is off.
    */
   readonly subscriptionSignIn: boolean;
+  /** How many agents the host's package runs at once (undefined: no limit). */
+  readonly agentsAtOnce?: number | undefined;
   /**
    * Cloud 4: the control plane sent a roster (every member carries `permissions` and `projects`,
    * possibly empty). False for an older control plane: the host then leaves its access table alone.
@@ -103,6 +106,8 @@ export interface ControlClient {
   readonly last: () => ControlAnswer | undefined;
   /** True once the control plane said this host was removed (410): it stops reporting. */
   readonly removed: () => boolean;
+  /** One push to a phone of an account this host admits; undefined when the control plane did not answer. */
+  readonly push: (push: PushSend) => Promise<PushAnswer | undefined>;
 }
 
 const answerOf = (body: unknown): ControlAnswer | undefined => {
@@ -132,7 +137,7 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const owner = b.owner as Record<string, unknown> | null | undefined;
   const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
   const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
-  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true };
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true, agentsAtOnce: typeof b.agentsAtOnce === "number" && b.agentsAtOnce >= 1 ? b.agentsAtOnce : undefined };
 };
 
 export const makeControlClient = (opts: {
@@ -142,6 +147,8 @@ export const makeControlClient = (opts: {
   readonly token: string;
   /** Whether anything is happening now, and the next schedule's time (Unix s) if one is set. */
   readonly activity: () => Activity | Promise<Activity>;
+  /** This host's public Noise key, once its endpoint is up: with it the account's Macs and phones find it. */
+  readonly noisePub?: () => string | undefined;
   readonly fetch?: ControlFetch;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
@@ -182,7 +189,7 @@ export const makeControlClient = (opts: {
     if (!add(e)) waiting.push(e);
   };
 
-  const beat = async (): Promise<boolean> => {
+  const report = async (): Promise<boolean> => {
     if (gone) return false;
     if (pending === undefined && fresh.size > 0) {
       // Growing across restarts too: the wall clock, never below the last one used.
@@ -197,7 +204,8 @@ export const makeControlClient = (opts: {
       activity = { active: true, nextWakeAt: null };
     }
     const { active, nextWakeAt } = activity;
-    const body = { active, nextWakeAt, ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
+    const noisePub = opts.noisePub?.();
+    const body = { active, nextWakeAt, ...(noisePub === undefined ? {} : { noisePub }), ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
     let response: Response;
     try {
       response = await doFetch(`${opts.authUrl}/cloud/host/heartbeat`, {
@@ -236,12 +244,35 @@ export const makeControlClient = (opts: {
     return true;
   };
 
+  /** One report at a time: a call during one joins it, so no report's spend is dropped by another's answer. */
+  let running: Promise<boolean> | undefined;
+  const beat = (): Promise<boolean> => {
+    running ??= report().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+
   const blockedFor = (accountId: string | null): LimitReached | undefined => {
     const nowS = Math.floor(now() / 1000);
     return answer?.limitsReached.find((l) => l.resetsAt > nowS && (l.accountId === null || (accountId !== null && l.accountId === accountId)));
   };
 
-  return { addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
+  const push = async (message: PushSend): Promise<PushAnswer | undefined> => {
+    try {
+      const response = await doFetch(`${opts.authUrl}${ACCOUNT_PUSH_SEND_PATH}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${opts.token}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(message),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      return await pushAnswer(response);
+    } catch {
+      return undefined;
+    }
+  };
+
+  return { push, addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
 };
 
 /** Beats now and then every `everyMs` (one at a time) until stopped or the host is removed. */
@@ -279,4 +310,5 @@ export const spendHooks = (control: ControlClient) => ({
   },
   spent: (s: { readonly accountId: string | undefined; readonly model: string; readonly usd: number }): void =>
     control.addSpend({ accountId: s.accountId ?? null, model: s.model, usd: s.usd }),
+  agentsAtOnce: (): number | undefined => control.last()?.agentsAtOnce,
 });

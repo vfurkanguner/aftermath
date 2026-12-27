@@ -1,4 +1,7 @@
+import { backupDone, backupKeys, restoreFailed } from "./cloud/backups.js";
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
+import { addHours, billing, BILLING_DONE_PATH, buy, cancel, change, newCard, setAuto } from "./cloud/payments.js";
+import { billingDonePage, stripeWebhook } from "./cloud/stripe.js";
 import type { CloudProvider } from "./cloud/provider.js";
 import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
@@ -17,6 +20,7 @@ import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verify
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 import { relayRoute } from "./relay.js";
+import { SHARE_EMAIL_WINDOW_S } from "./share-access.js";
 import { sharePages } from "./share-pages.js";
 import { sharesRoute } from "./shares.js";
 
@@ -72,9 +76,21 @@ const route = async (ctx: Ctx): Promise<Response> => {
     return pathname === "/token" ? token(ctx, nativeApple) : pathname === "/host-token" ? hostToken(ctx) : revoke(ctx);
   }
 
+  if (pathname === "/stripe/webhook" && method === "POST") return stripeWebhook(ctx);
   if (pathname.startsWith("/cloud/")) {
+    if (pathname === BILLING_DONE_PATH && get) return billingDonePage(ctx);
+    if (pathname === "/cloud/billing" && get) return billing(ctx);
+    if (pathname === "/cloud/billing/auto" && method === "PUT") return setAuto(ctx);
+    if (pathname === "/cloud/billing/buy" && method === "POST") return buy(ctx);
+    if (pathname === "/cloud/billing/hours" && method === "POST") return addHours(ctx);
+    if (pathname === "/cloud/billing/change" && method === "POST") return change(ctx);
+    if (pathname === "/cloud/billing/cancel" && method === "POST") return cancel(ctx);
+    if (pathname === "/cloud/billing/card" && method === "POST") return newCard(ctx);
     if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
     if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
+    if (pathname === "/cloud/host/backup" && method === "POST") return backupKeys(ctx);
+    if (pathname === "/cloud/host/backup/done" && method === "POST") return backupDone(ctx);
+    if (pathname === "/cloud/host/backup/failed" && method === "POST") return restoreFailed(ctx);
     if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
     if (pathname === "/cloud/usage" && get) return usage(ctx);
     if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);
@@ -140,7 +156,7 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
   }
 };
 
-/** The daily cleanup (cron): ended links and refresh tokens, Macs 30 days unrefreshed, phones' push tokens 90 days unregistered. */
+/** The daily cleanup (cron): ended links and refresh tokens, Macs 30 days unrefreshed, phones' push tokens 90 days unregistered, yesterday's count of share emails. */
 export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<void> => {
   const nowS = Math.floor(nowMs / 1000);
   await env.DB.batch([
@@ -148,5 +164,6 @@ export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<voi
     env.DB.prepare("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM macs WHERE updated_at <= ?").bind(nowS - MAC_STALE_S),
     env.DB.prepare("DELETE FROM push_devices WHERE updated_at <= ?").bind(nowS - PUSH_DEVICE_STALE_S),
+    env.DB.prepare("DELETE FROM share_emails WHERE sent_at <= ?").bind(nowS - SHARE_EMAIL_WINDOW_S),
   ]);
 };

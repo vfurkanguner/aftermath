@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { cleanup } from "../src/app.js";
 import { CHALLENGE_KEY, CHALLENGE_TTL_S } from "../src/push.js";
+import { fakeCloud } from "./fake-cloud.js";
 import { type ProviderIdentity, p8Key, setup } from "./harness.js";
 
 /*
@@ -121,6 +122,33 @@ describe("/push", () => {
     expect(w.apns[1]!.headers.authorization).toBe(call.headers.authorization);
     expect(w.limitKeys.some((k) => k.startsWith("push:"))).toBe(true);
     expect(w.limitKeys.some((k) => k.startsWith("push-device:"))).toBe(true);
+  });
+
+  it("a cloud host pushes with its control token: as itself, to its owner's phone, until it is removed", async () => {
+    const w = await world();
+    w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.1";
+    const fake = fakeCloud();
+    w.cloud.provider = fake.provider;
+    const mac = await macToken(w, ADA);
+    const made = await jsonCall(w, "POST", "/cloud/hosts", mac, { name: "Ada's cloud" });
+    const hostId = ((await made.json()) as { host: { hostId: string } }).host.hostId;
+    const control = fake.specs()[0]!.secret.AFTERMATH_CONTROL_TOKEN!;
+    // The phone has not named this host: being its owner's is enough.
+    expect((await registerPhone(w, await phoneToken(w, ADA), { token: PHONE })).status).toBe(200);
+    expect((await registerPhone(w, await phoneToken(w, BOB), { token: OTHER_PHONE, hostIds: [hostId] })).status).toBe(200);
+
+    const sent = await send(w, control, { hostId });
+    expect(await sent.json()).toEqual({ status: 200 });
+    expect(w.apns.map((c) => c.body)).toEqual([PAYLOAD]);
+
+    // Not in another host's name, not to a phone of an account it does not admit, not in its own words.
+    expect((await send(w, control, { hostId: "host-ada-mac" })).status).toBe(403);
+    expect((await send(w, control, { hostId, token: OTHER_PHONE })).status).toBe(403);
+    expect((await send(w, control, { hostId, payload: JSON.stringify({ aps: { alert: { title: "Hi", body: "Mine" } } }) })).status).toBe(400);
+    expect((await send(w, "not-a-real-control-token-at-all", { hostId })).status).toBe(401);
+    w.sqlite.prepare("UPDATE cloud_hosts SET state = 'removing'").run();
+    expect((await send(w, control, { hostId })).status).toBe(401);
+    expect(w.apns).toHaveLength(1);
   });
 
   it("a stranger's token is refused, registered or not, and nothing reaches APNs", async () => {

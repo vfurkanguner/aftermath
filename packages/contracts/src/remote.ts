@@ -326,12 +326,10 @@ export const ADD_DEVICE_COPY = {
     title: "Add your own server",
     body: "Start Aftermath on the server. It prints a link; paste it here.",
     add: "Add server",
-    orCloud: "Use a cloud host",
+    orCloud: "Use Aftermath Cloud",
     connecting: "Connecting to the server…",
     doneTitle: "Server added",
     doneBody: "It shows under Machines.",
-    cloudDoneTitle: "Your cloud host is starting",
-    cloudDoneBody: "It takes about a minute. It shows under Machines, where you can open it when it is ready.",
   },
   /** The staged check after a Mac could not be reached: each check, and what fixes it. */
   checks: {

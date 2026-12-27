@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -10,7 +11,8 @@ import type { AccountServiceShape } from "./account-service.js";
  * AFT-645: the agent's own sign-in on this machine, started by the owner from another of their
  * machines (a server reached over SSH): no terminal. The agent's CLI runs its login here in a PTY
  * (as Settings › Accounts' login terminal does, with the default account's env): Claude Code's
- * `claude auth login`, Codex's `codex login --device-auth`. Its output is read for the link to open
+ * `claude auth login`, Codex's `codex login --device-auth`, Antigravity's `agy login --no-browser`.
+ * Its output is read for the link to open
  * in the owner's browser (and Codex's device code); a login that asks for the code the browser
  * shows gets it pasted. The credentials it writes stay here, in this user's own agent config.
  *
@@ -59,7 +61,9 @@ export const readLoginOutput = (agent: SignInAgent, raw: string): { url: string 
   const url = URL_RE.exec(text)?.[0]?.replace(/[).,;]+$/, "") ?? null;
   const afterUrl = url === null ? "" : text.slice(text.indexOf(url) + url.length);
   const deviceCode = agent === "codex" ? (DEVICE_CODE_RE.exec(afterUrl)?.[1] ?? DEVICE_CODE_RE.exec(text)?.[1] ?? null) : null;
-  return { url, deviceCode, asksForCode: agent !== "codex" && url !== null && PASTE_RE.test(text) };
+  // `agy login --no-browser` always waits for the page's code: its link is enough, whatever its prompt says.
+  const pastes = agent === "antigravity" || (agent === "claude" && PASTE_RE.test(text));
+  return { url, deviceCode, asksForCode: url !== null && pastes };
 };
 
 const lastLine = (raw: string): string | null => {
@@ -140,29 +144,31 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
       }
       const s: Session = { id: randomUUID(), agent, state: "started", failure: null, output: "", proc: null, endedAt: null, timer: null, waiters: new Set() };
       sessions.set(s.id, s);
-      const proc = yield* config.spawnLogin(agent).pipe(Effect.orElseSucceed(() => null));
-      if (proc === null) {
-        end(s, "failed", "cli-missing");
-        return view(s);
-      }
-      s.proc = proc;
-      proc.onData((chunk) => {
-        if (s.endedAt !== null) return;
-        s.output = (s.output + chunk).slice(-OUTPUT_MAX);
-        if (s.state === "started" && readLoginOutput(agent, s.output).asksForCode) s.state = "waiting-for-code";
-        notify(s);
-      });
-      proc.onExit((code) => {
-        if (s.endedAt !== null) return;
-        if (code !== 0) return end(s, "failed", "exited");
-        const after = config.afterDone?.(agent) ?? Effect.void;
-        Effect.runFork(after.pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => end(s, "done", null)))));
-      });
       s.timer = setTimeout(() => {
         end(s, "failed", "timed-out");
-        proc.kill();
+        s.proc?.kill();
       }, timeoutMs);
       s.timer.unref?.();
+      const attach = (proc: LoginProcess | null) => {
+        if (proc === null) return end(s, "failed", "cli-missing");
+        // Replaced or timed out while the CLI was being installed.
+        if (s.endedAt !== null) return proc.kill();
+        s.proc = proc;
+        proc.onData((chunk) => {
+          if (s.endedAt !== null) return;
+          s.output = (s.output + chunk).slice(-OUTPUT_MAX);
+          if (s.state === "started" && readLoginOutput(agent, s.output).asksForCode) s.state = "waiting-for-code";
+          notify(s);
+        });
+        proc.onExit((code) => {
+          if (s.endedAt !== null) return;
+          if (code !== 0) return end(s, "failed", "exited");
+          const after = config.afterDone?.(agent) ?? Effect.void;
+          Effect.runFork(after.pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => end(s, "done", null)))));
+        });
+      };
+      // Not awaited: installing a missing CLI first takes longer than the asking machine waits.
+      Effect.runFork(config.spawnLogin(agent).pipe(Effect.orElseSucceed(() => null), Effect.map(attach)));
       // Answer once the link is known (or the login already ended), at most a few seconds.
       yield* Effect.callback<void>((resume) => {
         const check = () => {
@@ -215,22 +221,49 @@ export const findOnPath = (file: string, path: string | undefined): string | nul
   return null;
 };
 
+/** An install that hangs is stopped after this (the sign-in then says the CLI is missing). */
+const INSTALL_TIMEOUT_MS = 5 * 60_000;
+
+/** Runs a CLI's installer to its end, whatever that is: whether the CLI is there then says how it went. */
+const runInstall = (install: { readonly file: string; readonly args: ReadonlyArray<string>; readonly env: NodeJS.ProcessEnv }): Effect.Effect<void> => {
+  const home = install.env.HOME;
+  // `npm i -g` writes to its prefix: the user's own, not the image's root-owned one.
+  const env = home === undefined ? install.env : { ...install.env, NPM_CONFIG_PREFIX: join(home, ".local") };
+  return Effect.callback<void>((resume) => {
+    const child = spawn(install.file, [...install.args], { env, cwd: home, stdio: "ignore", timeout: INSTALL_TIMEOUT_MS });
+    child.once("error", () => resume(Effect.void));
+    child.once("exit", () => resume(Effect.void));
+  });
+};
+
+/** Wide enough that no sign-in link is broken over two lines (Google's run past 200 characters). */
+const LOGIN_COLS = 4_000;
+
 /**
  * The real login: the default account's `login` command (the same file, args and env as Settings ›
- * Accounts' login terminal), Codex with `--device-auth` so it needs no browser on this machine.
+ * Accounts' login terminal), in the form that needs no browser on this machine: Codex with
+ * `--device-auth`, Antigravity with its pasted code. `installMissing` (an Aftermath Cloud host, whose
+ * image ships neither Codex nor Antigravity): a CLI that is not there is installed first, with the
+ * vendor's own installer, into `~/.local`. On the owner's own machine nothing is installed unasked.
  */
 export const ptyLogin =
-  (accounts: Pick<AccountServiceShape, "defaultFor" | "terminalCommand">): SpawnLogin =>
+  (accounts: Pick<AccountServiceShape, "defaultFor" | "terminalCommand">, installMissing = false): SpawnLogin =>
   (agent) =>
     Effect.gen(function* () {
       const account = yield* accounts.defaultFor(agent);
-      const { command } = yield* accounts.terminalCommand(account.id, "login").pipe(Effect.orElseSucceed(() => ({ command: null })));
+      const { command } = yield* accounts.terminalCommand(account.id, agent === "antigravity" ? "login-code" : "login").pipe(Effect.orElseSucceed(() => ({ command: null })));
       if (command === null) return null;
-      const file = findOnPath(command.file, command.env.PATH);
+      const find = () => findOnPath(command.file, command.env.PATH);
+      let file = find();
+      if (file === null && installMissing) {
+        const { command: install } = yield* accounts.terminalCommand(account.id, "install").pipe(Effect.orElseSucceed(() => ({ command: null })));
+        if (install !== null) yield* runInstall(install);
+        file = find();
+      }
       if (file === null) return null;
       const args = agent === "codex" ? [...command.args, "--device-auth"] : [...command.args];
       return yield* Effect.try(() => {
-        const pty = ptySpawn(file, args, { name: "xterm-256color", cols: 200, rows: 40, cwd: command.env.HOME ?? process.cwd(), env: { ...command.env, BROWSER: "true" } });
+        const pty = ptySpawn(file, args, { name: "xterm-256color", cols: LOGIN_COLS, rows: 40, cwd: command.env.HOME ?? process.cwd(), env: { ...command.env, BROWSER: "true" } });
         const proc: LoginProcess = {
           onData: (cb) => void pty.onData(cb),
           onExit: (cb) => void pty.onExit(({ exitCode }) => cb(exitCode)),

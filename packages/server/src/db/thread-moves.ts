@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import type { MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import type { MoveAway, MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import type { Pause } from "./queued-messages.js";
 
 /*
  * Thread move (migration 0048): one row per move and side (`out` on the source, `in` on the
@@ -42,18 +43,59 @@ export interface MoveRow {
   readonly worktreeId: string | null;
   /** Source (0050): an aborted push whose target has not yet confirmed the abort (retried). */
   readonly peerAbort: boolean;
+  /** 0107: what the thread goes on with (`MoveStart` on the source, the manifest's `start` on the target). */
+  readonly start: string | null;
+  /** 0107, source: followed on the machine it went to; what it does there (`AwayRow`). */
+  readonly follow: boolean;
+  readonly away: string | null;
+  /** 0107, source: brought back once it is done there. */
+  readonly home: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
+
+/** What a push from here still has to say or do about the thread's own turn (`start`, JSON). */
+export interface MoveStart {
+  /** The first message of a thread made to run there. */
+  readonly first?: { readonly text: string; readonly attachments: ReadonlyArray<string> };
+  /** It was working: its step ends first. `stopped` once known: whether a turn was cut for the move. */
+  readonly running?: boolean;
+  readonly stopped?: boolean;
+  /** What a cut turn is sent again when its agent had not read the message yet; absent: it goes on. */
+  readonly say?: string;
+  /** What held the queue back before the move. */
+  readonly pause?: Pause;
+  /** The queued messages that went along; ones queued later did not. */
+  readonly queued?: ReadonlyArray<string>;
+}
+export const startOf = (r: Pick<MoveRow, "start">): MoveStart | null => {
+  try {
+    return r.start === null ? null : (JSON.parse(r.start) as MoveStart);
+  } catch {
+    return null;
+  }
+};
+
+/** `away` as stored: the view plus how far this machine's copy of the conversation is. */
+export interface AwayRow extends MoveAway {
+  readonly seq: number;
+}
+export const awayOf = (r: Pick<MoveRow, "away">): AwayRow | null => {
+  try {
+    return r.away === null ? null : (JSON.parse(r.away) as AwayRow);
+  } catch {
+    return null;
+  }
+};
 
 const COLUMNS = `move_id AS moveId, direction, mode, thread_id AS threadId, source_thread_id AS sourceThreadId,
   thread_ids AS threadIds, peer_thread_id AS peerThreadId,
   title, peer_name AS peerName, peer_host_id AS peerHostId, state, bytes_done AS bytesDone,
   bytes_total AS bytesTotal, error, manifest, imported, resumed, worktree_removed AS worktreeRemoved,
-  worktree_id AS worktreeId, peer_abort AS peerAbort, created_at AS createdAt, updated_at AS updatedAt`;
+  worktree_id AS worktreeId, peer_abort AS peerAbort, start, follow, away, home, created_at AS createdAt, updated_at AS updatedAt`;
 
-type Raw = Omit<MoveRow, "resumed" | "worktreeRemoved" | "peerAbort"> & { resumed: number; worktreeRemoved: number; peerAbort: number };
-const toRow = (r: Raw): MoveRow => ({ ...r, resumed: r.resumed !== 0, worktreeRemoved: r.worktreeRemoved !== 0, peerAbort: r.peerAbort !== 0 });
+type Raw = Omit<MoveRow, "resumed" | "worktreeRemoved" | "peerAbort" | "follow" | "home"> & { follow: number; home: number; resumed: number; worktreeRemoved: number; peerAbort: number };
+const toRow = (r: Raw): MoveRow => ({ ...r, resumed: r.resumed !== 0, worktreeRemoved: r.worktreeRemoved !== 0, peerAbort: r.peerAbort !== 0, follow: r.follow !== 0, home: r.home !== 0 });
 
 export const insert = (r: {
   readonly moveId: string;
@@ -67,14 +109,18 @@ export const insert = (r: {
   readonly state: string;
   readonly bytesTotal: number;
   readonly manifest: string | null;
+  readonly start?: string | null;
+  readonly follow?: boolean;
+  readonly home?: boolean;
   readonly now: number;
 }) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
     sql`INSERT INTO thread_moves (move_id, direction, mode, thread_id, source_thread_id, thread_ids, title, peer_name, peer_host_id,
-          state, bytes_total, manifest, created_at, updated_at)
+          state, bytes_total, manifest, start, follow, home, created_at, updated_at)
         VALUES (${r.moveId}, ${r.direction}, ${r.mode}, ${r.threadId}, ${r.sourceThreadId},
           ${r.threadIds === undefined ? null : JSON.stringify(r.threadIds)}, ${r.title}, ${r.peer.name},
-          ${r.peer.hostId}, ${r.state}, ${r.bytesTotal}, ${r.manifest}, ${r.now}, ${r.now})
+          ${r.peer.hostId}, ${r.state}, ${r.bytesTotal}, ${r.manifest}, ${r.start ?? null},
+          ${r.follow === true ? 1 : 0}, ${r.home === true ? 1 : 0}, ${r.now}, ${r.now})
         ON CONFLICT (move_id, direction) DO NOTHING`,
   ).pipe(Effect.asVoid, Effect.orDie);
 
@@ -136,6 +182,10 @@ export const update = (
     peerThreadId: string | null;
     worktreeId: string | null;
     peerAbort: boolean;
+    start: string | null;
+    follow: boolean;
+    away: string | null;
+    home: boolean;
   }>,
   now: number,
 ) =>
@@ -159,6 +209,10 @@ export const update = (
     if (patch.peerThreadId !== undefined) set("peer_thread_id", patch.peerThreadId);
     if (patch.worktreeId !== undefined) set("worktree_id", patch.worktreeId);
     if (patch.peerAbort !== undefined) set("peer_abort", patch.peerAbort ? 1 : 0);
+    if (patch.start !== undefined) set("start", patch.start);
+    if (patch.follow !== undefined) set("follow", patch.follow ? 1 : 0);
+    if (patch.away !== undefined) set("away", patch.away);
+    if (patch.home !== undefined) set("home", patch.home ? 1 : 0);
     set("updated_at", now);
     return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
   }).pipe(Effect.asVoid, Effect.orDie);
@@ -206,6 +260,16 @@ export const takeAgentNote = (threadId: string) =>
     ),
   ).pipe(Effect.orDie);
 
+const awayView = (r: MoveRow): Pick<ThreadMoveView, "away" | "home"> => {
+  const away = r.direction === "out" ? awayOf(r) : null;
+  // It was sent working: that is what it does until the first look there.
+  const first = away === null && r.follow && r.direction === "out" && (r.state === "committed" || r.state === "done");
+  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line } }), ...(r.home ? { home: true } : {}) };
+};
+const messageOf = (r: MoveRow): Pick<ThreadMoveView, "message"> => {
+  const text = r.direction === "out" && r.state === "moving" ? startOf(r)?.first?.text : undefined;
+  return text === undefined ? {} : { message: text };
+};
 /** What the UI shows for a row. */
 export const toView = (r: MoveRow): ThreadMoveView => ({
   moveId: r.moveId,
@@ -219,10 +283,15 @@ export const toView = (r: MoveRow): ThreadMoveView => ({
   bytesTotal: r.bytesTotal,
   error: r.error,
   ...(r.direction === "out" && r.peerThreadId !== null ? { peerThreadId: r.peerThreadId } : {}),
+  ...awayView(r),
+  ...messageOf(r),
+  at: r.createdAt,
 });
 
 const viewState = (r: MoveRow): MoveViewState => {
   if (r.direction === "out") {
+    const start = r.state === "moving" ? startOf(r) : null;
+    if (start?.running === true && start.stopped === undefined) return "finishing";
     if (r.state === "moving") return r.bytesDone > 0 ? "transferring" : "preparing";
     if (r.state === "aborted") return r.error === null ? "cancelled" : "failed";
     return "done";

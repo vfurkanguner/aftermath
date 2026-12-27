@@ -17,12 +17,16 @@ import { bearer, unauthorized } from "./oidc.js";
  * admits: its paired devices' and invited guests' verified accounts. Each listed Mac carries
  * `relay: { url }`, where devices reach its room (`RELAY_URL`, else this Worker), so moving the
  * relay elsewhere changes no app.
+ *
+ * Aftermath Cloud hosts are listed too, for their owner and for the members of their team: they
+ * write no row (they sign in to no account), the control plane knows their address and the key they
+ * reported (`cloud/hosts.ts`).
  */
 
 export const MAC_STALE_S = 30 * 24 * 60 * 60;
 export const MACS_PER_ACCOUNT = 50;
 const HOST_ID = /^[A-Za-z0-9_-]{8,128}$/;
-const NOISE_PUB = /^[A-Za-z0-9+/_-]{40,100}={0,2}$/;
+export const NOISE_PUB = /^[A-Za-z0-9+/_-]{40,100}={0,2}$/;
 const NAME_MAX = 100;
 const ROUTES_JSON_MAX = 8192;
 const ROUTES_MAX = 32;
@@ -59,7 +63,16 @@ export const listMacs = async (ctx: Ctx): Promise<Response> => {
     .bind(who.sub, ctx.nowS - MAC_STALE_S)
     .all<MacRow>();
   const relayUrl = relayUrlOf(ctx);
-  return json(200, { macs: results.map((row) => view(row, relayUrl)) });
+  const cloud = await ctx.env.DB.prepare(
+    `SELECT h.id AS host_id, h.name, h.noise_pub, h.public_host, COALESCE(h.last_seen_at, h.created_at) AS updated_at FROM cloud_hosts h
+     LEFT JOIN team_members m ON h.owner_kind = 'team' AND m.team_id = h.owner_id AND m.account_id = ?
+     WHERE ((h.owner_kind = 'account' AND h.owner_id = ?) OR m.account_id IS NOT NULL)
+       AND h.noise_pub IS NOT NULL AND h.public_host IS NOT NULL AND h.state NOT IN ('failed', 'removing') ORDER BY h.created_at`,
+  )
+    .bind(who.sub, who.sub)
+    .all<Omit<MacRow, "routes_json"> & { public_host: string }>();
+  const hosts = cloud.results.map((row) => ({ ...row, routes_json: JSON.stringify([`wss://${row.public_host}/noise?kind=cloud`]) }));
+  return json(200, { macs: [...results, ...hosts].map((row) => view(row, relayUrl)) });
 };
 
 type Parsed = { ok: true; name: string; noisePub: string; routesJson: string; relayAccessJson: string } | { ok: false; message: string };

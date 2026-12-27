@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { AGENT_SIGN_IN_PATH, isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
+import { AGENT_SIGN_IN_PATH, isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_PROJECT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
@@ -56,6 +56,11 @@ const offsetOf = (url: URL): number | null => {
   return Number(raw);
 };
 
+const afterOf = (url: URL): number | undefined => {
+  const raw = url.searchParams.get("after");
+  return raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : undefined;
+};
+
 export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
   HttpRouter.use((router) =>
     router.add(
@@ -72,6 +77,7 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         const method = request.method;
         const body = () => Effect.promise(() => readJson(incoming));
         if (path === THREAD_MOVE_READY_PATH && method === "GET") return answer(yield* r.ready(caller.value, (url.searchParams.get("agent") ?? "").slice(0, 40)));
+        if (path === THREAD_MOVE_PROJECT_PATH && method === "POST") return answer(yield* r.project(caller.value, yield* body()));
         // AFT-645: the agent's sign-in here: POST start, GET /<id>, POST /<id>/code.
         if (path === AGENT_SIGN_IN_PATH && method === "POST") return answer(yield* r.signInStart(caller.value, yield* body()));
         if (path.startsWith(`${AGENT_SIGN_IN_PATH}/`)) {
@@ -101,8 +107,9 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         }
         if (`/${segments.slice(0, 2).join("/")}` === THREAD_MOVE_IN_PATH && side === "in") {
           if (id === undefined && method === "POST") return answer(yield* r.inBegin(caller.value, yield* body()));
-          if (id !== undefined && rest === undefined && method === "GET") return caller.value.isOwner ? answer(yield* r.inStatus(id)) : HttpServerResponse.empty({ status: 404 });
+          if (id !== undefined && rest === undefined && method === "GET") return caller.value.isOwner ? answer(yield* r.inStatus(id, afterOf(url))) : HttpServerResponse.empty({ status: 404 });
           if (id !== undefined && rest === "import" && method === "POST") return caller.value.isOwner ? answer(yield* r.inImport(id)) : HttpServerResponse.empty({ status: 404 });
+          if (id !== undefined && rest === "message" && method === "POST") return answer(yield* r.inMessage(caller.value, id, yield* body()));
           if (id !== undefined && rest === "commit" && method === "POST") return answer(yield* r.inCommit(caller.value, id));
           if (id !== undefined && rest === "abort" && method === "POST") return answer(yield* r.inAbort(caller.value, id));
           if (id !== undefined && rest !== undefined && isMovePartName(rest) && method === "PUT") {

@@ -1,8 +1,12 @@
+import { Option, Schema } from "effect";
 import {
+  ArtifactSharing,
   ACCOUNT_CLOUD_BOARDS_PATH,
   ACCOUNT_CLOUD_HOSTS_PATH,
   ACCOUNT_CLOUD_LIMITS_PATH,
+  ACCOUNT_CLOUD_BILLING_PATH,
   ACCOUNT_CLOUD_USAGE_PATH,
+  type CloudSize,
   ACCOUNT_DESKTOP_CLIENT,
   ACCOUNT_DIRECTORY_PATH,
   ACCOUNT_DISCOVERY_PATH,
@@ -55,6 +59,8 @@ export interface CloudHostRow {
   readonly state: CloudHostState;
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
+  /** Asleep, and its package has no hours left or ended. */
+  readonly held?: "hours" | "package";
   /** Cloud 4d: the team that owns it (null: a personal host, or an older control plane). */
   readonly teamId?: string | null;
 }
@@ -95,6 +101,7 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
     teamId: teamOf(r.owner),
     state: r.state as CloudHostState,
     detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
+    ...(r.held === "hours" || r.held === "package" ? { held: r.held } : {}),
     limitsReached: limits.flatMap((l): CloudLimitReached[] => {
       const v = l as Record<string, unknown> | null;
       if (v === null || typeof v !== "object" || !(PERIODS as readonly unknown[]).includes(v.period)) return [];
@@ -102,6 +109,22 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
       return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as CloudLimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
     }),
   };
+};
+
+/** What came of a push the auth Worker was handed: Apple's status, or the Worker's own refusal. */
+export interface PushAnswer {
+  readonly status: number;
+  readonly reason?: string | undefined;
+  readonly relayRefused?: boolean | undefined;
+}
+
+/** Reads `/push/send`'s answer. */
+export const pushAnswer = async (response: Response): Promise<PushAnswer> => {
+  // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
+  if (!response.ok) return { status: response.status, relayRefused: true };
+  const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
+  if (typeof body?.status !== "number") return { status: 0 };
+  return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
 };
 
 /** What `/push/send` takes: the sending host, the phone's APNs token, the APNs headers it may set and the body. */
@@ -150,16 +173,24 @@ export interface AccountClient {
    */
   readonly sharedBoards: (remote: string) => Promise<readonly SharedBoard[] | undefined>;
   /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
-  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
+  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | "no-hours" | "no-package" | undefined>;
   /**
    * Cloud 3: creates a cloud host on the control plane, or says why not (`status` 0: no answer or
    * not signed in; `message`: the control plane's words).
    */
-  readonly createCloudHost: (name: string) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  readonly createCloudHost: (name: string, size?: CloudSize) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
   readonly cloudUsage: () => Promise<unknown>;
+  /** The cloud packages and what is sold (the Worker's answer, decoded by the caller). */
+  readonly cloudBilling: (teamId?: string) => Promise<unknown>;
+  /** Buys or changes a package (`/cloud/billing/<path>`): the Worker's answer, or why not. */
+  readonly cloudBillingRequest: (
+    method: "POST" | "PUT",
+    path: "buy" | "hours" | "change" | "cancel" | "card" | "auto",
+    body: Record<string, unknown>,
+  ) => Promise<{ readonly ok: true; readonly body: Record<string, unknown> } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /**
    * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
    * (checked by the caller), null when the team set none, undefined when it could not be read.
@@ -178,16 +209,17 @@ export interface AccountClient {
    * Apple's status and reason, or the Worker's own refusal (403 not this account's device, 429, 503);
    * undefined when not signed in or the Worker did not answer. Never logs the token or payload.
    */
-  readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined; readonly relayRefused?: boolean | undefined } | undefined>;
+  readonly pushSend: (push: PushSend) => Promise<PushAnswer | undefined>;
   /**
    * Artifacts shared by link: makes a share (`POST`, no id), replaces its files, or ends it. The
-   * Worker's status (0: no answer; 401: not signed in), and the share after one is stored.
+   * Worker's status (0: no answer; 401: not signed in), and the share after one is stored. `GET` and
+   * `PATCH` read and change who a link opens for (`sharing`).
    */
   readonly shareRequest: (
-    method: "POST" | "PUT" | "DELETE",
+    method: "POST" | "PUT" | "DELETE" | "GET" | "PATCH",
     id: string | null,
     body?: Uint8Array,
-  ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string } }>;
+  ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string }; readonly sharing?: ArtifactSharing }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -195,6 +227,7 @@ export interface AccountClient {
 }
 
 const FETCH_TIMEOUT_MS = 10_000;
+const readSharing = Schema.decodeUnknownOption(ArtifactSharing);
 /** A share carries up to 32 MB. */
 const UPLOAD_TIMEOUT_MS = 3 * 60_000;
 
@@ -203,6 +236,7 @@ const ACCESS_MARGIN_MS = 60_000;
 const DEFAULT_ACCESS_TTL_S = 3600;
 const MS_PER_SECOND = 1000;
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_PAYMENT_REQUIRED = 402;
 
 const HTTP_BAD_REQUEST = 400;
 
@@ -314,11 +348,15 @@ export const makeAccountClient = (opts: {
           method,
           headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/octet-stream" }) },
           ...(body === undefined ? {} : { body: body as RequestInit["body"] }),
-          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+          signal: AbortSignal.timeout(method === "GET" ? FETCH_TIMEOUT_MS : UPLOAD_TIMEOUT_MS),
         }).catch(() => undefined),
       );
       // The refresh token was refused meanwhile: no longer signed in. Else the Worker did not answer.
       if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0 };
+      if (method === "GET" || method === "PATCH") {
+        const sharing = response.ok ? readSharing(await response.json().catch(() => null)) : Option.none();
+        return Option.isSome(sharing) ? { status: response.status, sharing: sharing.value } : { status: response.ok ? 0 : response.status };
+      }
       const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
       const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
       return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };
@@ -395,17 +433,19 @@ export const makeAccountClient = (opts: {
       );
       if (response?.ok !== true) {
         opts.log(`[account] a cloud host was not woken (${response?.status ?? "no answer"})`);
-        return undefined;
+        if (response?.status !== HTTP_PAYMENT_REQUIRED) return undefined;
+        const why = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        return why?.error === "package_needed" ? "no-package" : "no-hours";
       }
       const body = (await response.json().catch(() => null)) as { host?: unknown } | null;
       return cloudHostOf(body?.host);
     },
-    createCloudHost: async (name) => {
+    createCloudHost: async (name, size) => {
       const response = await withAccess((token) =>
         call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name, ...(size === undefined ? {} : { size }) }),
         }),
       );
       const body = (await response?.json().catch(() => null)) as { host?: unknown; error_description?: unknown } | null;
@@ -462,6 +502,22 @@ export const makeAccountClient = (opts: {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
       return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
     },
+    cloudBilling: async (teamId) => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}${teamId === undefined ? "" : `?teamId=${encodeURIComponent(teamId)}`}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
+    },
+    cloudBillingRequest: async (method, path, body) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_BILLING_PATH}/${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify(body),
+        }),
+      );
+      const answer = (await response?.json().catch(() => null)) as Record<string, unknown> | null;
+      if (response?.ok === true && answer !== null) return { ok: true as const, body: answer };
+      return { ok: false as const, status: response?.status ?? 0, message: typeof answer?.error_description === "string" ? answer.error_description : "" };
+    },
     setCloudLimit: async (period, usd) => {
       const response = await withAccess((token) =>
         call(`${opts.authUrl}${ACCOUNT_CLOUD_LIMITS_PATH}`, {
@@ -483,11 +539,7 @@ export const makeAccountClient = (opts: {
         }),
       );
       if (response === undefined) return undefined;
-      // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
-      if (!response.ok) return { status: response.status, relayRefused: true };
-      const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
-      if (typeof body?.status !== "number") return { status: 0 };
-      return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
+      return pushAnswer(response);
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));

@@ -72,6 +72,7 @@ import {
 import { clockText, laterChoices, laterText, orderNodes, setThreadsView, type SortBy, useThreadsView } from "./sidebar-view";
 import { currentWorkspaceOf, useWorkspaceState } from "./workspace-store";
 import { SubagentLines } from "./subagent-lines";
+import { ThreadPlaceIcon, useAwayState } from "./thread-place";
 
 /*
  * The sidebar's thread rows (Threads-by-project.dc.html): a thread and the threads under it as a
@@ -304,6 +305,7 @@ function RowMeta({ thread, marked, triage }: { thread: Thread; marked: boolean; 
         </span>
       )}
       {marked ? null : <RowTime text={later?.state === "later" ? laterText(later, now) : shortAgo(thread.updatedAt, now)} />}
+      <ThreadPlaceIcon thread={thread} />
     </span>
   );
 }
@@ -441,7 +443,10 @@ const ThreadRow = memo(function ThreadRow({
   // Guest links are the host owner's; a paired member's call would be refused.
   const hostOwner = useIsHostOwner();
   const archived = thread.archivedAt !== undefined;
-  const mark = rowMark(rowGlyph(thread), parent?.collapsedLamp ?? null);
+  const away = useAwayState(thread);
+  // Sent to another machine: what it does there.
+  const own = away === "working" ? "running" : away === "asking" ? "needs-you" : away === "failed" ? "failed" : rowGlyph(thread);
+  const mark = rowMark(own, parent?.collapsedLamp ?? null);
   const marked = mark.state !== "idle";
   /** Set by the menu's Rename and Move: the menu must not take focus back from what they open. */
   const renaming = useRef(false);
@@ -498,7 +503,7 @@ const ThreadRow = memo(function ThreadRow({
       data-tree-id={thread.id}
       data-status={thread.status}
       // The chat's own state: its mark may be a folded card chat's (`rowMark`).
-      data-own-state={rowGlyph(thread)}
+      data-own-state={own}
       data-pinned={pinned ? "true" : "false"}
       // The full title (truncated in the row), status, agent and last activity on hover.
       title={hoverText}

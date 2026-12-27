@@ -15,6 +15,7 @@ interface Server {
   location: string;
   labels: Record<string, string>;
   user_data: string;
+  firewalls: number[];
   volumes: number[];
   public_net: { ipv4: { id: number; ip: string } | null };
 }
@@ -50,6 +51,9 @@ export const fakeHetzner = () => {
   const volumes = new Map<number, Volume>();
   const ips = new Map<number, PrimaryIp>();
   const images = new Map<number, Image>();
+  const firewalls = new Map<number, { id: number; name: string; rules: { port?: string }[] }>();
+  /** Types no location has any more. */
+  const retired = new Set<string>();
   const actions = new Map<number, { polls: number; error?: { code: string; message: string } }>();
   /** `type@location` pairs that are sold out. */
   const unavailable = new Set<string>();
@@ -95,6 +99,13 @@ export const fakeHetzner = () => {
       const s = servers.get(Number(m[1]));
       return s === undefined ? err(404, "not_found") : Response.json({ server: s });
     }
+    if (method === "GET" && path === "/firewalls") return Response.json({ firewalls: [...firewalls.values()].filter((f) => f.name === query.get("name")) });
+    if (method === "POST" && path === "/firewalls") {
+      if ([...firewalls.values()].some((f) => f.name === body.name)) return err(409, "uniqueness_error");
+      const f = { id: nextId++, name: String(body.name), rules: body.rules as { port?: string }[] };
+      firewalls.set(f.id, f);
+      return Response.json({ firewall: f, actions: [] }, { status: 201 });
+    }
     if (method === "POST" && path === "/volumes") {
       if (badLabels(body.labels)) return err(422, "invalid_input", "label values must begin and end with an alphanumeric character");
       if ([...volumes.values()].some((v) => v.name === body.name)) return err(409, "uniqueness_error");
@@ -114,6 +125,7 @@ export const fakeHetzner = () => {
       if (!SERVER_NAME.test(String(body.name))) return err(422, "invalid_input", "server name must be a valid hostname");
       const type = String(body.server_type);
       const location = String(body.location);
+      if (retired.has(type)) return err(422, "invalid_input", "unsupported location for server type");
       if (unavailable.has(`${type}@${location}`)) return err(412, "resource_unavailable", `server type ${type} is not available in ${location}`);
       const net = body.public_net as { ipv4?: number };
       const ip = net.ipv4 === undefined ? undefined : ips.get(net.ipv4);
@@ -135,6 +147,7 @@ export const fakeHetzner = () => {
         labels: body.labels as Record<string, string>,
         user_data: String(body.user_data ?? ""),
         volumes: vols,
+        firewalls: ((body.firewalls as { firewall: number }[]) ?? []).map((f) => f.firewall),
         public_net: { ipv4: { id: ip.id, ip: ip.ip } },
       };
       servers.set(s.id, s);
@@ -216,5 +229,5 @@ export const fakeHetzner = () => {
     return handle(method, path, url.searchParams, body);
   }) as typeof fetch;
 
-  return { fetch: fetchFn, servers, volumes, ips, images, unavailable, failNext, requests };
+  return { fetch: fetchFn, servers, volumes, ips, images, firewalls, retired, unavailable, failNext, requests };
 };

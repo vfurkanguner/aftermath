@@ -21,6 +21,12 @@ export interface D1Database {
   batch(statements: D1PreparedStatement[]): Promise<D1Result[]>;
 }
 
+/** An R2 bucket binding (`r2_buckets`): what deleting a host's backups needs. */
+export interface BackupBucket {
+  list(options: { prefix: string; limit?: number }): Promise<{ objects: { key: string }[] }>;
+  delete(keys: string[]): Promise<void>;
+}
+
 /** Cloudflare Email Sending's Workers binding (`send_email`). Throws when the send fails. */
 export interface SendEmail {
   send(message: { to: string; from: { email: string; name?: string }; subject: string; text: string; html: string }): Promise<unknown>;
@@ -98,13 +104,37 @@ export interface Env {
   CLOUD_IMAGE?: string;
   /** Minutes without activity before a new cloud host sleeps (default 30). */
   CLOUD_IDLE_MINUTES?: string;
+  /** The packages sold, per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month costs: `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`. Unset: hosts are free. */
+  CLOUD_PACKAGES?: string;
+  /** Stripe's secret (or restricted) key (secret): set with `CLOUD_PACKAGES`, a host needs a package. */
+  STRIPE_SECRET_KEY?: string;
+  /** The signing secret of the webhook endpoint `/stripe/webhook` (secret). */
+  STRIPE_WEBHOOK_SECRET?: string;
+  /** `managed`: Stripe is the seller and handles tax (Managed Payments); `automatic`: Stripe Tax counts it, the company files it; unset: none. */
+  STRIPE_TAX?: string;
+  /** The Stripe tax code of what is sold. */
+  STRIPE_TAX_CODE?: string;
+  /** The R2 bucket of cloud hosts' daily backups (binding); backups are on once this and every `BACKUP_*` is set. */
+  BACKUPS?: BackupBucket;
+  /** That bucket's name. */
+  BACKUP_BUCKET?: string;
+  /** The Cloudflare account that holds it. */
+  BACKUP_ACCOUNT_ID?: string;
+  /** The access key id of an R2 token with Object Read & Write on that bucket only: hosts' short-lived keys are derived from it. */
+  BACKUP_PARENT_KEY_ID?: string;
+  /** The Cloudflare API token that may make those keys (secret). */
+  BACKUP_API_TOKEN?: string;
+  /** Backups' passwords are derived from it (secret). Lost or changed, no earlier backup can be read. */
+  BACKUP_PASSWORD_KEY?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
   HETZNER_TOKEN?: string;
-  /** Server types to try in order (comma-separated; a sold-out one falls to the next). */
+  /** A standard host's server types to try in order (comma-separated; a sold-out one falls to the next). */
   HETZNER_SERVER_TYPES?: string;
-  /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
+  /** The same for a large host. */
+  HETZNER_SERVER_TYPES_LARGE?: string;
+  /** Locations offered, the first the default (comma-separated; default hel1,fsn1,nbg1). */
   HETZNER_LOCATIONS?: string;
-  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker); the Aftermath image runs on it in Docker. */
+  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker; or the id of a snapshot made by `infra/cloud-host/bake-image.sh`); the Aftermath image runs on it in Docker. */
   HETZNER_OS_IMAGE?: string;
   /**
    * The suffix of hosts' public names: `<ip with dashes>.<suffix>` (e.g. `203-0-113-10.sslip.io`),

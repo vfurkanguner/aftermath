@@ -36,6 +36,8 @@ import {
   OwnerOnlySetting,
   SummaryFailed,
   ThreadBusy,
+  MOVE_COPY,
+  type MoveAway,
   type ThreadMoveState,
   ThreadOnActiveCard,
   TITLE_MAX,
@@ -149,6 +151,7 @@ import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeC
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
+import { makePlaces, placeNotice } from "../cloud-host/places.js";
 import { ApprovalGate, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
@@ -159,6 +162,7 @@ import {
   storesAfter,
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
+import { awayState } from "./away.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
@@ -228,6 +232,9 @@ export const credentialHoldApplies = (turn: {
   // hold and the env the turn gets never disagree about whether the project brings its own key.
   projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] === undefined;
 
+/** Thread move of a working thread: how long its step may still take, and how often it is looked at. */
+const MOVE_STEP_MAX_MS = 15 * 60_000;
+const MOVE_STEP_POLL = "200 millis";
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 /** AFT-602: a turn's one-off notes (cut jobs, card notices), joined; null when none. */
 const joinNotes = (...notes: ReadonlyArray<string | null>): string | null => {
@@ -425,7 +432,10 @@ const BLOCKED_HOSTS_PER_TURN = 10;
 const noteActivity = (turn: RunningTurn, event: AgentEvent) => {
   turn.lastActivityAtMs = Date.now();
   if (event.type === "tool-call") turn.openTools.add(event.toolCallId);
-  else if (event.type === "tool-result") turn.openTools.delete(event.toolCallId);
+  else if (event.type === "tool-result") {
+    turn.openTools.delete(event.toolCallId);
+    turn.steps += 1;
+  }
   else if (event.type === "subagent") {
     if (event.state === "running") turn.openSubagents.add(event.taskId);
     else turn.openSubagents.delete(event.taskId);
@@ -452,6 +462,12 @@ interface RunningTurn {
   /** C1 §4: tool calls not yet answered by their result, and subagents still running (by task id). */
   readonly openTools: Set<string>;
   readonly openSubagents: Set<string>;
+  /** It waits for a free place on its cloud host: the agent has not read its message yet. */
+  waiting: boolean;
+  /** The message as sent; null: nobody's words, or it has attachments, which go only once. */
+  readonly said: string | null;
+  /** Tool results so far: a move waits for the next one (`settleForMove`). */
+  steps: number;
   /** Who started it (Task 5b fix round 2): the device tools are attached by this. */
   readonly caller: TurnCaller;
   /** Final wave I1: the remote account that sent it (a chat send), whose asks are theirs to answer. */
@@ -958,7 +974,7 @@ export interface ChatServiceShape {
    * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
    * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
    */
-  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener }) => void;
+  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener; readonly agentsAtOnce?: () => number | undefined }) => void;
   /**
    * Internal (Cloud 4d, a team's host): which models the team allows (`null`: any). A model outside
    * it is not offered (`getAgents`), cannot start a new chat, and holds back a turn of an older chat.
@@ -976,6 +992,26 @@ export interface ChatServiceShape {
    * stub may go).
    */
   readonly setMoveHold: (threadId: string, state: ThreadMoveState | null) => Effect.Effect<void>;
+  /**
+   * Thread move of a working thread: holds it as `claimForMove` does while its turn still runs, so
+   * nothing new starts on it. `settleForMove` then ends it.
+   */
+  readonly holdForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<void, ThreadBusy>;
+  /**
+   * Waits until the held threads are at rest: the first one's turn is cut once the step it is in has
+   * its result (or it waits for an answer, which it asks again where it goes on). Whether a turn was
+   * cut. `ThreadBusy` when a step takes too long. Their sessions are ended then.
+   */
+  readonly settleForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<{ readonly stopped: boolean; /** The cut turn's message, when its agent never read it: sent again. */ readonly say?: string }, ThreadBusy>;
+  /**
+   * The move did not happen: a turn it cut goes on here. `stopped`: one cut before a restart; `say`:
+   * its message, never read; `pause`: what held the queue back before the move.
+   */
+  readonly continueAfterMove: (threadId: string, stopped: boolean, was?: { readonly say?: string; readonly pause?: Queued.Pause }) => Effect.Effect<void>;
+  /** What the thread is doing, for the machine it came from. */
+  readonly awayState: (threadId: string) => Effect.Effect<MoveAway>;
+  /** Adds what a thread that moved away did there to this machine's read-only copy; `within` (how far it was read) goes with the last of them. */
+  readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
   readonly workspaceChanged: Effect.Effect<void>;
   /**
@@ -1352,7 +1388,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
-    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
+    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener; readonly agentsAtOnce?: () => number | undefined } | null = null;
+    /** A cloud host runs as many agents at once as its package says. */
+    const places = makePlaces({ limit: () => cloudSpend?.agentsAtOnce?.(), resting: (threadId) => gate.waiting(threadId) !== undefined });
     let modelAllowed: ((model: string) => boolean) | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
@@ -2025,6 +2063,22 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               yield* log(`turn ${turnId} held back: ${held.startsWith("Your team") ? "model not allowed" : "spend limit reached"}`);
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(held) as TerminalBody | undefined, refused: true };
             }
+            const placed = yield* places.enter({
+              turnId,
+              threadId,
+              told: (limit) => {
+                turn.waiting = true;
+                return hub.append(threadId, turnId, { type: "notice", text: placeNotice(limit) });
+              },
+              // The board's watchdog never counts the wait as the turn's idle or running time.
+              waited: (ms) => {
+                turn.startedAtMs += ms;
+                turn.lastActivityAtMs = Date.now();
+              },
+              stopped: () => turn.interrupted,
+            });
+            turn.waiting = false;
+            if (!placed) return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: undefined as TerminalBody | undefined, refused: false };
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
@@ -2545,6 +2599,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           lastActivityAtMs: Date.now(),
           openTools: new Set(),
           openSubagents: new Set(),
+          steps: 0,
+          waiting: false,
+          said: unprompted || internalPrompt || attachmentIds.length > 0 ? null : text,
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
           // Remote final wave M1: a board run records its starter's account too, so only that
           // person (or the owner, for an owner's run) answers its asks.
@@ -2648,7 +2705,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   attachments: turnAttachments,
                 },
                 turn,
-              ),
+              ).pipe(Effect.ensuring(Effect.sync(() => places.leave(turn.turnId)))),
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
@@ -3163,6 +3220,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* log(`card thread ${threadId} moved to its card's account`);
       });
 
+    /** The chats' open sessions end (with any background subagent): nothing writes to them now. */
+    const endSessionsForMove = (threadIds: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        for (const id of threadIds) {
+          const row = yield* Threads.get(id).pipe(withDb);
+          if (Option.isSome(row)) {
+            jobs.expectEnd(id, "chat-moved");
+            commandsRegistry.forget(id);
+            background.closeThread(id, registry.get(row.value.agent));
+          }
+        }
+      });
     const claimForMove: ChatServiceShape["claimForMove"] = (threadIds) =>
       Effect.gen(function* () {
         // Queued messages are in the database: read first, then everything in memory at once.
@@ -3178,16 +3247,76 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           for (const id of threadIds) moveHeld.set(id, "moving");
           return Effect.void;
         });
-        // The chats' open sessions end (with any background subagent): nothing writes to them now.
-        for (const id of threadIds) {
-          const row = yield* Threads.get(id).pipe(withDb);
-          if (Option.isSome(row)) {
-            jobs.expectEnd(id, "chat-moved");
-            commandsRegistry.forget(id);
-            background.closeThread(id, registry.get(row.value.agent));
+        yield* endSessionsForMove(threadIds);
+      });
+    /** Turns cut for a move that has not gone yet (`continueAfterMove`). */
+    const cutForMove = new Map<string, string | null>();
+    const holdForMove: ChatServiceShape["holdForMove"] = (threadIds) =>
+      Effect.suspend(() => {
+        const taken = threadIds.find((id) => held.has(id) || moveHeld.has(id));
+        if (taken !== undefined) return Effect.fail(new ThreadBusy({ threadId: taken }));
+        for (const id of threadIds) moveHeld.set(id, "moving");
+        return Effect.void;
+      });
+    const settleForMove: ChatServiceShape["settleForMove"] = (threadIds) =>
+      Effect.gen(function* () {
+        const root = threadIds[0]!;
+        const until = Date.now() + MOVE_STEP_MAX_MS;
+        const first = turns.get(root);
+        const stepsBefore = first?.steps ?? 0;
+        for (;;) {
+          const turn = turns.get(root);
+          if (turn !== undefined && !turn.interrupted && !turn.ending) {
+            const between = turn.openTools.size === 0 && turn.openSubagents.size === 0 && turn.steps > (turn === first ? stepsBefore : 0);
+            // One that waits for a free place makes no step: its message goes along unread.
+            const unread = turn.waiting ? turn.said : null;
+            if (between || unread !== null || hub.status(root) === "awaiting-approval") {
+              if (yield* interruptTurn(root, undefined, "user", turn.turnId)) cutForMove.set(root, unread);
+            }
+          }
+          const busy = threadIds.find((id) => turns.has(id) || hub.status(id) !== "idle" || hub.subagents(id).length > 0);
+          if (busy === undefined) break;
+          if (Date.now() >= until) return yield* Effect.fail(new ThreadBusy({ threadId: busy }));
+          yield* Effect.sleep(MOVE_STEP_POLL);
+        }
+        yield* endSessionsForMove(threadIds);
+        const say = cutForMove.get(root) ?? undefined;
+        return { stopped: cutForMove.has(root), ...(say === undefined ? {} : { say }) };
+      });
+    const continueAfterMove: ChatServiceShape["continueAfterMove"] = (threadId, stopped, was = {}) =>
+      Effect.suspend(() => {
+        const say = was.say ?? cutForMove.get(threadId) ?? MOVE_COPY.resume;
+        if (!cutForMove.delete(threadId) && !stopped) return queue.afterTurn(threadId, "completed");
+        // The cut turn may still be on its way out: its end releases the thread.
+        const resume = Effect.gen(function* () {
+          const until = Date.now() + INTERRUPT_GRACE_MS * 2;
+          while (turns.has(threadId) && Date.now() < until) yield* Effect.sleep(MOVE_STEP_POLL);
+          yield* sendMessage(threadId, say, [], "owner");
+          // What was queued behind the turn was not stopped by the person: it goes after this one,
+          // unless it was held back before.
+          yield* (was.pause === undefined ? Queued.unpause(threadId) : Queued.pause(threadId, was.pause)).pipe(withDb);
+          yield* hub.workspaceChanged;
+        }).pipe(Effect.catchCause(() => log(`thread ${threadId} not continued after its move ended`)));
+        return FiberSet.run(fibers, resume).pipe(Effect.asVoid);
+      });
+    const mirrorMoved: ChatServiceShape["mirrorMoved"] = (threadId, events, within) =>
+      Effect.gen(function* () {
+        const batches: { turnId: string; bodies: EventBody[] }[] = [];
+        if (moveHeld.get(threadId) === "moved") {
+          for (const e of events) {
+            const last = batches.at(-1);
+            if (last?.turnId === e.turnId) last.bodies.push(e.body);
+            else batches.push({ turnId: e.turnId, bodies: [e.body] });
           }
         }
+        if (batches.length === 0) return yield* within;
+        for (const [i, b] of batches.entries()) yield* hub.appendAll(threadId, b.turnId, b.bodies, undefined, i === batches.length - 1 ? within : Effect.void);
       });
+    const awayStateOf: ChatServiceShape["awayState"] = (threadId) =>
+      Effect.gen(function* () {
+        const waiting = (yield* Queued.list(threadId)).length > 0 && (yield* Queued.pauseOf(threadId)) === undefined;
+        return yield* awayState(threadId, hub.status(threadId), waiting || turns.has(threadId));
+      }).pipe(withDb);
     const setMoveHold: ChatServiceShape["setMoveHold"] = (threadId, state) =>
       Effect.sync(() => {
         if (state === null) moveHeld.delete(threadId);
@@ -3709,6 +3838,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       importThread,
       claimForMove,
       setMoveHold,
+      holdForMove,
+      settleForMove,
+      continueAfterMove,
+      awayState: awayStateOf,
+      mirrorMoved,
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),

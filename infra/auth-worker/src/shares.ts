@@ -4,6 +4,7 @@ import type { Bucket } from "./env.js";
 import { json, notFound } from "./http.js";
 import { randomToken } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
+import { accessView, changeAccess, isShareAccess, type ShareAccess } from "./share-access.js";
 
 /*
  * Shared artifacts, the owner's side (desktop app token only):
@@ -11,6 +12,7 @@ import { bearer, unauthorized } from "./oidc.js";
  * - `POST /shares`: stores an artifact's files and answers `{ id, url }`.
  * - `PUT /shares/<id>`: replaces them; the link stays.
  * - `DELETE /shares/<id>`: ends the link and deletes the files.
+ * - `GET`, `PATCH /shares/<id>`: who the link opens for (`share-access.ts`).
  *
  * The body is one line of JSON (the manifest) and then every file's bytes, in the manifest's order.
  * The bytes are kept as one R2 object, so a share is replaced and deleted whole. What a link shows,
@@ -50,6 +52,9 @@ export interface ShareRow {
   screens_json: string;
   files_json: string;
   object_key: string;
+  access: ShareAccess;
+  team_id: string | null;
+  access_rev: number;
 }
 
 /** The bucket and the shares' own origin, when this deployment has both. */
@@ -59,7 +64,7 @@ export const sharing = (ctx: Ctx): { bucket: Bucket; origin: string } | null => 
 };
 
 export const shareRow = (ctx: Ctx, id: string): Promise<ShareRow | null> =>
-  ctx.env.DB.prepare("SELECT id, account_id, kind, title, screens_json, files_json, object_key FROM shares WHERE id = ?").bind(id).first<ShareRow>();
+  ctx.env.DB.prepare("SELECT id, account_id, kind, title, screens_json, files_json, object_key, access, team_id, access_rev FROM shares WHERE id = ?").bind(id).first<ShareRow>();
 
 const refused = (status: number, error: string, description: string): Response => json(status, { error, error_description: description });
 const whole = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
@@ -69,6 +74,8 @@ const safePath = (path: unknown): path is string =>
 interface Upload {
   kind: "page" | "design";
   title: string;
+  /** Who a new link opens for; apps from before there was a choice name none. */
+  access: ShareAccess;
   screens: ShareScreen[];
   files: ShareFile[];
   bytes: Uint8Array;
@@ -88,6 +95,8 @@ export const parseUpload = (body: Uint8Array): Upload | string => {
   }
   if (m.kind !== "page" && m.kind !== "design") return "kind must be page or design";
   if (typeof m.title !== "string" || m.title.trim() === "" || m.title.length > TITLE_MAX) return "title is required";
+  // A team is picked once the link is there.
+  if (m.access !== undefined && (!isShareAccess(m.access) || m.access === "team")) return "access is malformed";
   if (!Array.isArray(m.files) || m.files.length === 0 || m.files.length > SHARE_FILES_MAX) return "files is malformed";
   const files: ShareFile[] = [];
   const paths = new Set<string>();
@@ -113,7 +122,7 @@ export const parseUpload = (body: Uint8Array): Upload | string => {
       screens.push({ file, name, x, y, width, height });
     }
   }
-  return { kind: m.kind, title: m.title.trim(), screens, files, bytes };
+  return { kind: m.kind, title: m.title.trim(), access: m.access ?? "account", screens, files, bytes };
 };
 
 /** The whole body, or null once it passes what a share may hold (whatever its length header says). */
@@ -147,21 +156,23 @@ export const sharesRoute = async (ctx: Ctx): Promise<Response> => {
   const { method } = ctx.request;
   const id = /^\/shares\/([^/]+)$/.exec(ctx.url.pathname)?.[1];
   const creates = ctx.url.pathname === "/shares" && method === "POST";
-  if (!creates && !(id !== undefined && SHARE_ID.test(id) && (method === "PUT" || method === "DELETE"))) return notFound();
+  if (!creates && !(id !== undefined && SHARE_ID.test(id) && ["GET", "PUT", "PATCH", "DELETE"].includes(method))) return notFound();
   const who = await bearer(ctx);
   if (who === null || who.clientId !== DESKTOP_CLIENT) return unauthorized();
   const store = sharing(ctx);
   if (store === null) return refused(503, "unavailable", "sharing is not set up on this server");
   const limiter = ctx.env.SHARE_LIMITER;
-  if (limiter !== undefined && !(await limiter.limit({ key: `share:${who.sub}` })).success) return refused(429, "temporarily_unavailable", "too many requests");
+  if (method !== "GET" && limiter !== undefined && !(await limiter.limit({ key: `share:${who.sub}` })).success) return refused(429, "temporarily_unavailable", "too many requests");
 
   const old = id === undefined ? null : await shareRow(ctx, id);
   if (id !== undefined && old === null) return notFound();
   if (old !== null && old.account_id !== who.sub) return refused(403, "forbidden", "another account made this link");
 
+  if (method === "GET" && old !== null) return accessView(ctx, old);
+  if (method === "PATCH" && old !== null) return changeAccess(ctx, old, `${store.origin}/${old.id}`);
   if (method === "DELETE" && old !== null) {
     // The row first: from here on the link is dead, whatever becomes of the object.
-    await ctx.env.DB.prepare("DELETE FROM shares WHERE id = ?").bind(old.id).run();
+    await ctx.env.DB.batch([ctx.env.DB.prepare("DELETE FROM share_people WHERE share_id = ?").bind(old.id), ctx.env.DB.prepare("DELETE FROM shares WHERE id = ?").bind(old.id)]);
     await store.bucket.delete(old.object_key);
     return json(200, { ok: true });
   }
@@ -185,9 +196,9 @@ export const sharesRoute = async (ctx: Ctx): Promise<Response> => {
     const saved =
       old === null
         ? await ctx.env.DB.prepare(
-            "INSERT INTO shares (kind, title, screens_json, files_json, object_key, bytes, updated_at, created_at, id, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO shares (kind, title, screens_json, files_json, object_key, bytes, updated_at, created_at, id, account_id, access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
-            .bind(...values, ctx.nowS, shareId, who.sub)
+            .bind(...values, ctx.nowS, shareId, who.sub, upload.access)
             .run()
         : // Only over the object this request read: of two at once, one wins and the other cleans up after itself.
           await ctx.env.DB.prepare("UPDATE shares SET kind = ?, title = ?, screens_json = ?, files_json = ?, object_key = ?, bytes = ?, updated_at = ? WHERE id = ? AND object_key = ?")

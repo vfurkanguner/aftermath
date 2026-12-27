@@ -1,0 +1,44 @@
+/* "You can close your Mac now" (`night-window.tsx`): work goes from this Mac to the cloud. */
+.night-scene {
+  background: radial-gradient(70% 110% at 50% 0, color-mix(in srgb, var(--text) 10%, transparent), transparent 70%), var(--surface);
+}
+.night-line i {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text);
+  opacity: 0;
+}
+.night-line i:nth-child(2) {
+  left: 50%;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .night-line i {
+    animation: night-go 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  .night-line i:nth-child(2) {
+    left: 0;
+    animation-delay: -0.8s;
+  }
+  .night-line i:nth-child(3) {
+    animation-delay: -1.6s;
+  }
+}
+@keyframes night-go {
+  0% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(143px);
+    opacity: 0;
+  }
+}

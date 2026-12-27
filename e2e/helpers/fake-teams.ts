@@ -8,14 +8,14 @@ import { DIRECTORY_SCOPE, TYP } from "../../infra/auth-worker/src/oidc";
 import { d1 } from "../../infra/auth-worker/test/harness";
 
 /*
- * The real auth Worker's teams routes behind the fake issuer (`fake-oidc.ts`, `teams: true`): the
+ * The real auth Worker's teams and shared artifacts (`/shares`) routes behind the fake issuer (`fake-oidc.ts`, `teams: true`): the
  * Worker's own `handle` on an in-memory SQLite database with the real migrations, so Settings ›
  * Organization and Share board talk to the same code the cloud runs (`/cloud/boards` included). The fake issuer checks the app's access token
  * (its own) and forwards the call here as that account, re-signed with this Worker's key; each fake
  * account exists here with its verified email. Invite emails are kept in `mail`, not sent.
  */
 
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0010_team_logo_invite_links.sql"].map(
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0010_team_logo_invite_links.sql", "0011_server_started.sql", "0011_shares.sql", "0012_cloud_hours.sql", "0013_cloud_packages.sql", "0014_cloud_backups.sql", "0015_cloud_unpaid.sql", "0016_cloud_identity.sql", "0017_share_access.sql"].map(
   (m) => new URL(`../../infra/auth-worker/migrations/${m}`, import.meta.url),
 );
 
@@ -23,7 +23,7 @@ export type TeamsMail = { to: string; subject: string; text: string };
 export type RosterMember = { accountId: string; role: string; permissions: string[]; projects: string[] | null };
 
 export type FakeTeams = {
-  /** Answers one of the app's `/cloud/teams…` or `/cloud/invites…` calls as `sub`. */
+  /** Answers one of the app's `/shares…`, `/cloud/teams…` or `/cloud/invites…` calls as `sub`. */
   forward(req: IncomingMessage, body: string, sub: string): Promise<Response>;
   /** Calls the Worker as `sub` from the test (to set up what the UI cannot, e.g. a team's host). */
   api(sub: string, path: string, method?: string, body?: unknown): Promise<Response>;
@@ -43,7 +43,14 @@ export async function startFakeTeams(origin: string, accounts: readonly { sub: s
   for (const m of MIGRATIONS) sqlite.exec(readFileSync(m, "utf8"));
   const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const mail: TeamsMail[] = [];
+  const objects = new Map<string, Uint8Array>();
   const env: Env = {
+    SHARE_URL: "https://share.example.test",
+    SHARES: {
+      put: async (key, value) => void objects.set(key, value.slice()),
+      get: async (key, { range }) => ({ body: new Response(objects.get(key)!.slice(range.offset, range.offset + range.length)).body! }),
+      delete: async (key) => void objects.delete(key),
+    },
     DB: d1(sqlite),
     SIGNING_KEY: JSON.stringify({ ...(await crypto.subtle.exportKey("jwk", signing.privateKey)), kid: "k-e2e-teams" }),
     EMAIL_ENABLED: "1",

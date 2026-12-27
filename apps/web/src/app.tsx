@@ -9,6 +9,9 @@ import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { AgentCliNews } from "@/shell/agent-cli-news";
 import { UpdateToast } from "@/shell/update-toast";
+import { CloudWindowHost } from "@/machines/cloud-window";
+import { NightWindowHost } from "@/night/night-window";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { StatusBar } from "@/shell/status-bar";
@@ -151,6 +154,9 @@ export function App() {
           <SpotlightHost />
           <PairingPrompt />
           <AddMacHost />
+          {/* Aftermath Cloud: follows a purchase, and its one window over whatever asked for it. */}
+          <CloudWindowHost />
+          {isRemoteWindow() ? null : <NightWindowHost />}
           <ChromeImportHost />
           <SettingsDialog />
           {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}

@@ -1,0 +1,161 @@
+// A thread started on Aftermath Cloud, from the composer to its first answer. The cloud host is a real
+// one: the headless server the image runs, with its own HOME, data dir and ports, reporting to the fake
+// account server with its control token (`helpers/cloud-box.ts`). Agents are scripted; Stripe and the
+// agent's sign-in page are stand-ins.
+//
+// How this can fail (written before the test):
+// - buying from the composer loses the project or the typed message;
+// - the owner's Mac never finds the new host, or the host does not know whose it is;
+// - a message sent while the host starts is lost, sent twice, or runs on this Mac;
+// - the thread starts before its agent is connected, or never starts after;
+// - what the thread does there is not seen here, a message or Stop does not reach it;
+// - it does not come back, or comes back without what was said there.
+import { expect, type Page, test } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { type CloudBox, LOGIN_CODE, startCloudBox } from "./helpers/cloud-box";
+import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { draftPanel } from "./helpers/phase10";
+import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
+import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
+
+/** The host is found, dialed, paired and handed the thread: several timers of a few seconds each. */
+const HOST_MS = 60_000;
+
+const instances: Instance[] = [];
+let browser: CaptureBrowser | undefined;
+let issuer: FakeIssuer | undefined;
+let box: CloudBox | undefined;
+
+test.afterEach(async () => {
+  if (box !== undefined && test.info().status !== test.info().expectedStatus) await test.info().attach("cloud-host.log", { body: box.output(), contentType: "text/plain" });
+  await disposeInstances(instances);
+  await browser?.close().catch(() => undefined);
+  await box?.stop().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  box = undefined;
+  issuer = undefined;
+});
+
+const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`) });
+const look = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+/** A signed-in Mac with one git project, cloud packages on sale, and links kept instead of opened. */
+const open = async () => {
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  const a = await launchInstance("A", { env: accountEnv(issuer) });
+  instances.push(a);
+  await signInAccount({ issuer, browser }, a, "owner");
+  issuer.sellCloud();
+  await a.app.evaluate(({ shell }) => {
+    shell.openExternal = async () => undefined;
+  });
+  const draft = draftPanel(a.page);
+  await expect(draft.getByTestId("draft-machine")).toHaveAttribute("data-place", "here", { timeout: UI_MS });
+  return { a, page: a.page, issuer, draft };
+};
+
+/** Picks Aftermath Cloud in the composer and pays for the package. */
+const buy = async (page: Page, issuer: FakeIssuer) => {
+  await draftPanel(page).getByTestId("draft-machine").click();
+  await shot(page, "1-pick");
+  await page.getByTestId("draft-machine-cloud").click();
+  const cloud = page.getByTestId("cloud-window");
+  await expect(cloud.getByTestId("cloud-buy")).toHaveText("Start for $20 a month", { timeout: UI_MS });
+  await shot(page, "2-package");
+  await cloud.getByTestId("cloud-buy").click();
+  await expect(cloud).toHaveAttribute("data-step", "pay", { timeout: UI_MS });
+  const host = issuer.payCloud();
+  await look(page);
+  await expect(cloud).toHaveAttribute("data-step", "start", { timeout: 20_000 });
+  await shot(page, "3-start");
+  return { cloud, host };
+};
+
+const signIn = async (page: Page) => {
+  const claude = page.locator('[data-testid="cloud-agent"][data-agent="claude"]');
+  await claude.getByTestId("cloud-agent-sign-in").click({ timeout: HOST_MS });
+  await claude.getByTestId("cloud-agent-code").fill(LOGIN_CODE, { timeout: HOST_MS });
+  await shot(page, "4-sign-in");
+  await claude.getByTestId("cloud-agent-connect").click();
+  await expect(claude).toHaveAttribute("data-state", "connected", { timeout: HOST_MS });
+};
+
+test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
+  test.setTimeout(240_000);
+  const { page, issuer, draft } = await open();
+  await draft.getByTestId("composer-input").fill("echo Fix the checkout total");
+  const { cloud, host } = await buy(page, issuer);
+
+  // The host reports in: the window goes on to the agents by itself.
+  box = await startCloudBox(issuer, host.hostId);
+  await expect(cloud).toHaveAttribute("data-step", "agents", { timeout: HOST_MS });
+  await expect(cloud.getByTestId("cloud-first-thread")).toBeDisabled();
+  await shot(page, "4-agents");
+  await signIn(page);
+  await expect(cloud.getByTestId("cloud-first-thread")).toBeEnabled({ timeout: UI_MS });
+  await expect(cloud).toContainText("echo Fix the checkout total");
+  await shot(page, "5-ready");
+  await cloud.getByTestId("cloud-first-thread").click();
+
+  // The thread runs there and is read here.
+  const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
+  await expect(panel).toContainText("You said: echo Fix the checkout total", { timeout: HOST_MS });
+  const banner = panel.getByTestId("thread-move-banner");
+  await expect(banner).toHaveAttribute("data-state", "there-done", { timeout: HOST_MS });
+  await expect(panel.getByTestId("thread-runs-there")).toBeVisible();
+  await shot(page, "6-answered");
+
+  // A second message goes there too; Stop reaches a turn that would never end.
+  await panel.getByTestId("composer-input").fill("hang on this one");
+  await panel.getByTestId("composer-send").click();
+  await expect(banner).toHaveAttribute("data-state", "there-working", { timeout: HOST_MS });
+  await shot(page, "7-working");
+  await panel.getByTestId("composer-stop").click();
+  await expect(banner).not.toHaveAttribute("data-state", "there-working", { timeout: HOST_MS });
+
+  // Back on this Mac, with everything said there.
+  await banner.getByTestId("thread-move-bring-back").click();
+  await expect(panel.getByTestId("thread-runs-there")).toHaveCount(0, { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-input")).toBeEditable({ timeout: HOST_MS });
+  await expect(panel).toContainText("You said: echo Fix the checkout total");
+  await panel.getByTestId("composer-input").fill("echo Now here");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel).toContainText("You said: echo Now here", { timeout: HOST_MS });
+  // The line about the move sits in the turn before: no empty message, nothing left working.
+  await expect(panel.getByTestId("message-user")).toHaveCount(3);
+  await shot(page, "8-back");
+});
+
+test("cloud5-composer-send-while-it-starts", async () => {
+  test.setTimeout(240_000);
+  const { page, issuer, draft } = await open();
+  await draft.getByTestId("composer-input").fill("echo Sent early");
+  const { cloud, host } = await buy(page, issuer);
+  await cloud.getByTestId("cloud-keep-working").click();
+  await expect(cloud).toHaveCount(0, { timeout: UI_MS });
+
+  // The composer says it starts and still takes the message, which waits.
+  await expect(draft.getByTestId("draft-place-starting")).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("composer-input")).toContainText("echo Sent early");
+  await shot(page, "4-starting");
+  await draft.getByTestId("composer-send").click();
+  const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
+  await expect(panel.getByTestId("thread-first-message")).toContainText("echo Sent early", { timeout: UI_MS });
+  const banner = panel.getByTestId("thread-move-banner");
+  await expect(banner).toHaveAttribute("data-state", "waits-host", { timeout: UI_MS });
+  await shot(page, "5-waits-host");
+
+  // It is up, with no agent connected: the thread asks for that, and goes on by itself after.
+  box = await startCloudBox(issuer, host.hostId);
+  await expect(banner).toHaveAttribute("data-state", "waits-agent", { timeout: HOST_MS });
+  await shot(page, "6-waits-agent");
+  await banner.getByTestId("thread-move-connect").click();
+  await signIn(page);
+  await page.getByTestId("cloud-window").getByTestId("cloud-first-thread").click();
+  await expect(panel).toContainText("You said: echo Sent early", { timeout: HOST_MS });
+  await expect(banner).toHaveAttribute("data-state", "there-done", { timeout: HOST_MS });
+  await expect(panel.getByRole("log").getByText("echo Sent early", { exact: true })).toHaveCount(1);
+  await shot(page, "7-answered");
+});

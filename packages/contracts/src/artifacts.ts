@@ -71,6 +71,33 @@ export const ArtifactShare = Schema.Struct({
 });
 export type ArtifactShare = typeof ArtifactShare.Type;
 
+/**
+ * Who a link opens for, besides its owner and the people invited: nobody (`invited`), an
+ * organization's members (`team`), anyone signed in (`account`: links from before there was a
+ * choice), anyone (`anyone`, no sign-in).
+ */
+export const ShareAccess = Schema.Literals(["invited", "team", "account", "anyone"]);
+export type ShareAccess = typeof ShareAccess.Type;
+export const ArtifactSharing = Schema.Struct({
+  access: ShareAccess,
+  teamId: Schema.NullOr(Schema.String),
+  /** The email addresses invited, oldest first. */
+  people: Schema.Array(Schema.String),
+  /** The owner's organizations. */
+  teams: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** People just added whom no email went to: the owner sends them the link. */
+  unsent: Schema.Array(Schema.String),
+});
+export type ArtifactSharing = typeof ArtifactSharing.Type;
+export const SharingChange = Schema.Struct({
+  access: Schema.optionalKey(ShareAccess),
+  /** With `access: "team"`. */
+  teamId: Schema.optionalKey(Schema.String),
+  add: Schema.optionalKey(Schema.Array(Schema.String)),
+  remove: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type SharingChange = typeof SharingChange.Type;
+
 export const ArtifactDetail = Schema.Struct({
   artifact: Artifact,
   /** Newest first. */
@@ -95,6 +122,7 @@ export const ARTIFACT_FAILURE_REASONS = [
   "other-account",
   "too-large",
   "share-full",
+  "people-full",
   "sharing-off",
   "nothing-drawn",
   "not-shareable",
@@ -110,6 +138,7 @@ export const SHARE_FAILURE_COPY: Partial<Record<ArtifactFailureReason, string>> 
   "other-account": "Another account made this link. Sign in to that one to change it or end it.",
   "too-large": "This artifact is too large to share.",
   "share-full": "This account shares as much as it may. Stop sharing something first.",
+  "people-full": "A link is for 100 people at most. Remove someone first.",
   "sharing-off": "Sharing is not available on this server yet.",
   "nothing-drawn": "Nothing is drawn yet, so there is nothing to share.",
   "not-shareable": "A PDF can't be shared by link yet. The owner can download it from the side panel.",
@@ -213,6 +242,10 @@ export const ArtifactRpcs = RpcGroup.make(
   Rpc.make("ShareArtifact", { payload: { id: Schema.String }, success: ArtifactShare, error: ArtifactFailed }),
   /** Ends the link and deletes the online copy. */
   Rpc.make("UnshareArtifact", { payload: { id: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
+  /** Who the artifact's link opens for. */
+  Rpc.make("GetArtifactSharing", { payload: { id: Schema.String }, success: ArtifactSharing, error: ArtifactFailed }),
+  /** Changes it; people added get an email. */
+  Rpc.make("SetArtifactSharing", { payload: { id: Schema.String, change: SharingChange }, success: ArtifactSharing, error: ArtifactFailed }),
   /** A design's comments and who follows them, now and as they change. */
   Rpc.make("WatchDesignComments", { payload: { id: Schema.String }, success: DesignComments, error: ArtifactFailed, stream: true }),
   Rpc.make("SetDesignFollower", { payload: { id: Schema.String, follower: DesignFollower }, success: Schema.Void, error: ArtifactFailed }),

@@ -37,11 +37,12 @@ import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
-import { type ControlAnswer, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { type ControlAnswer, type ControlClient, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
 import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
-import { controlToken } from "./cloud-host/control-token.js";
+import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
+import { cloneFolder } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
@@ -985,14 +986,19 @@ export const startServer = (
 
     // iPhone push (spec §6): the APNs client (or the E2E capture), the phones' registrations, and
     // which device watches which thread (a watched thread's finished turn is not pushed to it).
+    // A managed cloud host has no account of its own: it pushes with its control token (set below).
+    let hostPush: ControlClient["push"] | undefined;
     const push = yield* Layer.buildWithScope(
       Layer.mergeAll(
         pushServiceLayer({
           sealer: opts.secrets?.sealer,
           // Signed in: pushes go through the account's auth Worker (AFT-552); the owner's key stays for headless servers.
           relay: {
-            ready: Context.get(auth, AuthService).pushRelayReady,
-            send: (push) => Context.get(auth, AuthService).pushSend(push),
+            ready: Effect.suspend(() => (hostPush === undefined ? Context.get(auth, AuthService).pushRelayReady : Effect.succeed(true))),
+            send: (push) => {
+              const byHost = hostPush;
+              return byHost === undefined ? Context.get(auth, AuthService).pushSend(push) : Effect.promise(() => byHost(push));
+            },
           },
           transport:
             opts.testApnsCaptureDir === undefined
@@ -1019,6 +1025,7 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    let receivingThread: Effect.Effect<boolean> = Effect.succeed(false);
     /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
     let runnerHost: RunnerHost | undefined;
     // AFT-628: this machine as another board's Test runner (its own slots, its own tree).
@@ -1027,6 +1034,8 @@ export const startServer = (
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // AFT-551: the direct path's sockets and public STUN (an E2E run stays on its fake routes).
     const directNet = opts.testRemoteBind === undefined ? nodeDirectNet() : undefined;
+    // A managed cloud host: reports to the control plane now (set once its heartbeat runs).
+    let beatNow: (() => void) | undefined;
     // The host identity once the direct endpoint is up: the `aftermath pair` CLI builds its link from it.
     let directHost: { readonly hostId: string; readonly noisePub: string } | undefined;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
@@ -1079,9 +1088,12 @@ export const startServer = (
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
         rosterActive: () => teamRoster.current() !== undefined,
+        hostId: controlToken() === undefined ? undefined : cloudHostId(process.env),
         minAppVersion: () => policyStore.current()?.minAppVersion ?? null,
         announceDirect: (host) => {
           directHost = host;
+          // The control plane tells the owner's devices this key: at once, not with the next heartbeat.
+          beatNow?.();
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
           Effect.runFork(
@@ -1254,9 +1266,11 @@ export const startServer = (
       cloud: {
         gate: cloudGate,
         wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
-        create: (name) => Context.get(auth, AuthService).createCloudHost(name),
+        create: (name, size) => Context.get(auth, AuthService).createCloudHost(name, size),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
+        billing: (teamId) => Context.get(auth, AuthService).cloudBilling(teamId),
+        billingRequest: (...args) => Context.get(auth, AuthService).cloudBillingRequest(...args),
         // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
         teamPolicy: (teamId) =>
           Context.get(auth, AuthService)
@@ -1309,8 +1323,10 @@ export const startServer = (
         token: hostControlToken,
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
-          return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          const receiving = await Effect.runPromise(receivingThread);
+          return { active: receiving || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
+        noisePub: () => directHost?.noisePub,
         log: (line) => console.error(line),
         // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
         // Only a roster with permissions (a control plane that has them) is acted on.
@@ -1343,7 +1359,10 @@ export const startServer = (
       // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
       chatService.setCloudSpend(spendHooks(control));
       controlAnswer = control.last;
+      hostPush = control.push;
       const stopHeartbeat = startHeartbeat(control);
+      // A report already under way may have left without the key: this one follows it.
+      beatNow = () => void control.beat().then(() => control.beat());
       yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
     }
     const threadMove = yield* Layer.buildWithScope(
@@ -1352,6 +1371,10 @@ export const startServer = (
         attachmentsDir: Context.get(media, AttachmentStore).dir,
         chat: chatService,
         accounts: accountService,
+        managed: controlToken() !== undefined,
+        projectsFolder: () => cloneFolder(homedir()),
+        wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
+        hostName: (hostId) => machines.snapshot.pipe(Effect.map((all) => all.find((m) => m.id === hostId)?.name ?? null), Effect.orElseSucceed(() => null)),
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,
@@ -1360,6 +1383,7 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    receivingThread = Context.get(threadMove, ThreadMoveService).receiving;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
     const runnerRouter = makeRunnerRouter({

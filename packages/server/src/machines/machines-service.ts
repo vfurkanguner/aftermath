@@ -3,6 +3,10 @@ import { networkInterfaces } from "node:os";
 import {
   CloudHostFailed,
   type CloudHostStatus,
+  CloudBilling,
+  type CloudChangeResult,
+  type CloudPackageChange,
+  type CloudSize,
   CloudUsage,
   type ConnectError,
   type Diagnosis,
@@ -35,7 +39,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
-import type { CloudHostRow } from "../auth/account-client.js";
+import type { AccountClient, CloudHostRow } from "../auth/account-client.js";
 import type { Sealer } from "../auth/sealed.js";
 import { DialError, dialRoute, type RemoteRoute } from "../remote/dialer.js";
 import type { LinkManagerShape } from "../remote/link-manager.js";
@@ -115,11 +119,13 @@ export interface MachinesDeps {
   readonly cloud?:
     | {
         readonly gate: CloudGate;
-        readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
+        readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | "no-hours" | "no-package" | undefined>;
         /** Undefined: this Mac is not signed in. */
-        readonly create?: (name: string) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
+        readonly create?: (name: string, size?: CloudSize) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
+        readonly billing?: (teamId?: string) => Effect.Effect<unknown>;
+        readonly billingRequest?: (...args: Parameters<AccountClient["cloudBillingRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["cloudBillingRequest"]>> | undefined>;
         readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
         /**
          * Cloud 4d: the team's policy, its signature checked (null: none, or it could not be read
@@ -144,7 +150,7 @@ const cloudFailure = (r: { readonly status: number; readonly message: string }):
   });
 
 const cloudStatusOf = (row: CloudHostRow | undefined): CloudHostStatus | null =>
-  row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached] };
+  row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached], teamId: row.teamId ?? null, held: row.held ?? null };
 
 const kindsOf = (routes: readonly RemoteRoute[]): MachineRoute[] => MACHINE_ROUTES.filter((k) => routes.some((r) => r.kind === k));
 
@@ -448,17 +454,18 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (known === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
       const woken = yield* deps.cloud.wake(machineId);
       if (woken === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "not-signed-in" }));
+      if (typeof woken === "string") return yield* Effect.fail(new MachineConnectFailed({ reason: woken }));
       deps.cloud.gate.update(woken);
     });
 
   /** Cloud 3: one click: a new cloud host for this Mac's account. */
-  const createCloud = (name: string) =>
+  const createCloud = (name: string, size?: CloudSize) =>
     Effect.gen(function* () {
       const create = deps.cloud?.create;
       const trimmed = name.trim();
       if (trimmed === "" || trimmed.length > 100) return yield* Effect.fail(new CloudHostFailed({ reason: "refused", message: "a name is needed (up to 100 characters)" }));
       if (create === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
-      const result = yield* create(trimmed);
+      const result = yield* create(trimmed, size);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       deps.cloud!.gate.update(result.host);
@@ -502,6 +509,46 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     if (read === undefined) return null;
     return Option.getOrNull(Schema.decodeUnknownOption(CloudUsage)(yield* read));
   });
+
+  /** The cloud packages and what is sold (null: not signed in, not set up, an older control plane). */
+  const cloudBilling = (teamId?: string) =>
+    Effect.gen(function* () {
+      const read = deps.cloud?.billing;
+      if (read === undefined) return null;
+      return Option.getOrNull(Schema.decodeUnknownOption(CloudBilling)(yield* read(teamId)));
+    });
+
+  const billingRequest = (...args: Parameters<AccountClient["cloudBillingRequest"]>) =>
+    Effect.gen(function* () {
+      const ask = deps.cloud?.billingRequest;
+      if (ask === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      const result = yield* ask(...args);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
+      return result.body;
+    });
+  /** Only a web page is ever opened in the browser. */
+  const pageOf = (url: unknown): string | null => (typeof url === "string" && /^https:\/\//.test(url) ? url : null);
+
+  /** A payment page for a package. */
+  const buyCloudPackage = (bought: { readonly size: CloudSize; readonly autoAdd: boolean; readonly name?: string | undefined; readonly hostId?: string | undefined; readonly teamId?: string | undefined }) =>
+    Effect.gen(function* () {
+      const answer = yield* billingRequest("POST", "buy", bought);
+      const url = pageOf(answer.url);
+      if (url === null || typeof answer.purchase !== "string") return yield* Effect.fail(new CloudHostFailed({ reason: "provider", message: "The payment page did not open. You haven't paid anything." }));
+      return { url, purchase: answer.purchase };
+    });
+
+  /** One change to a package; what is left to do in the browser comes back as `url`. */
+  const changeCloudPackage = (packageId: string, change: CloudPackageChange): Effect.Effect<CloudChangeResult, CloudHostFailed> =>
+    Effect.gen(function* () {
+      const { kind, ...what } = change;
+      const answer = yield* billingRequest(kind === "auto" ? "PUT" : "POST", kind === "size" ? "change" : kind, { packageId, ...what });
+      if (kind === "card") return { outcome: "action" as const, url: pageOf(answer.url) };
+      const outcome = answer.outcome === "pending" || answer.outcome === "action" || answer.outcome === "declined" ? answer.outcome : ("paid" as const);
+      const paying = (answer.package as { paying?: { url?: unknown } | null } | undefined)?.paying;
+      return { outcome, url: outcome === "action" ? pageOf(paying?.url) : null };
+    });
 
   /** Cloud 3: sets or removes one of this account's spend limits. */
   const setCloudLimit = (period: "daily" | "weekly" | "monthly", usd: number | null) =>
@@ -743,7 +790,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, remove, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

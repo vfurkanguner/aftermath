@@ -9,6 +9,7 @@ import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
 import { openFromTerminal, openThread } from "@/dock/dock-store";
 import { addLocalProject } from "./add-local-project";
 import { useIsHostOwner } from "@/remote/remote-config";
+import { Morning, useMorning } from "@/night/night-morning";
 import type { ProjectLists } from "./global-list-words";
 import { outsideCount } from "./global-list-words";
 import { useOutsideLists } from "./global-lists";
@@ -74,6 +75,7 @@ export function HomeScreen({
   // "3 agents at work" and "2 need you", each on its own (HomeSlack's two quiet buttons).
   const runningPart = statusPillParts(running, 0)[0];
   const needsYouPart = statusPillParts(0, waiting.length)[0];
+  const morning = useMorning();
   // The terminal sessions are the owner's (an owner-only RPC): a grantee's window reads none.
   const outside = useOutsideLists(projectIds, hostOwner);
   const terminal = terminalRowText(outsideCount(outside));
@@ -155,6 +157,8 @@ export function HomeScreen({
               )}
             </div>
           )}
+
+          {morning === null ? null : <Morning morning={morning} />}
 
           {/* The Claude Code sessions found in the terminal: one quiet bar (HomeSlack's bottom row). */}
           {terminal === null ? null : (

@@ -21,17 +21,18 @@ artifacts an account shares by link, nothing else. Observability is off and the 
 | `GET /userinfo` | `sub`, `email`, `email_verified` for an access token. |
 | `GET /callback/google`, `POST /callback/apple` | Provider return URLs. |
 | `GET /email`, `POST /email/start`, `GET`/`POST /email/verify` | Email links (only with `EMAIL_ENABLED=1`). |
-| `GET /directory/macs` | The account's Macs refreshed in the last 30 days. Bearer access token. |
+| `GET /directory/macs` | The account's Macs refreshed in the last 30 days, and its and its teams' cloud hosts that reported their key. Bearer access token. |
 | `PUT /directory/macs/<hostId>` | `{ "name", "noisePub", "routes": [...] }`. A host id belongs to the account that first wrote it; another account gets 403 until the row has gone 30 days unrefreshed. |
 | `DELETE /directory/macs/<hostId>` | Removes the account's own row (404 otherwise). |
 | `POST /relay/ticket` | `{ "hostId", "role": "host" \| "client" }`: a one-minute relay ticket and the relay `url`. `host`: the desktop app of the account that owns the Mac's row. `client`: that account, or one the Mac lists in its row's `relayAccess`. Anyone else: 403. |
 | `GET /relay/<hostId>` | The Mac's relay room (WebSocket): `?ticket=`, or the Mac's data socket `?sid=&key=`. A bad or missing ticket is refused here (401) before the Durable Object is touched. See "Relay". |
 | `GET /relay/<hostId>/stats` | The room's counters (relayed messages, bytes, admitted, refused) and presence (Mac online, devices paired and waiting). The Mac's owner only. |
 | `POST /shares`, `PUT`/`DELETE /shares/<id>` | Desktop app token only. Shares an artifact by link, replaces what the link shows, ends it. The body is one line of JSON (kind, title, screens, files with their sizes) and then the files' bytes; at most 32 MB. See "Sharing". |
+| `GET`, `PATCH /shares/<id>` | Desktop app token of the link's owner. Who the link opens for: `{ "access": "invited" \| "team" \| "account" \| "anyone", "teamId"?, "add"?: [email], "remove"?: [email] }`. People added get an email (5 a day to one address, 100 a day per owner); the answer's `unsent` lists those who got none. |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
-| `POST /push/send` | Desktop app token only. `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
+| `POST /push/send` | Desktop app token, or a managed cloud host's control token (then only as itself, to confirmed phones of the accounts it admits). `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
 
 ### Push
 
@@ -52,8 +53,10 @@ Owner mode stays in the app: a headless server not signed in uses a key pasted i
 ### Sharing
 
 An artifact the owner shares is copied to R2 (one object per share, `aftermath-shares`); artifacts
-that are not shared never leave the Mac. `https://share.getaftermath.co/<id>` shows it to anyone who
-has the link and signs in to an Aftermath account. That host is this Worker too, but answers nothing
+that are not shared never leave the Mac. `https://share.getaftermath.co/<id>` shows it to whoever the
+owner chose: only people invited (by verified email; how a new link starts), an organization's members,
+or anyone with the link, without a sign-in. Links from before the choice stay open to every signed-in
+account. Narrowing it ends open pages too. That host is this Worker too, but answers nothing
 else, and the sign-in's host never shows a share: what people share must not sit at the address where
 Aftermath asks for a sign-in. The files run in sandboxed frames that reach no network. Ending a share
 deletes its files; open pages lose them at once.
@@ -231,14 +234,14 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | Path | Who | What |
 | --- | --- | --- |
 | `GET /cloud/hosts` | any member | Your hosts and your teams' hosts: `state` (`waking`, `running`, `asleep`, `wake_failed`, `failed`, `removing`), `stateDetail` (why a wake or creation failed), `endpoint` (only while running), `updateAvailable`, `limitsReached`. `cloud.setUp` says whether this deployment has a provider. |
-| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
+| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region?, size? }` (`size`: `standard`, 4 vCPU / 8 GB, the default, or `large`, 8 vCPU / 16 GB). Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
 | `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume (409 `still_creating` while a creation may still be running, its first 5 minutes without a volume: the cron settles it first). |
 | `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
 | `POST /cloud/hosts/<id>/snapshot` | owner/admin | A snapshot at the provider (Hetzner: an image of the running server's system disk; Hetzner has no volume snapshots). |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
-| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Spend of an account that is no longer one of the host's (removed from the team before the report) counts for the host's owner. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
-| `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
+| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, noisePub?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Spend of an account that is no longer one of the host's (removed from the team before the report) counts for the host's owner. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. `noisePub` is the host's key, for the directory. Health only. |
+| `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, `charges` (what the hosts' time costs their owner, in cents), and every limit with what was spent in its period. |
 | `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
 | `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>`; `POST /cloud/teams/<id>/join` | members / owner, admin / the invited account | Teams and roles (owner, admin, member, viewer). `PUT` on an account that is not a member only invites it (202); it joins by accepting (`/join`). Until then the team's hosts do not admit it and its email is not shown (`GET` lists it under `invited`, and the invited account sees it under `invites`). `DELETE` removes a member or withdraws an invite. A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
 | `GET`, `PUT /cloud/teams/<id>/policy` | members / `members.manage` | Cloud 4d: the team policy `{ locked, allowedModels, minAppVersion }` (`packages/contracts/src/team-policy.ts`). Answers `{ policy, token }`: `token` is the policy signed with `SIGNING_KEY` (ES256, `typ` `team-policy+jwt`, `aud` `aftermath-team-policy`, `sub` the team, 7 days). `PUT` replaces it whole and bumps `version`. A team's hosts get the same token as `policy` in every heartbeat answer and check it against `/jwks` before acting on it. |
@@ -252,6 +255,66 @@ went to sleep, so putting a host to sleep by hand sticks. Nothing else starts a 
 attempt never does (the provider adapter must turn the provider's own start-on-traffic off). A
 wake that does not report in within 10 minutes becomes `wake_failed`.
 
+Hetzner bills every started hour of a server in full, so an idle host sleeps in the last 10 minutes
+of an hour it already paid for (`server_started_at`, `CloudProvider.billedUnitS`), not at once: it
+costs the same, and whoever comes back meanwhile finds it awake. Putting it to sleep by hand is
+at once.
+
+### Packages (Stripe)
+
+A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 150 hours the
+host may be up, whatever number of agents work in them. On when both `STRIPE_SECRET_KEY` and
+`CLOUD_PACKAGES` are set; otherwise hosts run free and nothing below applies. `src/cloud/packages.ts` (what
+a package gives and what is left), `src/cloud/payments.ts` (buying, charging, changing),
+`src/cloud/stripe.ts` (the webhook), `src/cloud/hours.ts` (counting), `migrations/0012_cloud_hours.sql`,
+`migrations/0013_cloud_packages.sql`.
+
+- One package runs one host. It is a Stripe subscription; paying for it makes its host. Whatever event
+  comes, the subscription is read again at Stripe and stored (`syncPackage`); the cron does the same for
+  one whose month is over and whose event never came.
+- **Hours**: each started hour the host is up, from its own first report, so a wake that finds no server
+  uses none; asleep uses none; an image update goes on with the same hours. The month's own hours go
+  first and end with it, then the added ones, which stay until used. What is left is computed, never stored.
+- **Added hours** (50 for $5, large $10) are charged to the subscription's card: by hand, or by themselves
+  when an hour or less is left (on unless the owner turned it off). A month never costs more than its cap
+  ($55, large $105): from there on its hours are free.
+- A charge is stored before Stripe is asked and its id is the idempotency key, so a lost answer is asked
+  for again and never charged twice. A card that is refused is not tried again by itself; the owner gets
+  an email. One the bank wants confirmed is finished on a payment page.
+- Out of hours, a host sleeps near the end of its last one, whatever it is doing, and is not woken (402
+  `no_hours_left`); a schedule is skipped. One email each when under 5 hours are left, when it sleeps, and
+  for a skipped schedule.
+- **Larger**: the difference is charged now, hours stay, and the host gets its new server once nothing has
+  happened on it for 5 minutes. **Smaller** and **cancel** take effect when the month ends. Removing a host
+  cancels its package; the paid time can still run a new one.
+- A renewal the card refuses: 3 days of grace while Stripe tries again. A refund takes back its share of
+  added hours; a dispute takes them back, or holds the package back when it is about a month, until it is won.
+- 30 days after its package ended a sleeping host is **removed with its files and backups**
+  (`src/cloud/unpaid.ts`, `migrations/0015_cloud_unpaid.sql`). Emails a week and a day before say so; without
+  both sent nothing is deleted, so a deployment without email never deletes. A new package ends the count.
+- With `STRIPE_TAX` a charge outside Stripe's page would carry no tax, so hours are not added by themselves
+  and those added by hand are paid on its page.
+
+| Path | Who | What |
+| --- | --- | --- |
+| `GET /cloud/billing?teamId=` | view | The packages sold and the owner's: hours left, renewal, card, a payment being made, `canPay`. |
+| `POST /cloud/billing/buy` | billing | `{ teamId?, size, autoAdd?, name?, hostId? }`: the `url` of a payment page and the `purchase` to find the package by. `hostId`: a host whose package ended. |
+| `POST /cloud/billing/hours` | billing | `{ packageId, hours }`, one of the package's `adds`: `outcome` is `paid`, `pending`, `action` (finish at `paying.url`) or `declined`. |
+| `POST /cloud/billing/change` | billing | `{ packageId, size }`: larger answers as `hours` does. |
+| `POST /cloud/billing/cancel` | billing | `{ packageId, cancel }`; false keeps it after all. |
+| `POST /cloud/billing/card` | billing | `{ packageId }`: the `url` of a page to give another card. |
+| `PUT /cloud/billing/auto` | billing | `{ packageId, on }`. |
+| `POST /stripe/webhook` | Stripe | Signed events only. |
+
+Set up: in Stripe, add a webhook endpoint `https://<auth host>/stripe/webhook` for
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.updated`,
+`customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `payment_intent.succeeded`,
+`charge.refunded`, `charge.dispute.created`, `charge.dispute.updated` and `charge.dispute.closed`; then
+`npx wrangler secret put STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Vars: `STRIPE_TAX` (`managed`: Stripe
+sells and handles tax, accept its terms and use an eligible `STRIPE_TAX_CODE`; `automatic`: Stripe Tax counts
+it and the company files it). Not yet exercised against Stripe itself: try a purchase, added hours, a
+change of package, a new card and a refused renewal with test keys before selling.
+
 In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
 at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
 it wakes it.") with **Wake**, Waking…, Didn't wake (with the reason) with **Try again**, and a
@@ -264,9 +327,41 @@ Agent credentials are the user's or team's own API key, stored sealed on their h
 is what that key spent, as the host reports it. Aftermath does not resell usage.
 
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
-`CLOUD_IDLE_MINUTES` (default for new hosts, 30). Without a provider token the cloud routes answer
+`CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PACKAGES`
+(per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month
+costs, `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
+
+### Daily backups (R2)
+
+`src/cloud/backups.ts`, `src/cloud/backup-script.ts`, `migrations/0014_cloud_backups.sql`. Hetzner has no
+volume snapshots, so each host backs its disk up itself, with restic, into one R2 bucket.
+
+- **When**: hourly from 15 minutes after a boot, doing nothing when the last backup is under 20 hours
+  old. Kept: one a day for 7 days, one a week for 4 weeks. Left out: `node_modules` and package caches.
+- **Keys**: a host never holds the bucket's key. With its control token it gets keys that work for 6
+  hours and only under `hosts/<its id>/`. Backups are encrypted with a password derived from
+  `BACKUP_PASSWORD_KEY` and the host's id, so whoever runs the control plane can read them.
+- **Restore**: automatic, and only when the disk is gone at the provider: the next wake makes a new disk,
+  fills it from the last backup and starts Aftermath on it (up to 2 hours). Without a backup the host
+  says its disk is gone; it never comes up empty. To go back to the last backup on purpose: put the
+  host to sleep, delete its volume in the Hetzner console, wake it. What came after the backup is lost.
+- **Remove**: the host's backups are deleted with it.
+
+| Path | Who | What |
+| --- | --- | --- |
+| `POST /cloud/host/backup` | the host | Its keys, repository and password, as `NAME=value` lines. 503 while not set up. |
+| `POST /cloud/host/backup/done` | the host | A backup was stored (`backupAt` of the host). |
+| `POST /cloud/host/backup/failed` | the host | It could not be filled from its backup after four tries: the next cron run stops its server and marks it `wake_failed`; a wake then starts over. |
+
+Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
+bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not
+there yet, since a deploy fails while the bucket does not exist). Vars: `BACKUP_BUCKET`,
+`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_API_TOKEN`
+(the token's value) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
+can be read). Until all are set, hosts run without backups. Tried on a virtual machine against a stand-in
+for S3; not yet against R2 itself.
 
 ### Hetzner Cloud (the provider)
 
@@ -277,13 +372,22 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | --- | --- | --- | --- |
 | Volume (40 GB, ext4 made on first boot) | `am-<host id>`, `aftermath-host=<host id>` | from creation to removal | always (per GB-month) |
 | Primary IPv4 (`auto_delete: false`) | same | from creation to removal | always (about €0.50 a month) |
-| Server (`cpx32`, else `cx33`) on `docker-ce` | same | while awake | per hour |
+| Server (the size's first type in stock) on `docker-ce` or the baked snapshot | same | while awake | per started hour |
+| Firewall (one per deployment: TCP 80, 443 and ping in) | `aftermath-<deployment>` | made with the first server, then kept | free |
 | Snapshot images | same label | until the host is removed | per GB-month |
 
 - **Create**: volume, address, then a server on them. Its cloud-init script mounts the volume as the
   container's home (data dir, Noise identity, secrets), writes the control token there once (first
   boot only: it is never in the container's environment), makes the server's access token once, and
   runs the Aftermath image plus Caddy for TLS (its certificates on the volume too).
+- **Server types**: each size tries its types in order, cheapest first. A type that is sold out,
+  retired or not sold in that location falls to the next one. A standard host may land on 8 vCPU /
+  16 GB: its volume ties it to one location, and a bigger server beats one that cannot wake.
+- **Reach**: only Caddy. The firewall lets in 80, 443 and ping, and the boot script turns SSH off.
+- **Baked image**: `infra/cloud-host/bake-image.sh <image>` makes a Debian 13 snapshot with Docker,
+  the Aftermath image and Caddy on it, so a wake downloads nothing. Set `HETZNER_OS_IMAGE` to the id
+  it prints together with `CLOUD_IMAGE`. The "Release cloud host image" workflow (by hand) builds,
+  smoke-tests and pushes the image to GHCR, and bakes on request.
 - **Sleep**: shut the server down (bounded), delete it. The volume and address detach and stay.
 - **Wake** (about a minute): a new server on the same volume and address, on the current
   `CLOUD_IMAGE`, without the control token (it is on the volume). Same host id, same Noise key,
@@ -330,11 +434,18 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. The project is this deployment's alone. |
 | `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
 | `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing. |
-| `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
-| `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
-| `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |
+| `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `hel1,fsn1,nbg1` (Helsinki is the cheapest). The US (`ash`, `hil`) sells none of the default server types: to offer it, set `HETZNER_SERVER_TYPES` and `HETZNER_SERVER_TYPES_LARGE` to types it has (`cpx31`, `cpx41`) and check the prices, about twice the EU's. |
+| `HETZNER_SERVER_TYPES` | var | A standard host's types, tried in order. Default `cx33,cx43,cpx32,cpx42` (x86; the CX types are EU only and often sold out). |
+| `HETZNER_SERVER_TYPES_LARGE` | var | A large host's. Default `cx43,cpx42` (8 vCPU / 16 GB). |
+| `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker); better the id of a baked snapshot (above). |
 | `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate the apps verify. Default `sslip.io`. A bare IP would get only Caddy's own certificate, which the apps' TLS refuses, so hosts are always named. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
+
+**Tried on the real API** (2026-12-26, `src/cloud/hetzner.ts` in hel1, with a stand-in image): create 48 s,
+sleep 19 s, wake 47 s and update 74 s, with the same address after each, then removal, which left
+nothing behind. `cx43` was refused as `resource_unavailable` and the next type taken; `cx33` was sold although
+`/server_types` said it was not available, so types are tried, never looked up. Not tried: Aftermath's own
+image reporting in from such a server.
 
 **Exercising the real API by hand** (the unit tests use a fake Hetzner API, `test/fake-hetzner.ts`;
 neither they nor the card runs create real resources). Use a separate Hetzner project; each step
@@ -342,7 +453,7 @@ creates billed resources until the last one removes them.
 
 ```sh
 export HCLOUD=https://api.hetzner.cloud/v1 HETZNER_TOKEN=<a token of a throwaway project>
-# 1. Is a 4 vCPU / 8 GB type orderable in fsn1 now?
+# 1. Is a 4 vCPU / 8 GB type orderable in hel1 now?
 curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/server_types?name=cpx32" | jq '.server_types[0].prices[].location'
 # 2. Deploy the Worker with the token and the image, then create a host from a signed-in app
 #    (Settings → Machines) or with an access token:

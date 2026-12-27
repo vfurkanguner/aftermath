@@ -135,6 +135,10 @@ export const CloudHostStatus = Schema.Struct({
   /** Why a wake or creation failed, in words the control plane chose. */
   detail: Schema.NullOr(Schema.String),
   limitsReached: Schema.Array(CloudLimitReached),
+  /** The team that owns it, and pays for it (null or absent: the account itself). */
+  teamId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Asleep and not to be woken now: its package's hours are used up, or the package ended (absent: it can be). */
+  held: Schema.optionalKey(Schema.NullOr(Schema.Literals(["hours", "package"]))),
 });
 export type CloudHostStatus = typeof CloudHostStatus.Type;
 
@@ -268,8 +272,9 @@ export const parseDirectoryRoute = (text: string): { readonly address: string; r
  * `invalid-link` (not a pair link), `asleep` (a cloud host that is not awake: wake it first; nothing
  * dials a sleeping host).
  */
+/** `no-hours`, `no-package`: the cloud host's package has none left, or it ended. */
 /** `update-required` (Cloud 4d): a team's host refused this app, below the team's minimum version. */
-export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep", "update-required"] as const;
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep", "update-required", "no-hours", "no-package"] as const;
 export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
@@ -306,6 +311,93 @@ export const CloudUsage = Schema.Struct({
 });
 export type CloudUsage = typeof CloudUsage.Type;
 
+/** A cloud host's hardware: `standard` 4 vCPU / 8 GB, `large` 8 vCPU / 16 GB. */
+export const CLOUD_SIZES = ["standard", "large"] as const;
+export const CloudSize = Schema.Literals(CLOUD_SIZES);
+export type CloudSize = typeof CloudSize.Type;
+
+/** What a size's package gives and costs, in US cents (`GET /cloud/billing`). */
+export const CloudOffer = Schema.Struct({
+  monthCents: Schema.Number,
+  /** Hours its host may be up in a month, however many agents work in them. */
+  hours: Schema.Number,
+  /** Agents at once. */
+  agents: Schema.Number,
+  /** What is added when the hours run out, and its price. */
+  addHours: Schema.Number,
+  addCents: Schema.Number,
+  /** The most a month costs in all. */
+  maxCents: Schema.Number,
+});
+export type CloudOffer = typeof CloudOffer.Type;
+
+/** A package someone has: a month of one cloud host. */
+export const CloudPackage = Schema.Struct({
+  id: Schema.String,
+  size: CloudSize,
+  /** What the app that bought it was answered (`BuyCloudPackage`). */
+  purchase: Schema.String,
+  /** The host it runs; null: none (yet, or it was removed). */
+  hostId: Schema.NullOr(Schema.String),
+  /** False: it ended, or it isn't paid. */
+  active: Schema.Boolean,
+  /** The card was refused for this month: tried again for a few days. */
+  pastDue: Schema.Boolean,
+  /** When the month ends, epoch seconds. */
+  renewsAt: Schema.Number,
+  /** It ends then instead of renewing. */
+  cancels: Schema.Boolean,
+  /** The smaller package it becomes then. */
+  nextSize: Schema.NullOr(CloudSize),
+  hoursLeft: Schema.Number,
+  /** The most a month costs is reached: hours cost nothing more until it renews. */
+  free: Schema.Boolean,
+  /** The hours that can be added now. */
+  adds: Schema.Array(Schema.Struct({ hours: Schema.Number, cents: Schema.Number })),
+  /** Hours are added by themselves when they run out; null: not offered here. */
+  autoAdd: Schema.NullOr(Schema.Boolean),
+  cardLast4: Schema.NullOr(Schema.String),
+  cardRefused: Schema.Boolean,
+  /** A payment being made; `url`: where to finish it in the browser. */
+  paying: Schema.NullOr(Schema.Struct({ kind: Schema.Literals(["hours", "auto", "change"]), hours: Schema.Number, cents: Schema.Number, url: Schema.NullOr(Schema.String) })),
+});
+export type CloudPackage = typeof CloudPackage.Type;
+
+/** The packages sold, and the ones the account (or a team) has (`GET /cloud/billing`). */
+export const CloudBilling = Schema.Struct({
+  /** False: this account server sells nothing and holds no host back. */
+  on: Schema.Boolean,
+  /** False: it can make no host either, so nothing offers one. Absent from an older account server. */
+  setUp: Schema.optional(Schema.Boolean),
+  /** The team whose packages these are (null or absent: the account's own). */
+  teamName: Schema.optional(Schema.NullOr(Schema.String)),
+  canPay: Schema.Boolean,
+  /** Hosts it has (or paid for) and may have. */
+  hosts: Schema.Number,
+  hostsMax: Schema.Number,
+  offers: Schema.Struct({ standard: Schema.optional(CloudOffer), large: Schema.optional(CloudOffer) }),
+  /** Whether hours can be added by themselves here. */
+  autoAdd: Schema.Boolean,
+  packages: Schema.Array(CloudPackage),
+});
+export type CloudBilling = typeof CloudBilling.Type;
+
+/** What can be done to a package (`ChangeCloudPackage`). */
+export const CloudPackageChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("hours"), hours: Schema.Number }),
+  /** Larger now, for the difference; smaller from the next month. */
+  Schema.Struct({ kind: Schema.Literal("size"), size: CloudSize }),
+  Schema.Struct({ kind: Schema.Literal("cancel"), cancel: Schema.Boolean }),
+  Schema.Struct({ kind: Schema.Literal("auto"), on: Schema.Boolean }),
+  /** Another card: `url` is the page to give it on. */
+  Schema.Struct({ kind: Schema.Literal("card") }),
+]);
+export type CloudPackageChange = typeof CloudPackageChange.Type;
+
+/** `paid` (or done), `pending` (the answer is still out), `action`: finish it at `url`, `declined`: the card was refused. */
+export const CloudChangeResult = Schema.Struct({ outcome: Schema.Literals(["paid", "pending", "action", "declined"]), url: Schema.NullOr(Schema.String) });
+export type CloudChangeResult = typeof CloudChangeResult.Type;
+
 // ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
 
 export const MACHINES_COPY = {
@@ -318,8 +410,7 @@ export const MACHINES_COPY = {
   /** The ways to add one, shown while there is only this Mac. */
   ways: {
     mac: { label: "Another Mac", note: "Sign in to Aftermath on it" },
-    server: { label: "Your own server", note: "Over SSH, with your own keys" },
-    cloud: { label: "Cloud host", note: "Runs agents while your Mac sleeps" },
+    server: { label: "Your own server", note: "Any Linux server over SSH, such as InstaBox" },
   },
   cancel: "Cancel",
   addTitle: "Add a machine",
@@ -352,23 +443,103 @@ export const MACHINES_COPY = {
   refreshed: "Checked what {name} can run.",
   notConnectedYet: "Signed in to your account · not connected from this Mac yet",
   addOptions: {
-    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed." },
+    cloud: { label: "Aftermath Cloud", note: "A computer we run for you. It works while this Mac is closed." },
     server: { label: "Own server", note: "A Linux server running the Aftermath image. Paste the link it printed, or scan its QR code." },
     mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
   },
-  cloudPlaceholder: "Cloud hosts are not available yet. When they are, one click here makes one for you.",
-  cloudCreate: {
-    nameLabel: "Name",
-    namePlaceholder: "My cloud host",
-    create: "Create",
-    creating: "Creating…",
-    help: "4 vCPU, 8 GB. It sleeps when nobody uses it, so you pay only for its disk, and wakes when you open it, in about a minute. Agents there use your own Anthropic API key: add it in a project's Environment.",
-    failures: {
-      "not-signed-in": "Sign in on this Mac first: cloud hosts belong to your account.",
-      "not-set-up": "Cloud hosts are not available on this account server yet.",
-      refused: "It wasn't created: {message}",
-      provider: "It wasn't created: {message}",
+  /** The purchase window, the same wherever Aftermath Cloud is picked. */
+  cloudBuy: {
+    eyebrow: "Aftermath Cloud",
+    close: "Close",
+    hostName: "My cloud host",
+    from: "From {price} a month",
+    pick: {
+      title: ["Close your Mac.", "Your agents keep working"],
+      together: "Claude, Codex and Antigravity at the same time",
+      hours: "{n} agents working together use 1 hour, not {n}",
+      phone: "Follow and reply from your iPhone",
+      sizes: { standard: "Standard", large: "Large" },
+      month: "a month",
+      agents: "{n} agents at once",
+      hoursMonth: "{n} hours a month",
+      everyDay: "About {n} hours every day",
+      auto: "Add hours when they run out",
+      autoOn: "{hours} hours for {price}. Never more than {max} a month in all",
+      autoOff: "Off. Your agents pause until you add hours",
+      start: "Start for {price} a month",
+      startFree: "Create cloud host",
+      opening: "Opening the payment page",
+      creating: "Creating your cloud host",
+      fine: "Storage included. Renews every month, cancel any time",
+      full: { title: "You already have {n} cloud hosts.", note: "Remove one in Machines to add another." },
+      failed: { title: "The payment page didn’t open.", note: "You haven’t paid anything. Try again in a minute." },
+      askOwner: { title: "You can’t buy this for your organization.", note: "Ask an owner to add it." },
+      unavailable: { title: "Aftermath Cloud isn’t available right now.", note: "Check that you’re signed in and online, then try again." },
     },
+    pay: {
+      title: "Finish paying in your browser",
+      note: "Your cloud host starts as soon as you’ve paid.",
+      package: "Package",
+      agents: "Agents at once",
+      hours: "Hours every month",
+      total: "Pay today, then every month",
+      waiting: "Waiting for your payment",
+      again: "Open the payment page again",
+      change: "Change package",
+    },
+    start: {
+      title: "Your cloud host is starting",
+      note: "About a minute. Then you connect your agents.",
+      package: "{size} package",
+      paid: "Paid, {price}",
+      host: "Starting your cloud host",
+      hostNote: "It wakes for work and sleeps when there is none",
+      agents: "Connect your agents",
+      agentsNote: "With the accounts you already have",
+      keep: "Keep working on this Mac",
+      tell: "We tell you when it’s ready",
+      failed: "Your cloud host didn’t start.",
+      failedNote: "You can try again in Machines.",
+      ready: "Your cloud host is ready. Connect your agents to start.",
+    },
+    agents: {
+      title: "Connect your agents",
+      note: "Use the accounts you already have. One is enough to start.",
+      with: { claude: "With your Claude account", codex: "With your ChatGPT account", antigravity: "With your Google account" },
+      labels: { claude: "Claude", codex: "Codex", antigravity: "Antigravity" },
+      signIn: "Sign in",
+      connected: "Connected",
+      starting: "Opening the sign-in page",
+      paste: "Sign in on the page, then paste its code",
+      pasteLabel: "Paste the code",
+      connect: "Connect",
+      device: "Type this code on the page that opened",
+      finishing: "Finish signing in on the page",
+      again: "Open the page again",
+      safe: "Your sign-ins stay on your cloud host",
+      first: "Start the first thread",
+      done: "Done",
+    },
+    ready: { title: "Ready to work", note: "You can close your Mac any time." },
+    promo: { title: "Close your Mac. Your agents keep working", note: "A computer we run for you. It wakes for work and sleeps when there is none.", add: "Add Aftermath Cloud" },
+    scene: {
+      label: "Your Mac is closed. Agents on your cloud host finish their threads, and your iPhone tells you when one is ready",
+      mac: "Your Mac",
+      closed: "Closed",
+      host: "Cloud host",
+      working: "Working",
+      project: "atlas-web",
+      agents: "{n} agents",
+      more: "3 more agents working",
+      ready: "Ready for review",
+      phone: "iPhone",
+    },
+  },
+  cloudFailures: {
+    "not-signed-in": "Sign in on this Mac first: cloud hosts belong to your account.",
+    "not-set-up": "Cloud hosts are not available on this account server yet.",
+    refused: "{message}",
+    provider: "It didn’t work: {message}",
   },
   removeDialog: {
     title: "Remove {name}?",
@@ -395,24 +566,99 @@ export const MACHINES_COPY = {
     busy: "Removing…",
     done: "{name} is being removed.",
   },
-  removeCloudFailed: "It wasn't removed: {message}",
-  usage: {
-    title: "Cloud usage",
-    note: "This month, for your account's cloud hosts. Model spend is what your own API key spent.",
-    running: "Running",
-    asleep: "Asleep (disk only)",
-    storage: "Disk",
-    spend: "Model spend",
-    hours: "{n} h",
-    gbHours: "{n} GB·h",
-    limitsTitle: "Spend limits",
-    limitsNote: "When one is reached, new runs wait until it resets (UTC). Runs already going finish.",
+  removeCloudFailed: "It wasn't removed. {message}",
+  /** What agents that use an API key spent on models, and its limits. */
+  spend: {
+    month: "Model spend this month: {spent}",
+    monthOf: "Model spend this month: {spent} of {limit}",
+    note: "Only for agents that use an API key, not a Claude account.",
+    noLimit: "No limit set.",
+    set: "Set a limit",
+    change: "Change limit",
+    title: "Model spend limit",
+    explain: "At a limit, new runs on your cloud hosts wait until it resets. Runs already going finish.",
     periods: { daily: "Per day", weekly: "Per week", monthly: "Per month" },
-    noLimit: "No limit",
+    none: "No limit",
     save: "Save",
-    reached: "Reached",
-    spentOf: "${spent} of ${limit}",
-    unavailable: "Usage is not available (sign in, or cloud hosts are not set up).",
+    cancel: "Cancel",
+    invalid: "Type an amount in dollars, or leave it empty.",
+    failed: "The limit could not be saved. Try again.",
+    reached: "Model spend limit reached: {spent} of {limit}",
+    reachedNote: "New runs on your cloud hosts wait until {date}.",
+  },
+  /** The package someone has: its hours, and adding to them. */
+  package: {
+    title: "Aftermath Cloud",
+    teamTitle: "{team} on Aftermath Cloud",
+    sizes: { standard: "Standard", large: "Large" },
+    line: "{size} package, {price} a month{who}. {when}",
+    paidBy: ", paid by {team}",
+    renews: "Renews {date}.",
+    ends: "Ends {date}.",
+    becomes: "Becomes {size} on {date}.",
+    ended: "It ended. Your cloud host is asleep.",
+    left: "{n} hours left",
+    leftOne: "1 hour left",
+    of: "of {n} this month, {agents} agents at once",
+    added: "{n} added hours included, {agents} agents at once",
+    free: "You reached {max} this month. More hours cost nothing until {date}.",
+    change: "Change package",
+    add: "Add hours",
+    keep: "Keep package",
+    buyAgain: "Pick a package",
+    auto: "Add hours when they run out",
+    autoOn: "{hours} hours for {price}. Never more than {max} a month in all.",
+    autoOff: "Off. Your agents pause until you add hours.",
+    askTitle: "Need more hours?",
+    ask: "Ask an owner of your organization to add them.",
+    asleep: "Your cloud host is asleep.",
+    asleepNote: "Add hours to go on now, or wait until {date}.",
+    asleepAsk: "It goes on {date}.",
+    paying: "Finish paying {price} in your browser.",
+    payingHours: "The {n} hours show up here as soon as you have.",
+    payingChange: "Your package changes as soon as you have.",
+    openAgain: "Open again",
+    declined: "Your card was declined.",
+    declinedHours: "We could not add {n} hours for {price}.",
+    declinedMonth: "Pay {price} for this month to keep your cloud host.",
+    updateCard: "Update card",
+    failed: "That didn’t work. Nothing was charged.",
+    hoursAdded: "{n} hours added.",
+    changed: "You have the {size} package now.",
+    changesLater: "You get the {size} package on {date}.",
+    addDialog: {
+      title: "Add hours",
+      note: "They stay until you use them.",
+      hours: "{n} hours",
+      days: "About {n} more days",
+      card: "Card ending in {last4}",
+      cancel: "Cancel",
+      action: "Add {n} hours for {price}",
+    },
+    changeDialog: {
+      title: "Change package",
+      stay: "Your {n} hours stay.",
+      now: "Yours now",
+      difference: "Pay the difference today",
+      then: "Then {price} a month from {date}",
+      later: "From {date}",
+      laterNote: "{price} a month. Until then you keep {size}.",
+      cancelPackage: "Cancel package",
+      notNow: "Not now",
+      action: "Change to {size}",
+    },
+    cancelDialog: {
+      title: "Cancel your package?",
+      note: "You can use it until {date}.",
+      sleeps: "Your cloud host goes to sleep",
+      deleted: "Its files are deleted. We email you first",
+      action: "Cancel package",
+      keep: "Keep it",
+      done: "Your package ends {date}.",
+      kept: "Your package renews {date}.",
+      /** A month that was not paid. */
+      unpaid: { note: "This month isn’t paid, so it ends now. You pay nothing more.", now: "Now", done: "Your package has ended." },
+    },
   },
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
@@ -424,16 +670,26 @@ export const MACHINES_COPY = {
     "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
     "invalid-link": "That isn't a server pair link.",
     asleep: "It's asleep. Wake it first.",
+    "no-hours": "This month's hours are used up. Add hours to wake it.",
+    "no-package": "Its package ended. Pick a package to wake it.",
     "update-required": "Your team needs a newer Aftermath. Update Aftermath to use the team's machines.",
   },
   cloud: {
     wake: "Wake",
     retry: "Try again",
-    states: { waking: "Waking — about a minute", running: "Awake", asleep: "Asleep", wake_failed: "Didn't wake", failed: "Not created", removing: "Being removed" },
-    wakeFailed: "It didn't wake: {detail}",
-    limitAll: "Spend limit reached ({period}: ${spent} of ${limit}). New runs wait until {resets}.",
-    limitMember: "A member's spend limit is reached ({period}). Their new runs wait until {resets}.",
-    periods: { daily: "today", weekly: "this week", monthly: "this month" },
+    states: { waking: "Waking", starting: "Starting", running: "Online", asleep: "Asleep", wake_failed: "Didn’t wake", failed: "Not created", removing: "Being removed", hours: "No hours left", package: "No package", paused: "Runs paused" },
+    ready: "Ready in about a minute",
+    opens: "Opens in about a minute",
+    wakeFailed: "It didn’t wake.",
+    createFailed: "Its first start did not finish.",
+    createFailedNote: "Remove it and create it again.",
+    remove: "Remove",
+    noHours: "This month’s hours are used up.",
+    noHoursAdd: "Add {hours} hours for {price} and it wakes. They renew {date}.",
+    noHoursAsk: "They renew {date}. An owner of your organization can add some now.",
+    noPackage: "Its package ended.",
+    noPackageNote: "Pick a package to wake it. Its files are still there.",
+    limitMember: "A member’s model spend limit is reached. Their new runs wait until {date}.",
   },
   diagnosis: {
     title: "Connection check",
@@ -468,7 +724,26 @@ export const MachineRpcs = RpcGroup.make(
    */
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
   /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
-  Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  Rpc.make("CreateCloudHost", { payload: { name: Schema.String, size: Schema.optional(CloudSize) }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  /** The cloud packages (a team's, with `teamId`) and what is sold; null when not available. */
+  Rpc.make("GetCloudBilling", { payload: { teamId: Schema.optional(Schema.String) }, success: Schema.NullOr(CloudBilling), error: DbError }),
+  /**
+   * A payment page for a package: the app opens its `url` in the browser. Once paid, the package with
+   * this `purchase` is there, and its host, called `name`; `hostId`: for a host whose package ended.
+   */
+  Rpc.make("BuyCloudPackage", {
+    payload: {
+      size: CloudSize,
+      autoAdd: Schema.Boolean,
+      name: Schema.optional(Schema.String),
+      hostId: Schema.optional(Schema.String),
+      teamId: Schema.optional(Schema.String),
+    },
+    success: Schema.Struct({ url: Schema.String, purchase: Schema.String }),
+    error: Schema.Union([CloudHostFailed, DbError]),
+  }),
+  /** Adds hours, changes, cancels or keeps a package, or asks for another card. */
+  Rpc.make("ChangeCloudPackage", { payload: { packageId: Schema.String, change: CloudPackageChange }, success: CloudChangeResult, error: Schema.Union([CloudHostFailed, DbError]) }),
   /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
   Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /**

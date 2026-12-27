@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxAction, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import { openCloudWindow } from "@/machines/cloud-setup";
 import { isRemoteWindow, remoteHost, useRemoteLink } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
 import { UNDER_CLASS, UNDER_NAME_CLASS, UNDER_PROBLEM_CLASS } from "./composer-controls";
@@ -72,7 +73,7 @@ export function MachinePicker({
   ];
   const pick = (value: string) => {
     const row = rows?.find((r) => r.value === value);
-    if (row?.setup === true) openSettingsTab("machines");
+    if (row?.setup === true) openCloudWindow();
     else if (row?.target != null) setTarget(row.target);
   };
   // The footer: a host not in ~/.ssh/config yet is added there (Settings › Machines › SSH hosts).

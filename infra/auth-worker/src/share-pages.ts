@@ -1,17 +1,19 @@
-import { accountById } from "./accounts.js";
+import { type Account, accountById } from "./accounts.js";
 import { SHARE_CLIENT, shareRedirect } from "./clients.js";
 import type { Ctx } from "./context.js";
 import { cookieValue, escapeHtml, headers, notFound, page, redirect } from "./http.js";
 import { randomToken, sameString, sha256b64url, signJwt, verifyJwt } from "./jose.js";
 import { TYP } from "./oidc.js";
+import { mayOpen } from "./share-access.js";
 import { SHARE_ID, type ShareFile, shareRow, type ShareRow, type ShareScreen, sharing } from "./shares.js";
 
 /*
  * What a share's link shows. It is served from an origin of its own (`SHARE_URL`), never the
  * sign-in's: what people share is not Aftermath's, and must not look like its sign-in page.
  *
- * - `GET /<id>`: the artifact, to anyone signed in to an Aftermath account; else the sign-in first
- *   (this Worker's own `/authorize`, as the client `aftermath-share`).
+ * - `GET /<id>`: the artifact, to whoever its owner let in (`share-access.ts`). A link for anyone
+ *   needs no sign-in; the others sign in first (this Worker's own `/authorize`, as the client
+ *   `aftermath-share`). `?switch`: signs in again, as somebody else.
  * - `GET /callback`: the way back; keeps a session of a week in a cookie of this origin.
  * - `GET /f/<cap>/<path>`: the files, for the page's sandboxed frames. A sandboxed document has no
  *   origin and sends no cookie, so the URL carries a signed hour-long capability instead. Every
@@ -70,9 +72,19 @@ const callback = async (ctx: Ctx, origin: string): Promise<Response> => {
   return redirect(`/${id}`, 303, [cookie(SESSION_COOKIE, session, SHARE_SESSION_S), cookie(LOGIN_COOKIE, "", 0)]);
 };
 
-const signedIn = async (ctx: Ctx, origin: string): Promise<boolean> => {
+/** Signed in, but not somebody the owner let in. The artifact is not named. */
+const noAccess = (id: string, account: Account): Response =>
+  page(403, {
+    title: "You don’t have access",
+    icon: "alert",
+    leadHtml: account.email === null ? "This link is for other people." : `You are signed in as <strong>${escapeHtml(account.email)}</strong>, and this link is for other people.`,
+    body: `<div class="actions"><a class="btn btn-solid" href="/${id}?switch=1">Use another account</a></div>`,
+    next: "Or ask the person who sent it to add your email address.",
+  });
+
+const signedIn = async (ctx: Ctx, origin: string): Promise<Account | null> => {
   const session = await verifyJwt(ctx.keys, cookieValue(ctx.request, SESSION_COOKIE) ?? "", TYP.shareSession, ctx.nowS);
-  return session !== null && session.iss === origin && typeof session.sub === "string" && (await accountById(ctx.env.DB, session.sub)) !== null;
+  return session !== null && session.iss === origin && typeof session.sub === "string" ? accountById(ctx.env.DB, session.sub) : null;
 };
 
 const STYLE = `
@@ -96,8 +108,9 @@ const MARGIN = 48;
 
 const encodePath = (path: string): string => path.split("/").map(encodeURIComponent).join("/");
 
-const view = async (ctx: Ctx, origin: string, row: ShareRow): Promise<Response> => {
-  const cap = await signJwt(ctx.keys, TYP.shareFiles, { iss: origin, sub: row.id, key: row.object_key, exp: ctx.nowS + CAP_S });
+/** `viewer`: the account it is shown to; null for anyone, without a sign-in. */
+const view = async (ctx: Ctx, origin: string, row: ShareRow, viewer: string | null): Promise<Response> => {
+  const cap = await signJwt(ctx.keys, TYP.shareFiles, { iss: origin, sub: row.id, key: row.object_key, rev: row.access_rev, ...(viewer === null ? {} : { viewer }), exp: ctx.nowS + CAP_S });
   const frame = (path: string, name: string, cls = ""): string =>
     `<iframe${cls} sandbox="${SANDBOX}" referrerpolicy="no-referrer" title="${escapeHtml(name)}" src="${FILES}${cap}/${escapeHtml(encodePath(path))}"></iframe>`;
   let body: string;
@@ -180,8 +193,10 @@ const file = async (ctx: Ctx, origin: string): Promise<Response> => {
   const claims = await verifyJwt(ctx.keys, cap, TYP.shareFiles, ctx.nowS);
   if (claims === null || claims.iss !== origin || typeof claims.sub !== "string") return notFound();
   const row = await shareRow(ctx, claims.sub);
-  // Unshared or replaced since: the capability ends with what it was for.
-  if (row === null || row.object_key !== claims.key) return notFound();
+  // Unshared, replaced or for fewer people since: the capability ends with what it was for.
+  if (row === null || row.object_key !== claims.key || row.access_rev !== claims.rev) return notFound();
+  // Asked again for each file: leaving an organization changes nothing of the share itself.
+  if (row.access !== "anyone" && (typeof claims.viewer !== "string" || !(await mayOpen(ctx, row, claims.viewer)))) return notFound();
   let path: string;
   try {
     path = decodeURIComponent(rest.join("/"));
@@ -214,7 +229,10 @@ export const sharePages = async (ctx: Ctx): Promise<Response> => {
   if (pathname.startsWith(FILES)) return file(ctx, store.origin);
   const id = pathname.slice(1);
   if (!SHARE_ID.test(id)) return gone();
-  if (!(await signedIn(ctx, store.origin))) return signIn(ctx, store.origin, id);
   const row = await shareRow(ctx, id);
-  return row === null ? gone() : view(ctx, store.origin, row);
+  if (row?.access === "anyone") return view(ctx, store.origin, row, null);
+  const account = ctx.url.searchParams.has("switch") ? null : await signedIn(ctx, store.origin);
+  if (account === null) return signIn(ctx, store.origin, id);
+  if (row === null) return gone();
+  return (await mayOpen(ctx, row, account.id)) ? view(ctx, store.origin, row, account.id) : noAccess(id, account);
 };

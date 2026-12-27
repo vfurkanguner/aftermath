@@ -58,6 +58,8 @@ import { useThreadDrag } from "./sidebar-pin-drag";
 import { ThreadsSection } from "./sidebar-threads";
 import { DROP_OVER, moveAcrossRows, ROW_FOCUS, ThreadTree, usePinDrop } from "./sidebar-rows";
 import { clearFilters, setThreadsView, useThreadsView } from "./sidebar-view";
+import { ThreadPlaces } from "./thread-place";
+import { NightCard } from "@/night/night-card";
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
@@ -408,6 +410,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         </div>
       </div>
       {/* One arrow-key walk over Pinned and Threads (hidden rows are skipped). */}
+      <ThreadPlaces>
       <div ref={lists} onKeyDown={moveAcrossRows} className="relative mt-7 flex shrink-0 grow flex-col gap-4.5 px-2">
         {error ? (
           <div data-testid="sidebar-error" className="text-xs text-danger">
@@ -474,7 +477,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </>
         )}
       </div>
+      </ThreadPlaces>
       </SidebarScroller>
+
+      <NightCard />
 
       {/* The places over the account picker, always in view. Usage is the status bar's chip. */}
       <div data-testid="sidebar-footer" className="no-drag flex shrink-0 flex-col gap-1 p-2">

@@ -6,8 +6,8 @@ import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
 import { moveThreadToProject, useWorkspace } from "@/data/store";
 import { setThreadPanelsProject } from "@/dock/dock-store";
+import { openCloudWindow } from "@/machines/cloud-setup";
 import { isRemoteWindow, remoteHost, useIsHostOwner } from "@/remote/remote-config";
-import { openSettingsTab } from "@/settings/settings-store";
 import { MoveThreadDialog } from "./move-dialog";
 import { type MoveTarget, useMoveRows } from "./move-targets";
 import { fill } from "./moves";
@@ -109,7 +109,7 @@ export function MoveMenu({ thread, running }: { readonly thread: Thread; readonl
       return void toProject(id, projects.find((p) => p.id === id)?.name ?? "");
     }
     const row = rows?.find((r) => r.value === value);
-    if (row?.setup === true) openSettingsTab("machines");
+    if (row?.setup === true) openCloudWindow();
     else if (row?.target != null) setTarget(row.target);
   };
 

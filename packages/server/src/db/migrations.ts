@@ -792,6 +792,21 @@ const cardKeepSandboxedMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0107: a move that carries messages for the thread to go on with (`start`, JSON), that is followed
+ * on the machine it went to (`follow`, what it does there in `away`, JSON) and that comes back by
+ * itself (`home`). Idempotent.
+ */
+const threadMoveStartMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('thread_moves')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("start")) yield* sql`ALTER TABLE thread_moves ADD COLUMN start TEXT`;
+  if (!has("follow")) yield* sql`ALTER TABLE thread_moves ADD COLUMN follow INTEGER NOT NULL DEFAULT 0`;
+  if (!has("away")) yield* sql`ALTER TABLE thread_moves ADD COLUMN away TEXT`;
+  if (!has("home")) yield* sql`ALTER TABLE thread_moves ADD COLUMN home INTEGER NOT NULL DEFAULT 0`;
+});
+
+/**
  * 0030 (C1 unattended §1–§3): on `card_runs`, `failure_class` (why a failed run failed:
  * `kanban/failure-class.ts`; NULL for every other run and for runs failed before 0030),
  * `retry_count` (retries spent in the run's retry chain, carried across it; 0 for a fresh run) and
@@ -1850,4 +1865,5 @@ export const migrations = {
   "0104_card_stacks": cardStacksMigration,
   "0105_ci_step_telemetry": ciStepTelemetryMigration,
   "0106_thread_position": threadPositionMigration,
+  "0107_thread_move_start": threadMoveStartMigration,
 };
