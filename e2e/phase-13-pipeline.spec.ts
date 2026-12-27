@@ -667,10 +667,7 @@ test("pipeline-review-already-on-main", async () => {
   const tree = (await pipelineDetail(e, c.id)).worktree!.path;
   const gitAt = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd }).toString().trim();
-  // The card's own commit of its change…
-  gitAt(tree, "add", "card.txt");
-  gitAt(tree, "commit", "-q", "-m", "the card's fix");
-  // …and the same change landing on main through another card (a commit of its own).
+  // The card's run committed its change; the same change lands on main through another card (a commit of its own).
   writeFileSync(join(e.repo, "card.txt"), readFileSync(join(tree, "card.txt")));
   gitAt(e.repo, "add", "card.txt");
   gitAt(e.repo, "commit", "-q", "-m", "another card: the same fix");
