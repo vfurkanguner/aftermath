@@ -22,6 +22,7 @@ import {
   turnDenyRules,
 } from "@aftermath/contracts";
 import { claudeModelsFromSdk, sdkEffort } from "./models.js";
+import { newerOwnClaude } from "./own-claude.js";
 import type {
   CanUseTool,
   HookCallback,
@@ -35,10 +36,10 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import { type LoadedAttachment, loadAttachments, promptContent } from "./attachment-content.js";
 import {
@@ -198,6 +199,31 @@ const ASAR_SEGMENT = `${sep}app.asar${sep}`;
 const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
 
 /**
+ * The `claude` the agent runs: the owner's own install when it is newer than the one shipped with
+ * the app (`newerOwnClaude`), so a new model works before the next Aftermath release; else the
+ * shipped one. Looked up again each time: the owner's install updates itself.
+ */
+export const claudeExecutablePath = (): string | undefined => {
+  const bundled = bundledClaudePath();
+  if (bundled === undefined) return undefined;
+  return newerOwnClaude(homedir(), bundledClaudeVersion()) ?? bundled;
+};
+
+/** The Claude Code version the SDK package ships and is tested with; undefined: not readable. */
+let bundledVersion: string | null | undefined;
+const bundledClaudeVersion = (): string | null => {
+  if (bundledVersion !== undefined) return bundledVersion;
+  try {
+    const sdkEntry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
+    const json = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf8")) as { claudeCodeVersion?: unknown };
+    bundledVersion = typeof json.claudeCodeVersion === "string" ? json.claudeCodeVersion : null;
+  } catch {
+    bundledVersion = null;
+  }
+  return bundledVersion;
+};
+
+/**
  * The `claude` binary the SDK would spawn, as a path that can be executed: inside a packaged app
  * the asar's copy is rewritten to the `app.asar.unpacked` one (an asar entry cannot be exec'd).
  * `undefined` when the package is missing, which leaves the SDK's own lookup.
@@ -212,7 +238,7 @@ const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
  * The first path found is kept; a miss is retried on the next turn, like `loadSdk`.
  */
 let claudePath: string | undefined;
-export const claudeExecutablePath = (): string | undefined => {
+export const bundledClaudePath = (): string | undefined => {
   if (claudePath !== undefined) return claudePath;
   if (process.platform !== CLAUDE_PLATFORM.platform || process.arch !== CLAUDE_PLATFORM.arch) {
     return undefined;
@@ -1780,10 +1806,50 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       });
     });
 
+  /** The model list without a turn: the CLI starts, gets no message (nothing billed), and closes. */
+  const refreshModels = async (account: AccountContext): Promise<void> => {
+    // The fake-API tier never runs the default account.
+    if (opts.testApi !== undefined) return;
+    const query = opts.query ?? (await Effect.runPromise(loadSdk())).query;
+    const executable = claudeExecutablePath();
+    const abort = new AbortController();
+    const input = new Channel<SDKUserMessage>();
+    const q = query({
+      prompt: input,
+      options: {
+        cwd: tmpdir(),
+        tools: [],
+        persistSession: false,
+        settingSources: [],
+        abortController: abort,
+        env: childEnvFor(account, undefined, childEnvOptionsFor(undefined)),
+        sandbox: sandboxOption(null),
+        ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+      },
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Claude did not list its models")), PLAN_USAGE_TIMEOUT_MS);
+      });
+      const asked = q.supportedModels();
+      // The deadline may win, and the close below then rejects it.
+      asked.catch(() => {});
+      info.models = claudeModelsFromSdk(CLAUDE_MODELS, await Promise.race([asked, late]));
+      catalogRead = true;
+    } finally {
+      clearTimeout(timer);
+      input.end();
+      q.close();
+      abort.abort();
+    }
+  };
+
   return {
     get info(): AgentInfo {
       return info;
     },
+    refreshModels,
     startTurn,
     draftText,
     planUsage,

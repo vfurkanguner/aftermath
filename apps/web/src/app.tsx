@@ -7,6 +7,7 @@ import { useAppInfo } from "@/rpc/use-app-info";
 import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
+import { AgentCliNews } from "@/shell/agent-cli-news";
 import { UpdateToast } from "@/shell/update-toast";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
@@ -146,6 +147,7 @@ export function App() {
           <SideToggles />
           <ToastMount />
           <UpdateToast version={app.info?.version} />
+          <AgentCliNews />
           <SpotlightHost />
           <PairingPrompt />
           <AddMacHost />

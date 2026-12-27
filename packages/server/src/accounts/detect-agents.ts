@@ -1,4 +1,4 @@
-import { claudeExecutablePath } from "@aftermath/agent-claude";
+import { bundledClaudePath } from "@aftermath/agent-claude";
 import { DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent } from "@aftermath/contracts";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -77,6 +77,6 @@ export const detectInstalledAgents = async (opts?: { readonly refresh?: boolean 
     home: homedir(),
     isExecutable,
     isDir,
-    bundled: { claude: claudeExecutablePath() },
+    bundled: { claude: bundledClaudePath() },
   });
 };

@@ -3,7 +3,7 @@ import { accessSync, constants } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { EDITOR_HIDDEN_NAMES, EDITOR_MAX_FILE_BYTES, EDITOR_MAX_MATCHES, EDITOR_MAX_QUERY, type EditorMatch } from "@aftermath/contracts";
-import { claudeExecutablePath } from "@aftermath/agent-claude";
+import { bundledClaudePath } from "@aftermath/agent-claude";
 import { childPath, childPathDirs } from "../login-path.js";
 import { refused } from "./files.js";
 import { type Checkout, decodeText, resolveIn } from "./paths.js";
@@ -50,7 +50,7 @@ export const findRipgrep = (): RgCommand | null => {
     const candidate = join(dir, "rg");
     if (executable(candidate)) return { file: candidate, argv0: "rg" };
   }
-  const claude = claudeExecutablePath();
+  const claude = bundledClaudePath();
   if (claude !== undefined && executable(claude)) return { file: claude, argv0: "rg" };
   return null;
 };

@@ -128,6 +128,67 @@ describe("Codex adapter against a fake app-server", () => {
     expect(server.requests("model/list")).toHaveLength(1);
   });
 
+  test("the catalog is read without a turn, again after an update; a failed read keeps it", async () => {
+    let data = [{ id: "m1", model: "gpt-old" }];
+    const server = new FakeAppServer().on("model/list", () => {
+      if (data.length === 0) throw new Error("signed out");
+      return { data, nextCursor: null };
+    });
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    await adapter.refreshModels?.(account);
+    expect(adapter.info.models.map((m) => m.id)).toEqual(["default", "gpt-old"]);
+    data = [{ id: "m2", model: "gpt-new" }, ...data];
+    await adapter.refreshModels?.(account);
+    expect(adapter.info.models.map((m) => m.id)).toEqual(["default", "gpt-new", "gpt-old"]);
+    data = [];
+    await expect(adapter.refreshModels?.(account)).rejects.toThrow();
+    expect(adapter.info.models.map((m) => m.id)).toEqual(["default", "gpt-new", "gpt-old"]);
+  });
+
+  test("a replaced CLI: the thread's next turn resumes on a fresh child; busy only while a turn runs", async () => {
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {}, beforeSpawn: () => gate });
+    expect(adapter.cliBusy?.()).toBe(false);
+    const first = collect(adapter.startTurn(ctxOf()));
+    await new Promise((r) => setTimeout(r, 10));
+    // The turn waits at the gate: nothing started yet, and the CLI counts as in use.
+    expect(server.spawns).toHaveLength(0);
+    expect(adapter.cliBusy?.()).toBe(true);
+    open();
+    await first;
+    expect(adapter.cliBusy?.()).toBe(false);
+    adapter.cliReplaced?.();
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+    expect(server.spawns).toHaveLength(2);
+    expect(server.requests("thread/resume")).toHaveLength(1);
+  });
+
+  test("a turn on an open session waits for an update too, and a failed connection leaves no child", async () => {
+    let gate = Promise.resolve();
+    let open: () => void = () => {};
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {}, beforeSpawn: () => gate });
+    await collect(adapter.startTurn(ctxOf()));
+    gate = new Promise<void>((resolve) => (open = resolve));
+    const second = collect(adapter.startTurn(ctxOf({ turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(server.requests("turn/start")).toHaveLength(1);
+    // The update ends: the waiting turn starts on the new CLI, and the one after it keeps that child.
+    adapter.cliReplaced?.();
+    open();
+    await second;
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-c", resumeSessionId: "codex-thread-1" })));
+    expect(server.spawns).toHaveLength(2);
+
+    const broken = new FakeAppServer().on("initialize", () => {
+      throw new Error("bad start");
+    });
+    await expect(makeCodexAdapter({ spawnServer: broken.spawn, baseEnv: {} }).refreshModels?.(account)).rejects.toThrow("bad start");
+    expect(broken.closed).toBe(true);
+  });
+
   test("a second turn reuses the child and the Codex thread", async () => {
     const server = happyTurn(new FakeAppServer());
     const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });

@@ -276,6 +276,12 @@ const invalidateEndedTurns = (before: Workspace | null, after: Workspace): void 
   }
 };
 
+/** The agents and their models again: a list changed on the server while connected. */
+export const refreshAgents = async (): Promise<void> => {
+  const r = await call((c) => c.GetAgents({}));
+  if (r.ok) set({ agents: [...r.value] });
+};
+
 let started = false;
 /** Opens the connection and the workspace/agents streams (idempotent). */
 export const startStore = (): void => {

@@ -388,6 +388,8 @@ export const PROTECTED_HOME_DIRS = [
   ".config/git",
   ".config/fish",
   ".local/bin",
+  // Claude Code's native install: the app runs it when it is newer than its own (`newerOwnClaude`).
+  ".local/share/claude",
   ".npmrc",
   ".netrc",
 ] as const;

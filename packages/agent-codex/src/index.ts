@@ -18,6 +18,7 @@ import { assertHostFilterOn, assertHostsNotWidened } from "./host-limit.js";
 import { codexBuiltinRequest, codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AccountContext,
@@ -128,6 +129,8 @@ export interface CodexAdapterOptions {
   readonly mcpSpawner?: StdioSpawner;
   /** Dials a proxied HTTP MCP server (tests pass a fake). */
   readonly mcpFetch?: FetchLike;
+  /** Awaited before each turn and check (the CLI may be being replaced by its updater). */
+  readonly beforeSpawn?: () => Promise<void>;
   /** The process env the child env is built from (tests). */
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
 }
@@ -454,7 +457,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     onExited: (pid) => opts.onChildExited?.(pid),
   });
 
-  const connect = async (cwd: string, env: Record<string, string>, threadId: string | null) => {
+  const connect = async (cwd: string, env: Record<string, string>, threadId: string | null, signal?: AbortSignal) => {
     const child = spawnServer({ cwd, env });
     if (child.pid !== undefined && threadId !== null) {
       const pid = child.pid;
@@ -462,11 +465,18 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       child.transport.onClose(() => opts.onChildExited?.(pid));
     }
     const client = new RpcClient(child.transport);
+    // Closing fails whatever the client still waits for, and ends the child.
+    if (signal?.aborted === true) client.close();
+    else signal?.addEventListener("abort", () => client.close(), { once: true });
     const init = await client.request<{ userAgent?: unknown }>("initialize", {
       clientInfo: { name: CLIENT_NAME, title: CLIENT_TITLE, version: opts.version ?? "0.0.0" },
       // `permissions` on thread start/resume and `activePermissionProfile` in their answer are
       // experimental API: needed to name the turn's profile and to check that it applied.
       capabilities: { experimentalApi: true },
+    }).catch((error: unknown) => {
+      // Nobody else holds this client: its child would stay.
+      client.close();
+      throw error;
     });
     versions.set(client, codexVersionOf(init?.userAgent));
     client.notify("initialized");
@@ -488,6 +498,10 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const versions = new WeakMap<RpcClient, ReadonlyArray<number> | null>();
   /** `model/list`'s catalog once read; null before (or after a failed read), so the next connection asks. */
   let models: ReadonlyArray<AgentModel> | "loading" | null = null;
+  /** Counts the CLI's replacements: part of each session's key, so an older child is not reused. */
+  let cliGeneration = 0;
+  /** Checks without a turn (plan usage, the model list) running now. */
+  let checks = 0;
   /** "Default" (Codex's own choice) first, then the account's catalog. */
   const info = (): AgentInfo => ({
     ...CODEX_INFO,
@@ -597,6 +611,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     stopped.delete(ctx.threadId);
     starting.add(ctx.threadId);
     void (async () => {
+      // Before the session is looked up: a turn on an open session waits for an update too.
+      await opts.beforeSpawn?.();
       const key = opts.apiKey === undefined ? null : await opts.apiKey(ctx.account);
       const env: Record<string, string> = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
       const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
@@ -610,6 +626,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       const { model: _model, ...threadConfig } = threadParams(ctx, {}, key !== null);
       const restricted = restrictedTurn(ctx);
       const envKey = JSON.stringify({
+        cli: cliGeneration,
         env: { ...env, ...(key === null ? {} : { [API_KEY_ENV]: createHash("sha256").update(key).digest("hex") }) },
         tools: toolNames,
         thread: threadConfig,
@@ -905,9 +922,20 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     }
   };
 
+  /** Runs a check that uses the CLI without a turn, counted from before the gate (`cliBusy`). */
+  const counted = async <T>(check: () => Promise<T>): Promise<T> => {
+    checks++;
+    try {
+      return await check();
+    } finally {
+      checks--;
+    }
+  };
+
   const planUsage = (account: AccountContext): Effect.Effect<PlanUsageReport, AgentError> =>
     Effect.tryPromise({
-      try: async () => {
+      try: () => counted(async () => {
+        await opts.beforeSpawn?.();
         // An API key has no plan limits: said without starting Codex.
         if (opts.apiKey !== undefined && (await opts.apiKey(account)) !== null) {
           return { available: false, windows: [], extraUsage: null } satisfies PlanUsageReport;
@@ -915,7 +943,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         const env = codexEnv({ account, agentEnv: {} }, baseEnv);
         // Registered like a turn's child (under a usage id), so a hard-killed server's next boot
         // sweeps it; and bounded, so a check that hangs ends and kills it.
-        const client = await connect(process.cwd(), env, `${USAGE_CHILD_PREFIX}${account.id}`);
+        const abort = new AbortController();
+        const connecting = setTimeout(() => abort.abort(), PLAN_USAGE_TIMEOUT_MS);
+        const client = await connect(process.cwd(), env, `${USAGE_CHILD_PREFIX}${account.id}`, abort.signal).finally(() => clearTimeout(connecting));
         const bounded = <T>(request: Promise<T>): Promise<T> =>
           new Promise<T>((resolve, reject) => {
             const timer = setTimeout(() => reject(new Error("The Codex usage check did not answer")), PLAN_USAGE_TIMEOUT_MS);
@@ -945,13 +975,39 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         } finally {
           client.close();
         }
-      },
+      }),
       catch: (error) => new AgentError({ message: error instanceof Error ? error.message : String(error) }),
     });
+
+  const refreshModels = (account: AccountContext): Promise<void> => counted(async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await opts.beforeSpawn?.();
+      // After the gate: the wait for an update is not the check's.
+      const abort = new AbortController();
+      timer = setTimeout(() => abort.abort(), PLAN_USAGE_TIMEOUT_MS);
+      const key = opts.apiKey === undefined ? null : await opts.apiKey(account);
+      const env = { ...codexEnv({ account, agentEnv: {} }, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
+      const client = await connect(tmpdir(), env, `${USAGE_CHILD_PREFIX}models`, abort.signal);
+      try {
+        const list = await listCodexModels(client);
+        if (list.length > 0) models = list;
+      } finally {
+        client.close();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 
   return {
     get info() {
       return info();
+    },
+    refreshModels,
+    cliBusy: () => checks > 0 || starting.size > 0 || [...sessions.values()].some((s) => s.turn !== null || s.side !== null),
+    cliReplaced: () => {
+      cliGeneration++;
     },
     accountRecipe: codexAccountRecipe,
     limitsHosts: true,

@@ -531,4 +531,10 @@ export interface AgentAdapter {
   readonly closeAccount?: (accountId: string) => void;
   /** Ends everything the agent keeps running between turns, for every thread (server shutdown). */
   readonly closeAll?: () => void;
+  /** Reads `account`'s model list from the agent's CLI now, without a turn. A failed read keeps the list. */
+  readonly refreshModels?: (account: AccountContext) => Promise<void>;
+  /** True while a turn (or a check without one) uses the agent's CLI, so it must not be replaced on disk. */
+  readonly cliBusy?: () => boolean;
+  /** The CLI on disk was replaced: each thread's next turn starts a fresh child, on the new one. */
+  readonly cliReplaced?: () => void;
 }

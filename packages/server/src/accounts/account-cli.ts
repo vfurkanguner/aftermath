@@ -69,7 +69,7 @@ const realOrSelf = (path: string): string => {
  * OS user database (`userInfo`), never from the env a launch can set. Unknown (no user database
  * entry) counts as real: fail closed.
  */
-const homeIsScratch = (): boolean => {
+export const homeIsScratch = (): boolean => {
   let real: string;
   try {
     real = userInfo().homedir;

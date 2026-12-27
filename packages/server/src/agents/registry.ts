@@ -209,6 +209,8 @@ export class AgentRegistry extends Context.Service<
      * its accounts' sign-in (sealed JSON, `antigravitySignInOf`) from the same source.
      */
     readonly setApiKeySource: (source: (account: AccountContext) => Promise<string | null>) => void;
+    /** The CLI updater's gate: awaited before each turn of an agent whose CLI it replaces. */
+    readonly setCliGate: (gate: (id: AgentId) => Promise<void>) => void;
   }
 >()("aftermath/AgentRegistry") {}
 
@@ -283,11 +285,13 @@ export const agentRegistryLayer = (
       // Codex: the real `codex app-server`, or (E2E) the scripted agent under Codex's name, so a
       // Codex chat or card replays the same fixtures. Its children go into `agent-pids` as Claude's.
       let apiKeySource: ((account: AccountContext) => Promise<string | null>) | undefined;
+      let cliGate: ((id: AgentId) => Promise<void>) | undefined;
       const codex =
         scriptedAgentDir === undefined
           ? makeCodexAdapter({
               ...agentChildHooks,
               endProcessTree: endThreadTree,
+              beforeSpawn: () => cliGate?.("codex") ?? Promise.resolve(),
               apiKey: (account) => apiKeySource?.(account) ?? Promise.resolve(null),
             })
           : makeScriptedAdapter(scriptedAgentDir, {
@@ -301,6 +305,7 @@ export const agentRegistryLayer = (
           ? makeAntigravityAdapter({
               ...agentChildHooks,
               endProcessTree: endThreadTree,
+              beforeSpawn: () => cliGate?.("antigravity") ?? Promise.resolve(),
               signIn: async (account) => antigravitySignInOf((await apiKeySource?.(account)) ?? null),
               confine: (policy, file, args) => confineAntigravity(policy, file, args),
             })
@@ -341,6 +346,9 @@ export const agentRegistryLayer = (
         },
         setApiKeySource: (source) => {
           apiKeySource = source;
+        },
+        setCliGate: (gate) => {
+          cliGate = gate;
         },
       });
     }),
