@@ -347,12 +347,13 @@ struct PeerAskedRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             HStack(spacing: Theme.Space.s2) {
                 toggle {
-                    HStack(spacing: Theme.Space.s2) {
-                        AgentLogo(agent: asked.agent, size: IconSize.sm.rawValue)
-                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
-                        AgentLogo(agent: asked.answeredBy, size: IconSize.sm.rawValue)
-                        Text("Asked by")
+                    HStack(spacing: 0) {
+                        badge(asked.agent)
+                        Theme.hairlineStrong.frame(width: Theme.Space.s2, height: 1)
+                        badge(asked.answeredBy)
+                        Text("Asked by").lineLimit(1).padding(.leading, Theme.Space.s2)
                     }
+                    .fixedSize()
                 }
                 .accessibilityLabel("Question from \(name)")
                 .accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
@@ -361,7 +362,14 @@ struct PeerAskedRow: View {
                     Text(name).lineLimit(1)
                 } else {
                     Button(action: openThread) {
-                        Text(name).foregroundStyle(Theme.text).lineLimit(1).frame(minHeight: Theme.Size.touch).contentShape(Rectangle())
+                        Text(name)
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, Theme.Space.s2)
+                            .padding(.vertical, Theme.Space.s0_5)
+                            .background(ink.opacity(0.1), in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+                            .frame(minHeight: Theme.Size.touch)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens the chat")
@@ -373,16 +381,21 @@ struct PeerAskedRow: View {
                         Icon(.chevronRight, size: .sm).rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
                     }
                 }
+                .layoutPriority(-1)
                 .accessibilityHidden(true)
             }
             .messageFont(.step)
             .foregroundStyle(Theme.textTertiary)
             if open.wrappedValue {
                 VStack(alignment: .leading, spacing: Theme.Space.s3) {
-                    SelectableWords(text: asked.question, role: .sub, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
-                    MarkdownView(text: asked.answer, prose: true)
-                    if let why = asked.incomplete {
-                        Text("It stopped before the end: \(why)").messageFont(.meta).foregroundStyle(Theme.textTertiary)
+                    said(asked.agent) {
+                        SelectableWords(text: asked.question, role: .step, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
+                    }
+                    said(asked.answeredBy) {
+                        MarkdownView(text: asked.answer, prose: true)
+                        if let why = asked.incomplete {
+                            Text("It stopped before the end: \(why)").messageFont(.meta).foregroundStyle(Theme.textTertiary)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -394,6 +407,22 @@ struct PeerAskedRow: View {
     }
 
     private var name: String { title ?? asked.title }
+    private var ink: Color { asked.agent == "claude" ? Theme.brandClaude : Theme.text }
+
+    private func badge(_ agent: String) -> some View {
+        AgentLogo(agent: agent, size: Theme.Space.s3)
+            .padding(Theme.Space.s1_5)
+            .background(Theme.hover, in: Circle())
+    }
+
+    /// Who said it, beside the words.
+    private func said<C: View>(_ agent: String, @ViewBuilder words: () -> C) -> some View {
+        HStack(alignment: .top, spacing: Theme.Space.s3) {
+            badge(agent)
+            VStack(alignment: .leading, spacing: Theme.Space.s2, content: words)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     private func toggle<L: View>(@ViewBuilder label: () -> L) -> some View {
         Button {
