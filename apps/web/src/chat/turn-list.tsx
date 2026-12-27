@@ -72,6 +72,21 @@ const NEAR_BOTTOM_PX = 70;
 const LAYOUT_NOISE_MS = 150;
 /** A wheel, touch, key or pointer press this recent explains a scroll (momentum scrolls keep sending wheels). */
 const READER_INPUT_MS = 1_000;
+/** Whether a wheel up over `from` moves `list`, not a block inside it that can still scroll up itself. */
+const wheelsList = (from: EventTarget | null, list: HTMLElement): boolean => {
+  for (let at = from instanceof Element ? from : null; at !== null && at !== list; at = at.parentElement) {
+    if (at.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(at).overflowY)) return false;
+  }
+  return list.scrollTop > 0;
+};
+/** The keys that scroll. Typing in the composer is not the reader moving the chat. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const isScrollKey = (e: KeyboardEvent): boolean => {
+  if (!SCROLL_KEYS.has(e.key)) return false;
+  const at = e.target;
+  const typing = at instanceof HTMLElement && (at.isContentEditable || at.matches("input, textarea"));
+  return !typing || e.key === "PageUp" || e.key === "PageDown";
+};
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
@@ -520,6 +535,13 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     const onInput = (): void => {
       lastInput = performance.now();
     };
+    // `use-stick-to-bottom` lets go on a wheel up only where `overflow` is one plain word (this list's
+    // is "hidden auto"), and reads no scroll while the content grows: a reply streaming in pulled
+    // the reader back to the bottom. So the list lets go itself.
+    const onWheel = (e: WheelEvent): void => {
+      onInput();
+      if (e.deltaY < 0 && !e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && !ctx.state.escapedFromLock && wheelsList(e.target, el)) ctx.stopScroll();
+    };
     const onPointerDown = (): void => {
       pointerHeld = true;
       onInput();
@@ -527,6 +549,14 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     const onPointerUp = (): void => {
       if (pointerHeld) onInput();
       pointerHeld = false;
+    };
+    // The browser may keep the release of a scrollbar drag to itself: the next move without a
+    // button tells it is over.
+    const onPointerMove = (e: PointerEvent): void => {
+      if (pointerHeld && e.buttons === 0) onPointerUp();
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (isScrollKey(e)) onInput();
     };
     // The mutation covers what the size does not show: a code block highlighted in place shrinks and
     // grows back inside one frame, and only the clamped scroll is left of it.
@@ -590,24 +620,26 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     };
     const jumped = (): void => clearTimeout(timer);
     el.addEventListener("scroll", onScroll, { passive: true });
-    el.addEventListener("wheel", onInput, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("touchmove", onInput, { passive: true });
     el.addEventListener("pointerdown", onPointerDown, { passive: true });
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     window.addEventListener("pointercancel", onPointerUp, { passive: true });
-    window.addEventListener("keydown", onInput, { passive: true, capture: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true, capture: true });
     document.addEventListener(READER_JUMP_EVENT, jumped);
     return () => {
       clearTimeout(timer);
       sizes.disconnect();
       contents.disconnect();
       el.removeEventListener("scroll", onScroll);
-      el.removeEventListener("wheel", onInput);
+      el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchmove", onInput);
       el.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
-      window.removeEventListener("keydown", onInput, { capture: true });
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
       document.removeEventListener(READER_JUMP_EVENT, jumped);
     };
     // `pin` and the refs below are stable for the list's life.
