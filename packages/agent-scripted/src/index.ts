@@ -74,6 +74,8 @@ export const withoutTypeSection = (text: string): string => {
  * card keeps its fixture (2026-12-12, the steward's resolve run).
  */
 const MAIN_CONFLICT_NOTE_START = "Before anything else: this card's branch is behind ";
+/** Board Workflow v2.1: Steward fix guidance prepended ahead of `Review requested changes:`. */
+const STEWARD_GUIDANCE_START = "## Bounded In-Place Steward Mode";
 
 /** The fixture a word names, when there is one. */
 const fixtureFor = (dir: string, text: string): string | undefined => {
@@ -86,12 +88,13 @@ const fixtureFor = (dir: string, text: string): string | undefined => {
 /**
  * The first whitespace-separated word picks the fixture; missing file falls back to echo. C1 §7:
  * a card run's prompt may start with the card's progress note and the previous run's failure
- * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`), the main-conflict note (`MAIN_CONFLICT_NOTE_START`) or the
- * comments that mention the agent (`COMMENTS_HEADING`);
+ * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`), the main-conflict note (`MAIN_CONFLICT_NOTE_START`),
+ * the comments that mention the agent (`COMMENTS_HEADING`), or Bounded In-Place Steward guidance
+ * (`STEWARD_GUIDANCE_START`);
  * then the first later paragraph whose first word
  * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
  */
-const pickFixturePath = (dir: string, text: string): string => {
+export const pickFixturePath = (dir: string, text: string): string => {
   // AFT-651: a context handoff rides ahead of the user's message: the message picks the fixture.
   const trimmed = withoutHandoff(text).trim();
   const direct = fixtureFor(dir, trimmed);
@@ -100,7 +103,8 @@ const pickFixturePath = (dir: string, text: string): string => {
     trimmed.startsWith(PROGRESS_HEADING) ||
     trimmed.startsWith(PROGRESS_LAST_FAILED) ||
     trimmed.startsWith(MAIN_CONFLICT_NOTE_START) ||
-    trimmed.startsWith(COMMENTS_HEADING)
+    trimmed.startsWith(COMMENTS_HEADING) ||
+    trimmed.startsWith(STEWARD_GUIDANCE_START)
   ) {
     for (const paragraph of trimmed.split(/\n\s*\n/).slice(1)) {
       const found = fixtureFor(dir, paragraph);

@@ -31,10 +31,6 @@ export const ELECTRON_APP_REASON = "launches the Electron app (the Mac app's e2e
  * Linux run proves the same thing.
  */
 export const LINUX_SPECS = {
-  "aft-564-merged-dependency.spec.ts": "the dispatcher's dependency rules, in-process server code",
-  "aft-606-dependency-chains-goals.spec.ts": "the dispatcher's dependency chains and goals, in-process server code",
-  "phase-13-dispatcher-picker.spec.ts": "the dispatcher's picker, in-process server code",
-  "phase-13-dispatcher-reachable.spec.ts": "the dispatcher's reachability, in-process server code",
   "auth-worker.spec.ts": "the auth Worker, in-process (Workers runtime code)",
   "auth-worker-pages.spec.ts": "the auth Worker's pages in the capture browser (Chromium)",
   "share-pages.spec.ts": "a shared artifact's link on the auth Worker's share host, in the capture browser (Chromium)",
@@ -44,11 +40,8 @@ export const LINUX_SPECS = {
   "direct-path-local-worker.spec.ts": "the direct path's Noise transport, in-process",
   "relay-local-worker.spec.ts": "the relay link's Noise transport, in-process",
   "board-outside-checks.spec.ts": "the board's outside checks (its iPhone build test is macOS only: MAC_ONLY_TESTS)",
-  "board-e2e-ios-specs.spec.ts": "the board's iOS spec selection (git and text only)",
-  "board-e2e-lane-died.spec.ts": "the e2e runner's lanes (Node only)",
   "e2e-artifacts-untracked.spec.ts": "the e2e artifacts' git ignores",
   "e2e-device-lock-wait.spec.ts": "the e2e runner's device lock (Node only)",
-  "aft-631-platform-needs.spec.ts": "the platform declarations, the checks CLI and the board's selection (Node only)",
   "e2e-power-log.spec.ts": "the e2e runner's sleep check (its real power log test is macOS only: MAC_ONLY_TESTS)",
 };
 

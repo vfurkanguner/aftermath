@@ -3,22 +3,8 @@
   "flakyTestsCard": null,
   "releaseAfter": 5,
   "tests": [
-    { "spec": "phase-6.spec.ts", "title": "concurrency-queues-fourth", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-6.spec.ts", "title": "reply-moves-back", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-6.spec.ts", "title": "reentry-continues", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-6.spec.ts", "title": "leave-in-progress-confirm", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-6.spec.ts", "title": "relaunch-interrupted-no-autostart", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-6.spec.ts", "title": "lost-move-reply-rechecks", "reason": "drag/start-toast timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-5-review.spec.ts", "title": "turn-end-keeps-scroll", "reason": "review pane timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-5-review.spec.ts", "title": "review-patch-cache-capped", "reason": "review pane timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-5-review.spec.ts", "title": "review-column-keeps-turn-list", "reason": "review pane timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-5-review.spec.ts", "title": "diff-refresh-cross-thread-and-manual", "reason": "review pane timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
     { "spec": "phase-13-pipeline.spec.ts", "title": "pipeline-switch-off", "reason": "RPC timeout under load: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
     { "spec": "phase-13-pipeline.spec.ts", "title": "pipeline-test-turn-deletes-test", "reason": "RPC timeout under load: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-13-pipeline.spec.ts", "title": "retry-cancelled-by-owner-move", "reason": "RPC timeout under load: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-3.spec.ts", "title": "attachment-multi-chunk", "reason": "flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-8-minors.spec.ts", "title": "minors-reshow-flow-stays-at-bottom", "reason": "scroll timing: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-5b.spec.ts", "title": "legacy-usage-backfilled", "reason": "flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" },
-    { "spec": "phase-13-subchats.spec.ts", "title": "subchat-row-board-words", "reason": "flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" }
+    { "spec": "phase-13-pipeline.spec.ts", "title": "retry-cancelled-by-owner-move", "reason": "RPC timeout under load: flaky in card runs 2026-12-08/09", "since": "2026-12-08", "link": "card:48104a08-9e23-41a3-80c5-951525d29fca" }
   ]
 }

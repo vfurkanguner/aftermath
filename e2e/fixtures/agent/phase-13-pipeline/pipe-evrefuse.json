@@ -3,9 +3,25 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "card.txt" },
+      "input": {
+        "file_path": "card.txt"
+      },
       "output": "Wrote card.txt",
-      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "card.txt",
+          "text": "the card's change\n"
+        }
+      ]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'card.txt' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'card.txt' || true"
+      ]
     },
     {
       "type": "turnTool",
@@ -28,6 +44,9 @@
         "testInstructions": "[{\"repeat\":5,\"note\":\"EVIDENCE-5X: run the drag spec 5 times\"}]"
       }
     },
-    { "type": "text", "text": "Reviewed." }
+    {
+      "type": "text",
+      "text": "Reviewed."
+    }
   ]
 }

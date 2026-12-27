@@ -3,9 +3,25 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "src/minor.ts" },
+      "input": {
+        "file_path": "src/minor.ts"
+      },
       "output": "Wrote src/minor.ts",
-      "apply": [{ "op": "write", "path": "src/minor.ts", "text": "export const minor = 1;\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/minor.ts",
+          "text": "export const minor = 1;\n"
+        }
+      ]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'src/minor.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'src/minor.ts' || true"
+      ]
     },
     {
       "type": "turnTool",
@@ -27,6 +43,9 @@
         "findings": "[{\"file\":\"src/minor.ts\",\"line\":1,\"severity\":\"minor\",\"text\":\"MINOR-ONE: the name is vague\"},{\"severity\":\"nit\",\"text\":\"MINOR-NIT: trailing space\"}]"
       }
     },
-    { "type": "text", "text": "Done." }
+    {
+      "type": "text",
+      "text": "Done."
+    }
   ]
 }

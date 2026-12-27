@@ -3,9 +3,25 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "src/drag.ts" },
+      "input": {
+        "file_path": "src/drag.ts"
+      },
       "output": "Wrote src/drag.ts",
-      "apply": [{ "op": "write", "path": "src/drag.ts", "text": "export const drop = (i: number) => i - 1;\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/drag.ts",
+          "text": "export const drop = (i: number) => i - 1;\n"
+        }
+      ]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'src/drag.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'src/drag.ts' || true"
+      ]
     },
     {
       "type": "turnTool",
@@ -17,6 +33,9 @@
         "findings": "[{\"file\":\"src/drag.ts\",\"line\":1,\"severity\":\"blocker\",\"text\":\"EVIDENCE-CODE: drop returns -1 for an empty column\"},{\"severity\":\"major\",\"kind\":\"evidence\",\"text\":\"EVIDENCE-RUN: no e2e run exists on this HEAD\"}]"
       }
     },
-    { "type": "text", "text": "Reviewed." }
+    {
+      "type": "text",
+      "text": "Reviewed."
+    }
   ]
 }
