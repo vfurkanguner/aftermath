@@ -236,6 +236,8 @@ export interface AuthStatus {
   readonly identity: AccountIdentity | null;
   /** True when the check timed out or failed to spawn (inconclusive — keep existing status). */
   readonly inconclusive?: boolean;
+  /** With `inconclusive`: the CLI is not installed, so nothing is signed in through it. */
+  readonly missing?: boolean;
 }
 
 /**
@@ -273,7 +275,9 @@ export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "clau
         outBytes += chunk.length;
         if (outBytes <= AUTH_STATUS_MAX_BYTES) out.push(chunk);
       });
-      child.once("error", () => done({ ok: false, identity: null, inconclusive: true }));
+      child.once("error", (error: NodeJS.ErrnoException) =>
+        done({ ok: false, identity: null, inconclusive: true, ...(error.code === "ENOENT" ? { missing: true } : {}) }),
+      );
       const finish = (code: number | null, signal: NodeJS.Signals | null = null): void => {
         // Timed-out or signal-killed check is inconclusive: do not flip a healthy account to needs-login.
         if (code === null || signal !== null) return done({ ok: false, identity: null, inconclusive: true });

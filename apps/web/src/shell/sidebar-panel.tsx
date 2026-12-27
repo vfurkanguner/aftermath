@@ -1,15 +1,12 @@
-import { ACCOUNT_KIND_INFO, type Account, type AccountKind, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
-import type { ComponentProps, ReactNode } from "react";
+import { BOARD_COLUMNS, type Project, type Thread, isBoardIcon } from "@aftermath/contracts";
+import { type ComponentProps, type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { AftermathMark } from "@/chat/aftermath-mark";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -17,19 +14,16 @@ import { Combobox } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SourceFan } from "@/components/source-logos";
-import { selectAccount, useAccounts } from "@/data/accounts";
 import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
 import { type DockState, openBoard, openDocs, openPullRequests, openScm, openSettings } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
-import { useSignIn } from "@/settings/sign-in-section";
+import { startAuth, useSignIn } from "@/settings/sign-in-section";
 import type { OrgBoard } from "@/org/create-org-plan";
-import { planName } from "@/usage/plan-left";
-import { selectedAccountOf, selectedClaudeAccount, switchableAccounts } from "@/usage/selected-account";
-import { newChatAgentOf, setNewChatAgent, useAgents, useNewChatAgent } from "@/data/store";
-import { AgentLogoMark } from "@/components/agent-logo";
+import { call } from "@/data/connection";
+import { remoteHost } from "@/remote/remote-config";
 import { sidebarGitView } from "./project-git-words";
 import { openNewBoardSheet } from "@/board/board-sheets";
 import { askToInvite, openCreateOrganization } from "@/org/org-sheets";
@@ -670,115 +664,167 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
-/** The account's subline: its provider and plan ("Claude Max", "Codex"). */
-const accountSubline = (account: Account | undefined): string => {
-  if (account === undefined) return "No account";
-  const provider = ACCOUNT_KIND_INFO[account.kind].label;
-  const plan = planName(account.identity?.plan);
-  return plan === null ? provider : `${provider} ${plan}`;
-};
-
 /**
- * The account button (avatar, name, provider and plan, ⇅) and its menu: every signed-in account of
- * every available agent, grouped by provider (Claude, Codex, Antigravity, Muse). Picking one makes
- * it its kind's default and new chats start on its agent; Settings › Accounts below. The server's
- * state is in the button's tooltip; the design shows no mark for it, so a dot on the avatar appears
- * only while the server is not connected (connecting, or lost), the one time it needs the eye.
+ * The footer's account row: a mark, two lines, and what a click does. The server's state is in its
+ * tooltip; the design shows no mark for it, so a dot on the avatar appears only while the server is
+ * not connected (connecting, or lost), the one time it needs the eye.
  */
-function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; readonly signedInName: string | null }) {
-  const accounts = useAccounts();
-  const agents = useAgents();
-  const newChatAgent = newChatAgentOf(agents, useNewChatAgent());
-  const kind = (newChatAgent?.id ?? "claude") as AccountKind;
-  const account = selectedAccountOf(accounts, kind) ?? selectedClaudeAccount(accounts);
-  const options = switchableAccounts(accounts, new Set<string>(agents.map((a) => a.id)), account?.kind);
-  const kinds = [...new Set(options.map((a) => a.kind))];
-  const pick = (id: string) => {
-    const picked = options.find((a) => a.id === id);
-    if (picked === undefined) return;
-    selectAccount(id);
-    setNewChatAgent(picked.kind);
-  };
-  const name = account === undefined ? (signedInName ?? "Account") : accountLabel(account);
+function AccountRowButton({
+  app,
+  mark,
+  name,
+  detail,
+  trailing,
+  tooltip,
+  wrap = (button) => button,
+  ...props
+}: Omit<ComponentProps<"button">, "children"> & {
+  readonly app: AppInfoState;
+  readonly mark: ReactNode;
+  readonly name: string;
+  readonly detail: string;
+  readonly trailing: IconName | null;
+  /** Said before the server's state. */
+  readonly tooltip?: string;
+  /** Wraps the button inside the tooltip's trigger (a menu's trigger). */
+  readonly wrap?: (button: ReactElement) => ReactElement;
+}) {
   const { info } = app;
   return (
-    <DropdownMenu modal={false}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-testid="sidebar-account"
-          aria-label={`Switch account, ${name}`}
-          className={cn("flex h-12 w-full min-w-0 items-center gap-3 rounded-card px-2.5 text-left hover:bg-s3-fill data-[state=open]:bg-s3-fill-2", FOCUS)}
-        >
-          <span className="relative shrink-0">
-            <Avatar name={name} seed={account?.id ?? name} size="sm" className="size-7.5" />
-            <span
-              data-testid="server-status"
-              data-status={app.status}
-              className={
-                app.status === "connected"
-                  ? "sr-only"
-                  : cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])
-              }
-            >
-              <span className="sr-only">{statusText(app)}</span>
-            </span>
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
-              {name}
-            </span>
-            <span data-testid="sidebar-account-plan" className="truncate text-ui-xs text-text-muted">
-              {accountSubline(account)}
-            </span>
-          </span>
-          <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
-        </button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top" align="start">
-          <span className="flex flex-col">
-            <span>{statusText(app)}</span>
-            {info ? (
-              <span data-testid="server-status-details" className="opacity-70">
-                {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {wrap(
+          <button
+            type="button"
+            data-testid="sidebar-account"
+            className={cn("flex h-12 w-full min-w-0 items-center gap-3 rounded-card px-2.5 text-left hover:bg-s3-fill data-[state=open]:bg-s3-fill-2", FOCUS)}
+            {...props}
+          >
+            <span className="relative shrink-0">
+              {mark}
+              <span
+                data-testid="server-status"
+                data-status={app.status}
+                className={
+                  app.status === "connected"
+                    ? "sr-only"
+                    : cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])
+                }
+              >
+                <span className="sr-only">{statusText(app)}</span>
               </span>
-            ) : null}
-          </span>
-        </TooltipContent>
-      </Tooltip>
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
+                {name}
+              </span>
+              <span data-testid="sidebar-account-detail" className="truncate text-ui-xs text-text-muted">
+                {detail}
+              </span>
+            </span>
+            {trailing === null ? null : <Icon name={trailing} size="sm" className="shrink-0 text-text-muted" />}
+          </button>,
+        )}
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start">
+        <span className="flex flex-col">
+          {tooltip === undefined ? null : <span>{tooltip}</span>}
+          <span>{statusText(app)}</span>
+          {info ? (
+            <span data-testid="server-status-details" className="opacity-70">
+              {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
+            </span>
+          ) : null}
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The app's mark on a soft disc (the sign-in screens'), where there is no person to show. */
+const AftermathDisc = () => (
+  <span aria-hidden="true" data-slot="avatar" className="flex size-7.5 items-center justify-center rounded-full bg-s3-fill-2 text-text">
+    <AftermathMark className="w-4.5" />
+  </span>
+);
+
+const openAccounts = (): void => openSettingsTab("accounts");
+
+/**
+ * Who is signed in to Aftermath on this Mac, never an agent's login (those are picked in the
+ * composer and in Settings › Accounts). Signed out: "Connect Aftermath", which starts the sign-in
+ * in the browser, or opens Settings where that sign-in cannot start.
+ */
+export function AftermathAccountButton({ app }: { readonly app: AppInfoState }) {
+  const { state, attempt, loaded } = useSignIn();
+  const [starting, setStarting] = useState(false);
+  // A passkey signs in on this Mac only: its Aftermath account may still have to be connected.
+  const [canLink, setCanLink] = useState(false);
+  const byPasskey = state.signedIn && state.method === "passkey";
+  useEffect(() => {
+    setCanLink(false);
+    if (!byPasskey) return;
+    let live = true;
+    void call((c) => c.GetSignInOptions({})).then((r) => {
+      if (live && r.ok) setCanLink(r.value.account && r.value.ownerExists && !r.value.accountLinked);
+    });
+    return () => {
+      live = false;
+    };
+  }, [byPasskey, attempt]);
+  const connect = (purpose: "sign-in" | "link-account"): void => {
+    if (starting) return;
+    setStarting(true);
+    void startAuth("account", purpose)
+      .then((failed) => {
+        // Settings has the other ways in, and says why this one is not offered.
+        if (failed !== null) openAccounts();
+      })
+      .finally(() => setStarting(false));
+  };
+  if (!loaded) return <AccountRowButton app={app} mark={<AftermathDisc />} name="Aftermath" detail="" trailing={null} onClick={openAccounts} />;
+  if (!state.signedIn) {
+    const pending = attempt === "pending";
+    // This Mac has another owner: only Settings can say so and offer their passkey.
+    const refused = attempt === "refused";
+    const detail = pending ? "Continue in your browser…" : refused || attempt === "expired" ? "Sign-in didn't finish" : "Sign in to your account";
+    return (
+      <AccountRowButton
+        app={app}
+        data-signed-in="false"
+        mark={<AftermathDisc />}
+        name="Connect Aftermath"
+        detail={detail}
+        trailing="arrowRight"
+        tooltip="Use your projects on your phone and other Macs"
+        disabled={starting}
+        // One under way is cancelled in Settings.
+        onClick={() => (pending || refused ? openAccounts() : connect("sign-in"))}
+      />
+    );
+  }
+  const name = state.name || state.email || "Aftermath account";
+  const detail = state.email !== null && state.email !== "" && state.email !== name ? state.email : "Aftermath account";
+  return (
+    <DropdownMenu modal={false}>
+      <AccountRowButton
+        app={app}
+        data-signed-in="true"
+        aria-label={`Aftermath account, ${name}`}
+        mark={<Avatar name={name} seed={state.email ?? name} size="sm" className="size-7.5" />}
+        name={name}
+        detail={detail}
+        trailing="chevronUpDown"
+        wrap={(button) => <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>}
+      />
       <DropdownMenuContent side="top" align="start" className="w-60">
-        {signedInName === null ? null : <DropdownMenuLabel>{signedInName}</DropdownMenuLabel>}
-        {options.length > 1 ? (
-          <DropdownMenuRadioGroup value={account?.id ?? ""} onValueChange={pick}>
-            {kinds.map((k) => (
-              <DropdownMenuGroup key={k} data-testid="sidebar-account-group" data-kind={k}>
-                {kinds.length > 1 ? (
-                  <DropdownMenuLabel className="flex items-center gap-1.5 text-ui-xs font-normal text-text-muted">
-                    <AgentLogoMark agent={k} size="sm" />
-                    {ACCOUNT_KIND_INFO[k].label}
-                  </DropdownMenuLabel>
-                ) : null}
-                {options
-                  .filter((a) => a.kind === k)
-                  .map((a) => (
-                    <DropdownMenuRadioItem key={a.id} value={a.id} data-testid="sidebar-account-option" data-kind={a.kind}>
-                      <span className="flex min-w-0 flex-col">
-                        <span className="truncate">{accountLabel(a)}</span>
-                        {a.identity?.email && a.identity.email !== accountLabel(a) ? (
-                          <span className="truncate text-ui-xs text-text-muted">{a.identity.email}</span>
-                        ) : null}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
-              </DropdownMenuGroup>
-            ))}
-          </DropdownMenuRadioGroup>
+        {canLink ? (
+          <DropdownMenuItem data-testid="sidebar-account-connect" onSelect={() => connect("link-account")}>
+            <Icon name="account" size="auto" />
+            Connect Aftermath account
+          </DropdownMenuItem>
         ) : null}
-        {options.length > 1 || signedInName !== null ? <DropdownMenuSeparator /> : null}
-        <DropdownMenuItem data-testid="sidebar-account-settings" onSelect={() => openSettingsTab("accounts")}>
+        <DropdownMenuItem data-testid="sidebar-account-settings" onSelect={openAccounts}>
           <Icon name="settings" size="auto" />
           Account settings
         </DropdownMenuItem>
@@ -787,14 +833,13 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
   );
 }
 
-/** The owner's window knows who signed in; a host's window shows the selected account only. */
-function SignedInAccountButton({ app }: { readonly app: AppInfoState }) {
-  const { state } = useSignIn();
-  return <AccountButtonView app={app} signedInName={state.signedIn ? state.name : null} />;
-}
-
+/** A host's window cannot read who signed in there, so it names the host. */
 export function AccountButton({ app, owner }: { readonly app: AppInfoState; readonly owner: boolean }) {
-  return owner ? <SignedInAccountButton app={app} /> : <AccountButtonView app={app} signedInName={null} />;
+  return owner ? (
+    <AftermathAccountButton app={app} />
+  ) : (
+    <AccountRowButton app={app} mark={<AftermathDisc />} name={remoteHost()?.hostName ?? "Aftermath"} detail="Connected Mac" trailing={null} onClick={openAccounts} />
+  );
 }
 
 /** A place in the footer: its icon with a tooltip above; a dot while something waits there. */

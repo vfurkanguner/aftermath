@@ -126,14 +126,18 @@ const context = (id: string): AccountContext => ({ id, kind: "claude", configDir
 
 const fakes = (planUsage: AgentAdapter["planUsage"]) => {
   const recorded: Array<{ accountId: string; report: PlanUsageReport }> = [];
+  const named: Array<{ accountId: string; email: string | null; plan: string | null }> = [];
   const check = buildCheckPlanUsage({
     usage: {
       recordPlanUsage: (_agent, accountId, r) => Effect.sync(() => void recorded.push({ accountId, report: r })),
     },
     registry: { get: () => ({ info: { id: "claude" }, planUsage }) as unknown as AgentAdapter },
-    accounts: { contextFor: (id) => Effect.succeed(context(id)) },
+    accounts: {
+      contextFor: (id) => Effect.succeed(context(id)),
+      identityNote: (accountId) => (who) => Effect.sync(() => void named.push({ accountId, ...who })),
+    },
   });
-  return { check, recorded };
+  return { check, recorded, named };
 };
 
 test("a second check of one account while one runs is refused; another account's is not", async () => {
@@ -172,4 +176,11 @@ test("an available check is recorded under the account it was asked for", async 
   const { check, recorded } = fakes(() => Effect.succeed(report([{ window: "seven_day", usedPct: 3, resetsAt: FUTURE }])));
   expect(await Effect.runPromise(check("acct-9"))).toEqual({ available: true, windows: 1 });
   expect(recorded.map((r) => r.accountId)).toEqual(["acct-9"]);
+});
+
+test("a check that finds who is signed in names the account, and one that does not leaves it", async () => {
+  const who = { email: "a@example.com", plan: "plus" };
+  const { check, named } = fakes((a) => Effect.succeed(a.id === "x" ? { ...report([]), identity: who } : report([])));
+  await Effect.runPromise(Effect.andThen(check("x"), check("y")));
+  expect(named).toEqual([{ accountId: "x", ...who }]);
 });

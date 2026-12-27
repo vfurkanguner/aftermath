@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { useThreadSnapshot } from "@/data/use-thread";
 import { type FindHit, findInTurns } from "./find";
-import { requestReveal } from "./reveal";
+import { announceReaderJump, requestReveal } from "./reveal";
 
 const HIGHLIGHT = "thread-find";
 const CURRENT = "thread-find-current";
@@ -57,7 +57,12 @@ const useMarks = (log: RefObject<HTMLDivElement | null>, query: string, current:
         if (at >= 0 && !shown) {
           shown = true;
           const [box, r] = [root.getBoundingClientRect(), ranges[at]!.getBoundingClientRect()];
-          if (r.top < box.top + 60 || r.bottom > box.bottom) ranges[at]!.startContainer.parentElement?.scrollIntoView({ block: "center" });
+          if (r.top < box.top + 60 || r.bottom > box.bottom) {
+            const match = ranges[at]!.startContainer.parentElement;
+            // The reader's own jump: the list lets go of the bottom instead of pulling back to it.
+            if (match !== null) announceReaderJump(match);
+            match?.scrollIntoView({ block: "center" });
+          }
         }
       }
       CSS.highlights.set(HIGHLIGHT, all);
