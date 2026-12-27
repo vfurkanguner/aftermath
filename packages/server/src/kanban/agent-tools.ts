@@ -3,7 +3,7 @@ import {
   AGENT_STARTS_PER_TURN_MAX,
   type CardBusy,
   ASK_OWNER_TO_START_MORE_COPY,
-  BOARD_COLUMN_LABELS,
+  BOARD_STAGE_LABELS,
   BOARD_COLUMNS,
   BOARD_GOAL_CHILDREN_MAX_KEY,
   isArchived,
@@ -204,7 +204,7 @@ export const resumeBusyCopy = (reason: CardBusy["reason"]): string => {
     case "moving":
       return "The card's thread is moving to another machine; try again once it is there. Nothing was changed.";
     case "not-in-progress":
-      return "The card's errored run cannot be restarted where the card is now (Resume works in In progress, Code Review with the pipeline on, and Test). Nothing was changed.";
+      return "The card's errored run cannot be restarted where the card is now (Resume works in In progress, and in Verify: a review with the pipeline on, or the e2e tests). Nothing was changed.";
     case "not-interrupted":
       return "The card's last run did not end in error, so there is nothing to resume. Nothing was changed.";
   }
@@ -246,7 +246,7 @@ export const ownerResumeLine = (agentLabel: string, chatTitle: string): string =
 
 /** The activity line of a move made for the owner from their own chat that reset the card's rounds. */
 export const ownerMoveLine = (column: BoardColumn, agentLabel: string, chatTitle: string): string =>
-  `Moved to ${BOARD_COLUMN_LABELS[column]} by ${agentLabel} for the owner (thread “${chatTitle}”); automatic rounds reset`;
+  `Moved to ${BOARD_STAGE_LABELS[column]} by ${agentLabel} for the owner (thread “${chatTitle}”); automatic rounds reset`;
 
 const ok = (value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
 const refused = (text: string): TurnToolResult => ({ text, isError: true });
@@ -770,7 +770,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (out.cardId === undefined) return refused(sentence(`${out.key}: ${out.kind === "skipped" ? out.reason : "not imported"}`));
         const row = Option.getOrNull(yield* Cards.get(out.cardId).pipe(withDb));
         if (row === null) return refused(TOOL_FAILED);
-        if (out.kind === "added") yield* addActivity(name, row.id, `Imported ${out.key} into ${BOARD_COLUMN_LABELS[row.column]} ${by}`);
+        if (out.kind === "added") yield* addActivity(name, row.id, `Imported ${out.key} into ${BOARD_STAGE_LABELS[row.column]} ${by}`);
         if (out.kind === "updated") yield* addActivity(name, row.id, `Updated from ${out.key} ${by}`);
         saw(turn, row);
         return ok({
@@ -855,7 +855,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         yield* addActivity(
           name,
           made.card.id,
-          `Created in ${BOARD_COLUMN_LABELS.backlog} by ${caller.label} (thread “${caller.thread.title}”, another project)`,
+          `Created in ${BOARD_STAGE_LABELS.backlog} by ${caller.label} (thread “${caller.thread.title}”, another project)`,
         );
         return ok({
           project: { id: target.id, name: target.name, ...(target.cardKey === undefined ? {} : { cardKey: target.cardKey }) },
@@ -1016,7 +1016,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           ),
         );
         if (!runsOn) {
-          yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`);
+          yield* addActivity(name, row.id, `Created in ${BOARD_STAGE_LABELS[column]} ${byLine(caller, row)}`);
           saw(turn, row);
           return ok({ card: cardView(row, turn.threadId), start: null });
         }
@@ -1035,7 +1035,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         // The line names where the card is now, read back after the move: a start that failed
         // after the engine had moved the card must not say it is still where it was made.
         const now = yield* readBack(name, "refused" in moved ? row : { ...row, column });
-        yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[now.column]} ${byLine(caller, row)}`);
+        yield* addActivity(name, row.id, `Created in ${BOARD_STAGE_LABELS[now.column]} ${byLine(caller, row)}`);
         saw(turn, now);
         if ("refused" in moved) {
           return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
@@ -1109,7 +1109,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           target.id,
           roundsReset
             ? ownerMoveLine(column, caller.label, caller.thread.title)
-            : `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`,
+            : `Moved to ${BOARD_STAGE_LABELS[column]} ${byLine(caller, target)}`,
         );
         const now = yield* readBack(name, target);
         saw(turn, now);
@@ -1215,7 +1215,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             ? ownerCancelLine(label, chatTitle)
             : roundsReset
               ? ownerMoveLine(column, label, chatTitle)
-              : `Moved to ${BOARD_COLUMN_LABELS[column]} ${forOwnerChat(label, chatTitle)}`,
+              : `Moved to ${BOARD_STAGE_LABELS[column]} ${forOwnerChat(label, chatTitle)}`,
         );
         const now = yield* readBack(name, target);
         saw(turn, now);

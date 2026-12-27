@@ -30,10 +30,10 @@ const DESCRIPTION_LABEL = "\n\nDescription:\n";
 const TITLE_DESCRIPTION_SEPARATOR = "\n\n";
 
 const TEST_INSTRUCTIONS = [
-  "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, using the project's e2e setup (e2e.config.ts and its test files).",
+  "This card is in Verify (e2e). Add or update end-to-end tests that cover this card's change, using the project's e2e setup (e2e.config.ts and its test files).",
   "The e2e MCP server is attached to this turn: open a session to drive the app and record the steps and locator assertions you then write into a test file.",
   "Prefer locator assertions over agent steps: they check the same thing the same way on every run. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
-  "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
+  "Leave this card in Verify (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
   "If the e2e MCP server does not connect or the app does not start, report it with board_report_problem and write the tests from the code.",
 ].join("\n");
 /**
@@ -42,13 +42,13 @@ const TEST_INSTRUCTIONS = [
  * told one is attached, nor to report one missing.
  */
 const COMMAND_TEST_INSTRUCTIONS = [
-  "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, following the project's existing e2e tests and their helpers.",
+  "This card is in Verify (e2e). Add or update end-to-end tests that cover this card's change, following the project's existing e2e tests and their helpers.",
   "Write the tests from the code: no e2e MCP server is attached to this turn (the project runs its tests with its own E2E command, or has no e2e CLI installed here).",
   "Prefer assertions on what the user sees (locators, text) over timing. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
-  "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
+  "Leave this card in Verify (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
 ].join("\n");
 const SETUP_INSTRUCTIONS = [
-  "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
+  "This card is in Verify (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
   `run e2e's own setup in the project folder with the project's package manager (for example \`pnpm dlx ${SET_UP_E2E_COMMAND}\`, \`npx ${SET_UP_E2E_COMMAND}\` or \`bunx ${SET_UP_E2E_COMMAND}\`), then install the dependencies it added with the project's package manager.`,
   "Make the generated e2e.config.ts start or reach this project's app. Do not write tests for the card yet and do not run the suite: the owner runs the tests next.",
   // AFT-599: concurrent runs of one project must not share a test database.
@@ -104,7 +104,7 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
 /** The reviewer's fixed instructions around the card's base commit (pipeline review run). */
 const reviewInstructions = (baseSha: string, followUp: boolean): string =>
   [
-    "This card is in Code Review. Review the change made in this worktree for the card above.",
+    "This card is in Verify (review). Review the change made in this worktree for the card above.",
     `The change is everything since the card's branch was made: \`git diff ${baseSha}\` shows its committed and uncommitted changes, and \`git status\` its new files. Base the verdict on the whole diff.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     PROBLEM_POLICY,

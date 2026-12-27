@@ -220,7 +220,7 @@ test("stepFailureAttention: a pipeline step that failed after the card moved nev
 });
 
 test("activity lines of the automatic moves", () => {
-  expect(REVIEW_APPROVED_LINE).toBe("Review approved → Test (e2e)");
+  expect(REVIEW_APPROVED_LINE).toBe("Review approved → Verify (e2e)");
   expect(fixRunLine("review", 1, 3)).toBe("Review requested changes → fix run 1/3");
   expect(fixRunLine("test", 2, 3)).toBe("Tests failed → fix run 2/3");
   expect(roundsExhaustedLine()).toBe("Automatic rounds used up; waiting for the owner.");
@@ -514,7 +514,7 @@ test("the finding names the change, not the test turn", () => {
   const finding = productChangedFinding(["e2e.config.ts"]);
   expect(finding).toBe("product code changed after the review approved it: e2e.config.ts");
   expect(finding).not.toContain("test turn");
-  expect(PRODUCT_CHANGED_LINE).toBe("Unreviewed product code → Code Review");
+  expect(PRODUCT_CHANGED_LINE).toBe("Unreviewed product code → Verify (review)");
 });
 
 test("a test deleted since the approval sends the card to Review", () => {

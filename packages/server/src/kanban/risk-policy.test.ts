@@ -362,7 +362,7 @@ describe("stored risk and the review prompt", () => {
     expect(reviewRiskSection(null)).toBeNull();
     expect(reviewRiskSection({ ...base, level: "normal", reasons: [] })).toBeNull();
     expect(reviewRiskSection({ ...base, level: "light", reasons: ["docs only: README.md"] })).toMatch(
-      /^Risk level: light \(docs only: README\.md\)\. .*no Test \(e2e\) step.*blocker and major findings only/,
+      /^Risk level: light \(docs only: README\.md\)\. .*no e2e test step.*blocker and major findings only/,
     );
     expect(reviewRiskSection({ ...base, level: "strict", reasons: [], ownerApproval: true })).toMatch(/thoroughly.*The owner approves it before it merges\.$/);
     const prompt = reviewPrompt({ title: "T", description: "D" }, "abc", null, false, { ...base, level: "light", reasons: [] });

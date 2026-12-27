@@ -135,8 +135,8 @@ test("board-six-columns", async () => {
     sizes[name] = { overflow, widths: facts.map((f) => Math.round(f.width)) };
     await screenshot(e.page, "board-six-columns", name);
     if (name === "window-min") {
-      await column(e.page, "test").scrollIntoViewIfNeeded();
-      await expect(column(e.page, "test")).toBeInViewport();
+      await column(e.page, "merge").scrollIntoViewIfNeeded();
+      await expect(column(e.page, "merge")).toBeInViewport();
       await screenshot(e.page, "board-six-columns", "window-min-scrolled");
     }
   }
@@ -192,7 +192,7 @@ test("board-migration-applies", async () => {
   const facts = await columnFacts(board);
   expect(facts.map((f) => f.id)).toEqual([...COLUMNS]);
   for (const [col, title] of Object.entries(placed)) expect(await cardsIn(e.page, col)).toEqual([title]);
-  expect(await cardsIn(e.page, "test")).toEqual([]);
+  await expect(column(e.page, "test"), "Verify shows the test stage: no column of its own").toHaveCount(0);
   await screenshot(e.page, "board-migration-applies", "after-upgrade");
 
   // The seeded run survived the rebuild (the drop's cascade did not take it).
@@ -223,16 +223,25 @@ test("board-migration-applies", async () => {
   evidence("board-migration-applies", { downgrade: down, before, after });
 });
 
+/** The card menu's "Run e2e tests": Verify's step from review to the e2e tests. */
+async function runE2eFromMenu(page: import("@playwright/test").Page, title: string): Promise<void> {
+  await card(page, title).getByTestId("card-menu-button").click();
+  await page.getByTestId("card-menu-run-e2e").click();
+}
+
 test("board-move-into-test", async () => {
   test.setTimeout(TEST_MS);
   const e = await setupP13(tr);
   await setWindowSize(e, WINDOW_WIDE);
   await rpcCard(e.page, e.projectId, "e2e card");
+  await rpcMove(e.page, await idOf(e.page, "e2e card"), "review", 0);
+  await waitColumn(e.page, "e2e card", "review");
+  await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "e2e card")).toBeVisible({ timeout: UI_MS });
   const id = await idOf(e.page, "e2e card");
 
-  // 1. Drag into Test: a start toast with Undo; Undo puts the card back in To do.
-  await dragCard(e.page, "e2e card", "test", 0);
+  // 1. "Run e2e tests" in the card's menu: a start toast with Undo; Undo puts the card back in review.
+  await runE2eFromMenu(e.page, "e2e card");
   await waitColumn(e.page, "e2e card", "test");
   const toast = startToast(e.page, "e2e card");
   await expect(toast).toBeVisible({ timeout: UI_MS });
@@ -241,29 +250,23 @@ test("board-move-into-test", async () => {
   await expect(card(e.page, "e2e card").getByTestId("card-badge")).toHaveText("Testing…");
   // The card's state is the run-state lamp with muted text (unslop item 6).
   await expect(card(e.page, "e2e card").getByTestId("card-badge").locator("[data-run-lamp]")).toHaveCount(1);
-  await screenshot(e.page, "board-move-into-test", "dragged");
+  await screenshot(e.page, "board-move-into-test", "asked");
   await toast.getByTestId("start-toast-undo").click();
-  await waitColumn(e.page, "e2e card", "todo");
+  await waitColumn(e.page, "e2e card", "review");
   await expect(startToast(e.page)).toHaveCount(0, { timeout: UI_MS });
-  await screenshot(e.page, "board-move-into-test", "drag-undone");
+  await screenshot(e.page, "board-move-into-test", "toast-undone");
 
-  // 2. The move menu into Test; the card's own Undo puts it back.
-  await card(e.page, "e2e card").getByTestId("card-menu-button").click();
-  await e.page.getByTestId("card-move-to").click();
-  const target = e.page.locator('[data-testid="card-move-target"][data-column="test"]');
-  await expect(target).toHaveText(COLUMN_LABELS.test);
-  await target.click();
+  // 2. Asked again; the card's own Undo puts it back.
+  await runE2eFromMenu(e.page, "e2e card");
   await waitColumn(e.page, "e2e card", "test");
   await card(e.page, "e2e card").getByTestId("board-card-undo").click();
-  await waitColumn(e.page, "e2e card", "todo");
+  await waitColumn(e.page, "e2e card", "review");
   await screenshot(e.page, "board-move-into-test", "menu-undone");
 
   // 3. Past the window the test runs: this project has no e2e setup, so it ends `test-error` with
   // the set-up copy, the card stays in Test, and no agent turn starts (no thread). Moving it out
   // clears the error.
-  await card(e.page, "e2e card").getByTestId("card-menu-button").click();
-  await e.page.getByTestId("card-move-to").click();
-  await e.page.locator('[data-testid="card-move-target"][data-column="test"]').click();
+  await runE2eFromMenu(e.page, "e2e card");
   await waitColumn(e.page, "e2e card", "test");
   await sleep(PAST_WINDOW_MS);
   await waitColumn(e.page, "e2e card", "test");
@@ -285,8 +288,8 @@ test("board-move-into-test", async () => {
   const d = await diag(e.page);
   expect({ pending: d.board.pending, queued: d.board.queued, running: d.board.running }).toEqual({ pending: 0, queued: 0, running: 0 });
   evidence("board-move-into-test", {
-    dragUndo: "todo",
-    menuUndo: "todo",
+    toastUndo: "review",
+    cardUndo: "review",
     pastWindow: { column: "test", runs: kept.runs.map((r) => [r.kind, r.state]), threadId: null, lastError: kept.lastError },
     movedOut: { column: "review", lastRun: out.runs[0]?.state },
   });
@@ -432,9 +435,11 @@ test("board-test-column-agent-paths", async () => {
   await expect(running).toHaveText("Running 1 of 1");
 
   // 2. Into Test with the stop confirm: the agent run is stopped, a test run is requested.
-  await dragCard(e.page, "hang alpha", "test", 0);
+  await dragCard(e.page, "hang alpha", "review", 0);
   await expect(e.page.getByTestId("confirm-dialog")).toBeVisible({ timeout: UI_MS });
   await e.page.getByTestId("confirm-dialog-confirm").click();
+  await waitColumn(e.page, "hang alpha", "review");
+  await runE2eFromMenu(e.page, "hang alpha");
   await waitColumn(e.page, "hang alpha", "test");
   await expect(startToast(e.page, "hang alpha")).toContainText(testingToast("hang alpha"), { timeout: UI_MS });
   await screenshot(e.page, "board-test-column-agent-paths", "alpha-toast-pending");
@@ -577,4 +582,47 @@ test("board-keyboard-drag-long-column", async () => {
   expect((await cardsIn(e.page, "todo")).slice(0, 3)).toEqual([title(0), title(1), title(2)]);
   await screenshot(e.page, "board-keyboard-drag-long-column", "up-60");
   evidence("board-keyboard-drag-long-column", { cards: CARDS, steps: STEPS, downAnnounced: down.length, upAnnounced: up.length, landedDown: STEPS, landedUp: 0 });
+});
+
+// Verify shows two engine stages. A drag must never move a card between them (that starts a review
+// or a test run): a new card dropped on a card in test still enters at review, and a reorder keeps
+// each card's stage. The step between them is only in the card's menu.
+test("board-verify-drag-keeps-stage", async () => {
+  test.setTimeout(TEST_MS * 2);
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const tested = await rpcCard(e.page, e.projectId, "in test");
+  await rpcMove(e.page, tested.id, "test", 0);
+  await expect(card(e.page, "in test")).toHaveAttribute("data-badge", "test-error", { timeout: PAST_WINDOW_MS + UI_MS });
+  const testRuns = await runsOf(e, tested.id);
+
+  // A new card, dropped on the only card in Verify, which is in test: review, above it.
+  const fresh = await rpcCard(e.page, e.projectId, "new work");
+  await expect(card(e.page, "new work")).toBeVisible({ timeout: UI_MS });
+  await dragCard(e.page, "new work", "review", 0);
+  await waitColumn(e.page, "new work", "review");
+  await expect.poll(() => cardsIn(e.page, "review"), { timeout: UI_MS }).toEqual(["new work", "in test"]);
+  await sleep(PAST_WINDOW_MS);
+  const freshRuns = await runsOf(e, fresh.id);
+  expect(freshRuns.filter((r) => r.startsWith("test:")), "no test run").toEqual([]);
+  await screenshot(e.page, "board-verify-drag-keeps-stage", "entered-at-review");
+
+  // By keyboard: the test card up over the review card, and back. Both keep their stage and runs.
+  await handleOf(e.page, "in test").focus();
+  await e.page.keyboard.press("Space");
+  await e.page.keyboard.press("ArrowUp");
+  await sleep(300);
+  await e.page.keyboard.press("Space");
+  await sleep(1_000);
+  expect((await cardDetail(e.page, tested.id)).card.column).toBe("test");
+  expect(await runsOf(e, tested.id)).toEqual(testRuns);
+  expect((await cardDetail(e.page, fresh.id)).card.column).toBe("review");
+  expect(await runsOf(e, fresh.id)).toEqual(freshRuns);
+  expect(await cardsIn(e.page, "review")).toEqual(["new work", "in test"]);
+
+  // The menu of the test card offers the way back to review.
+  await card(e.page, "in test").getByTestId("card-menu-button").click();
+  await e.page.getByTestId("card-menu-review-again").click();
+  await waitColumn(e.page, "in test", "review");
+  evidence("board-verify-drag-keeps-stage", { entered: "review", freshRuns, testRuns });
 });

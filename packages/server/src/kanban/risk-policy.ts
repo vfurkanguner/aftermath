@@ -438,20 +438,20 @@ export const cardRiskOfRow = (row: { readonly risk: string | null; readonly risk
   cardRiskOf(parseStoredRisk(row.risk), row.riskRaised);
 
 /** A light card's approve that skips Test (e2e). */
-export const LIGHT_DONE_LINE = "Review approved → Merge (light change: no Test (e2e) step; the merge check still runs)";
+export const LIGHT_DONE_LINE = "Review approved → Merge (light change: no e2e test step; the merge check still runs)";
 /** A light card's approve that could not skip Test: its work could not be committed and re-approved. */
-export const LIGHT_DONE_FALLBACK_LINE = "Light change, but its work could not be committed after the review → Test (e2e)";
+export const LIGHT_DONE_FALLBACK_LINE = "Light change, but its work could not be committed after the review → Verify (e2e)";
 /** A strict card the policy holds for the owner's Merge. */
 export const STRICT_OWNER_HOLD_LINE = "Strict change: tests passed → waits in Merge for the owner's Merge";
 /** AFT-615: a strict card the policy holds that skipped Test (unit tests stand in). */
-export const STRICT_OWNER_HOLD_NO_E2E_LINE = "Strict change: no Test (e2e) step → waits in Merge for the owner's Merge";
+export const STRICT_OWNER_HOLD_NO_E2E_LINE = "Strict change: no e2e test step → waits in Merge for the owner's Merge";
 
 /** The review prompt's risk section: what this level asks of the reviewer. */
 export const reviewRiskSection = (risk: CardRisk | null): string | null => {
   if (risk === null || risk.level === "normal") return null;
   const why = risk.reasons.length > 0 ? ` (${risk.reasons.join("; ")})` : "";
   return risk.level === "light"
-    ? `Risk level: light${why}. This change takes the light path: no Test (e2e) step follows your approve and no follow-up card is opened. Check that it is correct and stays as small and harmless as its level says (a change that does more than that is a major finding). Report blocker and major findings only; leave minor and nit ones out.`
+    ? `Risk level: light${why}. This change takes the light path: no e2e test step follows your approve and no follow-up card is opened. Check that it is correct and stays as small and harmless as its level says (a change that does more than that is a major finding). Report blocker and major findings only; leave minor and nit ones out.`
     : `Risk level: strict${why}. Review it thoroughly: security, credentials and user data, sandbox and trust rules, data migrations, and how it can fail; a change here that is not clearly safe is a major finding.${
         risk.ownerApproval ? " The owner approves it before it merges." : ""
       }`;

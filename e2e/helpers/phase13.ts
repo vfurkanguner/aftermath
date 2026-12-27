@@ -34,15 +34,14 @@ import { createReporter } from "./report";
 export const PHASE = "phase-13";
 export const p13 = createReporter(PHASE);
 
-/** `BOARD_COLUMNS`, in board order (plan Global Constraints). */
-export const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
+/** `BOARD_DISPLAY_COLUMNS`, in board order: Verify (`review`) also shows the cards in `test`. */
+export const COLUMNS = ["backlog", "todo", "in_progress", "review", "merge", "done"] as const;
 /** `BOARD_COLUMN_LABELS`, sentence case (unslop audit item 4). */
 export const COLUMN_LABELS: Readonly<Record<(typeof COLUMNS)[number], string>> = {
   backlog: "Backlog",
   todo: "To do",
   in_progress: "In progress",
-  review: "Code Review",
-  test: "Test (e2e)",
+  review: "Verify",
   merge: "Merge",
   done: "Done",
 };

@@ -83,6 +83,8 @@ const RULES: readonly Rule[] = [
   [/^Uncommitted work committed\b/, "run", "commit", "neutral"],
   // Facts.
   [/^Created\b/, "created", "add", "neutral"],
+  // Verify's e2e stage (`BOARD_STAGE_LABELS`); its review stage reads as Verify below.
+  [/^Moved to Verify \(e2e\)/, "moved", "test", "neutral"],
   ...MOVED_TO.map(([column, icon]): Rule => [new RegExp(`^Moved to ${column}\\b`), "moved", icon, "neutral"]),
   [/^Moved\b|^Collected into\b/, "moved", "move", "neutral"],
   [/^Dependenc/, "edit", "dependency", "neutral"],

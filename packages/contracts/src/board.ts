@@ -81,6 +81,13 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   done: "Done",
 };
 
+/** Each engine stage by its own name, where Verify's two must be told apart (activity, agents, settings). */
+export const BOARD_STAGE_LABELS: Readonly<Record<BoardColumn, string>> = {
+  ...BOARD_COLUMN_LABELS,
+  review: "Verify (review)",
+  test: "Verify (e2e)",
+};
+
 /**
  * A card's stored attention flag. `interrupted` / `failed`: boot recovery and a failed run.
  * `tests-failed`: the project's e2e suite failed on the card (it is back in In progress with the

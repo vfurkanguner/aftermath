@@ -90,7 +90,7 @@ export const runHandInChecks = <R = never>(p: {
 
 /** The activity lines this module writes (their prefixes count the refusals in a row). */
 export const HAND_IN_REFUSED_PREFIX = "Checks failed at hand-in";
-export const HAND_IN_PASSED_LINE = "Checks passed at hand-in → Code Review";
+export const HAND_IN_PASSED_LINE = "Checks passed at hand-in → Verify";
 export const HAND_IN_FAILING_PREFIX = "Handed in with failing checks";
 export const HAND_IN_UNCHECKED_PREFIX = "Checks not run at hand-in";
 
@@ -143,7 +143,7 @@ const failuresList = (failures: ReadonlyArray<HandInFailure>): string =>
 /** The fix run's prompt after a refusal. */
 export const handInFixPrompt = (failures: ReadonlyArray<HandInFailure>, attempt: number, max: number): string =>
   [
-    `You ended your turn, but the harness ran the project's checks on your worktree before Code Review and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, and end your turn again: the checks run again then.`,
+    `You ended your turn, but the harness ran the project's checks on your worktree before Verify and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, and end your turn again: the checks run again then.`,
     "",
     failuresList(failures),
   ].join("\n");
@@ -151,7 +151,7 @@ export const handInFixPrompt = (failures: ReadonlyArray<HandInFailure>, attempt:
 /** The refusal of the card's own agent's move into Code Review (its turn goes on). */
 export const handInMoveRefusal = (failures: ReadonlyArray<HandInFailure>, attempt: number, max: number): string =>
   [
-    `Not moved: the harness ran the project's checks on your worktree before Code Review and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, then move it again or end your turn: the checks run again then.`,
+    `Not moved: the harness ran the project's checks on your worktree before Verify and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, then move it again or end your turn: the checks run again then.`,
     "",
     failuresList(failures),
   ].join("\n");

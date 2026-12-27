@@ -39,7 +39,7 @@ import {
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { watchBoardMoves } from "./board-move-motion";
-import { BoardColumn, LANE_DROP_PREFIX } from "./board-column";
+import { BoardColumn, LANE_DROP_PREFIX, laneDropId } from "./board-column";
 import { useBoardColumns } from "@/data/board-columns";
 import { BoardToolbar } from "./board-toolbar";
 import { BoardJoinBanner } from "./board-join-banner";
@@ -64,6 +64,7 @@ import { ConfirmDialog } from "./confirm-dialog";
 import { droppableIdsAt, type MeasurableDroppable, refreshShapes } from "./drag-shapes";
 import { crossesLane, GoalLanes, laneCellColumn } from "./goal-lanes";
 import { shownLaneOf } from "./goal-view";
+import { isOtherReviewColumn, placeInVerify, verifyIsUnified, verifyStageOf } from "./verify-drop";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -224,7 +225,6 @@ const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readon
 const stopsAgent = (card: BoardCardData | undefined, toColumn: BoardColumnId): boolean =>
   card !== undefined &&
   toColumn !== card.column &&
-  !(isVerifyStage(card.column) && isVerifyStage(toColumn)) &&
   ((card.column === "in_progress" && (card.badge === "running" || card.badge === "needs-approval")) ||
     (card.column === "review" && (card.badge === "reviewing" || card.badge === "needs-approval")));
 
@@ -271,7 +271,11 @@ const computeDrop = (
   // of the card it lands by (its own when over itself), else the stage's first.
   const target = event.operation.target;
   const targetId = target === null ? "" : String(target.id);
-  if (targetId.startsWith(LANE_DROP_PREFIX)) return { ...at0, columnId: targetId.slice(LANE_DROP_PREFIX.length) };
+  if (targetId.startsWith(LANE_DROP_PREFIX)) {
+    const columnId = targetId.slice(LANE_DROP_PREFIX.length);
+    // A test card kept in `test` over Verify's body: the column counts as review, so it is not named.
+    return lanes.some((c) => c.id === columnId && c.countsAs === at0.column) ? { ...at0, columnId } : at0;
+  }
   // A built-in column's body (its droppable id is its stage): that column, not the card's old one.
   const own = lanes.find((c) => c.id === targetId && c.countsAs === at0.column);
   if (own !== undefined) return { ...at0, columnId: own.id };
@@ -311,29 +315,41 @@ const computeStageDrop = (
       return from === null ? null : { cardId, column: from.column, index: from.index };
     }
   }
+  // In a unified Verify a drag never changes review to test or back (`verify-drop.ts`).
+  const lanes = lanesOf(projectId);
+  const byGoal = getBoardView(projectId) === "goals";
+  const overCard = getBoardCard(projectId, targetId);
+  const targetLane =
+    lanes === null || byGoal
+      ? undefined
+      : overCard === undefined
+        ? lanes.find((c) => laneDropId(c) === rawId)
+        : resolveCardColumn(lanes, overCard.column, overCard.columnId);
+  const inVerify = verifyIsUnified(lanes, byGoal) && !isOtherReviewColumn(lanes, targetLane);
   // A column, or a swimlane's cell of one (Goals 2): the end of that column.
-  // On a unified-Verify board, dropping a `test` card onto Verify's body keeps it in `test`
-  // instead of pulling it back into `review`.
   const rawDropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);
   if (rawDropColumn !== null) {
-    const hasSeparateTest = lanesOf(projectId)?.some((c) => c.countsAs === "test") ?? false;
-    const dropColumn = rawDropColumn === "review" && !hasSeparateTest && from?.column === "test" ? "test" : rawDropColumn;
+    const dropColumn = inVerify && rawDropColumn === "review" ? verifyStageOf(from?.column) : rawDropColumn;
     return { cardId, column: dropColumn, index: shown[dropColumn].filter((id) => id !== cardId).length };
   }
   const at = shownPosition(projectId, targetId);
   if (at === null) return previous;
+  const place = (index: number): DropIndicator => {
+    const here: DropIndicator = { cardId, column: at.column, index };
+    return inVerify ? placeInVerify(here, from?.column, shown.review.filter((id) => id !== cardId).length) : here;
+  };
   const without = shown[at.column].filter((id) => id !== cardId);
   const slot = without.indexOf(targetId);
   if (event.operation.activatorEvent instanceof KeyboardEvent) {
     if (from !== null && from.column === at.column) {
-      return { cardId, column: at.column, index: at.index > from.index ? slot + 1 : slot };
+      return place(at.index > from.index ? slot + 1 : slot);
     }
     const down = previous !== null && previous.column === at.column && previous.index <= slot;
-    return { cardId, column: at.column, index: down ? slot + 1 : slot };
+    return place(down ? slot + 1 : slot);
   }
   const point = event.operation.shape?.current.center ?? event.operation.position.current;
   const below = target.shape !== null && target.shape !== undefined && point.y > target.shape.center.y;
-  return { cardId, column: at.column, index: below ? slot + 1 : slot };
+  return place(below ? slot + 1 : slot);
 };
 
 /** P7b: the stage a custom column counts as, from the board's columns (set while a board is shown). */
@@ -673,8 +689,13 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   const plugins = useMemo<DndPlugins>(() => {
     const titleOf = (id: string): string => quoted(getBoardCard(projectId, id)?.title ?? "card");
     const at = (column: BoardColumnId, index: number, cardId: string): string => {
-      const others = getShownLists(projectId)[column].filter((id) => id !== cardId).length;
-      return `${label(column)}, position ${index + 1} of ${others + 1}`;
+      const shown = getShownLists(projectId);
+      const others = (c: BoardColumnId): number => shown[c].filter((id) => id !== cardId).length;
+      // Verify shows its test cards under its review cards: one column, one count.
+      const unified = isVerifyStage(column) && verifyIsUnified(lanesOf(projectId), getBoardView(projectId) === "goals");
+      const above = unified && column === "test" ? others("review") : 0;
+      const total = unified ? others("review") + others("test") : others(column);
+      return `${label(column)}, position ${above + index + 1} of ${total + 1}`;
     };
     const announcements = {
       dragstart: (event: DragStartEvent) => {
@@ -683,7 +704,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         const pos = shownPosition(projectId, id);
         return pos === null
           ? `Picked up ${titleOf(id)}.`
-          : `Picked up ${titleOf(id)}. In ${label(pos.column)}, position ${pos.index + 1} of ${pos.count}.`;
+          : `Picked up ${titleOf(id)}. In ${at(pos.column, pos.index, id)}.`;
       },
       dragover: (event: DragOverEvent) => {
         const id = sourceId(event);
@@ -708,7 +729,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         if (event.canceled || to === null) {
           return from === null
             ? `Cancelled. ${titleOf(id)} was not moved.`
-            : `Cancelled. ${titleOf(id)} is back in ${label(from.column)}, position ${from.index + 1} of ${from.count}.`;
+            : `Cancelled. ${titleOf(id)} is back in ${at(from.column, from.index, id)}.`;
         }
         return `Dropped ${titleOf(id)} in ${at(to.column, to.index, id)}.`;
       },

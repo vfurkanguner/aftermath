@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Cause, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { Actor, BOARD_COLUMN_LABELS, type BoardColumn, CardActivity } from "@aftermath/contracts";
+import { Actor, BOARD_STAGE_LABELS, type BoardColumn, CardActivity } from "@aftermath/contracts";
 
 /*
  * A card's activity (0015): one line per action an agent took on the card with the board tools,
@@ -13,9 +13,9 @@ import { Actor, BOARD_COLUMN_LABELS, type BoardColumn, CardActivity } from "@aft
 /** The line of an edit, before its `by …` (the board tools' copy: "Edited by Claude …"). */
 export const EDITED_LINE = "Edited";
 /** The line of a move into `column`, before its `by …`, e.g. "Moved to In progress". */
-export const movedLine = (column: BoardColumn): string => `Moved to ${BOARD_COLUMN_LABELS[column]}`;
+export const movedLine = (column: BoardColumn): string => `Moved to ${BOARD_STAGE_LABELS[column]}`;
 /** The line of a create in `column` (the board tools' copy: "Created in To do by Claude …"). */
-export const createdLine = (column: BoardColumn): string => `Created in ${BOARD_COLUMN_LABELS[column]}`;
+export const createdLine = (column: BoardColumn): string => `Created in ${BOARD_STAGE_LABELS[column]}`;
 /** The line of a stop of the card's run (a Stop, or a move that interrupted it). */
 export const STOPPED_LINE = "Stopped";
 /** The line of a start undone in its window ("Undone by the owner" is the local copy). */
