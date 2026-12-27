@@ -117,6 +117,45 @@ test("design-notes", async () => {
   await page.keyboard.press("Meta+Shift+z");
   await expect.poll(async () => Math.round(((await at()).width - before.width) / 10)).toBe(5);
 
+  // No note so far has made a version.
+  expect(await versionOf()).toBe(version);
+
+  // Screens taken by a key while the note had the focus: the keys are theirs, not the note's.
+  await notes.first().focus();
+  await page.keyboard.press("Meta+a");
+  await expect(notes.first()).toHaveAttribute("data-taken", "false");
+  await expect(canvas).toBeFocused();
+
+  // Words written in a screen are stored when a note is pressed.
+  await page.getByTestId("design-mode-select").click();
+  await page.getByTestId("design-zoom").click();
+  await page.waitForTimeout(400);
+  const sheet = page.getByTestId("design-frame").first();
+  const title = await sheet.contentFrame().locator("h1").evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return { x: b.x + 20, y: b.y + b.height / 2, page: window.innerWidth };
+  });
+  const cart = (await sheet.boundingBox())!;
+  await page.mouse.dblclick(cart.x + (title.x * cart.width) / title.page, cart.y + (title.y * cart.width) / title.page);
+  await expect(page.getByTestId("design-words")).toBeFocused();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type("Your bag");
+  await notes.first().click({ position: { x: 40, y: 90 } });
+  await expect(sheet.contentFrame().locator("h1")).toHaveText("Your bag", { timeout: UI_MS });
+  await notes.first().focus();
+  await page.keyboard.press("Meta+z");
+  await expect(sheet.contentFrame().locator("h1")).toHaveText("Your cart", { timeout: UI_MS });
+  const after = await versionOf();
+  await page.getByTestId("design-mode-select").click();
+
+  // A comment can be left on a note's place too.
+  await page.getByTestId("design-mode-comment").click();
+  const on = await at();
+  await page.mouse.click(on.x + 60, on.y + 30);
+  await expect(page.getByTestId("design-comment-draft")).toBeVisible();
+  await page.getByTestId("design-mode-move").or(page.getByTestId("design-mode-comment")).last().click();
+  await expect(page.getByTestId("design-comment-draft")).toHaveCount(0);
+
   // Deleted and brought back, with the keys on the canvas between.
   await notes.first().focus();
   await page.keyboard.press("Backspace");
@@ -129,7 +168,7 @@ test("design-notes", async () => {
   await notes.first().dblclick({ position: { x: 40, y: 20 } });
   await page.keyboard.type(" Then ship.");
   await page.keyboard.press("Escape");
-  expect(await versionOf()).toBe(version);
+  expect(await versionOf()).toBe(after);
   await page.reload();
   await openThreadPanel(page, { id, title: "Checkout" });
   await page.getByRole("button", { name: /Checkout.*Open/ }).last().click();

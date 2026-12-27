@@ -27,8 +27,9 @@ const bodyOf = (html: string): { readonly document: Node; readonly body: Element
 };
 
 /** The element at a picked path in the page as it is written (of several with one id the first, as a browser finds it: a copy stands after its own); null when a script made it, or it is gone. */
-const elementAt = (html: string, selector: string): Element | null => {
-  const { document, body } = bodyOf(html);
+const elementAt = (html: string, selector: string): Element | null => elementOf(bodyOf(html), selector);
+/** The same in a page read already: two found in one reading can be told apart. */
+const elementOf = ({ document, body }: ReturnType<typeof bodyOf>, selector: string): Element | null => {
   if (body === undefined || selector === "") return null;
   let at: Element = body;
   for (const [i, text] of selector.split(" > ").entries()) {
@@ -152,6 +153,43 @@ export const movedElement = (html: string, selector: string, by: number): string
   return html;
 };
 
+/** What only its own kinds of element may stand in, or be taken out of (`design-picker.ts` knows the same). */
+const NO_GROUP = new Set(["table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "svg", "ul", "ol", "dl"]);
+/** What is in these cannot stand where they do. */
+const NO_UNGROUP = new Set(["td", "th", "caption", "option", "optgroup"]);
+/** Siblings put in one element, where the first stands; what is between two of them comes along unless it is a layer. Null when they are not siblings, or not in the text. */
+export const grouped = (html: string, selectors: readonly string[], set: Readonly<Record<string, string>>): string | null => {
+  const page = bodyOf(html);
+  const found = selectors.map((s) => elementOf(page, s));
+  const parent = found[0]?.parentNode;
+  if (parent == null || !isElement(parent) || NO_GROUP.has(parent.tagName) || parent.namespaceURI.endsWith("svg") || new Set(found).size !== found.length) return null;
+  const layers = elementsIn(parent).filter((e) => !NO_LAYER.has(e.tagName));
+  const all = layers.filter((e) => found.includes(e));
+  const places = all.map(placeOf);
+  if (all.length < found.length || places.some((p) => p === null)) return null;
+  const parts = places.map((p, i): readonly [number, number] => [p!.start, layers.indexOf(all[i]!) + 1 === layers.indexOf(all[i + 1]!) ? places[i + 1]!.start : p!.end]);
+  let inWords = false;
+  for (let at: Node | null = parent; at !== null && isElement(at); at = at.parentNode) inWords ||= at.tagName === "p";
+  // A paragraph ends where a div begins.
+  const tag = inWords ? "span" : "div";
+  const style = Object.entries(set).map(([name, value]) => `${name}: ${value.trim()}`).join("; ");
+  let rest = "";
+  let end = parts[0]![0];
+  for (const [from, to] of parts) {
+    rest += html.slice(end, from);
+    end = to;
+  }
+  return `${html.slice(0, parts[0]![0])}<${tag}${style === "" ? "" : ` style="${inAttribute(style)}"`}>${parts.map(([from, to]) => html.slice(from, to)).join("")}</${tag}>${rest}${html.slice(end)}`;
+};
+/** What is in an element, in its place; null when nothing is, or it cannot do without. */
+export const ungrouped = (html: string, selector: string): string | null => {
+  const el = elementAt(html, selector);
+  const own = placeOf(el);
+  const at = el?.sourceCodeLocation;
+  if (el === null || own === null || at == null || !("startTag" in at) || at.startTag == null || NO_GROUP.has(el.tagName) || NO_UNGROUP.has(el.tagName) || !elementsIn(el).some((e) => !NO_LAYER.has(e.tagName))) return null;
+  return html.slice(0, own.start) + html.slice(at.startTag.endOffset, at.endTag?.startOffset ?? own.end) + html.slice(own.end);
+};
+
 const UNPASTED = new Set(["script", "iframe", "frame", "object", "embed", "link", "meta", "base", "noscript"]);
 /** Pasted HTML without what runs or loads a page; the rest stays as it was written. */
 export const plainFragment = (html: string): string => {
@@ -188,13 +226,20 @@ export const withPart = (html: string, part: string, after: string | undefined):
   const end = placeOf(last ?? null)?.end ?? body.sourceCodeLocation?.endTag?.startOffset ?? html.length;
   return html.slice(0, end) + part + html.slice(end);
 };
-/** What `change` makes of the element's own text; null when either is not there. */
-export const inElement = (html: string, selector: string, change: (part: string) => string | null): string | null => {
-  const at = placeOf(elementAt(html, selector));
-  const next = at === null ? null : change(html.slice(at.start, at.end));
-  return at === null || next === null ? null : html.slice(0, at.start) + next + html.slice(at.end);
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+/** Other words where these stand in an element, however they are written there (`&nbsp;`); null unless they are there once. */
+export const reworded = (html: string, selector: string, from: string, to: string): string | null => {
+  const el = elementAt(html, selector);
+  const spots: (readonly [number, number])[] = [];
+  if (el !== null && from.trim() !== "") {
+    walk(el, (n) => {
+      if (n.nodeName !== "#text" || !("value" in n) || n.sourceCodeLocation == null || oneLine(n.value) !== oneLine(from)) return;
+      const text = html.slice(n.sourceCodeLocation.startOffset, n.sourceCodeLocation.endOffset);
+      spots.push([n.sourceCodeLocation.startOffset + text.length - text.trimStart().length, n.sourceCodeLocation.startOffset + text.trimEnd().length]);
+    });
+  }
+  return spots.length === 1 ? html.slice(0, spots[0]![0]) + escapeHtml(to.trim()) + html.slice(spots[0]![1]) : null;
 };
-
 export const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const UNSEEN = new Set(["script", "style", "title", "template", "noscript"]);

@@ -43,9 +43,10 @@ export const DesignComment = Schema.Struct({
   id: Schema.String,
   /** 1, 2, 3… within the design. */
   number: Schema.Number,
+  /** What it is pinned to: a screen, or a page's empty canvas (`placeOnPage`). */
   screenId: Schema.String,
   screenName: Schema.String,
-  /** Its place in the screen, in the screen's CSS pixels. */
+  /** Its place in the screen, in the screen's CSS pixels; on a page, in the canvas's. */
   x: Schema.Number,
   y: Schema.Number,
   target: Schema.NullOr(DesignTarget),
@@ -64,6 +65,12 @@ export const DesignComments = Schema.Struct({
   comments: Schema.Array(DesignComment),
 });
 export type DesignComments = typeof DesignComments.Type;
+
+const PAGE = "page:";
+/** An empty place on a page, where a screen's id is asked for. */
+export const placeOnPage = (page: string): string => `${PAGE}${page}`;
+/** The page such a place is on; null: it is a screen. */
+export const pageOfPlace = (screenId: string): string | null => (screenId.startsWith(PAGE) ? screenId.slice(PAGE.length) : null);
 
 /** An agent's answer is still to come. */
 export const awaitsReply = (c: DesignComment): boolean => !c.resolved && c.messages.at(-1)?.agent === null;
@@ -89,6 +96,7 @@ export interface DesignPlace {
 
 export interface DesignNote {
   readonly artifactId: string;
+  /** Or an empty place on a page (`placeOnPage`): then `selector` is where, as `x y`. */
   readonly screenId: string;
   readonly selector: string;
   /** What else the owner took with it. */
@@ -102,7 +110,7 @@ export interface DesignNote {
 export const designNoteText = (n: DesignNote): string =>
   `[design-${n.commentId === undefined ? "select" : "comment"}:${[n.artifactId, n.screenId, ...(n.commentId === undefined ? [] : [n.commentId])].join("/")}#${n.selector}${(n.more ?? []).map((m) => `|${m.screenId}#${m.selector}`).join("")}] ${n.label.replace(/\s+/g, " ").trim()}\n\n${n.text}`;
 
-const NOTE = /^\[design-(select|comment):([A-Za-z0-9-]{1,64})\/([a-z0-9-]{1,64})(?:\/([A-Za-z0-9-]{1,64}))?#([a-zA-Z0-9 >:()_#-]{0,400})((?:\|[a-z0-9-]{1,64}#[a-zA-Z0-9 >:()_#-]{0,400}){0,60})\] ([^\n]*)\n\n/;
+const NOTE = /^\[design-(select|comment):([A-Za-z0-9-]{1,64})\/((?:page:)?[a-z0-9-]{1,64})(?:\/([A-Za-z0-9-]{1,64}))?#([a-zA-Z0-9 >:()_#-]{0,400})((?:\|[a-z0-9-]{1,64}#[a-zA-Z0-9 >:()_#-]{0,400}){0,60})\] ([^\n]*)\n\n/;
 /** The note a message is, or null. */
 export const designNoteOf = (message: string): DesignNote | null => {
   const m = NOTE.exec(message);
@@ -124,8 +132,22 @@ export const withoutNoteMarker = (message: string): string => {
   return note === null ? message : `${note.label}: ${note.text}`;
 };
 
+const REPLY = "Your last message of this turn is shown as your reply under the comment: say in a line or two what changed, or ask there if you need a decision. design_comments shows what was said under it before.";
 /** What the agent gets for a note. */
-export const designNotePrompt = (n: DesignNote): string =>
+export const designNotePrompt = (n: DesignNote): string => {
+  const page = pageOfPlace(n.screenId);
+  return page === null ? screenNotePrompt(n) : pageNotePrompt(n, page);
+};
+const pageNotePrompt = (n: DesignNote, page: string): string => {
+  const [x = "0", y = "0"] = n.selector.split(" ");
+  return [
+    `The owner commented on an empty place of the canvas of the design you draw: ${n.label}. The place: page ${page}, x ${x}, y ${y}, as design_screen takes them.`,
+    n.text,
+    `Do it in the design, with the design_ tools (aftermath-artifacts). If they ask for a screen, put it at that place; if they mean the screens beside it, read those first (artifact_read, file <screen>.html). Change only what was asked, not the project's files.\n${REPLY}`,
+    `The design's id: ${n.artifactId}`,
+  ].join("\n\n");
+};
+const screenNotePrompt = (n: DesignNote): string =>
   [
     `${n.commentId === undefined ? "The owner picked something on" : "The owner commented on"} the design you draw on the canvas, screen ${n.screenId}: ${n.label}.${n.selector === "" ? "" : ` Its CSS path in the screen: ${n.selector}`}`,
     ...(n.more === undefined ? [] : [`They took these with it, and mean them all:\n${n.more.map((m) => `- screen ${m.screenId}, ${m.selector === "" ? "the whole of it" : m.selector}`).join("\n")}`]),
@@ -134,7 +156,7 @@ export const designNotePrompt = (n: DesignNote): string =>
       `Do it in the design, with the design_ tools (aftermath-artifacts): read the screen first (artifact_read, file ${n.screenId}.html), then design_edit, or design_screen for a larger change. Change only what was asked, not the project's files.`,
       n.commentId === undefined
         ? "End with one line on what changed."
-        : "Your last message of this turn is shown as your reply under the comment: say in a line or two what changed, or ask there if you need a decision. design_comments shows what was said under it before.",
+        : REPLY,
     ].join("\n"),
     `The design's id: ${n.artifactId}`,
   ].join("\n\n");

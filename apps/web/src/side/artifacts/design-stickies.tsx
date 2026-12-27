@@ -41,7 +41,7 @@ interface Drag {
 }
 
 /** `tools` null: only looked at (an earlier version, another Mac's window). */
-export function Stickies({ panning, stickies, page, view, tools, edits }: { panning: boolean; stickies: DesignStickies; page: string; view: CanvasView; tools: DesignTools | null; edits: DesignEdits }) {
+export function Stickies({ through, stickies, page, view, tools, edits }: { through: boolean; stickies: DesignStickies; page: string; view: CanvasView; tools: DesignTools | null; edits: DesignEdits }) {
   /** One that is only here: new, or with words that could not be stored. `was`: as it is stored. */
   const [draft, setDraft] = useState<{ readonly note: DesignSticky; readonly was: DesignSticky | null } | null>(null);
   /** Deleted while it was written: its box says its last words after. */
@@ -100,6 +100,9 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
     if (tools === null || e.button !== 0) return;
     // While it is written the box keeps the focus.
     if (writing === s.id) e.preventDefault();
+    // Words written elsewhere on the canvas are stored as they are left.
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && !e.currentTarget.closest("[data-testid=design-sticky]")!.contains(at)) at.blur();
     tools.setSticky(s.id);
     drag.current = { pointer: e.pointerId, from: { x: e.clientX, y: e.clientY }, was: s, handle, now: s };
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -120,7 +123,8 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
     if (keep && d !== null && d.now !== d.was) change(d.was, d.now);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>, s: DesignSticky): void => {
-    if (e.target !== e.currentTarget) return;
+    // Screens may be taken by a key while the note still has the focus.
+    if (e.target !== e.currentTarget || tools?.sticky !== s.id) return;
     const arrow = ARROWS[e.key];
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (arrow !== undefined) change(s, { ...s, x: s.x + arrow[0] * (e.shiftKey ? 10 : 1), y: s.y + arrow[1] * (e.shiftKey ? 10 : 1) });
@@ -141,6 +145,10 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
     tools?.setSticky(null);
     if (document.activeElement === document.body) focusCanvas();
   }, [lost]);
+  const none = tools?.sticky == null;
+  useEffect(() => {
+    if (none && document.activeElement?.matches("[data-testid=design-sticky]") === true) focusCanvas();
+  }, [none]);
 
   return (
     <div ref={layer} className="contents">
@@ -152,19 +160,21 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
             key={s.id}
             data-testid="design-sticky"
             data-taken={taken}
-            {...(tools === null ? { role: "note" } : { role: "group", tabIndex: 0, onFocus: (e) => e.target === e.currentTarget && tools.sticky !== s.id && tools.setSticky(s.id) })}
+            {...(tools === null ? { role: "note" } : { role: "group", tabIndex: 0, onFocus: (e) => !through && e.target === e.currentTarget && tools.sticky !== s.id && tools.setSticky(s.id) })}
             aria-label={`Note: ${s.text}`}
+            // A press that is the canvas's leaves the focus, and what is taken, as they are.
+            onMouseDown={(e) => (through || e.button === 1) && e.preventDefault()}
             onPointerDown={(e) => {
-              if (panning || e.button === 1) return;
+              if (through || e.button === 1) return;
               e.stopPropagation();
               begin(e, stored, null);
             }}
             onPointerMove={follow}
             onPointerUp={() => end(true)}
             onPointerCancel={() => end(false)}
-            onDoubleClick={() => tools !== null && !panning && setWriting(s.id)}
+            onDoubleClick={() => tools !== null && !through && setWriting(s.id)}
             onKeyDown={(e) => onKeyDown(e, stored)}
-            className={cn("absolute rounded-sm shadow-md outline-none", tools === null ? "pointer-events-none" : !panning && "cursor-move", taken && "ring-2 ring-tint")}
+            className={cn("absolute rounded-sm shadow-md outline-none", tools === null ? "pointer-events-none" : !through && "cursor-move", taken && "ring-2 ring-tint")}
             style={{ left: view.x + s.x * view.scale, top: view.y + s.y * view.scale, width: s.width * view.scale, height: s.height * view.scale, background: DESIGN_STICKY_COLORS[s.color], color: DESIGN_STICKY_INK, fontSize: s.font * view.scale, lineHeight: 1.4 }}
           >
             {writing === s.id ? (
@@ -181,7 +191,7 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
                     key={handle}
                     data-testid={`design-sticky-${handle}`}
                     onPointerDown={(e) => {
-                      if (panning || e.button === 1) return;
+                      if (through || e.button === 1) return;
                       e.stopPropagation();
                       begin(e, stored, handle);
                     }}
@@ -228,10 +238,10 @@ export function Stickies({ panning, stickies, page, view, tools, edits }: { pann
       {tools?.mode === "note" ? (
         <div
           data-testid="design-sticky-place"
-          className={cn("absolute inset-0", !panning && "cursor-crosshair")}
+          className={cn("absolute inset-0", !through && "cursor-crosshair")}
           onPointerDown={(e) => {
             // The canvas pans.
-            if (panning || e.button !== 0) return;
+            if (through || e.button !== 0) return;
             e.stopPropagation();
             // The box that opens takes the focus, not the canvas under the pointer.
             e.preventDefault();

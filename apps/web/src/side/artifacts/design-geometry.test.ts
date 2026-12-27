@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { boxOf, distances, layersIn, resized, snapped, translated } from "./design-geometry";
+import { boxOf, distances, evenGaps, layersIn, resized, resizedAll, snapped, translated } from "./design-geometry";
 import type { Layer } from "./design-pick";
 
 const box = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
@@ -29,9 +29,9 @@ test("a handle moves its own sides, keeps proportions or the middle, within the 
 });
 
 test("a carried box falls in with edges and middles, and says where", () => {
-  expect(snapped(box(203, 0, 50, 50), [box(100, 200, 100, 20)], [], 6)).toEqual({ x: 200, y: 0, lines: [{ axis: "x", at: 200, from: 0, to: 220 }] });
+  expect(snapped(box(203, 0, 50, 50), [box(100, 200, 100, 20)], [], 6)).toEqual({ x: 200, y: 0, lines: [{ axis: "x", at: 200, from: 0, to: 220 }], gaps: [] });
   expect(snapped(box(127, 0, 50, 50), [box(100, 200, 100, 20)], [], 6)).toMatchObject({ x: 125 });
-  expect(snapped(box(300, 0, 50, 50), [box(100, 200, 100, 20)], [], 6)).toEqual({ x: 300, y: 0, lines: [] });
+  expect(snapped(box(300, 0, 50, 50), [box(100, 200, 100, 20)], [], 6)).toEqual({ x: 300, y: 0, lines: [], gaps: [] });
 });
 
 test("distances are the gap between two boxes, or the four sides round one inside the other", () => {
@@ -45,4 +45,28 @@ test("a translate adds up, whatever it was written in", () => {
   expect(translated("3px 4px", -3, -4)).toBe("none");
   expect(translated("-50%", 5, 2)).toBe("calc(-50% + 5px) 2px");
   expect(translated("calc(-50% + 5px) 2px", 0, 1)).toBe("calc(-50% + 5px) 3px");
+});
+
+test("several boxes grow in the box around them all, each within the limits", () => {
+  const limits = { min: 10, max: 400 };
+  const free = { keep: false, centre: false };
+  const two = [box(0, 0, 100, 50), box(200, 100, 100, 100)];
+  expect(resizedAll(two, "se", 300, 200, free, limits)).toEqual([box(0, 0, 200, 100), box(400, 200, 200, 200)]);
+  expect(resizedAll(two, "w", 150, 0, free, limits)).toEqual([box(150, 0, 50, 50), box(250, 100, 50, 100)]);
+  // The first that is as large as it may be stops them all, and the far side stays.
+  expect(resizedAll(two, "e", 9999, 0, free, limits)).toEqual([box(0, 0, 400, 50), box(800, 100, 400, 100)]);
+  expect(resizedAll(two, "nw", 9999, 0, { keep: true, centre: false }, limits)).toEqual([box(240, 160, 20, 10), box(280, 180, 20, 20)]);
+  expect(resizedAll([two[0]!], "e", 10, 0, free, limits)).toEqual([box(0, 0, 110, 50)]);
+  expect(resizedAll([], "e", 10, 0, free, limits)).toEqual([]);
+});
+
+test("a carried box falls in as far from the next as those are from each other", () => {
+  const row = [box(0, 0, 50, 50), box(80, 0, 50, 50)];
+  const after = snapped(box(157, 3, 40, 40), row, [], 6);
+  expect(after).toMatchObject({ x: 160, gaps: [{ axis: "y", from: 50, to: 80 }, { axis: "y", from: 130, to: 160 }] });
+  // In the middle of two.
+  expect(snapped(box(107, 10, 40, 33), [box(0, 0, 50, 50), box(200, 0, 50, 50)], [], 6)).toMatchObject({ x: 105, gaps: [{ from: 50, to: 105 }, { from: 145, to: 200 }] });
+  // Down a column too, and what holds them all is not one of them.
+  expect(snapped(box(0, 158, 50, 40), [box(-100, -100, 900, 900), box(0, 0, 50, 50), box(0, 80, 50, 50)], [], 6)).toMatchObject({ y: 160 });
+  expect(evenGaps(box(300, 0, 40, 40), row)).toEqual([]);
 });

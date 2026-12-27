@@ -26,7 +26,7 @@ test("colours, what is copied, and what several share", () => {
 test("a screen's answer is cut to what was asked, and none when an element is gone", () => {
   const one = { box: { x: -5, y: 0, width: 50, height: 20 }, shown: { color: "x".repeat(900), odd: "1" }, own: {} };
   const read = (all: unknown) => inspectedOf({ aftermath: "inspected", n: 3, all }, 3, ["color"], 1, { width: 40, height: 40 });
-  expect(read([one])).toEqual([{ box: { x: 0, y: 0, width: 40, height: 20 }, full: one.box, shown: { color: "x".repeat(400) }, own: { color: "" }, pull: { x: 0, y: 0 } }]);
+  expect(read([one])).toEqual([{ box: { x: 0, y: 0, width: 40, height: 20 }, full: one.box, shown: { color: "x".repeat(400) }, own: { color: "" }, pull: { x: 0, y: 0 }, inside: false }]);
   expect([read([null]), read("no"), inspectedOf({ aftermath: "inspected", n: 2, all: [one] }, 3, [], 1, one.box)]).toEqual([null, undefined, undefined]);
   expect(ASKED).toContain("padding-left");
 });
@@ -35,6 +35,6 @@ test("rulers have round marks, and a carried screen falls in with others and gui
   expect(rulerMarks(30, 0.5, 250)).toEqual([{ at: 30, value: 0 }, { at: 130, value: 200 }, { at: 230, value: 400 }]);
   expect(rulerMarks(-100, 1, 100).map((m) => m.value)).toEqual([100, 200]);
   const box = { x: 103, y: 48, width: 100, height: 100 };
-  expect(snapped(box, [{ x: 100, y: 300, width: 10, height: 10 }], [], 6)).toEqual({ x: 100, y: 48, lines: [{ axis: "x", at: 100, from: 48, to: 310 }] });
-  expect(snapped(box, [], [{ axis: "x", at: 205 }, { axis: "y", at: 100 }], 6)).toEqual({ x: 105, y: 50, lines: [] });
+  expect(snapped(box, [{ x: 100, y: 300, width: 10, height: 10 }], [], 6)).toEqual({ x: 100, y: 48, lines: [{ axis: "x", at: 100, from: 48, to: 310 }], gaps: [] });
+  expect(snapped(box, [], [{ axis: "x", at: 205 }, { axis: "y", at: 100 }], 6)).toEqual({ x: 105, y: 50, lines: [], gaps: [] });
 });

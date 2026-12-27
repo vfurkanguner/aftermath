@@ -54,12 +54,11 @@ const SCRIPT = `(() => {
     const part = (from, to, size) => (size > 0 ? (to - from) / size : 0);
     return { x: part(a.x, b.x, b.width - a.width), y: part(a.y, b.y, b.height - a.height) };
   };
-  const inspect = (paths, names) => paths.map((path) => {
-    const el = find(path);
+  const inspect = (paths, names) => paths.map(find).map((el, _, all) => {
     if (!el) return null;
     const box = el.getBoundingClientRect();
     const shown = getComputedStyle(el);
-    return { box: { x: box.x, y: box.y, width: box.width, height: box.height }, shown: read(shown, names), own: el.style ? read(el.style, names) : {}, pull: pullOf(el, shown.position) };
+    return { box: { x: box.x, y: box.y, width: box.width, height: box.height }, shown: read(shown, names), own: el.style ? read(el.style, names) : {}, pull: pullOf(el, shown.position), inside: all.some((o) => o && o !== el && o.contains(el)) };
   });
   const OUTLINE_MAX = 300;
   const NO_LAYER = /^(SCRIPT|STYLE|LINK|META|TEMPLATE|BR)$/i;
@@ -77,7 +76,13 @@ const SCRIPT = `(() => {
     const next = all[(all.indexOf(el) + (how === "next" ? 1 : -1) + all.length) % all.length];
     return next ? [node(next)] : [];
   };
-  const reorder = (path, by) => {
+  // Asked again with the same key, it was moved already and only the answer came late.
+  let ordered = null;
+  const reorder = (path, by, key) => {
+    if (ordered?.key !== key) ordered = { key, nodes: reorderNow(path, by) };
+    return ordered.nodes;
+  };
+  const reorderNow = (path, by) => {
     const el = find(path);
     if (!el) return [];
     const all = beside(el);
@@ -88,6 +93,129 @@ const SCRIPT = `(() => {
     if (to > from) all[to].after(el);
     else if (to < from) all[to].before(el);
     return [node(el)];
+  };
+  const NO_GROUP = /^(TABLE|THEAD|TBODY|TFOOT|TR|COLGROUP|SELECT|SVG|UL|OL|DL)$/i;
+  const boxOf = (el) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
+  const px = (n) => Math.round(n * 100) / 100 + "px";
+  // A placed element as it stands: what it needs to stand there still once something else holds it.
+  const stood = (el) => { const s = getComputedStyle(el); return { el, path: pathOf(el), style: el.getAttribute("style"), box: boxOf(el), free: /^(absolute|fixed)$/.test(s.position), width: s.width, height: s.height }; };
+  const stand = ({ el, box, width, height }) => {
+    const [was, how] = [el.style.getPropertyValue("transition"), el.style.getPropertyPriority("transition")];
+    el.style.setProperty("transition", "none", "important");
+    const set = { left: "0px", top: "0px", right: "auto", bottom: "auto", width, height };
+    const put = () => { for (const [name, value] of Object.entries(set)) el.style.setProperty(name, value); return el.getBoundingClientRect(); };
+    const at = put();
+    set.left = px(box.x - at.x);
+    set.top = px(box.y - at.y);
+    put();
+    if (was) el.style.setProperty("transition", was, how); else el.style.removeProperty("transition");
+    return set;
+  };
+  // How the page was before the last grouping, when that is not stored after all.
+  let before = null;
+  const keep = (key, parent, all, group) => {
+    const kids = [...parent.childNodes];
+    const inner = group ? [...group.childNodes] : [];
+    before = { key, back: () => {
+      if (group) group.replaceChildren(...inner);
+      parent.replaceChildren(...kids);
+      for (const { el, style } of all) if (style === null) el.removeAttribute("style"); else el.setAttribute("style", style);
+      before = null;
+    } };
+  };
+  // What a group in a row, a column or a grid needs so that what is in it stands as before.
+  const flowOf = (parent, all) => {
+    const s = getComputedStyle(parent);
+    const shown = all.map(({ el }) => getComputedStyle(el));
+    if (/flex/.test(s.display)) {
+      const down = s.flexDirection.startsWith("column");
+      const [a, b] = all.map((one) => one.box);
+      const apart = down ? b.y - a.y - a.height : b.x - a.x - a.width;
+      const grow = shown.reduce((sum, c) => sum + Number(c.flexGrow), 0);
+      return { display: "flex", "flex-direction": s.flexDirection, "flex-wrap": s.flexWrap, "align-items": s.alignItems, gap: s.justifyContent.startsWith("space") && apart > 0 ? px(apart) : s.rowGap + " " + s.columnGap, ...(grow > 0 ? { "flex-grow": String(grow), "flex-basis": shown.every((c) => /^0(px|%)?$/.test(c.flexBasis)) ? "0%" : "auto" } : {}) };
+    }
+    if (/grid/.test(s.display)) {
+      const across = new Set(all.map((one) => Math.round(one.box.x))).size;
+      return { display: "grid", gap: s.rowGap + " " + s.columnGap, "grid-template-columns": "repeat(" + across + ", minmax(0, 1fr))", "grid-column": "span " + across };
+    }
+    return shown.every((c) => c.display.startsWith("inline")) ? { display: "inline-block" } : {};
+  };
+  const group = (paths, key) => {
+    const els = paths.map(find);
+    const parent = els[0]?.parentElement;
+    if (!parent || NO_GROUP.test(parent.tagName) || parent.ownerSVGElement || els.some((el) => !el || el.parentElement !== parent)) return null;
+    const layers = beside(els[0]);
+    const all = layers.filter((c) => els.includes(c)).map(stood);
+    if (all.length < 2) return null;
+    const free = all.every((one) => one.free) && new Set(all.map(({ el }) => getComputedStyle(el).position)).size === 1;
+    let set = free ? { position: getComputedStyle(all[0].el).position, left: "0px", top: "0px" } : flowOf(parent, all);
+    keep(key, parent, all);
+    const held = document.createElement(parent.closest("p") ? "span" : "div");
+    const last = all.map(({ el }) => layers[layers.indexOf(el) + 1]);
+    all[0].el.before(held);
+    all.forEach(({ el }, i) => {
+      // What is between two of them comes along, unless it is a layer.
+      const end = last[i] && last[i] === all[i + 1]?.el ? last[i] : el.nextSibling;
+      for (let at = el; at && at !== end; ) { const next = at.nextSibling; held.append(at); at = next; }
+    });
+    const put = () => { for (const [name, value] of Object.entries(set)) held.style.setProperty(name, value); };
+    put();
+    if (!free) return { nodes: [node(held)], set, each: [] };
+    const [x, y] = [Math.min(...all.map((o) => o.box.x)), Math.min(...all.map((o) => o.box.y))];
+    const at = held.getBoundingClientRect();
+    set = { ...set, left: px(x - at.x), top: px(y - at.y), width: px(Math.max(...all.map((o) => o.box.x + o.box.width)) - x), height: px(Math.max(...all.map((o) => o.box.y + o.box.height)) - y) };
+    put();
+    return { nodes: [node(held)], set, each: all.map((one) => ({ selector: one.path, set: stand(one) })) };
+  };
+  const ungroup = (path, key) => {
+    const el = find(path);
+    const kids = el ? [...el.children].filter((c) => !NO_LAYER.test(c.tagName)) : [];
+    if (kids.length === 0 || NO_GROUP.test(el.tagName) || /^(TD|TH|CAPTION|OPTION|OPTGROUP)$/i.test(el.tagName) || el.ownerSVGElement) return null;
+    const all = kids.map(stood);
+    keep(key, el.parentElement, all, el);
+    el.replaceWith(...el.childNodes);
+    const each = [];
+    for (const one of all) {
+      const now = boxOf(one.el);
+      if (one.free && Object.keys(now).some((k) => Math.abs(now[k] - one.box[k]) > 0.5)) each.push({ selector: one.path, set: stand(one) });
+    }
+    return { nodes: kids.map((c) => node(c)), set: {}, each };
+  };
+  // The one run of words in an element, to be written over where it stands: hidden meanwhile.
+  const FILL = "-webkit-text-fill-color";
+  const TEXT = ["font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-align", "text-transform", "white-space", "color"];
+  let writing = null;
+  // The runs written over, by their elements' paths: a change that is not stored is put back in its own.
+  const written = new Map();
+  const show = () => {
+    if (!writing || writing.shown) return;
+    const { el, was, how } = writing;
+    if (was) el.style.setProperty(FILL, was, how); else el.style.removeProperty(FILL);
+    writing.shown = true;
+  };
+  const write = (path) => {
+    show();
+    const within = find(path);
+    const all = [];
+    if (within) for (const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT); walk.nextNode(); ) if (walk.currentNode.data.trim() !== "" && !NO_LAYER.test(walk.currentNode.parentElement.tagName)) all.push(walk.currentNode);
+    const el = all[0]?.parentElement;
+    if (all.length !== 1 || !el.style) return null;
+    const range = document.createRange();
+    range.selectNodeContents(all[0]);
+    const line = range.getClientRects()[0]?.height ?? 0;
+    let block = el;
+    while (getComputedStyle(block).display === "inline" && block.parentElement) block = block.parentElement;
+    const held = getComputedStyle(block);
+    const at = { words: (/^(pre|break-spaces)/.test(getComputedStyle(el).whiteSpace) ? all[0].data : all[0].data.replace(/[ \\t\\r\\n\\f]+/g, " ")).trim(), box: boxOf(range), line, room: Math.max(0, block.clientWidth - parseFloat(held.paddingLeft) - parseFloat(held.paddingRight)), style: read(getComputedStyle(el), TEXT) };
+    written.set(path, all[0]);
+    writing = { text: all[0], el, was: el.style.getPropertyValue(FILL), how: el.style.getPropertyPriority(FILL), shown: false };
+    el.style.setProperty(FILL, "transparent", "important");
+    return at;
+  };
+  const wrote = (to, path) => {
+    if (path !== undefined) { if (written.has(path)) written.get(path).data = to; return; }
+    if (writing && to !== null) writing.text.data = to;
+    show();
   };
   // Where a layer let go here would stand: how many places on, and the line between the two.
   const drop = (path, x, y) => {
@@ -143,7 +271,11 @@ const SCRIPT = `(() => {
     else if (aftermath === "style") {
       for (const path of e.data.selectors) for (const [name, value] of Object.entries(e.data.set)) find(path)?.style?.setProperty(name, value);
     } else if (aftermath === "near") say({ aftermath: "outlined", n, nodes: near(e.data.path, e.data.how) });
-    else if (aftermath === "reorder") say({ aftermath: "outlined", n, nodes: reorder(e.data.path, e.data.by) });
+    else if (aftermath === "reorder") say({ aftermath: "outlined", n, nodes: reorder(e.data.path, e.data.by, e.data.key) });
+    else if (aftermath === "group" || aftermath === "ungroup") say({ aftermath: "grouped", n, made: aftermath === "group" ? group(e.data.paths, e.data.key) : ungroup(e.data.paths[0], e.data.key) });
+    else if (aftermath === "ungrouped") { if (before?.key === e.data.key) before.back(); }
+    else if (aftermath === "write") say({ aftermath: "writing", n, at: write(e.data.path) });
+    else if (aftermath === "wrote") wrote(e.data.to, e.data.path);
     else if (aftermath === "drop") say({ aftermath: "dropped", n, at: drop(e.data.path, e.data.x, e.data.y) });
     else if (aftermath === "stack") {
       const nodes = [];

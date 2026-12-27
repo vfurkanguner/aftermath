@@ -113,6 +113,9 @@ const screensHere = async (id: string, version: number, screens: readonly Grante
   return new Map(granted.ok ? granted.value : []);
 };
 
+/** Changes a screen's frame shows before they are stored. */
+const SHOWN_FIRST = new Set<DesignEdit["do"]>(["style", "words", "move-element", "group-elements", "ungroup-element"]);
+
 /**
  * One version of a design, read again as an agent draws (`updatedMs`), and the owner's changes to
  * it. A screen keeps its frame's URL while its drawing stays the same, so drawing one never reloads
@@ -201,8 +204,8 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
       const { artifact: a, design } = now.current;
       if (a === undefined || design === null || edits.length === 0) return { stored: Promise.resolve(false), back: null };
       const old = apart(edits) ? null : (given ?? backFrom(design, edits));
-      // The screen's frame shows the styles already: undone at once, the drawing is the old one and its frame is not.
-      for (const e of edits) if (e.do === "style") for (const key of urls.current.keys()) if (key.startsWith(`${e.screen}@`)) urls.current.delete(key);
+      // The screen's frame shows these already: undone at once, the drawing is the old one and its frame is not.
+      for (const e of edits) if (SHOWN_FIRST.has(e.do) && "screen" in e) for (const key of urls.current.keys()) if (key.startsWith(`${e.screen}@`)) urls.current.delete(key);
       show({ design: ahead(design, edits), failed: false });
       const back: Step | null = old !== null ? { edits: old } : apart(edits) ? { version: a.version, others: others() } : null;
       const run = (target: string) => {

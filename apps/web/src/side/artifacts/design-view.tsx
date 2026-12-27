@@ -1,5 +1,5 @@
-import { alignScreens, type Artifact, DESIGN_ALIGNS, DESIGN_SIZE, type DesignAlign, type DesignComments, type DesignEdit, type DesignPeer, type DesignPoint, designValues, type ExportKind, type GrantedDesign, type GrantedScreen, newGroup, pageOf, pagesOf, withGroups } from "@aftermath/contracts";
-import { type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { alignScreens, type Artifact, DESIGN_ALIGNS, DESIGN_SIZE, type DesignAlign, type DesignComments, type DesignEdit, type DesignPeer, type DesignPoint, designValues, type ExportKind, type GrantedDesign, type GrantedScreen, newGroup, pageOf, pageOfPlace, pagesOf, withGroups } from "@aftermath/contracts";
+import { type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -11,7 +11,7 @@ import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { openKeyboardShortcuts } from "@/shell/keyboard-shortcuts-open";
 import { TOOL_BAR, ToolButton, ToolDivider } from "./canvas-tools";
 import { actualSize, type Box, boundsOf } from "./canvas-view";
-import { type DesignMode, DesignCanvas, fromTheEnd, hasWords, isFree, NameBox, pathsIn, pickedIn, placedAt, sameElement, spotOf, type Taken, TAKEN_MAX, useCanvas, useDesignTools } from "./design-canvas";
+import { type DesignMode, DesignCanvas, EMPTY_PAGE, fromTheEnd, hasWords, isFree, NameBox, pathsIn, pickedIn, placedAt, sameElement, spotOf, type Taken, TAKEN_MAX, useCanvas, useDesignTools } from "./design-canvas";
 import { clearClip, clipNow, copyElements, copyScreens } from "./design-clip";
 import { ColumnsPanel, FIRST_GRID } from "./design-columns";
 import type { DesignEdits } from "./design-edits";
@@ -26,7 +26,7 @@ import { CommentsPanel, useAgentLabel } from "./design-notes";
 import { PeerList, PeerMarks, peerName } from "./design-peers";
 import { DesignPlay } from "./design-play";
 import { cssText, hexOf, lookOf } from "./design-properties";
-import { askLayers, askNear, askStack, type Layer, previewOrder, screenAt } from "./design-pick";
+import { askLayers, askNear, askStack, dropGroup, type Layer, previewGroup, previewOrder, screenAt } from "./design-pick";
 import { pathOn } from "./design-paths";
 import { PropertiesPanel, useElementStyles } from "./design-properties-panel";
 import { Stickies } from "./design-stickies";
@@ -58,6 +58,7 @@ const ALIGN_NAMES: Readonly<Record<DesignAlign, string>> = { left: "Left edges",
 let look: Readonly<Record<string, string>> | null = null;
 /** Further than any element has siblings: to the end, or the start. */
 const ALL_THE_WAY = 100_000;
+const NOT_SIDE_BY_SIDE = "Only elements that stand side by side can be grouped.";
 const takenOf = (screenId: string, l: Layer): Taken => ({ target: l.target, box: l.box, screenId });
 
 /** The values as the owner drags them, over the stored ones. */
@@ -115,7 +116,7 @@ export function DesignView({
   const page = pages.find((p) => p.id === picked) ?? pages[0]!;
   const there = useMemo(() => design.screens.filter((s) => pageOf(design, s) === page.id), [design, page.id]);
   const shown = useMemo(() => there.filter((s) => s.hidden !== true), [there]);
-  const canvas = useCanvas(shown, page.id);
+  const canvas = useCanvas(useMemo(() => (shown.length === 0 ? [EMPTY_PAGE] : shown), [shown]), page.id);
   const { tweaks, set } = useLiveTweaks(design, edits);
   const [layers, setLayers] = useState(false);
   const [tweaking, setTweaking] = useState(false);
@@ -176,7 +177,7 @@ export function DesignView({
   const nameOfPeer = (p: DesignPeer): string => peerName(p, selfIsOwner, labelOf);
   const peers = old ? [] : live.peers;
   const pointer = useRef<DesignPoint | null>(null);
-  const takenHere = (tools.spot === null ? tools.taken : [...new Set([tools.spot.screenId, ...elements.map((t) => t.screenId)])]).join(" ");
+  const takenHere = (tools.spot === null ? tools.taken : [...new Set([tools.spot.screenId, ...elements.map((t) => t.screenId)])].filter((id) => pageOfPlace(id) === null)).join(" ");
   const tellPeers = (): void => live.point(old || pointer.current?.page !== page.id ? null : pointer.current, old || takenHere === "" ? [] : takenHere.split(" "));
   useEffect(tellPeers, [live.point, old, page.id, takenHere]);
   const onPointer = (e: PointerEvent<HTMLDivElement>): void => {
@@ -197,6 +198,8 @@ export function DesignView({
   // A comment opened from the list may be on another page.
   const commented = notes?.comments.find((c) => c.id === tools.comment)?.screenId;
   useEffect(() => {
+    const onPage = commented === undefined ? null : pageOfPlace(commented);
+    if (onPage !== null) return setPage(onPage);
     const on = design.screens.find((s) => s.id === commented);
     if (on !== undefined) setPage(pageOf(design, on));
   }, [tools.comment]);
@@ -233,7 +236,7 @@ export function DesignView({
   };
   const onElements = (act: "remove-element" | "duplicate-element"): void => {
     styles.flush();
-    const all = fromTheEnd(elements);
+    const all = fromTheEnd(elements, styles.seen);
     const paths = pathsIn(all);
     // The copies are taken: a drag or an arrow is about them.
     const next = act === "remove-element" ? null : spotOf(all.map((t, i) => ({ ...t, target: { ...t.target, selector: paths[i]!.copy } })));
@@ -288,26 +291,29 @@ export function DesignView({
   };
   /** One order after the other: each is about where the one before it left the element. */
   const ordering = useRef<Promise<unknown>>(Promise.resolve());
-  const lately = useRef<{ readonly spot: typeof tools.spot; readonly to: Taken } | null>(null);
-  const order = (asked: Taken, by: number, copy: boolean): void => {
+  const lately = useRef<{ readonly spot: typeof tools.spot; readonly to: Taken; /** By an arrow, one place on in its line. */ readonly line: boolean } | null>(null);
+  /** Groupings that were not stored: what was asked after one is about a page that is gone. */
+  const refused = useRef(0);
+  const order = (asked: Taken, by: number, copy: boolean, line = false): void => {
     if (by === 0 && !copy) return;
     const { spot } = tools;
-    ordering.current = ordering.current.then(() => orderNow(lately.current?.spot === spot && spot !== null ? lately.current.to : asked, by, copy, spot)).catch(() => undefined);
+    const since = refused.current;
+    ordering.current = ordering.current.then(() => (since === refused.current ? orderNow(lately.current?.spot === spot && spot !== null ? lately.current.to : asked, by, copy, spot, line) : undefined)).catch(() => undefined);
   };
   /** Until the page has it moved; what is stored follows by itself. */
-  const orderNow = async (one: Taken, by: number, copy: boolean, spot: typeof tools.spot): Promise<void> => {
+  const orderNow = async (one: Taken, by: number, copy: boolean, spot: typeof tools.spot, line: boolean): Promise<void> => {
     const s = screenOf(one.screenId);
     if (s === undefined) return;
     const about = { screen: one.screenId, selector: one.target.selector };
     styles.flush();
-    const frame = frames.current.get(s.id);
+    const frame = () => frames.current.get(s.id);
     const now = await previewOrder(frame, s, one.target.selector, by);
     if (now === "end" && !copy) return;
     const moved = now === null || now === "end" || now.target.selector === "" ? null : takenOf(s.id, now);
     // A copy stands where it was: one more of its kind before it, when it went on.
     const next = moved === null ? spotOf([one]) : spotOf([copy ? { ...moved, target: { ...moved.target, selector: pathOn(moved.target.selector, by > 0 ? 1 : 0) } } : moved]);
     const round = { before: () => tools.setSpot(spotOf([one])), after: () => tools.setSpot(next) };
-    lately.current = { spot, to: next === null ? one : pickedIn(next)[0]! };
+    lately.current = { spot, to: next === null ? one : pickedIn(next)[0]!, line };
     round.after();
     // The copy stands right after it: one more to pass on the way on.
     const all: DesignEdit[] = copy ? [{ do: "duplicate-element", ...about }, ...(by === 0 ? [] : [{ do: "move-element", ...about, selector: pathOn(about.selector, 0), by: by > 0 ? by + 1 : by } as const])] : [{ do: "move-element", ...about, by }];
@@ -317,6 +323,61 @@ export function DesignView({
       if (moved !== null) void previewOrder(frame, s, moved.target.selector, -by);
     });
   };
+  /** A grouping is on its way: what is taken now has other paths in a moment. */
+  const grouping = useRef<string | null>(null);
+  /** It is taken now, and keys go on once that is drawn: until then they would be about the old paths. */
+  const regrouped = useRef(false);
+  useLayoutEffect(() => {
+    if (!regrouped.current) return;
+    regrouped.current = false;
+    grouping.current = null;
+  }, [tools.spot]);
+  /** Puts the taken elements in a group, or takes one apart. */
+  const regroup = (how: "group" | "ungroup"): void => {
+    if (grouping.current !== null) return;
+    const { spot } = tools;
+    const all = fromTheEnd(elements, styles.seen).reverse();
+    const [s] = within;
+    if (within.length !== 1 || (how === "group" && all.length < 2)) return pushNoticeToast(NOT_SIDE_BY_SIDE);
+    // A change of a design holds as many: one for each, and the group itself.
+    if (all.length >= TAKEN_MAX) return pushNoticeToast(`Group at most ${TAKEN_MAX - 1} elements at once.`);
+    const key = crypto.randomUUID();
+    grouping.current = key;
+    const free = (): void => {
+      if (grouping.current !== key) return;
+      regrouped.current = false;
+      grouping.current = null;
+    };
+    const since = refused.current;
+    ordering.current = ordering.current
+      .then(async () => {
+        if (since !== refused.current) return;
+        styles.flush();
+        // Moved just before: from where it stands now.
+        const paths = (all.length === 1 && lately.current?.spot === spot ? [lately.current!.to] : all).map((t) => t.target.selector);
+        const frame = frames.current.get(s!.id);
+        const done = await previewGroup(frame, s!, how, paths, key);
+        if (done === null || done === "no" || done.each.length >= TAKEN_MAX) {
+          dropGroup(frame, key);
+          return pushNoticeToast(done === "no" && how === "group" ? NOT_SIDE_BY_SIDE : `Couldn't ${how} ${how === "group" ? "them" : "it"}.`);
+        }
+        const next = spotOf(done.made.filter((l) => l.target.selector !== "").map((l) => takenOf(s!.id, l)));
+        const round = { before: () => tools.setSpot(spot), after: () => tools.setSpot(next) };
+        round.after();
+        const placed = done.each.map((e): DesignEdit => ({ do: "style", screen: s!.id, selectors: [e.selector], set: e.set }));
+        const last: DesignEdit = how === "group" ? { do: "group-elements", screen: s!.id, selectors: paths, set: done.set } : { do: "ungroup-element", screen: s!.id, selector: paths[0]! };
+        const stored = edits.edit([...placed, last], undefined, round);
+        regrouped.current = true;
+        // The next one waits: were this one refused, the page goes back first.
+        if (await stored) return;
+        refused.current++;
+        dropGroup(frame, key);
+        round.before();
+      })
+      .catch(() => undefined)
+      .finally(free);
+  };
+  const isGroup = elements.length === 1 && elements[0]!.target.kind === "area";
   const loose = canStyle && styles.seen !== null && styles.seen.length === elements.length && styles.seen.every(isFree);
   /** Freely placed elements in line with each other; one alone, with its screen. */
   const align = (how: DesignAlign): boolean => {
@@ -327,13 +388,14 @@ export function DesignView({
     }
     if (!loose || within.length !== 1) return false;
     const [s] = within;
-    const boxes = styles.seen!.map((one, i) => ({ ...one.full, id: String(i), name: "", rev: null }));
+    // What is in another of them goes with it.
+    const boxes = styles.seen!.flatMap((one, i) => (one.inside ? [] : [{ ...one.full, id: String(i), name: "", rev: null }]));
     const moves = alignScreens(boxes.length > 1 ? boxes : [...boxes, { id: "screen", name: "", rev: null, x: 0, y: 0, width: s!.width, height: s!.height, locked: true }], how);
     if (moves.length === 0) return false;
     styles.set(
-      boxes.map((b, i): Readonly<Record<string, string>> => {
-        const m = moves.find((one) => "screen" in one && one.screen === b.id) as { readonly x?: number; readonly y?: number } | undefined;
-        return m === undefined ? {} : { translate: translated(styles.seen![i]!.shown["translate"] ?? "", (m.x ?? b.x) - b.x, (m.y ?? b.y) - b.y) };
+      styles.seen!.map((one, i): Readonly<Record<string, string>> => {
+        const m = moves.find((move) => "screen" in move && move.screen === String(i)) as { readonly x?: number; readonly y?: number } | undefined;
+        return m === undefined ? {} : { translate: translated(one.shown["translate"] ?? "", (m.x ?? one.full.x) - one.full.x, (m.y ?? one.full.y) - one.full.y) };
       }),
       true,
     );
@@ -344,8 +406,9 @@ export function DesignView({
       copyScreens(artifact.id, cut ? free : takenAll, cut);
       return pushNoticeToast(cut ? "Paste them on another page to move them there." : `Copied ${takenAll.length === 1 ? takenAll[0]!.name : `${takenAll.length} screens`}.`);
     }
+    const all = fromTheEnd(elements, styles.seen);
     styles.flush();
-    void (old ? Promise.resolve(version) : edits.settled()).then((at) => copyElements(artifact.id, at, elements)).then((ok) => {
+    void (old ? Promise.resolve(version) : edits.settled()).then((at) => copyElements(artifact.id, at, all)).then((ok) => {
       if (!ok) return pushNoticeToast("Couldn't copy it.");
       if (cut) onElements("remove-element");
     });
@@ -389,7 +452,8 @@ export function DesignView({
   const flip = (across: boolean): boolean => {
     if (!canStyle || styles.seen === null) return false;
     styles.set(
-      styles.seen.map((s) => {
+      styles.seen.map((s): Readonly<Record<string, string>> => {
+        if (s.inside) return {};
         const [x = "1", y = x] = (s.shown["scale"] ?? "none").replace("none", "1").split(" ");
         const to = across ? [-Number(x), Number(y)] : [Number(x), -Number(y)];
         return { scale: to[0] === 1 && to[1] === 1 ? "none" : `${to[0]} ${to[1]}` };
@@ -508,8 +572,10 @@ export function DesignView({
       case "underline":
         return toggleStyle("text-decoration-line", "underline", "none", (v) => v.includes("underline"));
       case "group":
+        if (elements.length > 0) return act(canStyle && elements.length > 1, () => regroup("group"));
         return act(own && free.length > 1, () => setAll(free, { group: newGroup(design.screens) }));
       case "ungroup":
+        if (elements.length > 0) return act(canStyle && isGroup, () => regroup("ungroup"));
         return act(own && free.some((s) => s.group), () => setAll(free.filter((s) => s.group), { group: "" }));
       case "copy-styles":
         return act(styles.seen !== null, copyStyles);
@@ -528,10 +594,10 @@ export function DesignView({
         return act(true, () => setColumns((o) => !o));
       case "arrange":
         return act(own, () => void edits.edit([{ do: "arrange", page: page.id }]).then(canvas.fit));
+      // After the moves on their way: one the page shows and is not told yet is the last.
       case "undo":
-        return act(own, () => goBack(edits.undo));
       case "redo":
-        return act(own, () => goBack(edits.redo));
+        return act(own, () => void (ordering.current = ordering.current.then(() => goBack(action === "undo" ? edits.undo : edits.redo)).catch(() => undefined)));
       case "help":
         return act(true, () => openKeyboardShortcuts("Design"));
       case "leave":
@@ -551,17 +617,20 @@ export function DesignView({
     const empty = at.matches("[data-canvas-keys]");
     if (empty ? !passesBox(e) : at.matches("input, textarea, select, [contenteditable]")) return;
     const onCanvas = empty || at.dataset["testid"] === "design-canvas";
+    if (grouping.current !== null) return e.preventDefault();
     const arrow = ARROWS[e.key];
     if (arrow !== undefined && onCanvas && e.metaKey === e.ctrlKey && !e.altKey) {
       const by = e.shiftKey ? NUDGE.many : NUDGE.one;
       const [dx, dy] = [arrow[0] * by, arrow[1] * by];
       const moved = free.filter((s) => s.hidden !== true);
       if (elements.length > 0) {
+        // Moved in its line just now and not read again yet: it goes on in it.
+        if (canStyle && styles.seen === null && !e.metaKey && elements.length === 1 && lately.current?.line === true && sameElement(lately.current.to, elements[0]!)) order(elements[0]!, arrow[0] + arrow[1], false, true);
         if (!canStyle || styles.seen === null) return e.preventDefault();
         if (e.metaKey) {
-          styles.set(styles.seen.map((s) => ({ ...placedAt(s, { ...s.full, width: Math.max(1, s.full.width + dx), height: Math.max(1, s.full.height + dy) }), "box-sizing": "border-box", ...(s.shown["display"] === "inline" ? { display: "inline-block" } : {}), ...(dx === 0 ? { height: `${Math.max(1, Math.round(s.full.height + dy))}px` } : { width: `${Math.max(1, Math.round(s.full.width + dx))}px` }) })), false);
-        } else if (loose) styles.set(styles.seen.map((s) => ({ translate: translated(s.shown["translate"] ?? "", dx, dy) })), false);
-        else if (elements.length === 1) order(elements[0]!, arrow[0] + arrow[1], false);
+          styles.set(styles.seen.map((s): Readonly<Record<string, string>> => (s.inside ? {} : { ...placedAt(s, { ...s.full, width: Math.max(1, s.full.width + dx), height: Math.max(1, s.full.height + dy) }), "box-sizing": "border-box", ...(s.shown["display"] === "inline" ? { display: "inline-block" } : {}), ...(dx === 0 ? { height: `${Math.max(1, Math.round(s.full.height + dy))}px` } : { width: `${Math.max(1, Math.round(s.full.width + dx))}px` }) })), false);
+        } else if (loose) styles.set(styles.seen.map((s): Readonly<Record<string, string>> => (s.inside ? {} : { translate: translated(s.shown["translate"] ?? "", dx, dy) })), false);
+        else if (elements.length === 1) order(elements[0]!, arrow[0] + arrow[1], false, true);
       } else if (moved.length === 0 || old) canvas.change((v) => ({ ...v, x: v.x - arrow[0] * ARROW_STEP, y: v.y - arrow[1] * ARROW_STEP }));
       else {
         canvas.change((v) => v);
@@ -663,8 +732,22 @@ export function DesignView({
           <M.Item disabled={!canStyle} shortcut={["⌘", "["]} onSelect={() => run("backward")}>
             One place back
           </M.Item>
+          {hasWords(elements[0]!.target) ? (
+            <M.Item disabled={!canStyle} data-testid="design-edit-text" shortcut={["↵"]} onSelect={() => tools.write(elements[0]!)}>
+              Edit text
+            </M.Item>
+          ) : null}
         </>
       )}
+      {elements.length > 1 ? (
+        <M.Item disabled={!canStyle} data-testid="design-group" shortcut={["⌘", "G"]} onSelect={() => run("group")}>
+          Group
+        </M.Item>
+      ) : isGroup ? (
+        <M.Item disabled={!canStyle} data-testid="design-ungroup" shortcut={["⇧", "⌘", "G"]} onSelect={() => run("ungroup")}>
+          Ungroup
+        </M.Item>
+      ) : null}
       {loose ? alignMenu(M) : null}
       <M.Separator />
       <M.Item disabled={styles.seen === null} onSelect={copyStyles}>
@@ -955,7 +1038,7 @@ export function DesignView({
               tellPeers();
             }}
           >
-            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={pointed} styles={styles} canStyle={canStyle} onDuplicate={duplicateScreens} onOrder={(one, by, again) => order(one, by, again)} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn} stickies={(panning) => canvas.view === null ? null : <Stickies panning={panning} key={page.id} stickies={stickies} page={page.id} view={canvas.view} tools={old || remote ? null : tools} edits={edits} />}>
+            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={pointed} styles={styles} canStyle={canStyle} onDuplicate={duplicateScreens} onOrder={(one, by, again) => order(one, by, again)} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn} stickies={(through) => canvas.view === null ? null : <Stickies through={through} key={page.id} stickies={stickies} page={page.id} view={canvas.view} tools={old || remote ? null : tools} edits={edits} />}>
               <PeerMarks peers={peers} nameOf={nameOfPeer} page={page.id} screens={shown} view={canvas.view} />
               <PeerList peers={peers} nameOf={nameOfPeer} onGo={goToPeer} />
               {pageMenu}

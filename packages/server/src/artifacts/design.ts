@@ -29,7 +29,7 @@ import {
   tweakValue,
 } from "@aftermath/contracts";
 import { Schema } from "effect";
-import { escapeHtml, escapeRegExp, inElement, movedElement, plainFragment, plainStyle, replaced, styled, withCopy, withoutElement, withPart } from "./screen-html.js";
+import { escapeHtml, escapeRegExp, grouped, movedElement, plainFragment, plainStyle, replaced, reworded, styled, ungrouped, withCopy, withoutElement, withPart } from "./screen-html.js";
 
 /*
  * A design's files: `canvas.json` (its pages, tweaks and screens, their places and sizes) and one
@@ -116,6 +116,7 @@ export const DESIGN_COPY = {
   place: "x and y are whole numbers, in CSS pixels.",
   noScreen: (screen: string, canvas: Canvas) => `There is no screen "${screen}". The screens: ${canvas.screens.map((s) => s.name).join(", ") || "none"}.`,
   notDrawn: (screen: string) => `"${screen}" is not drawn yet. Draw it with design_screen.`,
+  noGroup: "Those elements are not side by side in one element of that screen's HTML.",
   noMatch: "old_text is not in that screen. Read the screen with artifact_read and copy the text exactly.",
   manyMatches: (n: number) => `old_text is in that screen ${n} times. Pass more of the text around it, so it is there once.`,
   same: "old_text and new_text are the same.",
@@ -436,11 +437,9 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
   const source = read(screenFile(known.id));
   const written = (html: string): DesignResult => ({ canvas: swap(canvas, { ...known, rev: revOf(html) }), files: new Map([[screenFile(known.id), html]]) });
   if (change.do === "words") {
-    const reword = (html: string): string | null => {
-      const place = wordsIn(html, change.from);
-      return place === null ? null : html.slice(0, place[0]) + escapeHtml(change.to.trim()) + html.slice(place[1]);
-    };
-    const next = (change.selector === undefined ? null : inElement(source, cleanSelector(change.selector), reword)) ?? reword(source);
+    const place = change.selector === undefined ? wordsIn(source, change.from) : null;
+    // In the element they were picked in, never the same words elsewhere.
+    const next = change.selector !== undefined ? reworded(source, cleanSelector(change.selector), change.from, change.to) : place === null ? null : source.slice(0, place[0]) + escapeHtml(change.to.trim()) + source.slice(place[1]);
     if (next === null) throw new DesignRefused(DESIGN_COPY.noMatch);
     return written(next);
   }
@@ -463,6 +462,18 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
   if (change.do === "move-element") {
     const selector = cleanSelector(change.selector);
     const next = movedElement(source, selector, change.by);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
+    return written(next);
+  }
+  if (change.do === "group-elements") {
+    if (!plainStyle(change.set)) throw new DesignRefused(DESIGN_COPY.style);
+    const next = grouped(source, change.selectors.map(cleanSelector), change.set);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noGroup);
+    return written(next);
+  }
+  if (change.do === "ungroup-element") {
+    const selector = cleanSelector(change.selector);
+    const next = ungrouped(source, selector);
     if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
     return written(next);
   }
@@ -493,9 +504,8 @@ export const shareLayout = (canvas: Canvas, stickies: ReadonlyArray<DesignSticky
   for (const p of pagesOf(canvas)) {
     const shown = onPage(canvas, p.id).filter((s) => s.rev !== null && s.hidden !== true);
     const notes = stickies.filter((s) => s.page === p.id);
-    // The app shows no notes on a page without a screen either.
-    if (shown.length === 0) continue;
     const boxes = [...shown, ...notes];
+    if (boxes.length === 0) continue;
     const by = top - Math.min(...boxes.map((s) => s.y));
     all.screens.push(...shown.map((s) => ({ ...s, y: Math.round(s.y + by) })));
     all.stickies.push(...notes.map((s) => ({ ...s, y: Math.round(s.y + by) })));

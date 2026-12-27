@@ -1,6 +1,6 @@
 import { type Artifact, awaitsReply, DESIGN_NOBODY, DESIGN_NOTE_MAX, type DesignComment, type DesignComments, DesignFollower, targetText } from "@aftermath/contracts";
 import { Schema } from "effect";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { agoText } from "@/scm/scm-view";
 export const NOTE_COPY = {
   saveFailed: "Couldn't save the comment. Try again.",
   sendFailed: "Couldn't reach the agent. Try again.",
-  empty: "Click a screen to comment on it.",
+  empty: "Click anywhere to comment.",
 } as const;
 
 /** How long a sent comment may look unanswered before it is offered again: its turn's start and end arrive apart. */
@@ -60,7 +60,8 @@ export function NoteBox({
   const [text, setText] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "failed">("idle");
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
+  // Before the next key: one pressed as the box is made anew would go nowhere.
+  useLayoutEffect(() => {
     if (autoFocus) box.current?.focus();
   }, [autoFocus]);
   const send = async (): Promise<void> => {
