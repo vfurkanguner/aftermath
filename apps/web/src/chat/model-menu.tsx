@@ -2,7 +2,7 @@ import type { AgentInfo, AgentModel, DetectedAgent } from "@aftermath/contracts"
 import { type KeyboardEvent, type ReactElement, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Icon } from "@/components/ui/icon";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAccounts } from "@/data/accounts";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
@@ -29,6 +29,26 @@ function useDetectedAgents(asking: boolean): ReadonlyArray<DetectedAgent> | null
     };
   }, [asking]);
   return detected;
+}
+
+/**
+ * Where the panel stands: the chip as wide as it was when the panel opened. The chip names the
+ * effort, so it grows and shrinks as the slider moves, and a panel on its live right edge would
+ * slide away under the pointer.
+ */
+function useSteadyAnchor() {
+  const chip = useRef<HTMLButtonElement>(null);
+  const width = useRef(0);
+  const anchor = useRef({
+    getBoundingClientRect: (): DOMRect => {
+      const box = chip.current?.getBoundingClientRect() ?? new DOMRect();
+      return new DOMRect(box.x, box.y, width.current, box.height);
+    },
+  });
+  const hold = (): void => {
+    width.current = chip.current?.getBoundingClientRect().width ?? 0;
+  };
+  return { chip, anchor, hold };
 }
 
 const ROW = "flex h-9.5 w-full shrink-0 items-center gap-2 rounded-lg px-3 text-left text-ui-md outline-none hover:bg-s3-fill focus-visible:bg-s3-fill focus-visible:ring-1 focus-visible:ring-ring";
@@ -66,6 +86,7 @@ export function ModelMenu({
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const listId = useId();
+  const { chip, anchor, hold } = useSteadyAnchor();
   const hits = searchModels(agents, query);
   const searching = query.trim() !== "";
   const shown = agents.find((a) => a.id === shownId);
@@ -152,12 +173,16 @@ export function ModelMenu({
     <Popover
       open={open}
       onOpenChange={(next) => {
+        if (next) hold();
         setOpen(next);
         setQuery("");
         setShownId(agent);
       }}
     >
-      <PopoverTrigger asChild>{children}</PopoverTrigger>
+      <PopoverTrigger ref={chip} asChild>
+        {children}
+      </PopoverTrigger>
+      <PopoverAnchor virtualRef={anchor} />
       <PopoverContent
         ref={root}
         side="top"

@@ -1,5 +1,16 @@
-/* The effort slider (`effort-slider.tsx`): a 32 px track, its fill a small night sky. */
+/*
+ * The effort slider (`effort-slider.tsx`): a 32 px track, its fill a small night sky. The level
+ * colours it: the text's own grey at the lowest, a bright blue at the highest. `--effort-at` is a
+ * registered number, so the fill, the thumb and the colour move together as it changes.
+ */
+@property --effort-at {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 .effort-track {
+  --effort-blue: #2b8cff;
+  --effort-tone: color-mix(in oklab, var(--effort-blue) calc(var(--effort-at) * 100%), var(--text));
   position: relative;
   height: 32px;
   border-radius: 16px;
@@ -7,6 +18,7 @@
   box-shadow: inset 0 0 0 1px var(--sidebar-line);
   outline: none;
   touch-action: none;
+  transition: --effort-at var(--motion-fast) var(--motion-easing);
 }
 .effort-track:focus-visible {
   box-shadow: 0 0 0 2px var(--ring);
@@ -17,10 +29,13 @@
   width: calc(32px + (100% - 32px) * var(--effort-at));
   overflow: hidden;
   border-radius: 16px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--text) 7%, transparent), color-mix(in srgb, var(--text) 34%, transparent));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--effort-tone) calc(7% + 23% * var(--effort-at)), transparent),
+    color-mix(in srgb, var(--effort-tone) calc(26% + 74% * var(--effort-at)), transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--effort-tone) calc(12% + 38% * var(--effort-at)), transparent);
   color: var(--text);
-  transition: width var(--motion-fast) var(--motion-easing);
 }
 .effort-sky {
   position: absolute;
@@ -58,9 +73,8 @@
   border-radius: 50%;
   background: var(--text);
   box-shadow:
-    0 0 14px 2px color-mix(in srgb, var(--text) 45%, transparent),
+    0 0 calc(14px + 8px * var(--effort-at)) calc(2px + 3px * var(--effort-at)) color-mix(in srgb, var(--effort-tone) calc(45% + 45% * var(--effort-at)), transparent),
     0 1px 3px rgb(0 0 0 / 0.4);
-  transition: left var(--motion-fast) var(--motion-easing);
 }
 .effort-label {
   left: calc(16px + (100% - 32px) * var(--effort-stop));
@@ -82,8 +96,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .effort-sky > *,
-  .effort-fill,
-  .effort-thumb {
+  .effort-track {
     animation: none;
     transition: none;
   }
