@@ -206,6 +206,22 @@ const readRaw = (): Promise<RawReading> =>
       ? readLinux()
       : Promise.resolve({ memoryPressureLevel: null, swap: null, swapOutBytes: null });
 
+/**
+ * The machine's pressure from one reading, for a caller with no sampler of its own. Swapping shows
+ * only between two readings, so this one goes by the memory pressure level and the load.
+ */
+export const readMachinePressure = async (): Promise<MachinePressure | null> => {
+  const raw = await readRaw().catch((): RawReading => ({ memoryPressureLevel: null, swap: null, swapOutBytes: null }));
+  return machinePressure({
+    memoryPressureLevel: raw.memoryPressureLevel,
+    swapOutBytesPerSec: null,
+    swapUsedBytes: raw.swap?.used ?? null,
+    swapTotalBytes: raw.swap?.total ?? null,
+    load1: loadavg()[0] ?? 0,
+    cpus: availableParallelism(),
+  });
+};
+
 /** How often the machine is read. */
 export const MACHINE_SAMPLE_MS = 10_000;
 

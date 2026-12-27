@@ -20,8 +20,8 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ThreadEmpty } from "./thread-empty";
 
 /*
- * Thread move (spec 2026-12-07-thread-move-design). The move starts in the header's Move
- * (`move-menu.tsx`) or the composer's machine picker (`machine-picker.tsx`): in this Mac's own
+ * Thread move (spec 2026-12-07-thread-move-design). The move starts under the
+ * composer (`machine-picker.tsx`): in this Mac's own
  * window, picking a paired host pushes the thread there; in a host's window, picking "This Mac"
  * pulls it here. While it moves, and once it moved or is still arriving, a banner stands where the
  * composer was: its progress with Cancel, then where it went, with the way back. Copy is fixed text

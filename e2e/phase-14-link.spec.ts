@@ -2306,23 +2306,22 @@ test("thread-move-push", async () => {
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
 
-  // Bring back, before A's first turn: a new copy here with the work, the old one points to it.
+  // Bring back, before A's first turn: a new copy here with the work, which opens in the old one's place.
   await r.b.page.getByTestId("thread-move-bring-back").click();
-  await expect(r.b.page.getByTestId("thread-move-open-back")).toBeVisible({ timeout: MOVE_MS });
+  await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "back", { timeout: MOVE_MS });
   const home = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
   const homeWt = worktreeOf(r.b.dataDir, home)!;
   expect(homeWt.branch).toBe(chat.branch);
   expect(readFileSync(join(homeWt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
   await screenshot(r.b.page, t, "b-back-banner");
-  await r.b.page.getByTestId("thread-move-open-back").click();
   await expect(r.b.page.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
 
-  // The header's Move: the machines and what they can do now; the confirm says what goes with it.
-  await r.b.page.getByTestId("thread-move-button").click();
-  const menu = r.b.page.getByTestId("move-menu");
-  await expect(menu.getByTestId("move-menu-current")).toContainText("This Mac", { timeout: UI_MS });
+  // The menu under the composer: the machines and what they can do now; the confirm says what goes with it.
+  await r.b.page.getByTestId("machine-picker").click();
+  const menu = r.b.page.getByTestId("machine-picker-menu");
+  await expect(menu.getByTestId("machine-picker-current")).toContainText("This Mac", { timeout: UI_MS });
   const toA = menu.locator(`[data-testid="thread-move-to"][data-host-id="${r.host.hostId}"]`);
-  await expect(toA).toContainText("Available", { timeout: UI_MS });
+  await expect(toA).toBeEnabled({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-header-move-menu");
   await toA.click();
   await expect(r.b.page.getByTestId("thread-move-dialog").locator('[data-part="changes"]')).toContainText(/file/, { timeout: UI_MS });

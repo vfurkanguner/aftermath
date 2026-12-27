@@ -73,6 +73,13 @@ export const ResourceTotals = Schema.Struct({
 });
 export type ResourceTotals = typeof ResourceTotals.Type;
 
+/** A card (`cardId`) or a chat (`threadId`) whose agent and test runs slow the machine down. */
+export const SlowingWork = Schema.Struct({
+  threadId: Schema.NullOr(Schema.String),
+  cardId: Schema.NullOr(Schema.String),
+});
+export type SlowingWork = typeof SlowingWork.Type;
+
 export const ResourceSnapshot = Schema.Struct({
   sampledAt: Schema.Number,
   /** The machine's RAM (`os.totalmem()`). */
@@ -82,6 +89,10 @@ export const ResourceSnapshot = Schema.Struct({
   groups: Schema.Array(ResourceGroup),
   /** False when `ps` could not run (a sandbox): the groups are then empty. */
   sampled: Schema.Boolean,
+  /** The work that slows this machine down now; absent or empty: it is not slow, or not because of agents. */
+  slowing: Schema.optionalKey(Schema.Array(SlowingWork)),
+  /** The board's agent runs now, reviews included: what its limit (`maxRunning`) counts. */
+  boardRuns: Schema.optionalKey(Schema.Int),
 });
 export type ResourceSnapshot = typeof ResourceSnapshot.Type;
 

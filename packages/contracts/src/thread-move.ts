@@ -334,9 +334,8 @@ export const MOVE_COPY = {
   openBack: "Open thread",
   failedTitle: "The thread didn't move",
   dismiss: "Dismiss",
-  /** The header's Move: another machine, or another project here. */
+  /** The menu under the composer: another machine, or another project here. */
   menu: {
-    button: "Move",
     title: "Move this thread",
     search: "Move to…",
     machine: "Machine",
@@ -403,11 +402,10 @@ export const MOVE_COPY = {
   },
   /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
   picker: {
-    label: "Runs on {name}. Move to another machine",
-    menu: "Run on",
+    label: "Runs on {name}. Move this thread",
+    labelIn: "Runs on {name}, in {project}. Move this thread",
     thisMac: "This Mac",
     yours: "Your machines",
-    here: "Running here",
     available: "Available",
     cloud: "Aftermath Cloud",
     cloudHint: "Keeps working while your machines sleep",

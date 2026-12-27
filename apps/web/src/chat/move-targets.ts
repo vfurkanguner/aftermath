@@ -9,8 +9,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { blockedBy, groupMachines, wakeable } from "./machine-groups";
 
 /*
- * Where a thread can move, for the two places that offer it: the composer's machine picker and the
- * header's Move. In this Mac's own window: its other machines, SSH hosts not connected yet and cloud
+ * Where a thread can move, for the menu under its composer (`machine-picker.tsx`). In this Mac's own window: its other machines, SSH hosts not connected yet and cloud
  * hosts; in a host's window: this Mac.
  */
 

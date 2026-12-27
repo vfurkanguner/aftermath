@@ -37,6 +37,8 @@ export type ComboboxOption = {
   /** The section the row is listed under; rows keep the order of their first appearance. */
   readonly group?: string;
   readonly disabled?: boolean;
+  /** Ticked too, besides the chosen row: a list that answers more than one question (a machine and a project). */
+  readonly current?: boolean;
   /** The row's `data-testid`. */
   readonly testId?: string;
   /** Extra `data-*` attributes for the row. */
@@ -92,6 +94,8 @@ export type ComboboxProps = (Single | Multiple) & {
   readonly createLabel?: (query: string) => React.ReactNode;
   /** The Create row's `data-testid` (default `combobox-create`). */
   readonly createTestId?: string;
+  /** Above the search field and the list: something to say or do first. */
+  readonly header?: React.ReactNode;
   /** A muted note under the list (what the choice does). */
   readonly footer?: React.ReactNode;
   /** Per group name (`ComboboxOption.group`): its heading and attributes. */
@@ -215,7 +219,7 @@ function ComboboxRow({
       ) : null}
       {!multiple ? (
         <span data-slot="menu-row-check" aria-hidden="true" className="ml-auto flex size-4 shrink-0 items-center justify-center">
-          {selected ? <Icon name="check" size="sm" className="text-text" /> : null}
+          {selected || option.current === true ? <Icon name="check" size="sm" className="text-text" /> : null}
         </span>
       ) : null}
     </CommandPrimitive.Item>
@@ -246,6 +250,7 @@ function Combobox(props: ComboboxProps) {
     onCreate,
     createLabel = (q: string) => <>Create “{q}”</>,
     createTestId = "combobox-create",
+    header,
     footer,
     actions = [],
     groups = {},
@@ -375,10 +380,13 @@ function Combobox(props: ComboboxProps) {
           sideOffset={sideOffset}
           collisionPadding={8}
           onOpenAutoFocus={(e) => {
-            if (searchable) return;
+            const content = e.currentTarget as HTMLElement | null;
+            // What stands above the list comes first: it is read out, and Tab goes to its buttons.
+            const first = header === undefined ? null : content?.querySelector<HTMLElement>("[data-autofocus]");
+            if (searchable && first == null) return;
             // No search field: focus the list, so the arrows move through it.
             e.preventDefault();
-            (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>("[cmdk-root]")?.focus();
+            (first ?? content?.querySelector<HTMLElement>("[cmdk-root]"))?.focus();
           }}
           // At most 420 px either way, and never past the room the side has.
           style={{ maxHeight: "min(420px, var(--radix-popover-content-available-height))", maxWidth: "min(420px, var(--radix-popover-content-available-width))" }}
@@ -387,6 +395,7 @@ function Combobox(props: ComboboxProps) {
             contentClassName,
           )}
         >
+          {header}
           <CommandPrimitive
             data-slot="combobox"
             label={ariaLabel}

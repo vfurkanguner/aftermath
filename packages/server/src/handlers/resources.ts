@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import {
   NotFound,
@@ -16,8 +16,10 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { liveAgentChildren } from "../agents/agent-pids.js";
 import { liveTestTrees } from "../resources/live-tests.js";
+import { slowingWork } from "../resources/slowing.js";
 import { attributeProcesses, type OwnedTree, type ResourceRow, sampleProcesses } from "../resources/sample.js";
 import { KanbanEngine } from "../kanban/engine.js";
+import { readMachinePressure } from "../kanban/machine-load.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { dbBoundary, isRemoteNonOwner } from "./chat.js";
 import { cardWorktreesDir } from "../git/worktree-location.js";
@@ -133,6 +135,10 @@ const signal = (pid: number, sig: NodeJS.Signals): void => {
   }
 };
 
+/** With the scripted agent the host running the suite is not the machine under test: it is slow only when the test says so. */
+const testing = (): boolean => process.env.AFTERMATH_TEST_SCRIPTED_AGENT !== undefined;
+const testSlow = (): boolean => testing() && process.env.AFTERMATH_TEST_MACHINE_SLOW === "1";
+
 export const resourceHandlersLayer = ResourceRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -143,7 +149,7 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
       cardId !== null && threadId !== null && board.liveRunOf(cardId)?.threadId === threadId;
 
     const snapshot = Effect.gen(function* () {
-      const sample = yield* Effect.promise(() => sampleProcesses());
+      const [sample, pressure] = yield* Effect.promise(() => Promise.all([sampleProcesses(), testing() ? null : readMachinePressure()]));
       const totalMemBytes = totalmem();
       if (sample === null) {
         const none: ResourceSnapshot = { sampledAt: Date.now(), totalMemBytes, totals: EMPTY_TOTALS, groups: [], sampled: false };
@@ -294,12 +300,24 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
       }
       const groups = [...merged.values()];
       const total = (kind: ResourceGroup["kind"]): number => groups.filter((g) => g.kind === kind).reduce((n, g) => n + g.rssBytes, 0);
+      // Every thread, when a test says so: the window counts only those at work.
+      const slowing = testSlow()
+        ? (yield* sql<{ id: string }>`SELECT id FROM threads WHERE parent_thread_id IS NULL`).map((t) => ({ threadId: t.id, cardId: null }))
+        : slowingWork({
+            pressure: pressure?.kind ?? null,
+            groups,
+            totalMemBytes,
+            cpus: availableParallelism(),
+            rootOf: (id) => threadById.get(id)?.parent_thread_id ?? id,
+          });
       const result: ResourceSnapshot = {
         sampledAt: Date.now(),
         totalMemBytes,
         totals: { app: total("app"), agents: total("agent"), terminals: total("terminal"), tests: total("test"), orphans: total("orphan") },
         groups,
         sampled: true,
+        slowing,
+        boardRuns: board.usedSlots(),
       };
       return result;
     });

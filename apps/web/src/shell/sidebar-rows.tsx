@@ -31,7 +31,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { awaitPlace, deleteThread, placeThread, rename, reportSidebarError, setPinned, setThreadArchived, setThreadTriage } from "@/data/store";
-import { openMoveMenu } from "@/chat/move-menu";
+import { openMoveMenu } from "@/chat/machine-picker";
 import { closeThreadPanels, openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { useIsHostOwner } from "@/remote/remote-config";

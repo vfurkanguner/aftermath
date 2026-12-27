@@ -426,7 +426,7 @@ test("machine-picker-lists-a-never-connected-ssh-host", async () => {
   const menu = inst.page.getByTestId("machine-picker-menu");
   const box = menu.locator('[data-testid="machine-picker-ssh"][data-alias="box"]');
   await expect(box).toContainText("box", { timeout: UI_MS });
-  await expect(box).toContainText("SSH · not connected yet");
+  await expect(box).toContainText("Not connected");
   await inst.page.screenshot({ path: join(SHOTS, "picker-lists-ssh.png") });
 });
 
