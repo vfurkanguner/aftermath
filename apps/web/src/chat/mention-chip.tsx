@@ -1,5 +1,5 @@
 import { type AgentId, BOARD_COLUMN_LABELS, type Thread } from "@aftermath/contracts";
-import type { ReactNode } from "react";
+import type { ClipboardEvent, ReactNode } from "react";
 import { agentLogoId } from "@/components/agent-logo";
 import { BrandLogo } from "@/components/brand-logo";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -9,7 +9,7 @@ import { useBoardCard } from "@/data/board";
 import { useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import { fileIconOf } from "@/scm/file-icon";
 import { FILE_HUE, NowOr } from "./mention-menu";
-import { type Mention, mentionName } from "./mentions";
+import { type Mention, mentionName, mentionText } from "./mentions";
 import { modelLabelOf } from "./composer-controls";
 import { agentTone, Token, type TokenTone } from "./token";
 
@@ -96,15 +96,32 @@ function MentionFacts({ mention: m }: { mention: Mention }) {
   );
 }
 
+/** A copy out of one sent message: its words as they were sent, without the line breaks a chip's box adds. */
+export const copySentWords = (e: ClipboardEvent<HTMLElement>): void => {
+  const selection = getSelection();
+  if (selection === null || selection.rangeCount === 0) return;
+  const range = selection.getRangeAt(0);
+  if (!e.currentTarget.contains(range.commonAncestorContainer)) return;
+  const picked = range.cloneContents();
+  if (picked.querySelector("[data-testid=mention-chip]") === null) return;
+  for (const drawn of picked.querySelectorAll("[aria-hidden=true]")) drawn.remove();
+  e.preventDefault();
+  e.clipboardData.setData("text/plain", picked.textContent ?? "");
+};
+
 /** A mention in a sent message. */
 export function MentionChip({ mention }: { mention: Mention }) {
   const { tone, icon, gone } = useMentionLook(mention);
   return (
     <MentionHover mention={mention}>
-      <span data-testid="mention-chip" data-kind={mention.kind} className="inline-flex max-w-full align-middle">
-        <Token tone={gone ? "plain" : tone} icon={icon}>
-          {mentionName(mention)}
-        </Token>
+      <span data-testid="mention-chip" data-kind={mention.kind} className="relative inline-flex max-w-full align-middle">
+        {/* What a copy, a quote and a screen reader get: the words as they were sent. */}
+        <span className="sr-only">{mentionText(mention)}</span>
+        <span aria-hidden="true" className="inline-flex min-w-0 select-none">
+          <Token tone={gone ? "plain" : tone} icon={icon}>
+            {mentionName(mention)}
+          </Token>
+        </span>
       </span>
     </MentionHover>
   );

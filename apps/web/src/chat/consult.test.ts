@@ -16,6 +16,14 @@ describe("one agent asking another", () => {
     const wrapped = JSON.stringify([{ type: "text", text: JSON.stringify({ ...reply, incomplete: "stopped" }) }]);
     expect(consultOf(ask("agent_consult", { ...input, agent: "other" }, wrapped))).toMatchObject({ agent: "codex", state: "answered", partial: true });
   });
+  test("a long answer cut on the way is still an answer, up to the cut", () => {
+    const long = { ...reply, answer: `First "line".\nThen ${"more ".repeat(50)}` };
+    for (const whole of [JSON.stringify(long), JSON.stringify([{ type: "text", text: JSON.stringify(long) }])]) {
+      const consult = consultOf(ask("agent_consult", { agent: "codex", question: "q" }, `${whole.slice(0, 180)}\n…`));
+      expect(consult).toMatchObject({ agent: "codex", state: "answered", partial: true });
+      expect(consult?.answer).toMatch(/^First "line"\.\nThen more/);
+    }
+  });
   test("a thread's own agent answers, by the thread's title", () => {
     const part = ask("peer_ask", { threadId: "t1", question: "q" }, JSON.stringify({ ...reply, targetTitle: "Thread list" }));
     expect(consultOf(part)).toMatchObject({ threadId: "t1", threadTitle: "Thread list", agent: "codex" });

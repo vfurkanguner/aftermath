@@ -17,7 +17,7 @@ import { modelLabelOf } from "./composer-controls";
 import { ApprovalCard } from "./approval-card";
 import { sentTags, splitTags } from "./attachment-tags";
 import { CommandIcon, commandTone } from "./command-menu";
-import { MentionChip } from "./mention-chip";
+import { copySentWords, MentionChip } from "./mention-chip";
 import { splitMentions } from "./mentions";
 import { Token } from "./token";
 import { AttachmentTag } from "./attachment-tray";
@@ -48,7 +48,7 @@ import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
 import { isConsultPart } from "./consult";
 import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
 import { doneOf, TaskCard, TaskProgress } from "./task-card";
-import { isListCall, segmentsByTask, turnTasks } from "./task-work";
+import { segmentsByTask, turnTasks } from "./task-work";
 import { Fold, StepsCard } from "./turn-steps";
 import { WorkCounts } from "./work-counts";
 import { HtmlFileRender } from "@/frames/html-render";
@@ -459,8 +459,8 @@ const consultRuns = (list: readonly PartSegment[]): readonly (PartSegment | { ki
 
 /** Who works in a turn: its own agent, or the thread's while the turn does not name one. */
 const useTurnAgent = (threadId: string, turn: TurnView | undefined): AgentId => {
-  const thread = useThreadMeta(threadId);
-  return turn?.agent ?? thread?.agent ?? "claude";
+  const agent = useWorkspaceSelector(useCallback(() => getThreadMeta(threadId)?.agent, [threadId]));
+  return turn?.agent ?? agent ?? "claude";
 };
 
 const drawSegments = (at: DrawnIn, list: readonly PartSegment[]): ReactNode => {
@@ -670,7 +670,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         </TaskCard>
       );
     // Every task done: what the agent says next follows the card.
-    const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((p) => isListCall(p)) : null;
+    const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((_, i) => plan.wrote(i)) : null;
     let drawn = card === null;
     for (const s of byTask?.rest ?? segments) {
       if (!drawn && closed !== null && s.index > closed) {
@@ -762,7 +762,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             </span>
           )}
           {userText === "" ? null : (
-            <span data-testid="message-user-text" className="whitespace-pre-wrap break-words">
+            <span data-testid="message-user-text" className="whitespace-pre-wrap break-words" onCopy={copySentWords}>
               {userCommand === null ? null : (
                 <span data-testid="message-command" className="mr-1.5 inline-flex align-middle">
                   <Token tone={commandTone(knownCommands?.get(userCommand.name) ?? "builtin", turn.agent ?? undefined)} icon={<CommandIcon source={knownCommands?.get(userCommand.name) ?? "builtin"} agent={turn.agent ?? "claude"} />}>

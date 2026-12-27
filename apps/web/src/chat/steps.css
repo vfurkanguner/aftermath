@@ -34,7 +34,7 @@
   position: relative;
 }
 .am-words[data-was]::before {
-  content: attr(data-was);
+  content: attr(data-was) / "";
   position: absolute;
   left: 0;
   top: 0;

@@ -50,3 +50,9 @@ test("a run of steps counts its kinds, the most first", () => {
     { icon: "fileText", count: 1 },
   ]);
 });
+
+test("a list call that did not write this list keeps its row", () => {
+  const parts = [tool("TaskUpdate", { taskId: "2", status: "completed" }), tool("TaskCreate", { subject: "New" }), tool("TaskList")];
+  const { rest } = segmentsByTask(segmentParts(parts), turnTasks(parts)!);
+  expect(rest.map((s) => s.index)).toEqual([0]);
+});

@@ -60,3 +60,8 @@ describe("the caret and a token", () => {
     expect(dropBroken(text, 2)).toEqual({ text, caret: 2 });
   });
 });
+
+test("a token from another composer leaves as the name it shows", () => {
+  const token = new MentionBook().put({ kind: "thread", title: "Fix the scroll" });
+  expect(new MentionBook().expand(`See ${token} now`)).toBe("See Fix the scroll now");
+});

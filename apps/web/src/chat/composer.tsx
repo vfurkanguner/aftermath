@@ -531,7 +531,7 @@ export function Composer({
   // Text typed during the send wins; tags of files attached during it alone do not, they follow.
   const restore = (words: string) => {
     const body = book.collapse(words);
-    setText((t) => (t === "" ? body : onlyTags(t) ? `${body} ${t.trimStart()}` : t));
+    setText((t) => (t === "" ? body : onlyTags(book.expand(t)) ? `${body} ${t.trimStart()}` : t));
   };
 
   /** The input's last selection while it had focus; `null` until it ever had one. */
@@ -1404,6 +1404,11 @@ export function Composer({
               onPaste={onPaste}
               onCopy={copyWords}
               onCut={copyWords}
+              // Dragged out, chips go as words too: only this composer knows its tokens.
+              onDragStart={(e) => {
+                const picked = e.currentTarget.value.slice(e.currentTarget.selectionStart, e.currentTarget.selectionEnd);
+                if (tokenRanges(picked).length > 0) e.dataTransfer.setData("text/plain", book.expand(picked));
+              }}
               // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
               // turn runs queues (submit), never blocks.
               onKeyDown={(e) => {

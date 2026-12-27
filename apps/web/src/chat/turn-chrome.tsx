@@ -21,6 +21,7 @@ import { SwapIcon } from "@/components/ui/swap-icon";
  * component state) keeps it across a remount of the turn.
  */
 const firstSeenRunning = new Map<string, number>();
+const MOST_SEEN = 200;
 
 const SECOND_MS = 1000;
 
@@ -29,6 +30,8 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
   const [seen] = useState(() => {
     const at = firstSeenRunning.get(turnId) ?? Date.now();
     firstSeenRunning.set(turnId, at);
+    // Steps and tasks count here too and nobody forgets those: the oldest go.
+    if (firstSeenRunning.size > MOST_SEEN) firstSeenRunning.delete(firstSeenRunning.keys().next().value!);
     return at;
   });
   const [now, setNow] = useState(() => Date.now());

@@ -53,6 +53,18 @@ const resultText = (output: string): string => {
   return texts.length === 0 ? output : texts.join("\n");
 };
 
+const unescaped = (s: string): string => s.replace(/\\(["\\/nt])/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c));
+
+/** A long reply cut short on the way (a chat drawn from its kept tail) no longer parses: its answer up to the cut. */
+const cutReply = (text: string): { answer: string; provider: string | undefined } | null => {
+  // As it is, or still inside the content list that carried it.
+  for (const t of [text, unescaped(text)]) {
+    const answer = /"answer"\s*:\s*"((?:[^"\\]|\\.)+)/s.exec(t)?.[1];
+    if (answer !== undefined) return { answer: unescaped(answer), provider: /"provider"\s*:\s*"(\w+)"/.exec(t)?.[1] };
+  }
+  return null;
+};
+
 const failureOf = (text: string): ConsultFailure => (/timed out/i.test(text) ? "late" : /denied|not allowed|rejected/i.test(text) ? "denied" : "failed");
 
 /** What a consult call says; null for any other call. */
@@ -72,6 +84,8 @@ export const consultOf = (part: Pick<ToolPart, "name" | "input" | "output" | "is
   const text = resultText(part.output);
   const said = record(parse(text));
   const answer = str(said?.["answer"]);
+  const cut = said === null && !part.isError ? cutReply(text) : null;
+  if (cut !== null) return { ...base, agent: agentOf(cut.provider) ?? base.agent, state: "answered", answer: cut.answer, partial: true };
   if (part.isError || said === null || answer === null) return { ...base, state: failureOf(text), answer: str(text) };
   return {
     ...base,

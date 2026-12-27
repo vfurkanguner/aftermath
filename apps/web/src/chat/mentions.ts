@@ -81,6 +81,9 @@ const tokenOf = (name: string): string => {
   return `${START}${ICON_ROOM}${short.replace(/\s/g, "\u00a0").replace(/[^\p{L}\p{N}\u00a0]/gu, `$&${JOIN}`)}${TAIL_ROOM}${END}`;
 };
 
+/** The name a token shows: all that is left of one another composer made. */
+const nameIn = (token: string): string => token.replace(/[\u2060-\u2064\u2003\u2004\u2009]/g, "").replace(/\u00a0/g, " ");
+
 export interface TokenRange {
   readonly start: number;
   readonly end: number;
@@ -109,7 +112,7 @@ export class MentionBook {
   expand(text: string): string {
     return text.replace(TOKEN, (t) => {
       const m = this.#of.get(t);
-      return m === undefined ? "" : mentionText(m);
+      return m === undefined ? nameIn(t) : mentionText(m);
     });
   }
 

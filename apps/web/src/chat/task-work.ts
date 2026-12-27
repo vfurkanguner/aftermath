@@ -1,4 +1,4 @@
-import { type AgentTask, TASK_CREATE_TOOL, TASK_UPDATE_TOOL, taskTracker, TODO_WRITE_TOOL } from "@/data/task-list";
+import { type AgentTask, taskTracker } from "@/data/task-list";
 import type { PartView } from "@/data/thread-view";
 import { type PartSegment, roleOf } from "./segments";
 
@@ -19,23 +19,27 @@ export interface TurnTasks {
   readonly tasks: readonly TaskWork[];
   /** The task each part of the turn was done for (by its place in the turn); undefined before the first one began. */
   readonly ownerOf: (index: number) => number | undefined;
+  /** Whether the part wrote this list: the card says it, so it has no row of its own. */
+  readonly wrote: (index: number) => boolean;
 }
 
-const LIST_TOOLS: ReadonlySet<string> = new Set([TODO_WRITE_TOOL, TASK_CREATE_TOOL, TASK_UPDATE_TOOL, "TaskGet", "TaskList"]);
+const LIST_READS: ReadonlySet<string> = new Set(["TaskGet", "TaskList"]);
 
-/** The calls that only keep the list: the card is what they say. */
-export const isListCall = (part: PartView): boolean => part.kind === "tool" && part.parent === undefined && LIST_TOOLS.has(part.name);
+/** The calls that only read the list: the card shows it. */
+const isListRead = (part: PartView): boolean => part.kind === "tool" && part.parent === undefined && LIST_READS.has(part.name);
 
 /** The agent's own task list in this turn, null when it wrote none. */
 export const turnTasks = (parts: readonly PartView[]): TurnTasks | null => {
   const tracker = taskTracker();
   const owners: (number | undefined)[] = [];
+  const wrote = new Set<number>();
   const spent = new Map<number, number>();
   const since = new Map<number, number | null>();
   let owner: number | undefined;
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     owners.push(owner);
     if (!tracker.apply(part)) continue;
+    wrote.add(index);
     const at = part.kind === "tool" ? part.at : undefined;
     const list = tracker.tasks() ?? [];
     const running = new Set(list.flatMap((t) => (t.status === "in_progress" ? [t.key] : [])));
@@ -61,6 +65,7 @@ export const turnTasks = (parts: readonly PartView[]): TurnTasks | null => {
       const key = owners[index];
       return key !== undefined && known.has(key) ? key : undefined;
     },
+    wrote: (index) => wrote.has(index),
   };
 };
 
@@ -75,7 +80,7 @@ export const segmentsByTask = (segments: readonly PartSegment[], plan: TurnTasks
   const rest: PartSegment[] = [];
   const of = new Map<number, PartSegment[]>();
   for (const s of segments) {
-    if (s.kind === "part" && isListCall(s.part)) continue;
+    if (s.kind === "part" && (plan.wrote(s.index) || isListRead(s.part))) continue;
     const key = roleOf(s) === "work" ? plan.ownerOf(s.index) : undefined;
     if (key === undefined) rest.push(s);
     else of.set(key, [...(of.get(key) ?? []), s]);

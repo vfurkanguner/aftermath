@@ -1,6 +1,5 @@
 import "./steps.css";
 import { useEffect, useRef, useState } from "react";
-import { cn } from "@/lib/utils";
 import { spentTime } from "./steps";
 
 /*
@@ -20,7 +19,7 @@ const lettersOf = (text: string, from: number) => [...text].map((c, i) => (
   </span>
 ));
 
-export function LiveWords({ label, detail, className }: { label: string; detail?: string | undefined; className?: string }) {
+export function LiveWords({ label, detail }: { label: string; detail?: string | undefined }) {
   const now = detail === undefined || detail === "" ? label : `${label} ${detail}`;
   const [shown, setShown] = useState(now);
   const [was, setWas] = useState<string | null>(null);
@@ -35,7 +34,10 @@ export function LiveWords({ label, detail, className }: { label: string; detail?
   }, [was, now]);
   const moving = was !== null;
   return (
-    <span key={moving ? now : "still"} data-was={was ?? undefined} className={cn("am-words flex min-w-0 items-center gap-1.5", className)}>
+    <span className="relative flex min-w-0">
+    {/* Said once and whole: the letters are for the eye. */}
+    {moving ? <span className="sr-only">{now}</span> : null}
+    <span key={moving ? now : "still"} aria-hidden={moving || undefined} data-was={was ?? undefined} className="am-words flex min-w-0 items-center gap-1.5">
       <span data-slot="step-label" className="min-w-0 truncate">
         {moving ? lettersOf(label, 0) : label}
       </span>
@@ -47,6 +49,7 @@ export function LiveWords({ label, detail, className }: { label: string; detail?
           </span>
         </>
       )}
+    </span>
     </span>
   );
 }

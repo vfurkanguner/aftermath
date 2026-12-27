@@ -82,11 +82,11 @@ export const growFrom = (button: Box, { host, frame, parts, log }: FoldParts, lo
   if (logBottom !== null && log !== null) slide(log, logBottom - log.getBoundingClientRect().bottom, { duration: OPEN_MS, easing: OPEN_EASING });
 };
 
-/** The composer's parts leave; `then` runs once they have (at once under reduced motion). Returns a stop. */
-export const leave = ({ parts }: FoldParts, then: () => void): (() => void) => {
+/** The composer's parts leave; `then` runs once they have (at once under reduced motion). Returns a stop while they are on their way. */
+export const leave = ({ parts }: FoldParts, then: () => void): (() => void) | null => {
   if (!motionAllowed()) {
     then();
-    return () => undefined;
+    return null;
   }
   const leaving = parts.map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LEAVE_MS, easing: CLOSE_EASING, fill: "forwards" }));
   // A timer, not `onfinish`: an animation inside a tab gone to the back never finishes.
