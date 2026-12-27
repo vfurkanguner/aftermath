@@ -33,8 +33,6 @@ export const ELECTRON_APP_REASON = "launches the Electron app (the Mac app's e2e
 export const LINUX_SPECS = {
   "aft-564-merged-dependency.spec.ts": "the dispatcher's dependency rules, in-process server code",
   "aft-606-dependency-chains-goals.spec.ts": "the dispatcher's dependency chains and goals, in-process server code",
-  "phase-13-dispatcher-picker.spec.ts": "the dispatcher's picker, in-process server code",
-  "phase-13-dispatcher-reachable.spec.ts": "the dispatcher's reachability, in-process server code",
   "auth-worker.spec.ts": "the auth Worker, in-process (Workers runtime code)",
   "auth-worker-pages.spec.ts": "the auth Worker's pages in the capture browser (Chromium)",
   "share-pages.spec.ts": "a shared artifact's link on the auth Worker's share host, in the capture browser (Chromium)",
