@@ -39,6 +39,7 @@ export * from "./sheet-formula.js";
 export * from "./sheet-model.js";
 export * from "./sheet-xlsx.js";
 export * from "./design-notes.js";
+export * from "./design-stickies.js";
 export * from "./panel-tools.js";
 export * from "./guest.js";
 export * from "./device.js";

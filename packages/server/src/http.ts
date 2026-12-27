@@ -193,6 +193,7 @@ import { makePagePrinter } from "./artifacts/printer.js";
 import { makeDesignLive } from "./artifacts/live.js";
 import { makeArtifacts } from "./artifacts/service.js";
 import { makeArtifactShares } from "./artifacts/shares.js";
+import { makeDesignStickies } from "./artifacts/stickies.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
 import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
@@ -868,8 +869,9 @@ export const startServer = (
       drawer: opts.shellPort.connected ? printer.draw : undefined,
     });
     yield* artifacts.sweep;
+    const designStickies = makeDesignStickies({ sql: Context.get(db, SqlClient.SqlClient), artifacts });
     // Shared by link through the signed-in account; links whose artifact went with its project are ended.
-    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
+    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, stickies: designStickies, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
     yield* artifactShares.sweep.pipe(Effect.forkIn(scope));
     // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
     const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
@@ -1615,7 +1617,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      artifactHandlersLayer(artifacts, designComments, artifactShares, designLive, Context.get(db, SqlClient.SqlClient)),
+      artifactHandlersLayer(artifacts, designComments, artifactShares, designLive, designStickies, Context.get(db, SqlClient.SqlClient)),
       guestHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(remote)),

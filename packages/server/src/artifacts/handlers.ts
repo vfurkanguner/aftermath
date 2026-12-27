@@ -14,6 +14,7 @@ import type { DesignLiveShape } from "./live.js";
 import type { ArtifactsShape, PublishRefused } from "./service.js";
 import { systemChange } from "./system-tools.js";
 import type { ArtifactSharesShape } from "./shares.js";
+import type { DesignStickiesShape } from "./stickies.js";
 
 const NO_APP: ReadonlySet<string> = new Set([ARTIFACT_COPY.noPrinter, ARTIFACT_COPY.noPictures]);
 /** Why it was refused, for the owner's window: the words are the agents'. */
@@ -26,7 +27,7 @@ const person = Effect.map(currentRemote, (remote) => (remote === undefined || re
  * Artifact RPCs (the side panel's Artifacts tab, the chat's artifact card). Another person's calls
  * passed the access guard's `design` resolver; what they list is narrowed here.
  */
-export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape, live: DesignLiveShape, sql: SqlClient.SqlClient) =>
+export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: DesignCommentsShape, shares: ArtifactSharesShape, live: DesignLiveShape, stickies: DesignStickiesShape, sql: SqlClient.SqlClient) =>
   ArtifactRpcs.toLayer({
     ListArtifacts: ({ projectId }) =>
       Effect.gen(function* () {
@@ -90,6 +91,9 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: Desig
     EditDesignSystem: ({ id, edits }) => artifacts.editDoc(id, "system", systemChange(() => edits)),
     EditWhiteboard: ({ id, edits }) => artifacts.editDoc(id, "whiteboard", whiteboardChange(() => edits)),
     RestoreArtifact: ({ id, version }, { client }) => live.own(id, client.id, artifacts.restore(id, version)),
+    WatchDesignStickies: ({ id }) => stickies.watch(id),
+    PutDesignSticky: ({ id, sticky }) => stickies.put(id, sticky),
+    RemoveDesignSticky: ({ id, stickyId }) => stickies.remove(id, stickyId),
     WatchDesignComments: ({ id }) => comments.watch(id),
     SetDesignFollower: ({ id, follower }) => comments.setFollower(id, follower),
     AddDesignComment: (input) => comments.add(input),

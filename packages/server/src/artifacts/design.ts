@@ -14,6 +14,7 @@ import {
   DesignGrid,
   DesignGuide,
   DesignPage,
+  type DesignSticky,
   DesignScreen,
   DesignSystemUse,
   DesignTweak,
@@ -485,15 +486,20 @@ export const brokenLinks = (canvas: Canvas, read: (file: string) => string): str
     .filter((s) => s.rev !== null)
     .flatMap((s) => linksIn(read(screenFile(s.id))).filter((to) => !canvas.screens.some((one) => one.id === to)).map((to) => `${s.name} → ${to}`));
 
-/** What a share shows on its one canvas: the drawn screens, one page under the other. */
-export const shareLayout = (canvas: Canvas): DesignScreen[] => {
+/** What a share shows on its one canvas: the drawn screens, one page under the other, with the owner's notes beside them. */
+export const shareLayout = (canvas: Canvas, stickies: ReadonlyArray<DesignSticky> = []): { readonly screens: DesignScreen[]; readonly stickies: DesignSticky[] } => {
   let top = 0;
-  return pagesOf(canvas).flatMap((p) => {
+  const all: { readonly screens: DesignScreen[]; readonly stickies: DesignSticky[] } = { screens: [], stickies: [] };
+  for (const p of pagesOf(canvas)) {
     const shown = onPage(canvas, p.id).filter((s) => s.rev !== null && s.hidden !== true);
-    if (shown.length === 0) return [];
-    const from = Math.min(...shown.map((s) => s.y));
-    const placed = shown.map((s) => ({ ...s, y: Math.round(s.y - from + top) }));
-    top = Math.max(...placed.map((s) => s.y + s.height)) + 2 * ROW_GAP;
-    return placed;
-  });
+    const notes = stickies.filter((s) => s.page === p.id);
+    // The app shows no notes on a page without a screen either.
+    if (shown.length === 0) continue;
+    const boxes = [...shown, ...notes];
+    const by = top - Math.min(...boxes.map((s) => s.y));
+    all.screens.push(...shown.map((s) => ({ ...s, y: Math.round(s.y + by) })));
+    all.stickies.push(...notes.map((s) => ({ ...s, y: Math.round(s.y + by) })));
+    top = Math.max(...boxes.map((s) => s.y + by + s.height)) + 2 * ROW_GAP;
+  }
+  return all;
 };

@@ -8,6 +8,7 @@ import { DesignSystem, SYSTEM_EDITS_MAX, SystemEdit } from "./design-system.js";
 import { PDF_EDITS_MAX, PdfEdit } from "./pdf.js";
 import { SHEET_EDITS_MAX, SheetEdit, Workbook } from "./sheet-model.js";
 import { Whiteboard, WHITEBOARD_EDITS_MAX, WhiteboardEdit } from "./whiteboard.js";
+import { DesignSticky } from "./design-stickies.js";
 import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js";
 
 /*
@@ -68,6 +69,8 @@ export const ArtifactShare = Schema.Struct({
   version: Schema.Number,
   /** The artifact's `updatedMs` when it was copied: another one now, and the link shows an older state. */
   updatedMs: Schema.Number,
+  /** The owner's notes on the canvas are others now than on the link. */
+  notesChanged: Schema.optionalKey(Schema.Boolean),
 });
 export type ArtifactShare = typeof ArtifactShare.Type;
 
@@ -250,6 +253,11 @@ export const ArtifactRpcs = RpcGroup.make(
   Rpc.make("GetArtifactSharing", { payload: { id: Schema.String }, success: ArtifactSharing, error: ArtifactFailed }),
   /** Changes it; people added get an email. */
   Rpc.make("SetArtifactSharing", { payload: { id: Schema.String, change: SharingChange }, success: ArtifactSharing, error: ArtifactFailed }),
+  /** The owner's own notes on a design's canvas, now and as they change. */
+  Rpc.make("WatchDesignStickies", { payload: { id: Schema.String }, success: Schema.Array(DesignSticky), error: ArtifactFailed, stream: true }),
+  /** Adds one, or puts it in the place of the one with its id. */
+  Rpc.make("PutDesignSticky", { payload: { id: Schema.String, sticky: DesignSticky }, success: Schema.Void, error: ArtifactFailed }),
+  Rpc.make("RemoveDesignSticky", { payload: { id: Schema.String, stickyId: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
   /** A design's comments and who follows them, now and as they change. */
   Rpc.make("WatchDesignComments", { payload: { id: Schema.String }, success: DesignComments, error: ArtifactFailed, stream: true }),
   Rpc.make("SetDesignFollower", { payload: { id: Schema.String, follower: DesignFollower }, success: Schema.Void, error: ArtifactFailed }),

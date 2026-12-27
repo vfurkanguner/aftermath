@@ -6,6 +6,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { pushNoticeToast } from "@/board/toast-store";
+import { useDesignStickies } from "@/data/design-stickies";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { openKeyboardShortcuts } from "@/shell/keyboard-shortcuts-open";
 import { TOOL_BAR, ToolButton, ToolDivider } from "./canvas-tools";
@@ -28,6 +29,7 @@ import { cssText, hexOf, lookOf } from "./design-properties";
 import { askLayers, askNear, askStack, type Layer, previewOrder, screenAt } from "./design-pick";
 import { pathOn } from "./design-paths";
 import { PropertiesPanel, useElementStyles } from "./design-properties-panel";
+import { Stickies } from "./design-stickies";
 import { DesignSystemItems } from "./design-system-menu";
 import { TweaksPanel } from "./design-tweaks";
 
@@ -168,6 +170,7 @@ export function DesignView({
   const styles = useElementStyles(frames, elements.flatMap((t) => { const screen = screenOf(t.screenId); return screen === undefined ? [] : [{ screen, selector: t.target.selector }]; }), drawn, edits);
   const canStyle = !old && elements.length > 0 && within.every((s) => s.locked !== true);
   const remote = isRemoteWindow();
+  const stickies = useDesignStickies(artifact.id);
   const labelOf = useAgentLabel();
   const selfIsOwner = useIsHostOwner();
   const nameOfPeer = (p: DesignPeer): string => peerName(p, selfIsOwner, labelOf);
@@ -416,7 +419,8 @@ export function DesignView({
         return act(own, () => mode("hand"));
       case "select":
       case "comment":
-        return act(own && !(remote && action === "comment"), () => mode(action));
+      case "note":
+        return act(own && !(remote && action !== "select"), () => mode(action));
       case "layers":
         return act(true, () => setLayers((o) => !o));
       case "tweaks":
@@ -531,7 +535,8 @@ export function DesignView({
       case "help":
         return act(true, () => openKeyboardShortcuts("Design"));
       case "leave":
-        if (tools.spot !== null) tools.setSpot(null);
+        if (tools.sticky !== null) tools.setSticky(null);
+        else if (tools.spot !== null) tools.setSpot(null);
         else if (tools.mode !== "move") tools.setMode("move");
         else if (takenAll.length > 0) tools.setTaken([]);
         else return false;
@@ -854,6 +859,7 @@ export function DesignView({
           </span>
           <Tool action="select" label="Select" icon="select" on={tools.mode === "select"} testId="design-mode-select" onClick={() => mode("select")} />
           {remote ? null : <Tool action="comment" label="Comment" icon="chatCircle" on={tools.mode === "comment"} testId="design-mode-comment" onClick={() => mode("comment")} />}
+          {remote ? null : <Tool action="note" label="Note" icon="shapeNote" on={tools.mode === "note"} testId="design-mode-note" onClick={() => mode("note")} />}
           <ToolDivider />
         </>
       )}
@@ -949,7 +955,7 @@ export function DesignView({
               tellPeers();
             }}
           >
-            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={pointed} styles={styles} canStyle={canStyle} onDuplicate={duplicateScreens} onOrder={(one, by, again) => order(one, by, again)} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn}>
+            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={pointed} styles={styles} canStyle={canStyle} onDuplicate={duplicateScreens} onOrder={(one, by, again) => order(one, by, again)} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn} stickies={(panning) => canvas.view === null ? null : <Stickies panning={panning} key={page.id} stickies={stickies} page={page.id} view={canvas.view} tools={old || remote ? null : tools} edits={edits} />}>
               <PeerMarks peers={peers} nameOf={nameOfPeer} page={page.id} screens={shown} view={canvas.view} />
               <PeerList peers={peers} nameOf={nameOfPeer} onGo={goToPeer} />
               {pageMenu}

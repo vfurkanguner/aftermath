@@ -7,6 +7,7 @@ export type DesignAction =
   | "move"
   | "select"
   | "comment"
+  | "note"
   | "layers"
   | "tweaks"
   | "play"
@@ -88,6 +89,7 @@ export const DESIGN_KEYS: readonly DesignKey[] = [
   { action: "select", keys: ["s"], shift: false, label: "Select an element" },
   { action: "hand", keys: ["h"], shift: false, label: "Hand" },
   { action: "comment", keys: ["c"], shift: false, label: "Comment" },
+  { action: "note", keys: ["m"], shift: false, label: "Note" },
   { action: "layers", keys: ["l"], shift: false, label: "Layers" },
   { action: "tweaks", keys: ["t"], shift: false, label: "Tweaks" },
   { action: "properties", keys: ["p"], shift: false, label: "Properties" },

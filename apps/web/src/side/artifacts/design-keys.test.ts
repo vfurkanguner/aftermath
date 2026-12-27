@@ -5,6 +5,10 @@ import { DESIGN_KEYS, designAction, passesBox } from "./design-keys";
 const press = (key: string, held: Partial<Record<"metaKey" | "shiftKey" | "altKey" | "ctrlKey", boolean>> & { code?: string } = {}, onCanvas = true) =>
   designAction({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...held }, onCanvas);
 
+test("M is the Note tool, and N stays the next screen", () => {
+  expect([press("m"), press("n")]).toEqual(["note", "next-screen"]);
+});
+
 test("a letter is a tool; with Command it is the app's, except Play, Undo and Redo", () => {
   expect(press("v")).toBe("move");
   expect([press("V", { shiftKey: true }), press("h"), press("H", { shiftKey: true, metaKey: true })]).toEqual(["flip-y", "hand", "hide"]);

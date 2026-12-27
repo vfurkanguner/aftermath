@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  type DesignSticky,
   type AgentId,
   type Artifact,
   ARTIFACT_ENTRY,
@@ -42,6 +43,7 @@ import type { HtmlRendersShape } from "../frames/html-renders.js";
 import { pdfWork } from "../pdf/pdf.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { applyDesignChange, brokenLinks, type Canvas, canvasText, DESIGN_COPY, type DesignChange, DesignRefused, EMPTY_CANVAS, findWords, parseCanvas, screenFile, shareLayout } from "./design.js";
+import { stickyPage } from "./stickies.js";
 import { CLEAR_TAIL, exported, GO_TAIL, oneOrZip, screensZip } from "./export-files.js";
 import type { Drawing } from "./printer.js";
 import { elementHtml } from "./screen-html.js";
@@ -223,8 +225,8 @@ export interface ArtifactsShape {
   readonly print: (projectId: string | null, source: PrintSource, paper: PrintPaper) => Effect.Effect<Uint8Array, PublishRefused>;
   /** One version of a design, each drawn screen with its frame URL. */
   readonly canvas: (id: string, version: number) => Effect.Effect<GrantedDesign, ArtifactFailed>;
-  /** The newest version whole, to share: its files, and a design's drawn screens with the file of each. */
-  readonly pack: (id: string) => Effect.Effect<ArtifactPack, ArtifactFailed>;
+  /** The newest version whole, to share: its files, and a design's drawn screens with the file of each, then the owner's notes as `stickies` has them. */
+  readonly pack: (id: string, stickies?: ReadonlyArray<DesignSticky>) => Effect.Effect<ArtifactPack, ArtifactFailed>;
   /** The version a turn drew in a design, when it was the last to change it; else null. */
   readonly drawnIn: (id: string, turnId: string) => number | null;
   /** The owner's: an earlier version's files, published again as the newest. */
@@ -646,22 +648,27 @@ export const makeArtifacts = (opts: {
     });
 
   /** What a version shows, as pages of their own; `wanted`: these of a design's screens, in this order. */
-  const pagesOf = async (artifact: Artifact, dir: string, wanted?: ReadonlyArray<string>): Promise<ArtifactPack> => {
+  const pagesOf = async (artifact: Artifact, dir: string, wanted?: ReadonlyArray<string>, stickies?: ReadonlyArray<DesignSticky>): Promise<ArtifactPack> => {
     const all = await filesOf(dir);
     if (artifact.kind === "page") return { artifact, files: all, screens: [] };
     // The page made of it, not the file it is kept in.
     if (artifact.kind !== "design") return { artifact, files: all.filter((f) => f.path === ARTIFACT_ENTRY), screens: [] };
     const design = await canvasIn(dir);
-    const drawn = wanted === undefined ? shareLayout(design) : wanted.flatMap((id) => design.screens.filter((s) => s.id === id && s.rev !== null));
+    const laid = shareLayout(design, stickies);
+    const drawn = wanted === undefined ? laid.screens : wanted.flatMap((id) => design.screens.filter((s) => s.id === id && s.rev !== null));
     const tail = Buffer.from(tweaksTail(designValues(design)), "utf8");
     const screens = drawn.map(({ id: screen, name, x, y, width, height }) => ({ file: screenFile(screen), name, x, y, width, height }));
-    return { artifact, files: all.filter((f) => screens.some((s) => s.file === f.path)).map((f) => ({ ...f, bytes: Buffer.concat([f.bytes, tail]) })), screens };
+    const files = all.filter((f) => screens.some((s) => s.file === f.path)).map((f) => ({ ...f, bytes: Buffer.concat([f.bytes, tail]) }));
+    // Notes alone are nothing to show.
+    if (wanted !== undefined || screens.length === 0) return { artifact, files, screens };
+    const notes = laid.stickies.map((s) => ({ file: `notes/${s.id}.html`, name: "Note", x: s.x, y: s.y, width: s.width, height: s.height, bytes: Buffer.from(stickyPage(s), "utf8") }));
+    return { artifact, files: [...files, ...notes.map(({ file: path, bytes }) => ({ path, bytes }))], screens: [...screens, ...notes.map(({ bytes: _, ...s }) => s)] };
   };
-  const pack: ArtifactsShape["pack"] = (id) =>
+  const pack: ArtifactsShape["pack"] = (id, stickies) =>
     Effect.gen(function* () {
       const { artifact, dir } = yield* versionOf(id, undefined);
       if (artifact.kind === "pdf") return yield* Effect.fail(new ArtifactFailed({ reason: "not-shareable" }));
-      return yield* Effect.tryPromise({ try: () => pagesOf(artifact, dir), catch: () => new ArtifactFailed({ reason: "storage" }) });
+      return yield* Effect.tryPromise({ try: () => pagesOf(artifact, dir, undefined, stickies), catch: () => new ArtifactFailed({ reason: "storage" }) });
       // Not while a turn draws into this version.
     }).pipe(publishing.withPermits(1));
 

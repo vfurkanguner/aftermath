@@ -5,7 +5,7 @@ import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOU
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
-import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { sheetChange } from "./sheet-tools.js";
 import { pdfWork } from "../pdf/pdf.js";
 import { whiteboardChange } from "./whiteboard-tools.js";
@@ -17,6 +17,7 @@ import type { ThreadActivity } from "../chat/chat-service.js";
 import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
 import { ARTIFACT_TOOL_COPY, artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
+import { type DesignStickiesShape, makeDesignStickies } from "./stickies.js";
 import { samplePdf } from "../test-support/sample-pdf.js";
 import type { Drawing } from "./printer.js";
 import { type DesignLiveShape, makeDesignLive } from "./live.js";
@@ -50,6 +51,7 @@ interface Env {
   /** Pictures it was asked for; each is the page's own text. */
   readonly drawn: Drawing[];
   readonly live: DesignLiveShape;
+  readonly stickies: DesignStickiesShape;
   readonly granted: { projectId: string; dir: string; entry: string }[];
   /** Calls a tool as an owner chat's turn would. */
   readonly tool: (name: string, input: Record<string, unknown>, projectId?: string, turnId?: string) => Effect.Effect<{ text: string; isError: boolean; image?: { data: string } }>;
@@ -96,12 +98,13 @@ const run = <A>(body: (env: Env) => Effect.Effect<A, unknown, SqlClient.SqlClien
         },
       });
       // No account is signed in (`shares.test.ts` has the ones that are).
-      const shares = makeArtifactShares({ sql, artifacts, request: () => Effect.succeed(undefined) });
+      const stickies = makeDesignStickies({ sql, artifacts });
+      const shares = makeArtifactShares({ sql, artifacts, stickies, request: () => Effect.succeed(undefined) });
       const tool: Env["tool"] = (name, input, p = projectId, turnId = "turn-1") => {
         const turn: ArtifactToolsTurn = { threadId: "t1", turnId, projectId: p, caller: "local", cardTurn: false };
         return artifactToolsProvider(artifacts, comments, shares, live)(turn)[0]!.tools.find((t) => t.name === name)!.call(input);
       };
-      return yield* body({ live, artifacts, comments, shares, chat, projectId, sql, granted, printed, drawn, tool });
+      return yield* body({ live, stickies, artifacts, comments, shares, chat, projectId, sql, granted, printed, drawn, tool });
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
@@ -866,4 +869,29 @@ test("an agent takes out the screens and pages it names, as files it can copy", 
       ] as const) expect((yield* tool("design_export", { design: id, ...input })).text).toContain(message);
       expect((yield* tool("design_export", { design: id, as: "png" }, "other-project")).isError).toBe(true);
     }),
+  ));
+
+test("the owner's notes are told as they change, make no version, reach no agent's tool, and go with the design", () =>
+  run(({ artifacts, stickies, tool, projectId, sql }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart" })).text)!;
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<p>Cart</p>" });
+      const before = (yield* artifacts.get(id)).artifact;
+      const seen: (readonly string[])[] = [];
+      yield* stickies.watch(id).pipe(Stream.runForEach((all) => Effect.sync(() => void seen.push(all.map((s) => s.text)))), Effect.forkScoped);
+      const until = (n: number) => Effect.promise(() => vi.waitFor(() => expect(seen).toHaveLength(n)));
+      yield* until(1);
+      const note = { id: "n1", page: "page-1", x: 0, y: 0, width: 320, height: 160, font: 24, color: "yellow", text: "SECRET-NOTE" } as const;
+      yield* stickies.put(id, note);
+      yield* until(2);
+      yield* stickies.put(id, { ...note, text: "SECRET-NOTE two", x: 40 });
+      yield* until(3);
+      expect(seen).toEqual([[], ["SECRET-NOTE"], ["SECRET-NOTE two"]]);
+      expect((yield* artifacts.get(id)).artifact).toEqual(before);
+      for (const [name, input] of [["artifact_read", { id }], ["artifact_read", { id, file: "design.json" }], ["artifact_list", {}], ["design_comments", { design: id }], ["design_find", { design: id, find: "SECRET-NOTE" }], ["design_people", { design: id }]] as const)
+        expect((yield* tool(name, input)).text.replace("“SECRET-NOTE”", "").replace('"SECRET-NOTE"', "")).not.toContain("SECRET-NOTE");
+      yield* artifacts.remove(projectId, id);
+      expect(yield* sql`SELECT id FROM design_stickies`).toEqual([]);
+      expect(yield* stickies.list(id).pipe(Effect.flip)).toMatchObject({ reason: "not-found" });
+    }).pipe(Effect.scoped),
   ));

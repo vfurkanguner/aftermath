@@ -24,7 +24,8 @@ export const SHARE_FILES_MAX = 201;
 export const SHARES_PER_ACCOUNT = 200;
 export const ACCOUNT_BYTES_MAX = 1024 * 1024 * 1024;
 const MANIFEST_MAX = 512 * 1024;
-const SCREENS_MAX = 40;
+/** A design's screens (40), and the notes beside them (100). */
+const SCREENS_MAX = 140;
 const TITLE_MAX = 240;
 const PATH_MAX = 512;
 const SIZE_MAX = 4000;

@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_CLAUDE_ACCOUNT_ID } from "@aftermath/contracts";
+import { artifactOfToolResult, DEFAULT_CLAUDE_ACCOUNT_ID, DESIGN_MAX_SCREENS, DESIGN_STICKIES_MAX } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
@@ -15,6 +15,7 @@ import * as Threads from "../db/threads.js";
 import { artifactToolsProvider } from "./mcp-tools.js";
 import { type ArtifactsShape, makeArtifacts } from "./service.js";
 import { type ArtifactSharesShape, makeArtifactShares } from "./shares.js";
+import { type DesignStickiesShape, makeDesignStickies } from "./stickies.js";
 
 /** Sharing by link: this Mac's side against the real auth Worker's routes, with R2 in memory. */
 
@@ -28,6 +29,9 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 interface Env {
   readonly artifacts: ArtifactsShape;
   readonly shares: ArtifactSharesShape;
+  readonly stickies: DesignStickiesShape;
+  /** What the server has of the one share: its screens and its files' paths. */
+  readonly online: () => { readonly screens: { readonly name: string; readonly file: string; readonly y: number }[]; readonly files: readonly string[] };
   readonly projectId: string;
   readonly objects: Map<string, Uint8Array>;
   readonly net: { down: boolean };
@@ -55,11 +59,17 @@ const run = async (body: (env: Env) => Effect.Effect<void, unknown, SqlClient.Sq
       const { id: projectId } = yield* Projects.insertOrGet({ name: "p", path: dir });
       yield* Threads.insert({ id: "t1", projectId, title: "t", agent: "claude", model: "m", permissionMode: "ask", accountId: DEFAULT_CLAUDE_ACCOUNT_ID });
       const artifacts = makeArtifacts({ dataDir: dir, sql, renders: { grantArtifact: () => "" } });
-      const shares = makeArtifactShares({ sql, artifacts, request: (...args) => Effect.promise(async () => (tokens.get() === null ? undefined : client.shareRequest(...args))) });
+      const stickies = makeDesignStickies({ sql, artifacts });
+      const shares = makeArtifactShares({ sql, artifacts, stickies, request: (...args) => Effect.promise(async () => (tokens.get() === null ? undefined : client.shareRequest(...args))) });
       const server = artifactToolsProvider(artifacts, {} as never, shares, { peers: () => [] })({ threadId: "t1", turnId: "u1", projectId, caller: "local", cardTurn: false })[0]!;
       yield* body({
         artifacts,
         shares,
+        stickies,
+        online: () => {
+          const row = w.sqlite.prepare("SELECT screens_json AS screens, files_json AS files FROM shares").get() as { screens: string; files: string };
+          return { screens: JSON.parse(row.screens), files: (JSON.parse(row.files) as { path: string }[]).map((f) => f.path) };
+        },
         projectId,
         objects,
         net,
@@ -210,5 +220,43 @@ test("a new link opens for nobody else, and who it opens for is read and changed
       expect(yield* reason(env.shares.sharing(a.id))).toBe("other-account");
       yield* Effect.promise(() => env.signIn(null));
       expect(yield* reason(env.shares.sharing(a.id))).toBe("signed-out");
+    }),
+  ));
+
+const NOTE = { id: "n1", page: "page-1", x: 20, y: -200, width: 320, height: 160, font: 24, color: "yellow", text: "Ask <Deniz>\n& the team" } as const;
+
+test("the owner's notes go on a design's link, and a change to them makes the link an older state", () =>
+  run(({ shares, stickies, tool, online, objects }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart" })).text)!;
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<p>Cart</p>" });
+      yield* shares.share(id);
+      expect(yield* shares.get(id)).not.toHaveProperty("notesChanged");
+      yield* stickies.put(id, NOTE);
+      expect(yield* shares.get(id)).toMatchObject({ notesChanged: true });
+      yield* shares.share(id);
+      expect(yield* shares.get(id)).not.toHaveProperty("notesChanged");
+      // The note began 200 above the screen.
+      const [cart, note] = online().screens;
+      expect([cart!.name, note!.name, cart!.y - note!.y]).toEqual(["Cart", "Note", 200]);
+      expect(online().files).toEqual([cart!.file, "notes/n1.html"]);
+      const bytes = Buffer.from([...objects.values()][0]!).toString("utf8");
+      expect(bytes).toContain("Ask &lt;Deniz&gt;\n&amp; the team");
+      yield* stickies.remove(id, "n1");
+      expect(yield* shares.get(id)).toMatchObject({ notesChanged: true });
+    }),
+  ));
+
+test("a full design and all its notes fit on a link", () =>
+  run(({ shares, stickies, tool, online }) =>
+    Effect.gen(function* () {
+      const names = Array.from({ length: DESIGN_MAX_SCREENS }, (_, i) => `S${i}`);
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Full", screens: names.join("\n") })).text)!;
+      for (const screen of names) yield* tool("design_screen", { design: id, screen, html: "<p>x</p>" });
+      for (let i = 0; i < DESIGN_STICKIES_MAX; i++) yield* stickies.put(id, { ...NOTE, id: `n${i}` });
+      expect(yield* stickies.put(id, { ...NOTE, id: "one-more" }).pipe(Effect.flip)).toMatchObject({ reason: "refused" });
+      yield* stickies.put(id, { ...NOTE, id: "n0", text: "again" });
+      yield* shares.share(id);
+      expect(online().screens).toHaveLength(DESIGN_MAX_SCREENS + DESIGN_STICKIES_MAX);
     }),
   ));

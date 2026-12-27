@@ -113,7 +113,7 @@ const SNAP = 6;
 /** So near the edge of the canvas a drag moves it, in pixels, and at most this much a frame. */
 const EDGE = { room: 28, step: 14 } as const;
 
-export type DesignMode = "move" | "select" | "hand" | "comment";
+export type DesignMode = "move" | "select" | "hand" | "comment" | "note";
 
 /** An element, and the screen it is in. */
 export interface Taken extends Picked {
@@ -154,6 +154,9 @@ export interface DesignTools {
   /** The comment open in the panel. */
   readonly comment: string | null;
   readonly openComment: (id: string) => void;
+  /** The owner's note that is taken: nothing else is then. */
+  readonly sticky: string | null;
+  readonly setSticky: (id: string | null) => void;
   /** The screens the owner took: what the keys and the menu act on. */
   readonly taken: readonly string[];
   readonly setTaken: (ids: readonly string[]) => void;
@@ -172,7 +175,12 @@ export const useDesignTools = (): DesignTools => {
   const [mode, setModeState] = useState<DesignMode>("move");
   const [spot, setSpot] = useState<Spot | null>(null);
   const [comment, setComment] = useState<string | null>(null);
-  const [taken, setTaken] = useState<readonly string[]>([]);
+  const [taken, setTakenState] = useState<readonly string[]>([]);
+  const [sticky, setStickyState] = useState<string | null>(null);
+  const setTaken = (ids: readonly string[]): void => {
+    setTakenState(ids);
+    setStickyState(null);
+  };
   const [naming, setNaming] = useState<string | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
   return {
@@ -185,17 +193,28 @@ export const useDesignTools = (): DesignTools => {
     naming,
     setNaming,
     mode,
+    sticky,
+    setSticky: (id) => {
+      setStickyState(id);
+      if (id === null) return;
+      setTakenState([]);
+      setSpot(null);
+      setWriting(null);
+    },
     setMode: (next) => {
+      setStickyState(null);
       setModeState(next);
       setSpot(null);
     },
     spot,
     setSpot: (next) => {
+      setStickyState(null);
       setSpot(next);
       if (next === null) setWriting(null);
     },
     comment,
     openComment: (id) => {
+      setStickyState(null);
       setModeState("comment");
       setSpot(null);
       setComment(id);
@@ -384,6 +403,7 @@ export function DesignCanvas({
   rulers,
   page,
   onDrawn,
+  stickies,
   children,
 }: {
   artifact: Artifact;
@@ -418,6 +438,8 @@ export function DesignCanvas({
   /** A screen's page has loaded. */
   onDrawn: () => void;
   /** What floats over the canvas. */
+  /** The owner's notes, over the screens and under everything else; `panning`: a drag on them moves the canvas. */
+  stickies: (panning: boolean) => ReactNode;
   children?: ReactNode;
 }) {
   const gesture = useRef<Gesture | null>(null);
@@ -842,7 +864,7 @@ export function DesignCanvas({
       }}
       onDoubleClick={onDoubleClick}
       onKeyDown={(e) => {
-        if (e.key !== " " || e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== " " || (e.target !== e.currentTarget && !(e.target as Element).matches("[data-testid=design-sticky]")) || e.metaKey || e.ctrlKey || e.altKey) return;
         e.preventDefault();
         setSpace(true);
       }}
@@ -950,6 +972,7 @@ export function DesignCanvas({
           {band === null ? null : <Band view={view} box={band.box} />}
         </>
       )}
+      <div {...own} onPointerDown={undefined} onContextMenu={(e) => e.stopPropagation()} className="contents">{stickies(space || mode === "hand")}</div>
       {rulers && view !== null && size !== null ? <Rulers view={view} size={size} guides={guides} onEdit={tools === null ? null : (e) => void edits.edit([e])} page={page} /> : null}
       {tools === null
         ? null

@@ -6,6 +6,7 @@
 // - the sign-in cannot come back to the share's host (cookie, CSP `form-action`, redirect rule);
 // - the sandboxed frame does not get its own files (a stylesheet, a fetch), or gets more than them:
 //   the network, this host's cookies, the page around it;
+// - the owner's note on a design is read as a page and not as words;
 // - a design's screens are not where they belong.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -17,6 +18,7 @@ import { type Browser, chromium, expect, test } from "@playwright/test";
 import type { Bucket } from "../infra/auth-worker/src/env";
 import { ISSUER, setup } from "../infra/auth-worker/test/harness";
 import { captureBrowserExecutable } from "./helpers/auth-browser";
+import { stickyPage } from "../packages/server/src/artifacts/stickies";
 import { createReporter } from "./helpers/report";
 
 const SHARE = "https://share.example.test";
@@ -43,6 +45,7 @@ fetch("https://auth.example.test/jwks").then(() => say("net", "reached"), () => 
 try { say("cookie", document.cookie === "" ? "none" : "read"); } catch { say("cookie", "blocked"); }
 try { say("top", parent.document.title); } catch { say("top", "blocked"); }
 </script>`;
+const NOTE = { id: "n1", page: "page-1", x: 0, y: -260, width: 390, height: 180, font: 28, color: "yellow", text: "Ask Deniz <b>first</b>\nThen ship" } as const;
 const screen = (name: string, color: string) => `<body style="margin:0;background:${color};font:32px sans-serif"><h1>${name}</h1>`;
 
 test("share-link-signs-in-and-shows-the-artifact", async () => {
@@ -66,8 +69,8 @@ test("share-link-signs-in-and-shows-the-artifact", async () => {
   const pageUrl = await share({ kind: "page", title: "Slow tests" }, { "index.html": PAGE, "css/page.css": "h1{color:rgb(1, 2, 3)}", "data.json": '{"v":"own file"}' });
   const at = { y: 0, width: 390, height: 844 };
   const designUrl = await share(
-    { kind: "design", title: "Checkout", screens: [{ ...at, file: "a.html", name: "Cart", x: 0 }, { ...at, file: "b.html", name: "Payment", x: 470 }] },
-    { "a.html": screen("Cart", "#fff"), "b.html": screen("Payment", "#eef") },
+    { kind: "design", title: "Checkout", screens: [{ ...at, file: "a.html", name: "Cart", x: 0 }, { ...at, file: "b.html", name: "Payment", x: 470 }, { file: "notes/n1.html", name: "Note", x: 0, y: -260, width: 390, height: 180 }] },
+    { "a.html": screen("Cart", "#fff"), "b.html": screen("Payment", "#eef"), "notes/n1.html": stickyPage(NOTE) },
   );
 
   // Both hosts are one local TLS server: redirects between them are then the browser's own.
@@ -108,6 +111,9 @@ test("share-link-signs-in-and-shows-the-artifact", async () => {
 
   // Signed in already: the next link opens at once.
   await page.goto(designUrl);
+  const note = page.frameLocator('iframe[title="Note"]').locator("body");
+  await expect(note).toHaveText("Ask Deniz <b>first</b>\nThen ship");
+  await expect(note).toHaveCSS("background-color", "rgb(243, 220, 140)");
   await expect(page.frameLocator('iframe[title="Payment"]').locator("h1")).toHaveText("Payment");
   const [cart, payment] = await Promise.all(["Cart", "Payment"].map((name) => page.locator(`iframe[title="${name}"]`).boundingBox()));
   expect(payment!.x - cart!.x).toBe(470);

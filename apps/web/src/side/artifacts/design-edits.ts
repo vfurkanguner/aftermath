@@ -12,6 +12,12 @@ import { Effect } from "effect";
  * before it (a removal always makes a version of its own, `service.ts`).
  */
 
+/** Both ways of a change that is not the design's. */
+export interface Beside {
+  readonly undo: () => void;
+  readonly redo: () => void;
+}
+
 type Step = { readonly edits: readonly DesignEdit[] } | { /** Known once the changes before it are stored. */ version: number; /** How often others had changed it by then. */ readonly others: number };
 
 /** The changes that set back what `edits` change in `design`; null when only the version before has it, or who asks must say (styles). */
@@ -77,6 +83,8 @@ export interface DesignEdits {
   /** Whether elements may stand elsewhere now, and nobody said which are taken. */
   readonly undo: () => boolean;
   readonly redo: () => boolean;
+  /** A change that was made beside the design (the owner's notes): undone in its turn with the others, once `stored` says it is one. */
+  readonly beside: (way: Beside, stored: Promise<boolean>) => void;
   /** Once every change so far is stored: the version that has them. */
   readonly settled: () => Promise<number>;
 }
@@ -160,8 +168,8 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
   }, [id, version, updatedMs, attempt, settledNow, show]);
 
   type Done = { readonly back: Step; readonly again: readonly DesignEdit[]; readonly taken?: TakenRound | undefined };
-  const undone = useRef<Done[]>([]);
-  const done = useRef<Done[]>([]);
+  const undone = useRef<(Done | Beside)[]>([]);
+  const done = useRef<(Done | Beside)[]>([]);
   const line = useRef<Promise<unknown>>(Promise.resolve());
   /** The version the last stored change made or went into. */
   const newest = useRef<{ readonly id: string; readonly version: number } | null>(null);
@@ -220,6 +228,11 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
   const undo = useCallback((): boolean => {
     const last = done.current.pop();
     if (last === undefined) return false;
+    if ("undo" in last) {
+      undone.current.push(last);
+      last.undo();
+      return false;
+    }
     const { back, taken } = last;
     if ("version" in back && back.others !== others()) {
       pushNoticeToast(OTHERS);
@@ -234,15 +247,27 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
   const redo = useCallback((): boolean => {
     const last = undone.current.pop();
     if (last === undefined) return false;
+    if ("undo" in last) {
+      done.current.push(last);
+      last.redo();
+      return false;
+    }
     const { again, taken } = last;
     const { back } = change(again, "edits" in last.back ? last.back.edits : undefined);
     if (back !== null) done.current.push({ back, again, taken });
     taken?.after();
     return "version" in last.back && taken === undefined;
   }, [change]);
+  const beside = useCallback((way: Beside, stored: Promise<boolean>): void => {
+    undone.current = [];
+    done.current.push(way);
+    void stored.then((ok) => {
+      if (!ok) done.current = done.current.filter((one) => one !== way);
+    });
+  }, []);
   const settledAt = useCallback(async (): Promise<number> => {
     await line.current;
     return versionNow();
   }, [versionNow]);
-  return { ...state, edit, undo, redo, settled: settledAt };
+  return { ...state, edit, undo, redo, beside, settled: settledAt };
 };

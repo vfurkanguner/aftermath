@@ -560,6 +560,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UnshareArtifact: HOST_ONLY,
   GetArtifactSharing: HOST_ONLY,
   SetArtifactSharing: HOST_ONLY,
+  // The owner's notes on a canvas: a project's people see them, only this Mac's window changes them.
+  WatchDesignStickies: project("design"),
+  PutDesignSticky: HOST_ONLY,
+  RemoveDesignSticky: HOST_ONLY,
   WatchDesignComments: HOST_ONLY,
   SetDesignFollower: HOST_ONLY,
   AddDesignComment: HOST_ONLY,

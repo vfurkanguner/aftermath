@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ToolbarButton } from "@/components/ui/toolbar";
 import { artifactPublished } from "@/data/artifacts";
 import { call } from "@/data/connection";
+import { useDesignStickies } from "@/data/design-stickies";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
 import { ShareAccess, type ShareFailure, shareFailure } from "./share-access";
@@ -43,11 +44,13 @@ export function ShareButton({ detail }: { detail: ArtifactDetail }) {
       setFailure({ text: "Couldn't copy the link. Select it and copy it.", signIn: false });
     }
   };
-  const older = share !== undefined && share.updatedMs !== artifact.updatedMs;
+  const older = share !== undefined && (share.updatedMs !== artifact.updatedMs || share.notesChanged === true);
 
   return (
     <Popover
-      onOpenChange={() => {
+      onOpenChange={(open) => {
+        // Notes change without a word to this list.
+        if (open && share !== undefined && artifact.kind === "design") void artifactPublished(artifact.id);
         setFailure(null);
         setCopied(false);
       }}
@@ -82,6 +85,7 @@ export function ShareButton({ detail }: { detail: ArtifactDetail }) {
             </Button>
           </div>
         )}
+        {artifact.kind === "design" ? <NotesLine id={artifact.id} /> : null}
         {failure === null ? null : (
           <p role="alert" className="text-ui-sm text-status-danger">
             {failure.text}
@@ -106,5 +110,14 @@ export function ShareButton({ detail }: { detail: ArtifactDetail }) {
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function NotesLine({ id }: { id: string }) {
+  const { all } = useDesignStickies(id);
+  return all.length === 0 ? null : (
+    <p data-testid="artifact-share-notes" className="text-ui-sm text-text-muted">
+      Your notes are visible to anyone with the link.
+    </p>
   );
 }
