@@ -179,7 +179,7 @@ describe("buying a package", () => {
     expect([full.status, ((await full.json()) as { error_description: string }).error_description]).toEqual([409, "You already have 3 cloud hosts. Remove one in Machines to add another."]);
     const free = await world({ STRIPE_SECRET_KEY: "" });
     expect((await free.ada.api("/cloud/hosts", "POST", { name: "Box" })).status).toBe(202);
-    expect(await free.ada.billing()).toMatchObject({ on: false, packages: [] });
+    expect(await free.ada.billing()).toMatchObject({ on: false, setUp: true, packages: [] });
     expect((await free.beat()).agentsAtOnce).toBeUndefined();
     expect((await free.ada.bill("buy", { size: "standard" })).status).toBe(503);
   });

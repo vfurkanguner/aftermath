@@ -1,6 +1,6 @@
 import { MACHINES_COPY } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
-import { useCloudBilling } from "./cloud-billing";
+import { cloudOffered, useCloudBilling } from "./cloud-billing";
 import { CloudMini } from "./cloud-scene";
 import { openCloudWindow } from "./cloud-setup";
 import { money } from "./machine-words";
@@ -15,7 +15,9 @@ export const useCloudFrom = (on = true): string | null => {
 /** Aftermath Cloud, before the first host: what it does and the button that gets it (Machines, setup). */
 export function CloudPromo() {
   const from = useCloudFrom();
+  const offered = cloudOffered(useCloudBilling());
   const copy = MACHINES_COPY.cloudBuy;
+  if (!offered) return null;
   return (
     <div data-testid="cloud-promo" className="flex overflow-hidden rounded-card border border-sidebar-line bg-surface">
       <CloudMini />

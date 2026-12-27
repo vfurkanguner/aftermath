@@ -217,14 +217,14 @@ test("onboarding-first-launch", async () => {
   await shot(page, "first-launch-agents");
   await page.getByTestId("onboarding-skip").click();
 
-  // Machines: one card of rows: this Mac ready; no other Macs; Aftermath Cloud
-  // is offered with its own button.
+  // Machines: one card of rows: this Mac ready; no other Macs; signed
+  // out, Aftermath Cloud is not offered.
   await atStep(page, "machines");
   await expect(dialog(page).getByRole("heading").first()).toHaveText("Where agents run");
   await expect(page.getByTestId("onboarding-progress")).toHaveText("Step 3 of 6");
   await expect(page.getByTestId("onboarding-machine-this-mac")).toContainText("Ready", { timeout: UI_MS });
   await expect(page.getByTestId("onboarding-machines-none")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("cloud-promo")).toContainText("Close your Mac. Your agents keep working", { timeout: UI_MS });
+  await expect(page.getByTestId("cloud-promo")).toHaveCount(0);
   await expect(page.getByTestId("onboarding-cloud")).toHaveCount(0);
   await shot(page, "first-launch-machines");
   await page.getByTestId("onboarding-skip").click();
@@ -576,6 +576,7 @@ test("onboarding-sign-in-fake-worker", async () => {
     // Aftermath Cloud is bought from here, and setup goes on while it starts.
     issuer.sellCloud();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByTestId("cloud-promo")).toContainText("Close your Mac. Your agents keep working", { timeout: UI_MS });
     await expect(page.getByTestId("cloud-from")).toHaveText("From $20 a month", { timeout: UI_MS });
     await page.getByTestId("cloud-add").click();
     const cloud = page.getByTestId("cloud-window");

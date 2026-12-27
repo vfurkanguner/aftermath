@@ -17,6 +17,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { call, onConnected } from "@/data/connection";
+import { cloudOffered, useCloudBilling } from "@/machines/cloud-billing";
 import { openCloudWindow } from "@/machines/cloud-setup";
 import { MachineTile } from "@/machines/machine-card";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
@@ -468,6 +469,7 @@ export function AddDeviceDialog({
 }) {
   const [path, setPath] = useState<DevicePath | null>(initial);
   const [step, setStep] = useState<StepState | null>(null);
+  const offered = cloudOffered(useCloudBilling(undefined, false, path === "server"));
   const [linkReady, setLinkReady] = useState(false);
   useEffect(() => {
     setPath(open ? initial : null);
@@ -510,7 +512,7 @@ export function AddDeviceDialog({
         {path === "server" ? <ServerFlow onStep={setStep} onDone={close} onReady={setLinkReady} /> : null}
         {done ? null : (
           <DialogFooter>
-            {path === "server" && step?.current === "link" ? (
+            {path === "server" && step?.current === "link" && offered ? (
               <Button type="button" variant="quiet" size="sm" data-testid="add-device-use-cloud" className="-ml-2 sm:mr-auto" onClick={() => (close(), openCloudWindow())}>
                 <Icon name="cloud" size="sm" />
                 {ADD_DEVICE_COPY.server.orCloud}

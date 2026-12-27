@@ -62,16 +62,8 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(section.getByTestId("machines-empty")).toContainText("Your own server");
   await page.screenshot({ path: join(SHOTS, "list.png") });
 
-  // Aftermath Cloud: its own window, the same everywhere. This Mac is not signed in, so it says
-  // there is nothing to get here and offers nothing to press.
-  await section.getByTestId("cloud-add").click();
-  const cloud = page.getByTestId("cloud-window");
-  await expect(cloud).toHaveAttribute("data-step", "pick", { timeout: UI_MS });
-  await expect(cloud.getByTestId("cloud-buy-problem")).toContainText("Aftermath Cloud isn’t available right now.", { timeout: UI_MS });
-  await expect(cloud.getByTestId("cloud-buy")).toBeDisabled();
-  await page.screenshot({ path: join(SHOTS, "add-cloud.png") });
-  await page.keyboard.press("Escape");
-  await expect(cloud).toHaveCount(0, { timeout: UI_MS });
+  // Aftermath Cloud: not signed in, no host can be had here, so nothing offers one.
+  await expect(section.getByTestId("cloud-promo")).toHaveCount(0);
 
   // The one "Add a device" flow (UI 14), three choices.
   await section.getByTestId("machines-add-mac").click();
@@ -83,15 +75,14 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
   await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Server or cloud: an own server's pair link, with a way to Aftermath Cloud's window.
+  // Server or cloud: an own server's pair link.
   await dialog.getByTestId("add-device-server").click();
   await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
   await expect(dialog).toContainText("Add your own server");
   await page.screenshot({ path: join(SHOTS, "add-server.png") });
-  await dialog.getByTestId("add-device-use-cloud").click();
-  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
-  await expect(cloud).toHaveAttribute("data-step", "pick", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-use-cloud")).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
   await expect(section.getByTestId("cloud-package")).toHaveCount(0);
   await section.getByTestId("machines-add-server").click();

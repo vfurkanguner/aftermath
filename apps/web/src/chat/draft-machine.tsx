@@ -6,6 +6,7 @@ import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { CloudNotice } from "@/machines/cloud-notice";
+import { cloudOffered, useCloudBilling } from "@/machines/cloud-billing";
 import { useCloudFrom } from "@/machines/cloud-promo";
 import { useCloudWindow } from "@/machines/cloud-setup";
 import { stateBadge, TONE_TEXT } from "@/machines/machine-words";
@@ -34,6 +35,7 @@ export function DraftMachinePicker({ place, disabled, onCloud }: { readonly plac
   const [open, setOpen] = useState(false);
   const machines = useMachines(open);
   const from = useCloudFrom(open);
+  const offered = cloudOffered(useCloudBilling(undefined, false, open));
   const { bought } = useCloudWindow();
   const { own, cloud } = groupMachines(machines ?? []);
   const name = placeName(place);
@@ -60,7 +62,7 @@ export function DraftMachinePicker({ place, disabled, onCloud }: { readonly plac
       testId: "draft-machine-option",
       data: { "data-host-id": m.id },
     })),
-    ...(cloud.length > 0
+    ...(cloud.length > 0 || !offered
       ? []
       : [{ value: CLOUD, label: MOVE_COPY.picker.cloud, description: COPY.cloudHint, icon: "cloud" as const, meta: bought === null ? (from ?? undefined) : undefined, testId: "draft-machine-cloud" }]),
   ];

@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import type { IconName } from "@/components/ui/icon";
 import { onConnected } from "@/data/connection";
+import { cloudOffered, useCloudBilling } from "@/machines/cloud-billing";
 import { useCloudFrom } from "@/machines/cloud-promo";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { blockedBy, groupMachines, wakeable } from "./machine-groups";
@@ -71,7 +72,7 @@ export const MACHINE_ICON: Record<Machine["kind"], IconName> = { "this-mac": "co
 const SSH_PREFIX = "\u0000ssh:";
 
 /** The rows other than the machine the thread is on. `from`: what Aftermath Cloud costs ("From $20 a month"). */
-export const moveRows = (machines: ReadonlyArray<Machine>, sshHosts: ReadonlyArray<SshHost>, from: string | null = null): ReadonlyArray<MoveRow> => {
+export const moveRows = (machines: ReadonlyArray<Machine>, sshHosts: ReadonlyArray<SshHost>, from: string | null = null, offered = true): ReadonlyArray<MoveRow> => {
   const { own, cloud, ssh } = groupMachines(machines, sshHosts);
   const aliasOf = (id: string): string | null => sshHosts.find((h) => h.machineId === id)?.alias ?? null;
   const machineRow = (m: Machine, label: string): MoveRow => {
@@ -96,7 +97,9 @@ export const moveRows = (machines: ReadonlyArray<Machine>, sshHosts: ReadonlyArr
         data: { "data-alias": h.alias },
       }),
     ),
-    ...(cloud.length === 0
+    ...(cloud.length === 0 && !offered
+      ? []
+      : cloud.length === 0
       ? [{ value: "\u0000cloud-setup", label: COPY.cloud, icon: "cloud" as const, state: "Set up", line: from ?? COPY.cloudHint, target: null, setup: true, cloud: true, testId: "machine-picker-cloud-setup" }]
       : cloud.map((m) => machineRow(m, cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`))),
   ];
@@ -115,6 +118,7 @@ export function useMoveRows(open: boolean): ReadonlyArray<MoveRow> | null {
   const machines = useMachines(open && !remote);
   const sshHosts = useSshHosts(open && !remote);
   const from = useCloudFrom(open && !remote);
+  const offered = cloudOffered(useCloudBilling(undefined, false, open && !remote));
   if (remote) return HERE_ROWS;
-  return machines === null ? null : moveRows(machines, sshHosts ?? [], from);
+  return machines === null ? null : moveRows(machines, sshHosts ?? [], from, offered);
 }

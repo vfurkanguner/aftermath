@@ -67,6 +67,9 @@ describe("cloud hosts: lifecycle", () => {
     const res = await w.call("/cloud/hosts", { method: "POST", headers: { authorization: `Bearer ${t.access_token}` }, body: JSON.stringify({ name: "x" }) });
     expect(res.status).toBe(503);
     expect((await w.call("/cloud/hosts")).status).toBe(401);
+    // So the apps offer none.
+    const billing = await (await w.call("/cloud/billing", { headers: { authorization: `Bearer ${t.access_token}` } })).json();
+    expect(billing).toMatchObject({ on: false, setUp: false });
   });
 
   it("creates a host in one call: the machine gets its id, kind and a control token as a secret; the token is not stored", async () => {

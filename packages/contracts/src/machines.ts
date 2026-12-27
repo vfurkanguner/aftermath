@@ -367,6 +367,8 @@ export type CloudPackage = typeof CloudPackage.Type;
 export const CloudBilling = Schema.Struct({
   /** False: this account server sells nothing and holds no host back. */
   on: Schema.Boolean,
+  /** False: it can make no host either, so nothing offers one. Absent from an older account server. */
+  setUp: Schema.optional(Schema.Boolean),
   /** The team whose packages these are (null or absent: the account's own). */
   teamName: Schema.optional(Schema.NullOr(Schema.String)),
   canPay: Schema.Boolean,

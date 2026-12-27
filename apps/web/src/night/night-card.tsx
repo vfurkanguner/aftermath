@@ -8,7 +8,7 @@ import { useMachines } from "@/chat/move-targets";
 import { blockedBy } from "@/chat/machine-groups";
 import { useMoves } from "@/chat/use-moves";
 import { useAgents, useWorkspace } from "@/data/store";
-import { useCloudBilling } from "@/machines/cloud-billing";
+import { cloudOffered, useCloudBilling } from "@/machines/cloud-billing";
 import { openCloudWindow } from "@/machines/cloud-setup";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { nightPhase, staysBecause, workingThreads } from "./night";
@@ -68,7 +68,7 @@ function Offer({ agents }: { readonly agents: ReadonlyArray<AgentId> }) {
   const clouds = machines?.filter((m) => m.kind === "cloud") ?? [];
   const usable = clouds.some((m) => blockedBy(m) === null);
   // A host that can't take work now, or no way to get one: nothing to offer.
-  if (machines === null || (clouds.length > 0 ? !usable : billing == null)) return null;
+  if (machines === null || (clouds.length > 0 ? !usable : !cloudOffered(billing))) return null;
   const n = agents.length;
   return (
     <Card agents={agents} title={n === 1 ? COPY.one : fill(COPY.many, { n: String(n) })} note={n === 1 ? COPY.noteOne : COPY.note} onDismiss={quietNightCard}>

@@ -4,7 +4,7 @@ import { json } from "../http.js";
 import { randomToken } from "../jose.js";
 import { bearer, unauthorized } from "../oidc.js";
 import { allows, badRequest, forbidden, ownerFor, permissionsIn, readBody, validName, type Owner } from "./access.js";
-import { HOSTS_PER_OWNER, insertHost, type HostRow } from "./hosts.js";
+import { HOSTS_PER_OWNER, image, insertHost, type HostRow } from "./hosts.js";
 import { countHours } from "./hours.js";
 import { notify } from "./notices.js";
 import { hoursLeft, isActive, type PackageRow, packagesOn, periodAt, termsFrom, termsOf } from "./packages.js";
@@ -124,6 +124,8 @@ export const billing = async (ctx: Ctx): Promise<Response> => {
     teamName: team?.name ?? null,
     /** False: this deployment sells nothing and holds no host back. */
     on: packagesOn(ctx.env),
+    /** False: this deployment can make no host at all; the apps then show no way to get one. */
+    setUp: ctx.cloud !== null && image(ctx.env) !== null,
     canPay: allows(permissions, "billing"),
     hostsMax: HOSTS_PER_OWNER,
     hosts: await placesTaken(ctx.env, owner, ctx.nowS),

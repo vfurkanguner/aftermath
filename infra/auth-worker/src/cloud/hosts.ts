@@ -101,7 +101,7 @@ export const HEARTBEAT_GAP_MAX_S = 5 * 60;
 export const HOSTS_PER_OWNER = 3;
 const HOST_PATH = /^\/cloud\/hosts\/([A-Za-z0-9_-]{8,64})(?:\/(wake|sleep|snapshot|update))?$/;
 
-const image = (env: Env): string | null => (env.CLOUD_IMAGE?.trim() ? env.CLOUD_IMAGE.trim() : null);
+export const image = (env: Env): string | null => (env.CLOUD_IMAGE?.trim() ? env.CLOUD_IMAGE.trim() : null);
 
 const notSetUp = (): Response => json(503, { error: "cloud_not_set_up", error_description: "Cloud hosts are not set up on this server." });
 
