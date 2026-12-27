@@ -25,6 +25,38 @@ const world = () => {
   return { client, seen, activity, setReply: (r: typeof reply) => (reply = r), advance: (ms: number) => (clock += ms) };
 };
 
+describe("a cloud host's pushes", () => {
+  const PUSH = { hostId: "h1", token: "a1".repeat(32), priority: 10 as const, payload: "{}" };
+  const client = (reply: () => Response) => {
+    const calls: { url: string; auth: string | undefined; body: unknown }[] = [];
+    const c = makeControlClient({
+      authUrl: "https://auth.example.test",
+      token: "control-token-0123456789abcdef",
+      activity: () => ({ active: false, nextWakeAt: null }),
+      fetch: async (url, init) => {
+        calls.push({ url, auth: (init.headers as Record<string, string>).authorization, body: JSON.parse(init.body as string) });
+        return reply();
+      },
+    });
+    return { c, calls };
+  };
+
+  test("go to the control plane with the control token; Apple's answer comes back", async () => {
+    const { c, calls } = client(() => Response.json({ status: 410, reason: "Unregistered" }));
+    expect(await c.push(PUSH)).toEqual({ status: 410, reason: "Unregistered" });
+    expect(calls).toEqual([{ url: "https://auth.example.test/push/send", auth: "Bearer control-token-0123456789abcdef", body: PUSH }]);
+  });
+
+  test("a refusal and no answer are told apart", async () => {
+    expect(await client(() => new Response(null, { status: 403 })).c.push(PUSH)).toEqual({ status: 403, relayRefused: true });
+    expect(
+      await client(() => {
+        throw new Error("offline");
+      }).c.push(PUSH),
+    ).toBeUndefined();
+  });
+});
+
 describe("Cloud 3: the host's control client", () => {
   test("reports activity and the next schedule; spend is summed per account and model", async () => {
     const t = world();

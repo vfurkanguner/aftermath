@@ -1,8 +1,9 @@
+import { membersOf } from "./cloud/access.js";
 import { DESKTOP_CLIENT, IOS_CLIENT } from "./clients.js";
 import type { Ctx } from "./context.js";
 import { MAC_STALE_S } from "./directory.js";
 import { json } from "./http.js";
-import { apnsProviderToken, randomToken, sameString, sha256Hex } from "./jose.js";
+import { apnsProviderToken, randomToken, sameString, sha256b64url, sha256Hex } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
 import { contentFree } from "./push-payload.js";
 
@@ -30,6 +31,10 @@ import { contentFree } from "./push-payload.js";
  *   sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
  *   answers Apple's status and reason. A dead token (410, `BadDeviceToken`, `Unregistered`) is
  *   deleted here.
+ *
+ * A managed cloud host sends too, with its control token in place of a Mac's: only as itself
+ * (`hostId` is its own id), and only to confirmed phones of the accounts it admits (its owner, or its
+ * team's members). The same payload rule holds, so a host can put no words of its own on a phone.
  *
  * Rate limits per account (`PUSH_ACCOUNT_LIMITER`) and per device (`PUSH_DEVICE_LIMITER`). Nothing is
  * logged: no token, no payload.
@@ -266,10 +271,42 @@ const mayNotify = async (ctx: Ctx, accountId: string, hostId: string, device: De
   return mac !== null;
 };
 
-export const sendPush = async (ctx: Ctx): Promise<Response> => {
+/** Who sends: a Mac by its account, or a managed cloud host by its control token. */
+interface Sender {
+  /** The rate limits' key. */
+  readonly key: string;
+  readonly may: (hostId: string, device: DeviceRow) => Promise<boolean>;
+}
+
+const CONTROL_TOKEN = /^Bearer ([A-Za-z0-9_-]{20,100})$/;
+
+const cloudSender = async (ctx: Ctx): Promise<Sender | null> => {
+  const match = CONTROL_TOKEN.exec(ctx.request.headers.get("authorization") ?? "");
+  if (match === null) return null;
+  const db = ctx.env.DB;
+  const row = await db
+    .prepare("SELECT id, owner_kind, owner_id FROM cloud_hosts WHERE control_hash = ? AND state <> 'removing'")
+    .bind(await sha256b64url(match[1]!))
+    .first<{ id: string; owner_kind: "account" | "team"; owner_id: string }>();
+  if (row === null) return null;
+  return {
+    key: `host:${row.id}`,
+    may: async (hostId, device) => hostId === row.id && (await membersOf(db, { kind: row.owner_kind, id: row.owner_id })).some((m) => m.accountId === device.account_id),
+  };
+};
+
+const senderOf = async (ctx: Ctx): Promise<Sender | Response> => {
+  const host = await cloudSender(ctx);
+  if (host !== null) return host;
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   if (who.clientId !== DESKTOP_CLIENT) return forbidden("only a Mac sends pushes");
+  return { key: who.sub, may: (hostId, device) => mayNotify(ctx, who.sub, hostId, device) };
+};
+
+export const sendPush = async (ctx: Ctx): Promise<Response> => {
+  const sender = await senderOf(ctx);
+  if (sender instanceof Response) return sender;
   if (!apnsConfigured(ctx)) return json(503, { error: "push_unavailable" });
   const body = await bodyOf(ctx);
   if (body instanceof Response) return body;
@@ -281,17 +318,17 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > PUSH_PAYLOAD_MAX) return bad("payload must be a JSON string of up to 4096 bytes");
   if (!contentFree(payload)) return bad("payload must be Aftermath's placeholder alert and a sealed envelope");
 
-  if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push:${who.sub}`)) return tooMany();
+  if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push:${sender.key}`)) return tooMany();
   const hash = await tokenHash(token);
   // Only rows the phone proved it holds the token for (`verified_at`): a learned token is useless.
   const { results: rows } = await ctx.env.DB.prepare("SELECT token_hash, token, account_id, host_ids_json FROM push_devices WHERE token_hash = ? AND verified_at IS NOT NULL")
     .bind(hash)
     .all<DeviceRow>();
   let device: DeviceRow | undefined;
-  for (const row of rows) if (device === undefined && (await mayNotify(ctx, who.sub, hostId, row))) device = row;
+  for (const row of rows) if (device === undefined && (await sender.may(hostId, row))) device = row;
   if (device === undefined) return forbidden("this device is not this account's");
   // AFT-553: key per-device rate limit by (token, sender account) so one paired account cannot starve another.
-  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}:${who.sub}`)) return tooMany();
+  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}:${sender.key}`)) return tooMany();
 
   const sent = await deliver(ctx, device.token, { pushType: "alert", priority: priority === 5 ? 5 : 10, collapseId: typeof collapseId === "string" ? collapseId : undefined }, payload);
   if (sent === "unavailable") return json(503, { error: "push_unavailable" });

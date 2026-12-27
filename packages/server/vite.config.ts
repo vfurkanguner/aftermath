@@ -120,11 +120,14 @@ const pdfBundles = {
 
 /** The app's version, built in: a cloud host or own server has no desktop to tell it (`src/config.ts`). */
 const APP_VERSION = (JSON.parse(readFileSync(new URL("../../apps/desktop/package.json", import.meta.url), "utf8")) as { version: string }).version;
-
-export default defineConfig(({ mode }) => ({
+const buildVersion = {
+  name: "aftermath-build-version",
   // Not in tests: they run the sources, where no version is known.
-  ...(mode === "test" ? {} : { define: { __AFTERMATH_BUILD_VERSION__: JSON.stringify(APP_VERSION) } }),
-  plugins: [protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
+  config: (_config: unknown, { mode }: { mode: string }) => (mode === "test" ? {} : { define: { __AFTERMATH_BUILD_VERSION__: JSON.stringify(APP_VERSION) } }),
+};
+
+export default defineConfig({
+  plugins: [buildVersion, protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
   build: {
     ssr: true,
     target: "node22",
@@ -209,4 +212,4 @@ export default defineConfig(({ mode }) => ({
     globalSetup: ["./src/test-support/direct-git-global.ts"],
     setupFiles: ["./src/test-support/direct-git.ts"],
   },
-}));
+});

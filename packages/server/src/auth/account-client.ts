@@ -109,6 +109,22 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   };
 };
 
+/** What came of a push the auth Worker was handed: Apple's status, or the Worker's own refusal. */
+export interface PushAnswer {
+  readonly status: number;
+  readonly reason?: string | undefined;
+  readonly relayRefused?: boolean | undefined;
+}
+
+/** Reads `/push/send`'s answer. */
+export const pushAnswer = async (response: Response): Promise<PushAnswer> => {
+  // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
+  if (!response.ok) return { status: response.status, relayRefused: true };
+  const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
+  if (typeof body?.status !== "number") return { status: 0 };
+  return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
+};
+
 /** What `/push/send` takes: the sending host, the phone's APNs token, the APNs headers it may set and the body. */
 export interface PushSend {
   readonly hostId: string;
@@ -191,7 +207,7 @@ export interface AccountClient {
    * Apple's status and reason, or the Worker's own refusal (403 not this account's device, 429, 503);
    * undefined when not signed in or the Worker did not answer. Never logs the token or payload.
    */
-  readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined; readonly relayRefused?: boolean | undefined } | undefined>;
+  readonly pushSend: (push: PushSend) => Promise<PushAnswer | undefined>;
   /**
    * Artifacts shared by link: makes a share (`POST`, no id), replaces its files, or ends it. The
    * Worker's status (0: no answer; 401: not signed in), and the share after one is stored.
@@ -515,11 +531,7 @@ export const makeAccountClient = (opts: {
         }),
       );
       if (response === undefined) return undefined;
-      // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
-      if (!response.ok) return { status: response.status, relayRefused: true };
-      const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
-      if (typeof body?.status !== "number") return { status: 0 };
-      return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
+      return pushAnswer(response);
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));

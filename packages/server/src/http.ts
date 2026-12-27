@@ -36,7 +36,7 @@ import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
-import { type ControlAnswer, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { type ControlAnswer, type ControlClient, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
 import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
@@ -985,14 +985,19 @@ export const startServer = (
 
     // iPhone push (spec §6): the APNs client (or the E2E capture), the phones' registrations, and
     // which device watches which thread (a watched thread's finished turn is not pushed to it).
+    // A managed cloud host has no account of its own: it pushes with its control token (set below).
+    let hostPush: ControlClient["push"] | undefined;
     const push = yield* Layer.buildWithScope(
       Layer.mergeAll(
         pushServiceLayer({
           sealer: opts.secrets?.sealer,
           // Signed in: pushes go through the account's auth Worker (AFT-552); the owner's key stays for headless servers.
           relay: {
-            ready: Context.get(auth, AuthService).pushRelayReady,
-            send: (push) => Context.get(auth, AuthService).pushSend(push),
+            ready: Effect.suspend(() => (hostPush === undefined ? Context.get(auth, AuthService).pushRelayReady : Effect.succeed(true))),
+            send: (push) => {
+              const byHost = hostPush;
+              return byHost === undefined ? Context.get(auth, AuthService).pushSend(push) : Effect.promise(() => byHost(push));
+            },
           },
           transport:
             opts.testApnsCaptureDir === undefined
@@ -1353,6 +1358,7 @@ export const startServer = (
       // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
       chatService.setCloudSpend(spendHooks(control));
       controlAnswer = control.last;
+      hostPush = control.push;
       const stopHeartbeat = startHeartbeat(control);
       // A report already under way may have left without the key: this one follows it.
       beatNow = () => void control.beat().then(() => control.beat());

@@ -1,4 +1,5 @@
-import { normalizePermissions, type Permission } from "@aftermath/contracts";
+import { ACCOUNT_PUSH_SEND_PATH, normalizePermissions, type Permission } from "@aftermath/contracts";
+import { type PushAnswer, pushAnswer, type PushSend } from "../auth/account-client.js";
 
 /*
  * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
@@ -105,6 +106,8 @@ export interface ControlClient {
   readonly last: () => ControlAnswer | undefined;
   /** True once the control plane said this host was removed (410): it stops reporting. */
   readonly removed: () => boolean;
+  /** One push to a phone of an account this host admits; undefined when the control plane did not answer. */
+  readonly push: (push: PushSend) => Promise<PushAnswer | undefined>;
 }
 
 const answerOf = (body: unknown): ControlAnswer | undefined => {
@@ -255,7 +258,21 @@ export const makeControlClient = (opts: {
     return answer?.limitsReached.find((l) => l.resetsAt > nowS && (l.accountId === null || (accountId !== null && l.accountId === accountId)));
   };
 
-  return { addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
+  const push = async (message: PushSend): Promise<PushAnswer | undefined> => {
+    try {
+      const response = await doFetch(`${opts.authUrl}${ACCOUNT_PUSH_SEND_PATH}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${opts.token}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(message),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      return await pushAnswer(response);
+    } catch {
+      return undefined;
+    }
+  };
+
+  return { push, addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
 };
 
 /** Beats now and then every `everyMs` (one at a time) until stopped or the host is removed. */
