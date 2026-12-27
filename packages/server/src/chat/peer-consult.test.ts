@@ -29,6 +29,8 @@ import {
   makePeerConsultTools,
   offersPeerConsult,
   parseConsultFilesInput,
+  PEER_LIST_MAX,
+  PEER_LIST_OLDER_MAX,
   readOnlySandboxOf,
   runEphemeralConsult,
   type PeerConsultDeps,
@@ -70,6 +72,9 @@ const mkAccount = (id: string, kind: AgentId, status: Account["status"] = "ok"):
   isDefault: true,
   createdAt: "2026-12-26T00:00:00.000Z",
 });
+
+const SANDBOX: SandboxPolicy = { allowWrite: ["/w"], denyWrite: [], allowRead: [], denyRead: ["/secret"] };
+const sandboxFor = () => Effect.succeed(SANDBOX);
 
 const mkAccountCtx = (a: Account): AccountContext => ({
   id: a.id,
@@ -202,7 +207,7 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
         ),
       listProviders: () => [claudeInfo, codexInfo],
       getAdapter: (id) => (id === "codex" ? codexAdapter : claudeAdapter),
-      listAccounts: () => Effect.succeed([claudeAcc, codexAcc]),
+      sandboxFor,
       resolveAccount: (id) => {
         const a = id === "codex" ? codexAcc : claudeAcc;
         return Effect.succeed({ account: a, context: mkAccountCtx(a) });
@@ -276,6 +281,61 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
     expect(selfRes.isError).toBe(true);
   });
 
+  it("a failed read is an error, never an empty list, and asks nobody", async () => {
+    const info = mkInfo("claude", "Claude", "claude-sonnet");
+    const account = mkAccount("acc-claude", "claude", "ok");
+    const log: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+    const adapter = makeFakeAdapter(info, () => Effect.succeed("reply"), log);
+    const peer: PeerThreadSnapshot = {
+      id: "t-peer",
+      projectId: "proj-1",
+      title: "Peer",
+      agent: "claude",
+      model: "claude-sonnet",
+      cwd: "/tmp",
+      branch: null,
+      running: false,
+      isCard: false,
+      updatedAt: "2026-12-26T10:00:00.000Z",
+    };
+    const deps: PeerConsultDeps = {
+      listProjectThreads: () => Effect.die(new Error("database is locked")),
+      readThreadEvents: () => Effect.die(new Error("database is locked")),
+      listProviders: () => [info],
+      getAdapter: () => adapter,
+      sandboxFor,
+      resolveAccount: () => Effect.succeed({ account, context: mkAccountCtx(account) }),
+    };
+    const turn: PeerConsultTurnInfo = {
+      threadId: "t-caller",
+      turnId: "turn-1",
+      projectId: "proj-1",
+      cwd: "/tmp",
+      agent: "claude",
+      sandboxed: false,
+      sandboxPolicy: null,
+      caller: "local",
+      cardTurn: false,
+      unattended: false,
+    };
+    const call = (d: PeerConsultDeps, name: string, input: Record<string, string>) =>
+      Effect.runPromise(makePeerConsultTools(d, turn)[0]!.tools.find((t) => t.name === name)!.call(input));
+    const ask = { threadId: "t-peer", question: "Done?" };
+
+    const listed = await call(deps, PEER_LIST_TOOL, {});
+    expect(listed.isError).toBe(true);
+    expect(listed.text).toContain("could not be read");
+    const asked = await call(deps, PEER_ASK_TOOL, ask);
+    expect(asked.isError).toBe(true);
+    expect(asked.text).toContain("could not be read");
+    expect(asked.text).not.toContain("not found");
+
+    const noHistory = await call({ ...deps, listProjectThreads: () => Effect.succeed([peer]) }, PEER_ASK_TOOL, ask);
+    expect(noHistory.isError).toBe(true);
+    expect(noHistory.text).toContain('history of peer thread "t-peer" could not be read');
+    expect(log.turns).toEqual([]);
+  });
+
   it("agent_consult supports 'other' cross-provider routing, confines file excerpts, enforces budget, and cleans up on timeout", async () => {
     const repo = freshDir("consult-files-");
     mkdirSync(join(repo, ".git"), { recursive: true });
@@ -305,7 +365,7 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
       readThreadEvents: () => Effect.succeed([]),
       listProviders: () => [claudeInfo, codexInfo],
       getAdapter: (id) => (id === "codex" ? codexAdapter : claudeAdapter),
-      listAccounts: () => Effect.succeed([claudeAcc, codexAcc]),
+      sandboxFor,
       resolveAccount: (id) => {
         const a = id === "codex" ? codexAcc : claudeAcc;
         return Effect.succeed({ account: a, context: mkAccountCtx(a) });
@@ -379,12 +439,12 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
       },
       join(repo, "wt-peer"),
     );
-    expect(ro?.allowWrite).toEqual([]);
-    expect(ro?.allowUnixSockets).toBeUndefined();
-    expect(ro !== null && policyIsSound(ro)).toBe(true);
-    expect(ro?.allowRead).toContain(join(repo, "wt-peer"));
-    expect(ro?.denyRead).toEqual(["/secret"]);
-    expect(ro?.allowedHosts).toEqual(["api.anthropic.com"]);
+    expect(ro.allowWrite).toEqual([]);
+    expect(ro.allowUnixSockets).toBeUndefined();
+    expect(policyIsSound(ro)).toBe(true);
+    expect(ro.allowRead).toContain(join(repo, "wt-peer"));
+    expect(ro.denyRead).toEqual(["/secret"]);
+    expect(ro.allowedHosts).toEqual(["api.anthropic.com"]);
 
     // files parameter accepts arrays, JSON array strings, and comma-separated strings
     expect(parseConsultFilesInput(["src/a.ts", "src/b.ts"])).toEqual(["src/a.ts", "src/b.ts"]);
@@ -416,7 +476,7 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
       readThreadEvents: () => Effect.succeed([]),
       listProviders: () => [adapter.info],
       getAdapter: () => adapter,
-      listAccounts: () => Effect.succeed([codexAcc]),
+      sandboxFor,
       resolveAccount: () => Effect.succeed({ account: codexAcc, context: mkAccountCtx(codexAcc) }),
       checkBudget: () => budgetReason,
       recordSpend: (s) => spent.push({ usd: s.usd, model: s.model }),
@@ -519,7 +579,7 @@ describe("aftermath-consult (non-invasive cross-provider consultation & peer que
       readThreadEvents: () => Effect.succeed([]),
       listProviders: () => [adapter.info],
       getAdapter: () => adapter,
-      listAccounts: () => Effect.succeed([codexAcc]),
+      sandboxFor,
       resolveAccount: () => Effect.succeed({ account: codexAcc, context: mkAccountCtx(codexAcc) }),
     };
     const servers = makePeerConsultTools(deps, {
@@ -561,7 +621,7 @@ it("a side query can hold to an unlisted model, carry the project's env and repo
     agent: "codex",
     preferredModel: "gpt-allowed",
     cwd: freshDir("consult-exact-"),
-    sandboxPolicy: null,
+    sandboxPolicy: SANDBOX,
     systemPromptAppend: "",
     prompt: "?",
   } as const;
@@ -576,4 +636,112 @@ it("a side query can hold to an unlisted model, carry the project's env and repo
   const refused = await Effect.runPromise(runEphemeralConsult({ ...ask, deps: { ...ask.deps, isModelAllowed: (m) => m === "default" }, exactModel: true }));
   expect(refused.ok).toBe(false);
   expect(log.turns).toHaveLength(2);
+});
+
+const TURN: PeerConsultTurnInfo = {
+  threadId: "t-caller",
+  turnId: "u1",
+  projectId: "p1",
+  cwd: "/tmp",
+  agent: "claude",
+  sandboxed: false,
+  sandboxPolicy: null,
+  caller: "local",
+  cardTurn: false,
+  unattended: false,
+};
+const LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" } as const;
+
+/** One turn's tools over agents that answer `ok` (or `startTurn`), each with a signed-in account. */
+const toolsWith = (over: Partial<PeerConsultDeps> = {}, startTurn?: AgentAdapter["startTurn"]) => {
+  const log: FakeAdapterLog = { turns: [], stopped: [], ended: [] };
+  const infoOf = (id: AgentId) => mkInfo(id, LABELS[id], "m");
+  const deps: PeerConsultDeps = {
+    listProjectThreads: () => Effect.succeed([]),
+    readThreadEvents: () => Effect.succeed([]),
+    listProviders: () => (["claude", "codex", "antigravity"] as const).map(infoOf),
+    getAdapter: (id) => ({ ...makeFakeAdapter(infoOf(id), () => Effect.succeed("ok"), log), ...(startTurn === undefined ? {} : { startTurn }) }),
+    sandboxFor,
+    resolveAccount: (id) => {
+      const account = mkAccount(`acc-${id}`, id);
+      return Effect.succeed({ account, context: mkAccountCtx(account) });
+    },
+    ...over,
+  };
+  const tools = makePeerConsultTools(deps, TURN)[0]!.tools;
+  const call = async (name: string, input: Record<string, string> = {}) => {
+    const res = await Effect.runPromise(tools.find((x) => x.name === name)!.call(input));
+    return { isError: res.isError, text: res.text, json: res.isError ? null : JSON.parse(res.text) };
+  };
+  return { call, log };
+};
+
+it("a caller without a sandbox gets its consult one of its own, read-only; when none can be made nobody is asked", async () => {
+  const asked: string[] = [];
+  const own = toolsWith({
+    sandboxFor: (p) => {
+      asked.push(`${p.agent} ${p.account.id} ${p.cwd}`);
+      return Effect.succeed(SANDBOX);
+    },
+  });
+  expect((await own.call(AGENT_CONSULT_TOOL, { agent: "antigravity", question: "?" })).isError).toBe(false);
+  expect(asked).toEqual(["antigravity acc-antigravity /tmp"]);
+  expect(own.log.turns[0]?.sandbox).toMatchObject({ allowWrite: [], denyRead: ["/secret"] });
+
+  for (const none of [{ sandboxFor: () => Effect.succeed(null) }, { sandboxFor: () => Effect.die(new Error("no")) }]) {
+    const { call, log } = toolsWith(none);
+    const res = await call(AGENT_CONSULT_TOOL, { agent: "antigravity", question: "?" });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("read-only sandbox could not be set up");
+    expect(log.turns).toEqual([]);
+  }
+});
+
+it("an agent whose CLI is not installed is not ready, is never picked, and asking it costs no call", async () => {
+  const { call, log } = toolsWith({ isInstalled: (id) => Effect.succeed(id !== "codex") });
+  const listed = (await call(PEER_LIST_TOOL)).json;
+  expect(listed.availableProviders.map((p: { agent: string; ready: boolean }) => [p.agent, p.ready])).toEqual([
+    ["claude", true],
+    ["codex", false],
+    ["antigravity", true],
+  ]);
+  for (let i = 0; i <= CONSULT_MAX_CALLS_PER_TURN; i++) {
+    expect((await call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" })).text).toBe("Codex is not installed on this computer.");
+  }
+  expect((await call(AGENT_CONSULT_TOOL, { agent: "other", question: "?" })).json.provider).toBe("antigravity");
+  expect(log.turns).toHaveLength(1);
+  expect((await call(PEER_LIST_TOOL)).json.remainingConsultCallsThisTurn).toBe(CONSULT_MAX_CALLS_PER_TURN - 1);
+});
+
+it("an answer its agent did not finish says so; a whole one does not", async () => {
+  const cut = toolsWith({}, () =>
+    Stream.make({ type: "text-delta", partId: "p1", text: "The cause is" }, { type: "turn-failed", message: "Rate limit reached" }),
+  );
+  const partial = (await cut.call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" })).json;
+  expect(partial.answer).toBe("The cause is");
+  expect(partial.incomplete).toContain("Rate limit reached");
+  expect((await toolsWith().call(AGENT_CONSULT_TOOL, { agent: "codex", question: "?" })).json).not.toHaveProperty("incomplete");
+});
+
+it("peer_list names the threads past its first ones and counts the rest", async () => {
+  const threads = Array.from({ length: PEER_LIST_MAX + PEER_LIST_OLDER_MAX + 2 }, (_, i): PeerThreadSnapshot => ({
+    id: `t${i}`,
+    projectId: "p1",
+    title: `Chat ${i}`,
+    agent: "claude",
+    model: "m",
+    cwd: "/tmp",
+    branch: null,
+    running: false,
+    isCard: false,
+    updatedAt: "2026-12-26T00:00:00.000Z",
+  }));
+  const many = (await toolsWith({ listProjectThreads: () => Effect.succeed(threads) }).call(PEER_LIST_TOOL)).json;
+  expect(many.peerThreads).toHaveLength(PEER_LIST_MAX);
+  expect(many.olderThreads).toHaveLength(PEER_LIST_OLDER_MAX);
+  expect(many.olderThreads[0]).toMatchObject({ threadId: `t${PEER_LIST_MAX}`, title: `Chat ${PEER_LIST_MAX}` });
+  expect(many.threadsNotListed).toBe(2);
+  const few = (await toolsWith({ listProjectThreads: () => Effect.succeed(threads.slice(0, 3)) }).call(PEER_LIST_TOOL)).json;
+  expect(few).not.toHaveProperty("olderThreads");
+  expect(few).not.toHaveProperty("threadsNotListed");
 });

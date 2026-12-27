@@ -99,13 +99,15 @@ import {
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { agentCliInstalled } from "../accounts/detect-agents.js";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
-import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult, type PeerThreadSnapshot } from "./peer-consult.js";
+import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from "./peer-consult.js";
+import { latestPeerEvents, listPeerThreads } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -1303,41 +1305,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     turnToolsProviders.push((t) =>
       makePeerConsultTools(
         {
-          listProjectThreads: (projectId) =>
-            Effect.gen(function* () {
-              const [projectOpt, rows, wts] = yield* Effect.all([
-                Projects.get(projectId).pipe(withDb),
-                Threads.listByProject(projectId).pipe(withDb),
-                Worktrees.listNotRemoved(projectId).pipe(withDb),
-              ]);
-              const projectPath = Option.isSome(projectOpt) ? projectOpt.value.path : "";
-              const wtByThread = new Map<string, (typeof wts)[number]>();
-              for (const w of wts) {
-                if (w.threadId !== null && w.state === "active") wtByThread.set(w.threadId, w);
-              }
-              return rows
-                .filter((r) => r.archivedAt === null && r.hidden !== true)
-                .sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0))
-                .map((r): PeerThreadSnapshot => {
-                  const wt = wtByThread.get(r.id);
-                  return {
-                    id: r.id,
-                    projectId: r.projectId,
-                    title: r.title,
-                    agent: r.agent,
-                    model: r.model,
-                    cwd: wt?.path ?? projectPath,
-                    branch: wt?.branch ?? null,
-                    running: turns.has(r.id),
-                    isCard: wt?.cardId !== null && wt?.cardId !== undefined,
-                    updatedAt: r.updatedAt,
-                  };
-                });
-            }),
+          listProjectThreads: (projectId) => listPeerThreads(projectId, (id) => turns.has(id)).pipe(withDb),
           readThreadEvents: (id) => allEvents(id),
           listProviders: () => registry.list(),
           getAdapter: (id) => registry.get(id),
-          listAccounts: () => accounts.list(),
+          readLatestEvents: (id) => latestPeerEvents(id).pipe(withDb),
+          isInstalled: (id) => (registry.get(id).info.scripted === true ? Effect.succeed(true) : Effect.promise(() => agentCliInstalled(id))),
+          sandboxFor: (p) => readOnlyPolicy({ ...p, threadId: t.threadId }),
           resolveAccount: (agentId) =>
             accounts.defaultFor(agentId).pipe(
               Effect.flatMap((account) =>
@@ -3576,32 +3550,45 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return summary ?? (yield* refuse(`${adapter.info.label} gave no summary`));
       });
 
+    /** The sandbox of a side query run in `cwd` that nobody watches (its write roots are dropped by the query); null: it cannot be made. */
+    const readOnlyPolicy = (p: {
+      readonly projectId: string;
+      readonly agent: AgentId;
+      readonly account: AccountContext;
+      readonly cwd: string;
+      readonly threadId: string;
+    }): Effect.Effect<SandboxPolicy | null> =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(p.projectId).pipe(withDb);
+        const built = sandboxPolicyFor({
+          cwd: realpathCached(p.cwd),
+          cwdSockets: false,
+          worktreeGitCommonDir: null,
+          excluded: [],
+          prefs: { ...settings.get().sandbox, extraWritePaths: [] },
+          home: homedir(),
+          accountConfigDirs: accounts.configDirs(),
+          dataDir: opts.dataDir,
+          turnConfigDir: p.account.configDir,
+          threadId: p.threadId,
+          projectRoots: [...(Option.isSome(project) ? [project.value.path] : []), ...(yield* Worktrees.heldPaths(p.projectId).pipe(withDb))],
+        });
+        if (!built.ok) return null;
+        const hosts =
+          registry.get(p.agent).limitsHosts === true && Option.isSome(project)
+            ? yield* turnAllowedHosts(project.value.id, project.value.path).pipe(withDb)
+            : undefined;
+        return hosts === undefined ? built.policy : { ...built.policy, allowedHosts: hosts };
+      });
+
     const summaryByConsult = (thread: ThreadRow, context: AccountContext, call: Omit<DraftTextRequest, "account" | "system">): Effect.Effect<string, SummaryFailed> =>
       Effect.acquireUseRelease(
         Effect.promise(() => mkdtemp(join(tmpdir(), "aftermath-summary-"))),
         (dir) =>
           Effect.gen(function* () {
             const cwd = realpathCached(dir);
-            const project = yield* Projects.get(thread.projectId).pipe(withDb);
-            const policy = sandboxPolicyFor({
-              cwd,
-              cwdSockets: false,
-              worktreeGitCommonDir: null,
-              excluded: [],
-              prefs: { ...settings.get().sandbox, extraWritePaths: [] },
-              home: homedir(),
-              accountConfigDirs: accounts.configDirs(),
-              dataDir: opts.dataDir,
-              turnConfigDir: context.configDir,
-              threadId: thread.id,
-              projectRoots: [...(Option.isSome(project) ? [project.value.path] : []), ...(yield* Worktrees.heldPaths(thread.projectId).pipe(withDb))],
-            });
-            if (!policy.ok) return yield* Effect.fail(new SummaryFailed({ message: SANDBOX_UNAVAILABLE_MESSAGE }));
-            const hosts =
-              registry.get(thread.agent).limitsHosts === true && Option.isSome(project)
-                ? yield* turnAllowedHosts(project.value.id, project.value.path).pipe(withDb)
-                : undefined;
-            const sandboxPolicy: SandboxPolicy = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
+            const sandboxPolicy = yield* readOnlyPolicy({ projectId: thread.projectId, agent: thread.agent, account: context, cwd, threadId: thread.id });
+            if (sandboxPolicy === null) return yield* Effect.fail(new SummaryFailed({ message: SANDBOX_UNAVAILABLE_MESSAGE }));
             const account = (yield* accounts.list()).find((a) => a.id === context.id);
             const res = yield* runEphemeralConsult({
               deps: {
@@ -3624,7 +3611,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               systemPromptAppend: SUMMARY_SYSTEM,
               prompt: call.prompt,
             });
-            return res.ok ? res.answer : yield* Effect.fail(new SummaryFailed({ message: res.error }));
+            if (!res.ok) return yield* Effect.fail(new SummaryFailed({ message: res.error }));
+            // A summary cut short would pass for the whole chat.
+            return res.incomplete === null ? res.answer : yield* Effect.fail(new SummaryFailed({ message: res.incomplete }));
           }),
         (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true }).catch(() => undefined)),
       );

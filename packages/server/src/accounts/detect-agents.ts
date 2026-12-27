@@ -1,5 +1,5 @@
 import { bundledClaudePath } from "@aftermath/agent-claude";
-import { DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent } from "@aftermath/contracts";
+import { type AgentId, DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent } from "@aftermath/contracts";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -79,4 +79,11 @@ export const detectInstalledAgents = async (opts?: { readonly refresh?: boolean 
     isDir,
     bundled: { claude: bundledClaudePath() },
   });
+};
+
+/** Whether the command Aftermath runs `agent` with is here to run (Claude's ships with the app; an app bundle alone is not enough). */
+export const agentCliInstalled = async (agent: AgentId): Promise<boolean> => {
+  if (agent === "claude") return true;
+  await loginPathReady();
+  return childPathDirs().some((dir) => isExecutable(join(dir, COMMANDS[agent][0]!)));
 };
