@@ -109,6 +109,29 @@ describe("the usage chip and its popover", () => {
     expect(usageUpdatedAt(limits, [])).toBeNull();
   });
 
+  it("shows no account this start's check found signed out, in the chip or the popover", () => {
+    const out = { ...account("work", "claude", true), status: "unknown", signedOut: true } as Account;
+    const list = [out, account("oa", "codex", true)];
+    expect(usageAccounts(list, limits, NOW).map((a) => a.accountId)).toEqual(["oa"]);
+    expect(usageChipItems(list, limits, NOW)).toEqual([{ kind: "codex", accountId: "oa", percent: "66%" }]);
+  });
+
+  it("names an account by its login, and meters each of Antigravity's allowances", () => {
+    const ag = {
+      ...account("ag", "antigravity", true),
+      name: "Antigravity",
+      identity: { name: null, email: "me@example.com", orgName: null, plan: null, authMethod: "Google OAuth" },
+    } as Account;
+    const shown = usageAccounts([ag], [limit("ag", "seven_day", 38), limit("ag", "seven_day_model:Claude and GPT", 0), limit("ag", "five_hour", 90), limit("ag", "five_hour_model:Claude and GPT", 25)], NOW);
+    expect(shown[0]!.name).toBe("me@example.com");
+    expect(shown[0]!.meters.map((m) => [m.label, m.left])).toEqual([
+      ["5-hour · Gemini", 10],
+      ["Weekly · Gemini", 62],
+      ["5-hour · Claude and GPT", 75],
+      ["Weekly · Claude and GPT", 100],
+    ]);
+  });
+
   it("keeps a selected account that needs login out of the popover", () => {
     const loggedOut = { ...account("oa", "codex", true), status: "needs-login" } as Account;
     const shown = usageAccounts([loggedOut, account("oa2", "codex", false)], [], NOW);

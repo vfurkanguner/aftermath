@@ -450,6 +450,8 @@ export interface PlanUsageReport {
    * (cached SDK response that omits model-scoped buckets, so existing `seven_day_model:*` rows must be kept).
    */
   readonly modelScopedKnown?: boolean;
+  /** Who the check found signed in, where the agent's status command does not say (Codex). */
+  readonly identity?: { readonly email: string | null; readonly plan: string | null };
   readonly extraUsage: {
     readonly enabled: boolean;
     readonly spent: number | null;

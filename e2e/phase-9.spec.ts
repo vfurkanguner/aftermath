@@ -2459,7 +2459,8 @@ test("usage-per-account", async () => {
   await expect(page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
   await expect(page.getByTestId("usage-five-hour-text")).toHaveText("13%", { timeout: UI_MS });
-  await expect(page.getByTestId("sidebar-account-name")).toHaveText("B");
+  // The sidebar's account is Aftermath's own, not the agent account picked.
+  await expect(page.getByTestId("sidebar-account-name")).not.toHaveText("B");
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();
   await page.getByRole("option", { name: "B" }).click();

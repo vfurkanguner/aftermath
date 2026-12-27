@@ -8,7 +8,7 @@ import { dbBoundary, dbBoundaryStream } from "./chat.js";
 type Deps = {
   readonly usage: Pick<UsageServiceShape, "recordPlanUsage">;
   readonly registry: { readonly get: (id: AgentId) => AgentAdapter };
-  readonly accounts: Pick<AccountServiceShape, "contextFor">;
+  readonly accounts: Pick<AccountServiceShape, "contextFor" | "identityNote">;
 };
 
 /**
@@ -28,11 +28,13 @@ export const buildCheckPlanUsage = ({ usage, registry, accounts }: Deps) => {
       if (adapter.planUsage === undefined) return { available: false, windows: 0 };
       if (checking.has(accountId)) return yield* Effect.fail(new PlanCheckFailed({ message: "A check is already running" }));
       checking.add(accountId);
+      const noteIdentity = accounts.identityNote(accountId);
       const report = yield* adapter.planUsage(context).pipe(
         Effect.ensuring(Effect.sync(() => checking.delete(accountId))),
         Effect.mapError((e) => new PlanCheckFailed({ message: e.message })),
       );
       if (report.available) yield* usage.recordPlanUsage(adapter.info.id, accountId, report);
+      if (report.identity !== undefined) yield* noteIdentity(report.identity);
       return { available: report.available, windows: report.windows.length };
     });
 };

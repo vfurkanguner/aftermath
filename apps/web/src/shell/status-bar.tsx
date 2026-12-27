@@ -1,4 +1,4 @@
-import type { Machine, McpServersList } from "@aftermath/contracts";
+import { type Account, accountSignedIn, type Machine, type McpServersList } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
@@ -17,7 +17,7 @@ import { openSettingsTab } from "@/settings/settings-store";
 import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { nextReset } from "@/usage/plan-math";
-import { selectedClaudeAccount } from "@/usage/selected-account";
+import { AUTO_CHECK_EVERY_MS, checkableAccounts, dueChecks } from "@/usage/auto-check";
 import { updateTile } from "./rail-update";
 import { useUpdatePutOff } from "./update-toast";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
@@ -239,7 +239,7 @@ function UsagePopover({
       </div>
       {accounts.length === 0 ? (
         <div data-testid="status-usage-empty" className="px-3 pt-1 pb-3 text-ui-sm text-text-muted">
-          No plan usage reported yet.
+          No agent is signed in.
         </div>
       ) : (
         <div data-testid="status-usage-accounts-list" className="min-h-0 max-h-128 overflow-y-auto">
@@ -261,7 +261,7 @@ function UsagePopover({
               </div>
               {a.meters.length === 0 ? (
                 <div data-testid="status-usage-no-reading" className="text-ui-xs text-text-muted">
-                  No usage reading yet
+                  {a.kind === "muse" ? "Muse does not report plan limits" : "No usage reading yet"}
                 </div>
               ) : (
                 a.meters.map((m) => <UsageMeterRow key={m.window} meter={m} />)
@@ -375,11 +375,10 @@ function UsageChip({ items, accounts, updatedAt, now }: {
 
 /** The plan windows and accounts the chip and its popover read, with a re-render at the next reset or wake. */
 function useUsage(): {
-  readonly accountId: string | undefined;
+  readonly due: ReadonlyArray<Account>;
   readonly items: UsageChipItem[];
   readonly accounts: UsageAccount[];
   readonly updatedAt: string | null;
-  readonly stale: boolean;
   readonly now: number;
 } {
   const limits = usePlanLimits();
@@ -403,23 +402,15 @@ function useUsage(): {
   }, [next, now]);
   const items = usageChipItems(accountList, rateLimits, now);
   const accounts = usageAccounts(accountList, rateLimits, now);
-  const selectedId = selectedClaudeAccount(accountList)?.id;
-  const selectedLimits = selectedId === undefined ? [] : rateLimits.filter((r) => r.accountId === selectedId);
-  const newestObserved = selectedLimits.reduce((max, r) => Math.max(max, Date.parse(r.observedAt) || 0), 0);
-  const anyExpired = selectedLimits.some((r) => r.resetsAt !== null && Date.parse(r.resetsAt) <= now);
-  const stale =
-    selectedId !== undefined &&
-    limits !== null &&
-    selectedLimits.length > 0 &&
-    (anyExpired || now - newestObserved > 5 * 60_000);
-  return { accountId: selectedId, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), stale, now };
+  const due = limits === null ? [] : dueChecks(accountList, rateLimits, now);
+  return { due, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), now };
 }
 
 export function StatusBar() {
   const remote = isRemoteWindow();
   const settings = useAppSettings();
   const usage = useUsage();
-  const { accountId } = usage;
+  const accountList = useAccounts();
   // `connectedAt` re-asks the lists after every (re)connect; `tick` after a refresh.
   const [connectedAt, setConnectedAt] = useState(0);
   useEffect(() => onConnected(() => Effect.sync(() => setConnectedAt(Date.now()))), []);
@@ -433,28 +424,31 @@ export function StatusBar() {
   const machines = useMachines();
   const firstProjectId = useFirstProjectId();
 
-  // When a Claude account's previously fetched plan data has expired or is older than 5 min,
-  // automatically refresh its current usage (throttled per account to at most once every 2 minutes).
-  // Never auto-probe an account that has no stored readings yet (e.g. before its first turn).
+  // Readings that expired or grew old are asked again (`dueChecks`), each account at most once per
+  // `AUTO_CHECK_EVERY_MS`; one whose login has no plan limits is not asked again by itself.
   useEffect(() => {
-    if (accountId === undefined || !usage.stale) return;
-    const last = autoCheckedRef.current.get(accountId) ?? 0;
-    if (Date.now() - last < 2 * 60_000) return;
-    autoCheckedRef.current.set(accountId, Date.now());
-    void checkPlanUsage(accountId);
-  }, [accountId, usage.stale]);
+    if (remote || !pageVisible()) return;
+    for (const account of usage.due) {
+      if (Date.now() - (autoCheckedRef.current.get(account.id) ?? 0) < AUTO_CHECK_EVERY_MS[account.kind]) continue;
+      autoCheckedRef.current.set(account.id, Date.now());
+      void checkPlanUsage(account.id).then((r) => {
+        if (r.ok && !r.value.available) autoCheckedRef.current.set(account.id, Number.POSITIVE_INFINITY);
+      });
+    }
+  }, [usage.due, remote]);
 
   const refresh = useCallback((): void => {
     setTick((t) => t + 1);
     if (!remote) void call((c) => c.CheckReleaseUpdate({}));
-    if (accountId === undefined) return;
-    // Usage's own "Check now": the plan watchers then carry the new share to the chip.
+    const targets = checkableAccounts(accountList);
+    if (targets.length === 0) return;
+    // Usage's own "Check now": the plan watchers then carry the new shares to the chip.
     const seq = ++refreshSeq.current;
     setRefreshing(true);
-    void checkPlanUsage(accountId).finally(() => {
+    void Promise.all(targets.map((a) => checkPlanUsage(a.id))).finally(() => {
       if (refreshSeq.current === seq) setRefreshing(false);
     });
-  }, [accountId, remote]);
+  }, [accountList, remote]);
 
   const warnings = sandboxWarnings(settings?.sandboxPathIssues);
   const keepingAwake = settings?.keepingAwake;

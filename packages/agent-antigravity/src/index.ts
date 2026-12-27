@@ -22,8 +22,10 @@ import {
   AgentError,
   type AgentAdapter,
   type AgentInfo,
+  FIVE_HOUR_MODEL_WINDOW_PREFIX,
   isAccountStrippedEnvKey,
   isAgentChildDeniedEnvKey,
+  MODEL_WINDOW_PREFIX,
   type PlanUsageReport,
   type PlanUsageWindow,
   PRIVATE_ENV_PREFIX,
@@ -124,8 +126,51 @@ export const antigravityEnv = (
   return { ...env, ...project, ...signInEnv(signIn), ...ctx.agentEnv };
 };
 
-/** `agy usage --json`, read tolerantly: any entry with a used share (or remaining fraction) is a window. */
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/** A window nobody has used yet reports the epoch as its reset: it has none. */
+const resetOf = (value: unknown): string | null => (typeof value === "string" && Date.parse(value) > 0 ? value : null);
+
+/**
+ * agy 1.5.22's own report: `command.data.groups`, each group a separate allowance with a 5-hour and
+ * a weekly bucket. Gemini's are the account's `five_hour` and `seven_day` windows; another group's
+ * ("Claude and GPT models") are windows of that group. `null` when the report has no groups.
+ */
+const groupWindows = (json: unknown): ReadonlyArray<PlanUsageWindow> | null => {
+  const root = asRecord(json);
+  const groups = asRecord(asRecord(root?.["command"])?.["data"])?.["groups"];
+  if (!Array.isArray(groups)) return null;
+  return groups.flatMap((g: unknown) => {
+    const group = asRecord(g);
+    const name = typeof group?.["name"] === "string" ? group["name"] : "";
+    const buckets = Array.isArray(group?.["buckets"]) ? (group["buckets"] as ReadonlyArray<unknown>) : [];
+    return buckets.flatMap((b): PlanUsageWindow[] => {
+      const bucket = asRecord(b);
+      const left = bucket?.["remaining_fraction"];
+      if (bucket === null || bucket["disabled"] === true || typeof left !== "number" || !Number.isFinite(left)) return [];
+      const id = String(bucket["id"] ?? "");
+      const length = bucket["window"] === "5h" || id.endsWith("-5h") ? "5h" : bucket["window"] === "weekly" || id.endsWith("-weekly") ? "weekly" : null;
+      if (length === null) return [];
+      const gemini = id.startsWith("gemini") || /gemini/i.test(name);
+      const label = name.replace(/ models$/i, "").slice(0, 60) || "Other models";
+      const window = gemini
+        ? length === "5h" ? "five_hour" : "seven_day"
+        : `${length === "5h" ? FIVE_HOUR_MODEL_WINDOW_PREFIX : MODEL_WINDOW_PREFIX}${label}`;
+      const used = Math.round(100 - Math.min(1, Math.max(0, left)) * 100);
+      // A sliver left is not used up.
+      return [{ window, usedPct: left > 0 ? Math.min(99, used) : used, resetsAt: resetOf(bucket["reset_time"]) }];
+    });
+  });
+};
+
+/**
+ * `agy usage --json` as plan windows: its groups (`groupWindows`), else, for a shape this build does
+ * not know, read tolerantly: any entry with a used share (or remaining fraction) is a window.
+ */
 export const usageWindows = (json: unknown): ReadonlyArray<PlanUsageWindow> => {
+  const grouped = groupWindows(json);
+  if (grouped !== null) return grouped;
   const windows: PlanUsageWindow[] = [];
   const visit = (value: unknown, label: string, depth: number): void => {
     if (depth > 6 || windows.length >= 20) return;
@@ -210,7 +255,9 @@ export const makeAntigravityAdapter = (opts: AntigravityAdapterOptions = {}): Ag
         } catch {
           throw new Error("agy usage did not answer in JSON (it needs Antigravity 1.5.22 or later)");
         }
-        return { available: true, windows: usageWindows(json), extraUsage: null } satisfies PlanUsageReport;
+        const windows = usageWindows(json);
+        if (windows.length === 0) throw new Error("agy usage reported no plan allowance");
+        return { available: true, windows, extraUsage: null } satisfies PlanUsageReport;
       },
       catch: (error) => new AgentError({ message: error instanceof Error ? error.message : String(error) }),
     });

@@ -346,7 +346,7 @@ describe("Codex adapter against a fake app-server", () => {
     expect(aftermathKey.spawns).toHaveLength(0);
 
     const plan = new FakeAppServer()
-      .on("account/read", () => ({ account: { type: "chatgpt", planType: "plus" } }))
+      .on("account/read", () => ({ account: { type: "chatgpt", email: "a@example.com", planType: "plus" } }))
       .on("account/rateLimits/read", () => ({
         rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 4102444800 }, secondary: { usedPercent: 40, windowDurationMins: 10080 } },
       }));
@@ -355,6 +355,7 @@ describe("Codex adapter against a fake app-server", () => {
       { window: "five_hour", usedPct: 12, resetsAt: "2100-01-01T00:00:00.000Z" },
       { window: "seven_day", usedPct: 40, resetsAt: null },
     ]);
+    expect(planReport.identity).toEqual({ email: "a@example.com", plan: "plus" });
     expect(plan.closed).toBe(true);
   });
 });

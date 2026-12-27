@@ -9,8 +9,8 @@
 //    month; the status bar's usage chip reads "70%".
 //  - plan-left-every-theme: the cards in all themes; each meter's fill is the text colour, or its
 //    status token's when warning or danger, and the "% left" text reads on the card (4.5:1).
-//  - plan-chip-follows-selected-account (owner request 2026-12-11): the sidebar's account and
-//    the usage chip show the account picked last in the composer, never another's: a new account
+//  - plan-chip-follows-selected-account (owner request 2026-12-11; the sidebar's account is
+//    Aftermath's own and does not follow): the usage chip shows the account picked last in the composer, never another's: a new account
 //    without data reads "—", its Check now fills it (its own numbers, set by the scripted agent's
 //    per-account override), the Usage panel marks it "Current", the choice survives a restart,
 //    and picking the first account again brings its numbers back.
@@ -43,7 +43,8 @@ const row = (scope: Page | Locator, window: string): Locator =>
 
 /** The status bar usage chip's 5-hour figure for the selected Claude account ("70%", "—" before any reading). */
 const fiveHourOf = (page: Page): Locator => page.getByTestId("usage-five-hour-text");
-const accountNameOf = (page: Page): Locator => page.getByTestId("sidebar-account-name");
+/** The sidebar's account is Aftermath's own, never an agent's: picking one here leaves it as it was. */
+const sidebarAccountOf = (page: Page): Locator => page.getByTestId("sidebar-account-name");
 
 /** Picks `name` in a new draft's composer account picker. */
 async function pickInComposer(page: Page, name: string | RegExp): Promise<void> {
@@ -69,7 +70,7 @@ test("plan-left-no-data-then-check", async () => {
   const { page } = await launchTracked(tr, homeOf(tr));
   // The selected account has no data yet: the usage chip reads "—".
   await expect(fiveHourOf(page)).toHaveText("—", { timeout: UI_MS });
-  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
+  await expect(sidebarAccountOf(page)).not.toHaveText(DEFAULT_ACCOUNT_NAME);
   await screenshot(page, t, "bar-no-data");
   await openUsageFromStatusBar(page);
   const empty = page.getByTestId("usage-plan-empty").first();
@@ -169,17 +170,17 @@ test("plan-chip-follows-selected-account", async () => {
   // The first account has data (the default scripted windows).
   const first = await openUsageAndCheck(page);
   const firstId = (await first.getAttribute("data-testid"))!.replace("rate-limits-account-", "");
-  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
+  await expect(sidebarAccountOf(page)).not.toHaveText(DEFAULT_ACCOUNT_NAME);
   await expect(fiveHourOf(page)).toHaveText("70%");
 
   // A second account, its own windows (weekly 90 % left, 5-hour 95 %), not checked yet.
   const b = await createAccount(page, "B", { shareSetup: false });
   writeFileSync(join(b.configDir!, PLAN_USAGE_OVERRIDE_FILE), JSON.stringify({ seven_day: 10, five_hour: 5 }));
 
-  // Picking B in the composer: the sidebar's account and the usage chip follow at once, and never shows the first account's numbers.
+  // Picking B in the composer: the usage chip follows at once, and never shows the first account's numbers.
   await pickInComposer(page, /^B$/);
-  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("—");
+  await expect(fiveHourOf(page)).toHaveText("—", { timeout: UI_MS });
+  await expect(sidebarAccountOf(page)).not.toHaveText("B");
   await screenshot(page, t, "picked-b-no-data");
 
   // The Usage panel keeps every account and marks B "In use"; B's Check now fills the chip live.
@@ -194,25 +195,23 @@ test("plan-chip-follows-selected-account", async () => {
   await expect(fiveHourOf(page)).toHaveText("95%", { timeout: UI_MS });
   await screenshot(page, t, "b-checked");
 
-  // A restart keeps the selection (and the stored limits): the sidebar still reads B.
+  // A restart keeps the selection (and the stored limits): the chip still reads B's.
   env = await relaunchP10(tr, env);
   page = env.page;
-  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("95%");
+  await expect(fiveHourOf(page)).toHaveText("95%", { timeout: UI_MS });
   await screenshot(page, t, "after-restart");
 
   // Use on the other row switches to it, as its own row says at once; then back to B.
   await openUsageFromStatusBar(page);
   await page.getByTestId(`usage-use-${firstId}`).click();
   await expect(page.getByTestId(`rate-limits-account-${firstId}`)).toHaveAttribute("data-current", "true", { timeout: UI_MS });
-  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME, { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("70%", { timeout: UI_MS });
   await page.getByTestId(`usage-use-${b.id}`).click();
-  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("95%", { timeout: UI_MS });
 
   // Picking the first account again brings its numbers back.
   await pickInComposer(page, DEFAULT_ACCOUNT_NAME);
-  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME, { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("70%");
+  await expect(fiveHourOf(page)).toHaveText("70%", { timeout: UI_MS });
   await screenshot(page, t, "picked-first-again");
   evidence(t, { firstId, b: b.id, empty: "—", bFiveHour: "95%", persistedAcrossRestart: true });
 });

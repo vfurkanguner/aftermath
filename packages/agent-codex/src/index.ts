@@ -941,7 +941,13 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
             usedPct: s.usedPct,
             resetsAt: s.resetsAt,
           }));
-          return { available: true, windows, extraUsage: null } satisfies PlanUsageReport;
+          const { email, planType } = read.account;
+          return {
+            available: true,
+            windows,
+            extraUsage: null,
+            identity: { email: email ?? null, plan: planType ?? null },
+          } satisfies PlanUsageReport;
         } finally {
           client.close();
         }

@@ -107,6 +107,11 @@ export interface AccountServiceShape {
   /** No write and no `changes` frame when nothing changes (a turn may report `ok` each time). */
   readonly markStatus: (id: string, status: AccountStatus, credentialWarning?: boolean) => Effect.Effect<void>;
   /**
+   * Takes who a usage check finds signed in (Codex: its status command names nobody). Asked for
+   * before the check runs: a login or logout opened meanwhile makes the answer stale, and drops it.
+   */
+  readonly identityNote: (id: string) => (who: { readonly email: string | null; readonly plan: string | null }) => Effect.Effect<void>;
+  /**
    * A Claude account's turns run (or no longer run) on a stored API key. While they do, a login
    * check never marks it as needing a sign-in: the CLI's own login is not what it runs on.
    */
@@ -236,6 +241,8 @@ export const accountServiceLayer = (
       const identityCheckedEpoch = new Map<string, number>();
       /** Accounts with a background identity-only check currently in flight. */
       const inFlightIdentity = new Set<string>();
+      /** Unprobed (`unknown`) accounts this start's check found no login for (`Account.signedOut`). */
+      const signedOut = new Set<string>();
 
       const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
 
@@ -261,6 +268,7 @@ export const accountServiceLayer = (
         managed: row.managed,
         shareSetup: row.shareSetup,
         status: row.status,
+        ...(row.status === "unknown" && signedOut.has(row.id) ? { signedOut: true } : {}),
         statusAt: row.statusAt,
         credentialWarning: row.credentialWarning,
         links: links.get(row.id) ?? [],
@@ -593,7 +601,7 @@ export const accountServiceLayer = (
             if (
               status !== "ok" ||
               !isLive(row) ||
-              row.kind !== "claude" ||
+              row.kind === "muse" ||
               identities.has(id) ||
               inFlightIdentity.has(id) ||
               identityCheckedEpoch.get(id) === epoch
@@ -620,7 +628,13 @@ export const accountServiceLayer = (
           const row = yield* liveRowOf(id);
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           const command = authCommand(account, "status", registry.get(row.kind).accountRecipe, config);
+          const noteSignedOut = Effect.suspend(() => {
+            if (mode !== "promote-ok" || signedOut.has(id) || rows.get(id)?.status !== "unknown") return Effect.void;
+            signedOut.add(id);
+            return PubSub.publish(hub, liveList()).pipe(Effect.asVoid);
+          });
           if (command === null) {
+            yield* noteSignedOut;
             log("check skipped (no CLI may run)");
             return toAccount(row);
           }
@@ -629,7 +643,8 @@ export const accountServiceLayer = (
           const status = yield* Effect.promise(() => runAuthStatus(command, row.kind));
           const { ok } = status;
           // `auth status` reports no name: the login's own cached profile does (same email only).
-          const identity =
+          const known = identities.get(id) ?? null;
+          const read =
             status.identity === null || status.identity.email === null || row.kind !== "claude"
               ? status.identity
               : {
@@ -638,9 +653,18 @@ export const accountServiceLayer = (
                     loginName(row.configDir ?? homedir(), status.identity!.email!),
                   ),
                 };
+          // Codex's status names no one: keep who its usage check found (`identityNote`).
+          const identity =
+            row.kind === "codex" && read !== null && read.email === null && known !== null && known.email !== null
+              ? { ...read, email: known.email, plan: known.plan }
+              : read;
           // A background read or an inconclusive timeout/spawn error changes nothing: keep last real status.
-          if ((mode !== "full" && !ok) || status.inconclusive === true) return yield* get(id);
-          const known = identities.get(id) ?? null;
+          if ((mode !== "full" && !ok) || status.inconclusive === true) {
+            // Asked once per login: a turn that reports `ok` must not start another CLI each time.
+            if (row.kind !== "claude" && (identityEpochs.get(id) ?? 0) === epoch) identityCheckedEpoch.set(id, epoch);
+            if (status.inconclusive !== true || status.missing === true) yield* noteSignedOut;
+            return yield* get(id);
+          }
           // A login or logout terminal opened meanwhile (or the account went): this read may be
           // of the old login, so it leaves both identity and status to the check that follows.
           const current = (identityEpochs.get(id) ?? 0) === epoch && isLive(rows.get(id));
@@ -661,6 +685,18 @@ export const accountServiceLayer = (
           }
           return yield* get(id);
         });
+
+      const identityNote: AccountServiceShape["identityNote"] = (id) => {
+        const epoch = identityEpochs.get(id) ?? 0;
+        return ({ email, plan }) =>
+          Effect.suspend(() => {
+            if (email === null || !isLive(rows.get(id)) || (identityEpochs.get(id) ?? 0) !== epoch) return Effect.void;
+            const known = identities.get(id);
+            if (known?.email === email && known.plan === plan) return Effect.void;
+            identities.set(id, { name: null, orgName: null, authMethod: known?.authMethod ?? null, email, plan });
+            return PubSub.publish(hub, liveList()).pipe(Effect.asVoid);
+          });
+      };
 
       const markApiKey: AccountServiceShape["markApiKey"] = (id, inUse) =>
         Effect.gen(function* () {
@@ -749,6 +785,7 @@ export const accountServiceLayer = (
         relink,
         checkLogin,
         markStatus,
+        identityNote,
         markApiKey,
         changes,
         configDirs,
