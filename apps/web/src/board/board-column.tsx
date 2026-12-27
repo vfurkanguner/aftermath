@@ -141,23 +141,34 @@ export const BoardColumn = memo(function BoardColumn({
   lanes?: readonly BoardColumnDef[];
 }) {
   const stageIds = useColumnIds(projectId, column);
+  const testStageIds = useColumnIds(projectId, "test");
   const stageIndicator = useDropIndicator(projectId, column);
+  const testIndicator = useDropIndicator(projectId, "test");
   // P7b: a stage split into several columns shows each its own cards; the stage's first column
   // also takes the cards whose column is gone, its goals, its groups and its `+`.
   const custom = lane !== undefined && lanes !== undefined;
   const firstOfStage = !custom || lanes.find((c) => c.countsAs === column) === lane;
+  // Unified Verify: when there is no separate `test` column, the first `review` column (`Verify`)
+  // renders cards and goals from both `review` and `test` stages together.
+  const unifiedVerify = column === "review" && firstOfStage && (!custom || !lanes.some((c) => c.countsAs === "test"));
   const laneKey = useBoardSelect(
     projectId,
     (lists, card) => (custom ? laneKeyOf(lists[column], lanes, lane, (id) => card(id)?.columnId) : ""),
     custom,
   );
-  const ids = useMemo(() => (!custom ? stageIds : laneKey === "" ? NO_IDS : laneKey.split("\n")), [custom, stageIds, laneKey]);
-  const indicator =
+  const reviewIds = useMemo(() => (!custom ? stageIds : laneKey === "" ? NO_IDS : laneKey.split("\n")), [custom, stageIds, laneKey]);
+  const ids = useMemo(
+    () => (unifiedVerify && testStageIds.length > 0 ? [...reviewIds, ...testStageIds] : reviewIds),
+    [unifiedVerify, reviewIds, testStageIds],
+  );
+  const testIdSet = useMemo(() => (unifiedVerify && testStageIds.length > 0 ? new Set(testStageIds) : null), [unifiedVerify, testStageIds]);
+  const ownIndicator =
     stageIndicator === null || !custom
       ? stageIndicator
       : (stageIndicator.columnId ?? resolveCardColumn(lanes, column, undefined)?.id) === lane.id
         ? stageIndicator
         : null;
+  const indicator = ownIndicator ?? (unifiedVerify ? testIndicator : null);
   const { ref } = useDroppable({
     id: lane === undefined ? column : laneDropId(lane),
     type: "column",
@@ -178,7 +189,10 @@ export const BoardColumn = memo(function BoardColumn({
       !filterActive
         ? ids.length
         : shownCount(
-            custom ? lists[column].filter((id) => resolveCardColumn(lanes, column, card(id)?.columnId)?.id === lane.id) : lists[column],
+            [
+              ...(custom ? lists[column].filter((id) => resolveCardColumn(lanes, column, card(id)?.columnId)?.id === lane.id) : lists[column]),
+              ...(unifiedVerify ? lists.test : []),
+            ],
             (id) => card(id)?.title,
             query,
             goal,
@@ -193,7 +207,14 @@ export const BoardColumn = memo(function BoardColumn({
   // its own column). One string, so the column re-renders only when that set changes.
   const goals = useGoalIds(projectId);
   const hasGoals = firstOfStage && goals.length > 0;
-  const parentKey = useBoardSelect(projectId, (_lists, card) => (hasGoals ? goalsInColumn(goals, column, card).join("\n") : ""), hasGoals);
+  const parentKey = useBoardSelect(
+    projectId,
+    (_lists, card) =>
+      hasGoals
+        ? (unifiedVerify ? [...goalsInColumn(goals, "review", card), ...goalsInColumn(goals, "test", card)] : goalsInColumn(goals, column, card)).join("\n")
+        : "",
+    hasGoals,
+  );
   const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
   const hasParents = parents.length > 0;
   const parentShown = useBoardSelect(
@@ -239,17 +260,19 @@ export const BoardColumn = memo(function BoardColumn({
     [isDone, doneKey, parents, ids],
   );
   // The indicator's index counts the stage's cards (the dragged one left out); a split stage's
-  // column counts its own cards before that place.
-  const laneIndex = useMemo(
-    () =>
-      indicator === null || !custom
-        ? (indicator?.index ?? -1)
-        : stageIds
-            .filter((id) => id !== indicator.cardId)
-            .slice(0, indicator.index)
-            .filter((id) => ids.includes(id)).length,
-    [indicator, custom, stageIds, ids],
-  );
+  // column counts its own cards before that place. In unified Verify, a drop into the `test`
+  // sub-stage offsets past the `review` cards shown above it.
+  const laneIndex = useMemo(() => {
+    if (indicator === null) return -1;
+    if (unifiedVerify && indicator.column === "test") {
+      return reviewIds.filter((id) => id !== indicator.cardId).length + indicator.index;
+    }
+    if (!custom) return indicator.index;
+    return stageIds
+      .filter((id) => id !== indicator.cardId)
+      .slice(0, indicator.index)
+      .filter((id) => reviewIds.includes(id)).length;
+  }, [indicator, unifiedVerify, custom, stageIds, reviewIds]);
   const mounted = useMountedCount(entries.length);
   // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
   const loaded = useBoardReady(projectId);
@@ -287,7 +310,7 @@ export const BoardColumn = memo(function BoardColumn({
             {columnCountText(shown, ids.length)}
           </span>
         </span>
-        {column === "test" && firstOfStage ? <FlakyBadge projectId={projectId} /> : null}
+        {(column === "test" || unifiedVerify) && firstOfStage ? <FlakyBadge projectId={projectId} /> : null}
         <ColumnMachinePicker projectId={projectId} stage={column} columnId={lane?.id ?? column} variant="header" />
         {(column === "backlog" || column === "todo") && firstOfStage ? (
           <NewCard projectId={projectId} column={column} label={label} />
@@ -335,7 +358,11 @@ export const BoardColumn = memo(function BoardColumn({
         {rendered.map(({ id, goal: isGoal }, i) => (
           <Fragment key={id}>
             {i === lineAt ? <DropLine /> : null}
-            {isGoal ? <ParentCard projectId={projectId} goalId={id} /> : <BoardCard projectId={projectId} id={id} column={column} />}
+            {isGoal ? (
+              <ParentCard projectId={projectId} goalId={id} />
+            ) : (
+              <BoardCard projectId={projectId} id={id} column={testIdSet?.has(id) ? "test" : column} />
+            )}
           </Fragment>
         ))}
         {lineAt >= rendered.length ? <DropLine /> : null}

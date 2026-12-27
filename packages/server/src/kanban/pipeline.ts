@@ -348,7 +348,7 @@ export const UNCHANGED_SINCE_REVIEW_LINE = "Unchanged since the last review → 
 export const UNCHANGED_SINCE_REVIEW_COPY = "Not reviewed again: the content is unchanged since the last review asked for changes.";
 
 /** Card activity of the automatic moves (exact copy). */
-export const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
+export const REVIEW_APPROVED_LINE = "Review approved → Verify (e2e)";
 export const fixRunLine = (cause: "review" | "test", round: number, limit: number): string =>
   `${cause === "review" ? "Review requested changes" : "Tests failed"} → fix run ${round}/${limit}`;
 /** The line is the same whatever the limit (the limit shows in the fix lines before it). */
@@ -482,7 +482,7 @@ export const approvalSnapshot = (
 export { DIFF_GATES_UNREAD_COPY };
 /** An agent's move into Test (e2e) or Done with no approval of the card's current changes. */
 export const MOVE_NEEDS_APPROVAL_COPY =
-  "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.";
+  "The card's current changes have no approved review: move it to Verify (`review`), and the pipeline takes it on from there.";
 /** Card activity of a gate's stop (exact copy). */
 export const RULE_FILE_LINE = "Rule files changed → waiting for the owner";
 export const RULE_FILES_ACCEPTED_LINE = "Rule files let through by the owner";
@@ -521,7 +521,7 @@ export const secretInTestCopy = (hits: ReadonlyArray<SecretHit>): string =>
 
 /** The harness's gate message: a secret pattern in generated output only (still blocking). */
 export const secretInGeneratedCopy = (hits: ReadonlyArray<SecretHit>): string =>
-  `The secret gate found a secret pattern only in generated output (${named(hits.map((h) => `${h.file}:${h.line} (${h.kind}, ${h.masked})`))}); the card stays out of Test (e2e) and Done until the owner looks.`;
+  `The secret gate found a secret pattern only in generated output (${named(hits.map((h) => `${h.file}:${h.line} (${h.kind}, ${h.masked})`))}); the card stays out of Verify (e2e) and Done until the owner looks.`;
 
 /** The fix step's prompt source for test fixtures: replace each with a value no scanner reads as a key. */
 export const secretInTestReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
@@ -1051,7 +1051,7 @@ export const testTurnChangedFinding = (paths: ReadonlyArray<string>): string =>
   `the test turn changed product code: ${named(paths)}`;
 
 /** Card activity of a suite settle that sent the card to Code Review (exact copy). */
-export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Verify (review)";
 
 /**
  * Harness 2026-12-13 ("Unreviewed product code → Code Review" never started the review): whether

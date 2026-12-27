@@ -530,7 +530,7 @@ export const TYPE_UNSET_ASK = `${CARD_TYPE_HEADING} this card has none yet. From
 /** A bug card's run: what its done needs. */
 export const BUG_RUN_ASK = `${CARD_TYPE_HEADING} bug. It is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with ${BUG_TEST_TOOL_NAME}. The review cannot approve the card without it.`;
 /** A chore's run. */
-export const CHORE_RUN_NOTE = `${CARD_TYPE_HEADING} chore. It should change no behaviour. Unless it touches strict paths, it takes the light review path (no Test (e2e) step).`;
+export const CHORE_RUN_NOTE = `${CARD_TYPE_HEADING} chore. It should change no behaviour. Unless it touches strict paths, it takes the light review path (no e2e test step).`;
 
 /** The section a card's implement, continue or fix run gets about its type, or null (a feature). */
 export const runTypeSection = (p: { readonly type: CardType | null; readonly kind: CardKind | null; readonly bugProof: BugProof | null }): string | null => {
@@ -548,7 +548,7 @@ export const runTypeSection = (p: { readonly type: CardType | null; readonly kin
  */
 export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | null): string | null =>
   type === "chore" && risk?.level === "light" && risk.reasons.includes(CHORE_LIGHT_REASON)
-    ? "This card is a chore, so it takes the light path with no Test (e2e) step on that word alone. Check that the change really changes no behaviour (refactoring, tests, docs or infrastructure). A change in what the app or server does is a major finding: the card is not a chore and needs its e2e step."
+    ? "This card is a chore, so it takes the light path with no e2e test step on that word alone. Check that the change really changes no behaviour (refactoring, tests, docs or infrastructure). A change in what the app or server does is a major finding: the card is not a chore and needs its e2e step."
     : null;
 
 /** The review prompt's bug section, given the fenced proof (`fence` quotes agent output as data). */

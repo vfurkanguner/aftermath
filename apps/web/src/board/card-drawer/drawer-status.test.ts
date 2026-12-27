@@ -43,7 +43,7 @@ describe("drawer-status: the header's one status line", () => {
 
   test("a running card says how long its live run has run", () => {
     const s = drawerStatus(card({ column: "test", badge: "running" }), [run("running", "2026-12-10T11:48:00.000Z")], rounds, NOW);
-    expect(s).toMatchObject({ column: "Test (e2e)", tone: "running", extra: "12 m" });
+    expect(s).toMatchObject({ column: "Verify", tone: "running", extra: "12 m" });
   });
 
   test("a card stuck on its rounds is the owner's turn, with the rounds used", () => {

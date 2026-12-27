@@ -75,3 +75,10 @@ export const moveColumn = <C extends { readonly countsAs: string }>(columns: Rea
   next.splice(to, 0, moved);
   return next;
 };
+
+/** Whether `column` is the Verify column that also shows the `test` stage (a board with no Test column). */
+export const showsTestStage = (
+  columns: ReadonlyArray<{ readonly id: string; readonly countsAs: string }>,
+  column: { readonly id: string } | undefined,
+): boolean =>
+  column !== undefined && !columns.some((c) => c.countsAs === "test") && columns.find((c) => c.countsAs === "review")?.id === column.id;

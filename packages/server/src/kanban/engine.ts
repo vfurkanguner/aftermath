@@ -50,7 +50,7 @@ import {
   UNDONE_BY_OWNER_COPY,
   BOARD_AGENT_RUN_DEPTH_KEY,
   BOARD_AGENTS_MANAGE_CARDS_KEY,
-  BOARD_COLUMN_LABELS,
+  BOARD_STAGE_LABELS,
   BOARD_MAX_RUNNING_KEY,
   BOARD_MAX_TEST_RUNS_KEY,
   MAX_TEST_RUNS_DEFAULT,
@@ -1308,7 +1308,7 @@ export interface MergeHooks {
  */
 export const MERGE_TO_DONE_REFUSED_COPY =
   "The card is in the merge queue: it moves to Done only once its branch is on the base. " +
-  "To take it out, move it to Code Review or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
+  "To take it out, move it to Verify or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
   "the owner can \"Mark merged and close\" (move it to Done from the owner's chat, or the card's menu).";
 
 /** AFT-581: "Mark merged and close" on a card in Code Review or Test whose work is not in its base. */
@@ -7983,14 +7983,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (from !== agent.expectFrom) {
                 return yield* Effect.fail(
                   new AgentMoveRefused({
-                    message: `The card moved meanwhile: it is now in ${BOARD_COLUMN_LABELS[from]}. Nothing was changed.`,
+                    message: `The card moved meanwhile: it is now in ${BOARD_STAGE_LABELS[from]}. Nothing was changed.`,
                   }),
                 );
               }
               if (toColumn === from) {
                 return yield* Effect.fail(
                   new AgentMoveRefused({
-                    message: from === "merge" ? MERGE_TO_DONE_REFUSED_COPY : `The card is already in ${BOARD_COLUMN_LABELS[from]}.`,
+                    message: from === "merge" ? MERGE_TO_DONE_REFUSED_COPY : `The card is already in ${BOARD_STAGE_LABELS[from]}.`,
                   }),
                 );
               }

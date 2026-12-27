@@ -758,7 +758,12 @@ export async function dragCard(
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
   const cardId = await card(page, title).getAttribute("data-card-id", { timeout: UI_TIMEOUT_MS });
-  const fromColumn = await card(page, title).getAttribute("data-column", { timeout: UI_TIMEOUT_MS });
+  // The column it is shown in: Verify (`review`) also shows the cards in `test`.
+  const fromColumn = await card(page, title).evaluate(
+    (el) => el.closest('[data-testid="board-column"]')?.getAttribute("data-column") ?? null,
+    undefined,
+    { timeout: UI_TIMEOUT_MS },
+  );
   if (cardId === null || fromColumn === null) throw new Error(`dragCard: ${title} has no id or column`);
   // Press in the strip's calm middle, on the handle itself: the strip and the source's column are
   // scrolled before the press (`centreForPress`), nothing may move, and the

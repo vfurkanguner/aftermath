@@ -1,7 +1,7 @@
 import {
   ARCHIVE_LABEL,
   BOARD_COLUMN_LABELS,
-  BOARD_COLUMNS,
+  BOARD_DISPLAY_COLUMNS,
   type BoardColumn,
   CARD_PRIORITIES,
   CARD_PRIORITY_LABELS,
@@ -9,6 +9,7 @@ import {
   CARD_TYPES,
   type CardPriority,
   type CardType,
+  displayColumnOf,
 } from "@aftermath/contracts";
 import { forwardRef, memo, type ComponentProps } from "react";
 import {
@@ -56,6 +57,9 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
  * button: a board of 200 cards mounts no menu machinery until one is opened. On close, focus
  * goes back to the card (`onClosed`).
  */
+const RUN_E2E_TESTS = "Run e2e tests";
+const REVIEW_AGAIN = "Back to review";
+
 export const MoveMenu = memo(function MoveMenu({
   cardId,
   column,
@@ -113,7 +117,7 @@ export const MoveMenu = memo(function MoveMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger data-testid="card-move-to">Move to</DropdownMenuSubTrigger>
           <DropdownMenuSubContent data-testid="card-move-columns">
-            {BOARD_COLUMNS.filter((c) => c !== column).map((c) => (
+            {BOARD_DISPLAY_COLUMNS.filter((c) => c !== displayColumnOf(column)).map((c) => (
               <DropdownMenuItem
                 key={c}
                 data-testid="card-move-target"
@@ -125,6 +129,17 @@ export const MoveMenu = memo(function MoveMenu({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {/* Verify is one column with two stages: the step between them is asked for by name. */}
+        {column === "review" ? (
+          <DropdownMenuItem data-testid="card-menu-run-e2e" onSelect={() => requestMove(cardId, "test", 0)}>
+            {RUN_E2E_TESTS}
+          </DropdownMenuItem>
+        ) : null}
+        {column === "test" ? (
+          <DropdownMenuItem data-testid="card-menu-review-again" onSelect={() => requestMove(cardId, "review", 0)}>
+            {REVIEW_AGAIN}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger data-testid="card-menu-priority">{FIELDS_COPY.priority}</DropdownMenuSubTrigger>
           <DropdownMenuSubContent data-testid="card-menu-priorities">

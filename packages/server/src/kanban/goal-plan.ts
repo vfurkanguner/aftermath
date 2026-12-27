@@ -1,5 +1,5 @@
 import {
-  BOARD_COLUMN_LABELS,
+  BOARD_STAGE_LABELS,
   type BoardColumn,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_TITLE_MAX,
@@ -61,7 +61,7 @@ export const planLoopText = (titles: ReadonlyArray<string>): string =>
   `The dependencies make a loop: ${titles.map((t) => `“${t}”`).join(" → ")}.`;
 export const planCardIdText = (n: number): string => `Card ${n}: cardId must name a card of this goal (once per plan).`;
 export const planStartedText = (n: number, title: string, column: BoardColumn): string =>
-  `Card ${n}: “${title}” has started (${BOARD_COLUMN_LABELS[column]}): a plan never edits a card that has started. Leave it out, or add a new card.`;
+  `Card ${n}: “${title}” has started (${BOARD_STAGE_LABELS[column]}): a plan never edits a card that has started. Leave it out, or add a new card.`;
 export const planCardIdFirstText = (n: number): string =>
   `Card ${n}: cardId adjusts an existing card, which only a re-plan does (this goal has no cards yet).`;
 export const planFullText = (max: number, existing: number, adding: number): string =>
@@ -266,7 +266,7 @@ export const planningPrompt = (p: {
     const rows = p.children
       .map(
         (c) =>
-          `- id ${c.id} · ${hasStarted(c) ? `started (${BOARD_COLUMN_LABELS[c.column]})` : `not started (${BOARD_COLUMN_LABELS[c.column]})`} · ${c.title}${c.dependsOn.length > 0 ? ` · waits on ${c.dependsOn.join(", ")}` : ""}`,
+          `- id ${c.id} · ${hasStarted(c) ? `started (${BOARD_STAGE_LABELS[c.column]})` : `not started (${BOARD_STAGE_LABELS[c.column]})`} · ${c.title}${c.dependsOn.length > 0 ? ` · waits on ${c.dependsOn.join(", ")}` : ""}`,
       )
       .join("\n");
     lines.push(`${CHILDREN_NOTICE}\n${fenced(rows)}`);

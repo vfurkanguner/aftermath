@@ -6,6 +6,7 @@ import {
   BOARD_COLUMN_ACTIONS,
   BOARD_COLUMN_EFFORTS,
   BOARD_COLUMN_LABELS,
+  BOARD_STAGE_LABELS,
   BOARD_COLUMN_NAME_MAX,
   BOARD_COLUMN_WIP_MAX,
   BOARD_COLUMNS,
@@ -32,7 +33,7 @@ import { cachedMachine, useKnownMachinesVersion, useProjectPlacement } from "@/d
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { ColumnMachinePicker } from "../column-machine-picker";
-import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId } from "./columns-view";
+import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId, showsTestStage } from "./columns-view";
 import { useBoardSettingsData } from "./board-settings-data";
 import { HINT, NATIVE_SELECT, ResetLink, Row, SavedMark, Stepper, useDirty, useSavedFlash } from "./rows";
 
@@ -215,7 +216,7 @@ function ColumnList({
                 <span className="truncate text-ui-base font-medium text-text">{c.name}</span>
                 <span className="flex shrink-0 items-center gap-1 text-ui-sm text-text-muted">
                   <Icon name={STAGE_ICON[c.countsAs]} size="sm" aria-hidden="true" />
-                  {BOARD_COLUMN_LABELS[c.countsAs]}
+                  {(c.countsAs === "test" ? BOARD_STAGE_LABELS : BOARD_COLUMN_LABELS)[c.countsAs]}
                 </span>
               </span>
               <span className="flex items-center gap-1.5 truncate text-ui-sm text-text-muted">
@@ -251,6 +252,7 @@ const COLUMN_COPY = {
   agent: "Agent",
   runsWith: "Runs with",
   machine: "Machine",
+  testMachine: "E2E test machine",
   boardDefault: "The board's agent",
   promptPlaceholder: "Tell the agent what to do with a card in this column. Leave empty to use the default.",
   insert: "Insert",
@@ -421,7 +423,7 @@ function ColumnPage({
               >
                 {BOARD_COLUMNS.map((s) => (
                   <option key={s} value={s}>
-                    {BOARD_COLUMN_LABELS[s]}
+                    {BOARD_STAGE_LABELS[s]}
                   </option>
                 ))}
               </select>
@@ -442,6 +444,12 @@ function ColumnPage({
             {editing !== null && placementStageFor(draft.countsAs) !== null ? (
               <Row label={COLUMN_COPY.machine}>
                 <ColumnMachinePicker projectId={projectId} stage={draft.countsAs} columnId={id} variant="setting" />
+              </Row>
+            ) : null}
+            {/* With no Test column, Verify is where the e2e tests' machine is set. */}
+            {editing !== null && showsTestStage(columns, original) ? (
+              <Row label={COLUMN_COPY.testMachine}>
+                <ColumnMachinePicker projectId={projectId} stage="test" columnId="test" variant="setting" />
               </Row>
             ) : null}
           </Section>

@@ -11,8 +11,8 @@ export const RISK_COPY = {
   policy: (level: RiskLevel | null) => (level === null ? "Policy's level" : `Policy's level (${RISK_LEVEL_LABELS[level]})`),
   raisedTo: (level: RiskLevel) => `Raise to ${RISK_LEVEL_LABELS[level]}`,
   path: {
-    light: "Light: a review for blockers only, no follow-up card, no Test (e2e) step; the merge check still runs",
-    normal: "Normal: the full review, Test (e2e) and merge check",
+    light: "Light: a review for blockers only, no follow-up card, no e2e test step; the merge check still runs",
+    normal: "Normal: the full review, e2e tests and merge check",
     strict: "Strict: the full path with the test-writing turn always on",
   } satisfies Record<RiskLevel, string>,
   ownerApproval: "Waits for your Merge once its tests pass",

@@ -151,7 +151,7 @@ const expectApprovedIntoTest = (d: { card: { column: string; badge: string | nul
   expect(d.card.column).toBe("test");
   expect(d.card.badge).toBe("test-error");
   expect(d.lastError).toBe(SET_UP_E2E_COPY);
-  expect(d.activity.map((a) => a.text)).toContain("Review approved → Test (e2e)");
+  expect(d.activity.map((a) => a.text)).toContain("Review approved → Verify (e2e)");
 };
 
 /** The title of a thread of the project, read from the workspace. */
@@ -721,7 +721,7 @@ test("pipeline-review-approval-saved", async () => {
 // C0-4 (trust spec §4): the test turn may change tests only. How it could fail: the test-writing
 // turn edits product code (or deletes a test the review saw), its suite passes, and the card walks
 // on to Done with code no review ever read.
-const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+const PRODUCT_CHANGED_LINE = "Unreviewed product code → Verify (review)";
 const productChangedFinding = (paths: string[]) => `product code changed after the review approved it: ${paths.join(", ")}`;
 const POLL_FAST = { intervals: [100] };
 
@@ -1132,7 +1132,7 @@ test("pipeline-test-turn-xcodeproj-is-product", async () => {
 
 // ------------------------------------------------------------ Task 5: automatic moves, rounds
 
-const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
+const REVIEW_APPROVED_LINE = "Review approved → Verify (e2e)";
 const ROUNDS_EXHAUSTED_COPY = "Automatic rounds used up; waiting for the owner.";
 const POLL = { intervals: [250] };
 
@@ -2063,7 +2063,7 @@ test("gate-secret-committed", async () => {
 });
 
 const MOVE_NEEDS_APPROVAL_COPY =
-  "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.";
+  "The card's current changes have no approved review: move it to Verify (`review`), and the pipeline takes it on from there.";
 
 // How it could fail: an agent with board tools writes code and moves its own card In progress →
 // Done, and nothing reviewed it (agents may move any card to any column, Done included).

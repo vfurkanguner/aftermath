@@ -37,8 +37,11 @@ final class BoardAndUnpairTests: XCTestCase {
         XCTAssertEqual(board.cards[4].badge, .other("brand-new-badge"))
         XCTAssertEqual(board.cards[4].badge?.isAttention, false)
         XCTAssertEqual(board.attentionCount(in: .inProgress), 1)
-        XCTAssertEqual(board.attentionCount(in: .test), 0)
-        XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Code Review", "Test (e2e)", "Merge", "Done"])
+        XCTAssertEqual(board.attentionCount(in: .verify), 0)
+        XCTAssertEqual(board.cards(in: .verify).map(\.id), ["c4", "c5"])
+        XCTAssertEqual(BoardColumn(rawValue: "review"), .verify)
+        XCTAssertEqual(BoardColumn(rawValue: "test"), .verify)
+        XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Verify", "Merge", "Done"])
     }
 
     /// Cloud 4b: a card a paired account made carries who ("by {name}"); the owner's own carries none.
@@ -99,12 +102,14 @@ final class BoardAndUnpairTests: XCTestCase {
         let none = BoardSnapshot(projectId: "p", cards: [BoardCard(id: "a", column: "todo", title: "a")])
         XCTAssertEqual(none.suggestedColumn, .inProgress)
         let live = BoardSnapshot(projectId: "p", cards: [BoardCard(id: "a", column: "review", title: "a", badge: .reviewing)])
-        XCTAssertEqual(live.suggestedColumn, .review)
+        XCTAssertEqual(live.suggestedColumn, .verify)
         let needs = BoardSnapshot(projectId: "p", cards: [
             BoardCard(id: "a", column: "review", title: "a", badge: .reviewing),
             BoardCard(id: "b", column: "test", title: "b", badge: .needsApproval),
         ])
-        XCTAssertEqual(needs.suggestedColumn, .test)
+        XCTAssertEqual(needs.suggestedColumn, .verify)
+        XCTAssertEqual(needs.cards(in: .verify).map(\.id), ["a", "b"])
+        XCTAssertEqual(needs.attentionCount(in: .verify), 1)
         XCTAssertEqual(BoardCard(id: "s", column: "in_progress", title: "s", badge: .starting, liveKind: "review").badgeText, "Reviewing…")
         XCTAssertEqual(BoardCard(id: "s", column: "in_progress", title: "s", badge: .starting, liveKind: "setup").badgeText, "Setting up e2e…")
         XCTAssertEqual(BoardCard(id: "s", column: "in_progress", title: "s", badge: .starting).badgeText, "Starting…")

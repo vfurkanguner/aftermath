@@ -1125,7 +1125,7 @@ export const retriedMergeWait = (reason: string): boolean =>
 /** AFT-561: the reason a card stops with once its retries ran out: the last error and what to do. */
 export const mergeRetryLimitReason = (last: string, attempts: number, ms: number): string =>
   `${attempts} merge attempts failed over ${Math.max(1, Math.round(ms / 60_000))} min (last: ${last}). ` +
-  "Check the network and git in the project's checkout, then press Merge again, or move the card to Code Review or Backlog to take it out of the queue";
+  "Check the network and git in the project's checkout, then press Merge again, or move the card to Verify or Backlog to take it out of the queue";
 
 /** The harness's dependency step for the tree checked out in `dir` (a merge worktree). */
 const installTree = (
@@ -1370,7 +1370,7 @@ export type CloseMergedResult = { readonly kind: "closed"; readonly base: string
 
 /** AFT-561: why "Mark merged and close" did nothing, for the owner (with what to do instead). */
 export const notOnBaseReason = (base: string): string =>
-  `its branch is not on ${base} yet. Let the merge queue merge it (Merge again), or move it to Code Review or Backlog to take it out of the queue`;
+  `its branch is not on ${base} yet. Let the merge queue merge it (Merge again), or move it to Verify or Backlog to take it out of the queue`;
 
 /**
  * AFT-561: the owner's "Mark merged and close" of a card in Merge: allowed only when the card's
