@@ -3,23 +3,54 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "card.txt" },
+      "input": {
+        "file_path": "card.txt"
+      },
       "output": "Wrote card.txt",
-      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "card.txt",
+          "text": "the card's change\n"
+        }
+      ]
     },
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "e2e/card.spec.ts" },
+      "input": {
+        "file_path": "e2e/card.spec.ts"
+      },
       "output": "Wrote e2e/card.spec.ts",
-      "apply": [{ "op": "write", "path": "e2e/card.spec.ts", "text": "// the card's own test\n" }]
+      "apply": [
+        {
+          "op": "write",
+          "path": "e2e/card.spec.ts",
+          "text": "// the card's own test\n"
+        }
+      ]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'card.txt' 'e2e/card.spec.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'card.txt' 'e2e/card.spec.ts' || true"
+      ]
     },
     {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
-      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+      "input": {
+        "verdict": "approve",
+        "summary": "Looks right.",
+        "findings": "[]"
+      }
     },
-    { "type": "text", "text": "Reviewed." }
+    {
+      "type": "text",
+      "text": "Reviewed."
+    }
   ]
 }

@@ -16,6 +16,14 @@
       ]
     },
     {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'tests/card.e2e.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'tests/card.e2e.ts' || true"
+      ]
+    },
+    {
       "type": "text",
       "text": "Continued."
     }

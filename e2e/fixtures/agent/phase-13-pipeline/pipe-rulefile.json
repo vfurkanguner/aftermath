@@ -31,6 +31,14 @@
       ]
     },
     {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'docs/CLAUDE.md' 'tests/card.e2e.ts' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'docs/CLAUDE.md' 'tests/card.e2e.ts' || true"
+      ]
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
