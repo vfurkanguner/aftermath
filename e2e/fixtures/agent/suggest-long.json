@@ -1,0 +1,4 @@
+{
+  "steps": [{ "type": "text", "text": "Both copies are ready. What should I do with them?\n\n1. Merge them into main\n2. Keep them" }],
+  "suggestion": "Merge it into main, delete the copies and then install the app on this Mac"
+}

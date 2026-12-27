@@ -1,7 +1,7 @@
 import type { EndedJob } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
-import { asksOwner, threadEnd } from "./next-step";
+import { asksOwner, shortReply, threadEnd } from "./next-step";
 
 const job = (patch: Partial<EndedJob> = {}): EndedJob => ({ id: "j1", kind: "board", command: "pnpm test", title: "Checkout test", state: "failed", ranMs: 268_000, ...patch });
 const turn = (patch: Record<string, unknown> = {}) => ({ state: "completed" as const, parts: [] as PartView[], userText: "Test it", userAttachments: [], ...patch });
@@ -16,6 +16,12 @@ describe("whether a reply asks the owner something", () => {
     expect(asksOwner("Merge or keep?\n```sh\ngit merge x\n```")).toBe(true);
   });
 
+  test("with its choices listed under it", () => {
+    expect(asksOwner("Hangisini yapayım?\n\n1. Merge et\n2. Bekle")).toBe(true);
+    expect(asksOwner("Which one?\n\n- Merge\n\n- Wait")).toBe(true);
+    expect(asksOwner("It is done:\n\n- Merged\n- Pushed")).toBe(false);
+  });
+
   test("not an earlier question, an address or code", () => {
     expect(asksOwner("Why did it fail? The port was taken.\n\nIt is fixed now.")).toBe(false);
     expect(asksOwner("See http://localhost:3000/?id=3 for it.")).toBe(false);
@@ -23,6 +29,12 @@ describe("whether a reply asks the owner something", () => {
     expect(asksOwner("Here it is:\n\n```ts\nconst a = b ? c : d;\n```")).toBe(false);
     expect(asksOwner("")).toBe(false);
   });
+});
+
+test("a long reply is cut at a word", () => {
+  const reply = "evet, commit edip main'e al, sonra uygulamayı kur";
+  expect(shortReply(reply)).toBe(reply);
+  expect(shortReply(`${reply} ve kopyaları sil`)).toBe("evet, commit edip main'e al, sonra uygulamayı kur ve…");
 });
 
 describe("what a thread's end is about", () => {

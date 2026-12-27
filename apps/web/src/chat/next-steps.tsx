@@ -2,16 +2,18 @@ import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppSettings } from "@/data/accounts";
 import { send, useThreadMeta } from "@/data/store";
+import { focusComposerIn } from "@/dock/dock-store";
 import type { ThreadView, TurnView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { findOutWhy, runAgain } from "./job-text";
-import { threadEnd } from "./next-step";
+import { shortReply, threadEnd } from "./next-step";
 import { composerSuggestion } from "./suggestion";
 
 /**
  * The ways on under a thread's last reply, by what that reply is about (`threadEnd`). Where the
- * agent asked something or a job failed, the reply it suggests itself comes first, sent as it
- * reads. Without one, a failure the agent only reported offers to look into it or run it again, one
+ * agent asked something or a job failed, the reply it suggests itself comes first: sent at once
+ * when the button reads all of it, put in the composer to read first when it had to be cut
+ * ("…"). Without one, a failure the agent only reported offers to look into it or run it again, one
  * it already looked into only to run it again, and a question nothing: the composer answers it.
  */
 export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView }) {
@@ -26,7 +28,7 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
         const end = threadEnd(view.turns);
         if (end === null) return null;
         const reply = composerSuggestion(view, { enabled, running: false });
-        if (reply !== null) return JSON.stringify([{ id: "reply", label: reply, text: reply }]);
+        if (reply !== null) return JSON.stringify([{ id: "reply", label: shortReply(reply), text: reply }]);
         if (end.about === "question") return null;
         const again = { id: "run-again", label: "Run it again", text: runAgain(end.job) };
         return JSON.stringify(end.lookedInto ? [again] : [{ id: "find-out-why", label: "Find out why", text: findOutWhy(end.job) }, again]);
@@ -48,7 +50,10 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
           className="max-w-full"
           title={step.id === "reply" ? step.text : undefined}
           disabled={sending}
-          onClick={() => {
+          onClick={(e) => {
+            const panel = step.label.endsWith("…") ? e.currentTarget.closest<HTMLElement>('[data-testid="chat-panel"]') : null;
+            // The side panel's thread has no such composer: there it is sent, its whole text in the title.
+            if (panel !== null && focusComposerIn(panel, { text: step.text })) return;
             setSending(true);
             void send(threadId, step.text).finally(() => setSending(false));
           }}

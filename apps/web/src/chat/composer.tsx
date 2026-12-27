@@ -819,7 +819,10 @@ export function Composer({
   useEffect(() => {
     const el = composerRef.current;
     if (el === null) return;
-    const onReveal = (): void => reveal(true);
+    const onReveal = (e: Event): void => {
+      reveal(true);
+      if (e instanceof CustomEvent && typeof e.detail === "string") insertAtCaret(e.detail, true);
+    };
     el.addEventListener(REVEAL_COMPOSER_EVENT, onReveal);
     return () => el.removeEventListener(REVEAL_COMPOSER_EVENT, onReveal);
   }, []);

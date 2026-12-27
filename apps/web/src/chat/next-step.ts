@@ -9,7 +9,10 @@ const FAILED: ReadonlySet<EndedJob["state"]> = new Set(["failed", "died", "cut"]
 const ASKS = /[?？؟][*_)"'”’»\]]*(\s|$)/;
 const FENCE = /^\s*(```|~~~)/;
 
-/** Whether a reply leaves the owner with a question: its last paragraph asks one. Code never does. */
+/** A list or a table: the choices under the question they belong to. */
+const CHOICES = /^\s*([-*+•]|\d+[.)]|[a-zA-Z][.)]|\|)\s?/;
+
+/** Whether a reply leaves the owner with a question: its last paragraph, before any choices listed under it, asks one. Code never does. */
 export const asksOwner = (reply: string): boolean => {
   const prose: string[] = [];
   let fenced = false;
@@ -17,8 +20,24 @@ export const asksOwner = (reply: string): boolean => {
     if (FENCE.test(line)) fenced = !fenced;
     else if (!fenced) prose.push(line);
   }
-  const last = prose.join("\n").replace(/`[^`\n]*`/g, "").trim().split(/\n\s*\n/).at(-1) ?? "";
-  return ASKS.test(last);
+  const paragraphs = prose.join("\n").replace(/`[^`\n]*`/g, "").trim().split(/\n\s*\n/);
+  // From the end: a list that asks something itself counts, one that doesn't leaves it to what is above.
+  for (const paragraph of paragraphs.reverse()) {
+    if (ASKS.test(paragraph)) return true;
+    if (!CHOICES.test(paragraph)) return false;
+  }
+  return false;
+};
+
+/** The most of a suggested reply a button reads. */
+const REPLY_MAX = 60;
+
+/** A suggested reply as its button reads it: cut at a word, with "…", when it is long. */
+export const shortReply = (text: string): string => {
+  if (text.length <= REPLY_MAX) return text;
+  const cut = text.slice(0, REPLY_MAX);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > REPLY_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, "")}…`;
 };
 
 /**

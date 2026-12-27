@@ -560,14 +560,18 @@ export const QUIET_FOCUS_ATTR = "data-quiet-focus";
  * Focuses the composer inside `root` (a mounted chat panel); false when it is not there yet. A
  * hidden composer is unfolded first and focuses itself once shown; with `reveal: false` (focus
  * merely handed back, e.g. the side panel closing) it stays folded and its floating button takes
- * the focus instead.
+ * the focus instead. `text` also goes into it, at the caret (nothing is sent).
  */
-export const focusComposerIn = (root: HTMLElement, opts?: { reveal?: boolean }): boolean => {
+export const focusComposerIn = (root: HTMLElement, opts?: { reveal?: boolean; text?: string }): boolean => {
   const input = root.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR);
   if (input === null) return false;
   // Covered (the review pane over a narrow chat makes its column inert): nothing in it can take
   // focus, so the caller's fallback must run instead of focus silently dropping to the page.
   if (input.closest("[inert]") !== null) return false;
+  if (opts?.text !== undefined) {
+    input.dispatchEvent(new CustomEvent(REVEAL_COMPOSER_EVENT, { bubbles: true, detail: opts.text }));
+    return true;
+  }
   if (input.closest('[data-composer-hidden="true"]') !== null) {
     if (opts?.reveal === false) {
       const show = root.querySelector<HTMLElement>('[data-testid="composer-show"]');

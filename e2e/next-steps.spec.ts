@@ -52,6 +52,16 @@ test("next-steps-follow-the-reply", async () => {
   await expect(page.getByText("You said: Run the tests")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(buttons(page)).toHaveCount(0);
 
+  // One too long for its button is cut there, and goes to the composer to be read before it is sent.
+  const asked = await page.getByTestId("message-user").count();
+  await send(page, "suggest-long");
+  await expect(buttons(page)).toHaveText(["Merge it into main, delete the copies and then install the…"], { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "next-steps-follow-the-reply", "long");
+  await buttons(page).first().click();
+  await expect(page.getByTestId("composer-input")).toHaveValue("Merge it into main, delete the copies and then install the app on this Mac");
+  await expect(page.getByTestId("message-user")).toHaveCount(asked + 1);
+  await page.getByTestId("composer-input").fill("");
+
   await send(page, "job-fails");
   await expect(buttons(page)).toHaveText(["Find out why", "Run it again"], { timeout: JOB_TIMEOUT_MS });
   await screenshot(page, "next-steps-follow-the-reply", "failed-job");
