@@ -339,11 +339,11 @@ const readOnlyGitSummary = async (cwd: string): Promise<string | null> => {
   }
 };
 
-/** Why an agent said nothing: the tools it was refused, by name only (what it wanted to run stays out). */
+/** Why an agent said nothing: the tools it was refused, by name only (what it wanted to run stays out). Only for an agent's own question: a summary's reader gets the plain line. */
 const emptyAnswerError = (label: string, refused: ReadonlySet<string>): string =>
   refused.size === 0
     ? `${label} returned an empty response.`
-    : `${label} returned an empty response: it tried to use ${[...refused].map((t) => t.replace(/[^\w.-]/g, "").slice(0, 60)).join(", ")}, which a read-only consultation does not allow.`;
+    : `${label} returned an empty response: it tried to use ${[...refused].map((t) => t.replace(/[^\w.-]/g, "").slice(0, 60)).join(", ")}, which was refused, since a consultation may only read inside the project.`;
 
 const clipText = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
@@ -545,7 +545,7 @@ export const runEphemeralConsult = (p: {
       return { ok: false as const, error: `Consultation with ${adapter.info.label} timed out after ${Math.round(timeoutMs / 1000)}s.`, asked: true };
     }
     if (got.answer === "") {
-      return { ok: false as const, error: got.failure ?? emptyAnswerError(adapter.info.label, refused), asked: true };
+      return { ok: false as const, error: got.failure ?? emptyAnswerError(adapter.info.label, p.retryEmpty === true ? refused : new Set()), asked: true };
     }
     return {
       ok: true as const,

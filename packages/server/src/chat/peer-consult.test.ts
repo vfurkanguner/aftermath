@@ -803,6 +803,21 @@ it("two empty tries name the refused tool, not its command, and there is no thir
   expect(t.spent).toEqual([0.01, 0.01]);
 });
 
+it("a side query that did not ask for a second try (Summarize for me) gets one, and the plain line when it is empty", async () => {
+  let turns = 0;
+  const adapter: AgentAdapter = {
+    ...makeFakeAdapter(mkInfo("codex", "Codex", "default"), () => Effect.succeed("ok"), { turns: [], stopped: [], ended: [] }),
+    startTurn: () => (turns++, Stream.fromIterable(refusedCommand)),
+  };
+  const account = mkAccount("acc", "codex");
+  const res = await Effect.runPromise(runEphemeralConsult({
+    deps: { getAdapter: () => adapter, recordSpend: () => undefined, resolveAccount: () => Effect.succeed({ account, context: mkAccountCtx(account) }) },
+    projectId: "p1", agent: "codex", cwd: freshDir("consult-side-"), sandboxPolicy: SANDBOX, systemPromptAppend: "", prompt: "?",
+  }));
+  expect(res).toMatchObject({ ok: false, error: "Codex returned an empty response." });
+  expect(turns).toBe(1);
+});
+
 it("a whole answer, a partial one, an error and a timeout are not asked again; both tries share one time limit", async () => {
   const whole = askedPeer([words("Yes.")]);
   await whole.ask();
