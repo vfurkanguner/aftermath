@@ -12,7 +12,7 @@ import { Effect } from "effect";
  * before it (a removal always makes a version of its own, `service.ts`).
  */
 
-type Step = { readonly edits: readonly DesignEdit[] } | { readonly version: number; /** How often others had changed it by then. */ readonly others: number };
+type Step = { readonly edits: readonly DesignEdit[] } | { /** Known once the changes before it are stored. */ version: number; /** How often others had changed it by then. */ readonly others: number };
 
 /** The changes that set back what `edits` change in `design`; null when only the version before has it, or who asks must say (styles). */
 export const backFrom = (design: Pick<GrantedDesign, "screens" | "tweaks" | "pages" | "guides" | "grid">, edits: readonly DesignEdit[]): DesignEdit[] | null => {
@@ -73,9 +73,17 @@ export interface DesignState {
 }
 export interface DesignEdits {
   /** Shows at once; whether it was stored. `back`: what sets the old values back, where the design cannot tell (an element's styles). */
-  readonly edit: (edits: readonly DesignEdit[], back?: readonly DesignEdit[]) => Promise<boolean>;
-  readonly undo: () => void;
-  readonly redo: () => void;
+  readonly edit: (edits: readonly DesignEdit[], back?: readonly DesignEdit[], taken?: TakenRound) => Promise<boolean>;
+  /** Whether elements may stand elsewhere now, and nobody said which are taken. */
+  readonly undo: () => boolean;
+  readonly redo: () => boolean;
+  /** Once every change so far is stored: the version that has them. */
+  readonly settled: () => Promise<number>;
+}
+/** Takes what was taken before a change, and after it, as it is undone and done again. */
+export interface TakenRound {
+  readonly before: () => void;
+  readonly after: () => void;
 }
 
 const OTHERS = "Someone else changed the design after that. To go back, pick a version from before it in the versions menu.";
@@ -151,17 +159,24 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
     };
   }, [id, version, updatedMs, attempt, settledNow, show]);
 
-  type Done = { readonly back: Step; readonly again: readonly DesignEdit[] };
+  type Done = { readonly back: Step; readonly again: readonly DesignEdit[]; readonly taken?: TakenRound | undefined };
   const undone = useRef<Done[]>([]);
   const done = useRef<Done[]>([]);
   const line = useRef<Promise<unknown>>(Promise.resolve());
+  /** The version the last stored change made or went into. */
+  const newest = useRef<{ readonly id: string; readonly version: number } | null>(null);
+  const versionNow = useCallback((): number => Math.max(now.current.artifact?.version ?? 1, newest.current !== null && newest.current.id === now.current.artifact?.id ? newest.current.version : 1), []);
 
   /** Stores in turn; the design is read again once the last one is in. */
-  const store = useCallback(async (run: (id: string) => Promise<{ readonly ok: boolean }>): Promise<boolean> => {
+  const store = useCallback(async (run: (id: string) => Promise<{ readonly ok: true; readonly value: Artifact } | { readonly ok: false }>): Promise<boolean> => {
     const target = now.current.artifact?.id;
     if (target === undefined) return false;
     waiting.current++;
-    const mine = line.current.then(() => run(target));
+    const mine = line.current.then(async () => {
+      const r = await run(target);
+      if (r.ok) newest.current = { id: target, version: r.value.version };
+      return r;
+    });
     line.current = mine.catch(() => undefined);
     const ok = await mine.then((r) => r.ok, () => false);
     waiting.current--;
@@ -181,16 +196,20 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
       // The screen's frame shows the styles already: undone at once, the drawing is the old one and its frame is not.
       for (const e of edits) if (e.do === "style") for (const key of urls.current.keys()) if (key.startsWith(`${e.screen}@`)) urls.current.delete(key);
       show({ design: ahead(design, edits), failed: false });
-      const back = old !== null ? { edits: old } : apart(edits) ? { version: a.version, others: others() } : null;
-      return { stored: store((target) => call((c) => c.EditDesign({ id: target, edits: [...edits] }))), back };
+      const back: Step | null = old !== null ? { edits: old } : apart(edits) ? { version: a.version, others: others() } : null;
+      const run = (target: string) => {
+        if (back !== null && "version" in back) back.version = versionNow();
+        return call((c) => c.EditDesign({ id: target, edits: [...edits] }));
+      };
+      return { stored: store(run), back };
     },
-    [show, store, others],
+    [show, store, others, versionNow],
   );
   const edit = useCallback(
-    async (edits: readonly DesignEdit[], given?: readonly DesignEdit[]): Promise<boolean> => {
+    async (edits: readonly DesignEdit[], given?: readonly DesignEdit[], taken?: TakenRound): Promise<boolean> => {
       const { stored, back } = change(edits, given);
       undone.current = [];
-      const step = back === null ? null : { back, again: edits };
+      const step = back === null ? null : { back, again: edits, taken };
       if (step !== null) done.current.push(step);
       const ok = await stored;
       if (!ok && step !== null) done.current = done.current.filter((s) => s !== step);
@@ -198,21 +217,32 @@ export const useDesign = (artifact: Artifact | undefined, version: number | unde
     },
     [change],
   );
-  const undo = useCallback((): void => {
+  const undo = useCallback((): boolean => {
     const last = done.current.pop();
-    if (last === undefined) return;
-    const { back } = last;
-    if ("version" in back && back.others !== others()) return pushNoticeToast(OTHERS);
+    if (last === undefined) return false;
+    const { back, taken } = last;
+    if ("version" in back && back.others !== others()) {
+      pushNoticeToast(OTHERS);
+      return false;
+    }
     undone.current.push(last);
     if ("version" in back) void store((target) => call((c) => c.RestoreArtifact({ id: target, version: back.version })));
     else void change(back.edits);
+    taken?.before();
+    return "version" in back && taken === undefined;
   }, [change, store, others]);
-  const redo = useCallback((): void => {
+  const redo = useCallback((): boolean => {
     const last = undone.current.pop();
-    if (last === undefined) return;
-    const { again } = last;
+    if (last === undefined) return false;
+    const { again, taken } = last;
     const { back } = change(again, "edits" in last.back ? last.back.edits : undefined);
-    if (back !== null) done.current.push({ back, again });
+    if (back !== null) done.current.push({ back, again, taken });
+    taken?.after();
+    return "version" in last.back && taken === undefined;
   }, [change]);
-  return { ...state, edit, undo, redo };
+  const settledAt = useCallback(async (): Promise<number> => {
+    await line.current;
+    return versionNow();
+  }, [versionNow]);
+  return { ...state, edit, undo, redo, settled: settledAt };
 };

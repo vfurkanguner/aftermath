@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { declarations, elementHtml, inElement, plainStyle, replaced, styled, withCopy, withoutElement } from "./screen-html.js";
+import { declarations, elementHtml, inElement, movedElement, plainFragment, plainStyle, replaced, styled, withCopy, withoutElement, withPart } from "./screen-html.js";
 
 const PAGE = `<!doctype html>
 <html><head><title>Pay</title><style>.a{color:red}</style></head>
@@ -28,6 +28,22 @@ test("an element is found by its path as the browser has it, and only it is writ
   expect(inElement(PAGE, "main > div:nth-of-type(1)", () => null)).toBeNull();
 });
 
+test("an element moves among its siblings, at most to either end", () => {
+  const list = "<ul><li>1</li> <li>2</li> <li id=x>3</li></ul><script>1</script>";
+  expect(movedElement(list, "ul > li:nth-of-type(1)", 1)).toBe("<ul> <li>2</li><li>1</li> <li id=x>3</li></ul><script>1</script>");
+  expect(movedElement(list, "#x", -99)).toBe("<ul><li id=x>3</li><li>1</li> <li>2</li> </ul><script>1</script>");
+  expect(movedElement(list, "ul", 5)).toBe(list);
+  expect(movedElement(list, "ul > p", 1)).toBeNull();
+});
+
+test("pasted HTML brings nothing that runs, and stands where it is put", () => {
+  expect(plainFragment(`<p onclick="a()" class="b">Hi<script>x</script></p><iframe src=x></iframe><a href=" javascript:a()">l</a>`)).toBe(`<p  class="b">Hi</p><a >l</a>`);
+  expect(withPart("<main><p>1</p></main>", "<b>2</b>", "main > p")).toBe("<main><p>1</p><b>2</b></main>");
+  expect(withPart("<main><p>1</p></main><script>1</script>", "<b>2</b>", undefined)).toBe("<main><p>1</p><b>2</b></main><script>1</script>");
+  expect(withPart("<body><p>1</p><p>2</p></body>", "<b>3</b>", undefined)).toBe("<body><p>1</p><p>2</p><b>3</b></body>");
+  expect(withPart("<p>1</p>", "<b>2</b>", "main")).toBeNull();
+});
+
 test("words are replaced where one reads them, not in code, a title or an attribute", () => {
   expect(replaced(PAGE, "pay", "Buy <now>", false)).toEqual({ count: 1, around: "Pay & go", html: PAGE.replace("Pay &amp; go", "Buy &lt;now&gt; &amp; go") });
   expect(replaced(PAGE, "pay", "x", true).count).toBe(0);
@@ -42,4 +58,10 @@ test("styles are properties and values that stay inside a style", () => {
   for (const set of good) expect(plainStyle(set), JSON.stringify(set)).toBe(true);
   const bad: Record<string, string>[] = [{ color: "red; x: y" }, { color: "</style>" }, { "co lor": "red" }, { color: "url(" }, { color: ")" }, { color: '"a' }, { "": "x" }];
   for (const set of bad) expect(plainStyle(set), JSON.stringify(set)).toBe(false);
+});
+
+test("an id that several have is the first's, as a browser has it: a copy stands after its own", () => {
+  const page = withCopy("<main><h1 id=a>1</h1><p>2</p></main>", "#a")!;
+  expect(styled(withCopy(page, "main > p")!, "main > p:nth-of-type(1)", { color: "red" })).toBe('<main><h1 id=a>1</h1><h1 id=a>1</h1><p style="color: red">2</p><p>2</p></main>');
+  expect(withoutElement(page, "#a")).toBe("<main><h1 id=a>1</h1><p>2</p></main>");
 });

@@ -7,6 +7,9 @@ it("a note reads back as it was written, with or without a comment", () => {
   expect(designNoteOf(designNoteText(note))).toEqual(note);
   const { commentId: _, ...picked } = note;
   expect(designNoteOf(designNoteText(picked))).toEqual(picked);
+  const many = { ...picked, more: [{ screenId: "cart", selector: "main > h1" }, { screenId: "done", selector: "" }] };
+  expect(designNoteOf(designNoteText(many))).toEqual(many);
+  expect(designNotePrompt(many)).toContain("- screen cart, main > h1\n- screen done, the whole of it");
   expect(designNoteOf("[design-comment:a/b#] no comment id\n\nx")).toBeNull();
   expect(designNoteOf("hello [design-select:a/b#] x\n\ny")).toBeNull();
 });

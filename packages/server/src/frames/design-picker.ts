@@ -33,13 +33,79 @@ const SCRIPT = `(() => {
   // A path starts at the body's children, or at an id.
   const find = (path) => { try { return document.querySelector(path.startsWith("#") ? path : "body > " + path); } catch { return null; } };
   const read = (style, names) => Object.fromEntries(names.map((p) => [p, style.getPropertyValue(p).slice(0, 400)]));
+  // How far a placed element itself goes as it grows: none held by its left, all of it by its right, half by its middle.
+  const pullOf = (el, position) => {
+    if (!el.style || !/^(absolute|fixed)$/.test(position)) return { x: 0, y: 0 };
+    const was = el.getAttribute("style");
+    const at = (by) => {
+      el.style.setProperty("transition", "none", "important");
+      el.style.setProperty("box-sizing", "border-box", "important");
+      el.style.setProperty("width", 100 + by + "px", "important");
+      el.style.setProperty("height", 100 + by + "px", "important");
+      return el.getBoundingClientRect();
+    };
+    const [a, b] = [at(0), at(20)];
+    const back = () => (was === null ? el.removeAttribute("style") : el.setAttribute("style", was));
+    // Laid out as it was before its own transition is back: it would play.
+    back();
+    el.style.setProperty("transition", "none", "important");
+    el.getBoundingClientRect();
+    back();
+    const part = (from, to, size) => (size > 0 ? (to - from) / size : 0);
+    return { x: part(a.x, b.x, b.width - a.width), y: part(a.y, b.y, b.height - a.height) };
+  };
   const inspect = (paths, names) => paths.map((path) => {
     const el = find(path);
     if (!el) return null;
     const box = el.getBoundingClientRect();
-    return { box: { x: box.x, y: box.y, width: box.width, height: box.height }, shown: read(getComputedStyle(el), names), own: el.style ? read(el.style, names) : {} };
+    const shown = getComputedStyle(el);
+    return { box: { x: box.x, y: box.y, width: box.width, height: box.height }, shown: read(shown, names), own: el.style ? read(el.style, names) : {}, pull: pullOf(el, shown.position) };
   });
   const OUTLINE_MAX = 300;
+  const NO_LAYER = /^(SCRIPT|STYLE|LINK|META|TEMPLATE|BR)$/i;
+  const node = (el, depth = 0) => ({ ...describe(el), tag: el.tagName.toLowerCase().slice(0, 20), depth });
+  // Every layer beside it, itself too: what the server counts when one moves (screen-html.ts).
+  const beside = (el) => [...(el.parentElement?.children ?? [])].filter((c) => !NO_LAYER.test(c.tagName));
+  const seenOnly = (all) => all.filter((c) => getComputedStyle(c).display !== "none");
+  const near = (path, how) => {
+    const el = find(path);
+    if (!el) return [];
+    if (how === "parent") return el.parentElement && el.parentElement !== document.body && el.parentElement !== root ? [node(el.parentElement)] : [];
+    if (how === "children") return seenOnly([...el.children].filter((c) => !NO_LAYER.test(c.tagName))).slice(0, OUTLINE_MAX).map((c) => node(c));
+    const all = seenOnly(beside(el));
+    if (how === "siblings") return all.slice(0, OUTLINE_MAX).map((c) => node(c));
+    const next = all[(all.indexOf(el) + (how === "next" ? 1 : -1) + all.length) % all.length];
+    return next ? [node(next)] : [];
+  };
+  const reorder = (path, by) => {
+    const el = find(path);
+    if (!el) return [];
+    const all = beside(el);
+    const from = all.indexOf(el);
+    const to = Math.max(0, Math.min(all.length - 1, from + by));
+    // Nowhere to go: no element is told.
+    if (to === from) return [];
+    if (to > from) all[to].after(el);
+    else if (to < from) all[to].before(el);
+    return [node(el)];
+  };
+  // Where a layer let go here would stand: how many places on, and the line between the two.
+  const drop = (path, x, y) => {
+    const el = find(path);
+    if (!el) return null;
+    const all = beside(el);
+    const from = all.indexOf(el);
+    const boxes = all.map((c) => c.getBoundingClientRect());
+    const near = boxes.find((b, i) => i !== from && b.width + b.height > 0) ?? boxes[from];
+    const across = Math.abs(near.x - boxes[from].x) > Math.abs(near.y - boxes[from].y);
+    const wraps = across && boxes.some((b) => b.width + b.height > 0 && (b.top >= boxes[from].bottom || b.bottom <= boxes[from].top));
+    const past = (b) => across ? (wraps && y > b.bottom) || ((!wraps || y >= b.top) && x > b.x + b.width / 2) : y > b.y + b.height / 2;
+    let to = 0;
+    for (let i = 0; i < all.length; i++) if (i !== from && past(boxes[i])) to = (i < from ? i + 1 : i);
+    const by = to - from;
+    const at = boxes[to];
+    return { by, line: across ? { x: by > 0 ? at.right : at.x, y: at.y, width: 0, height: at.height } : { x: at.x, y: by > 0 ? at.bottom : at.y, width: at.width, height: 0 } };
+  };
   const outline = () => {
     const nodes = [];
     const walk = (el, depth) => {
@@ -76,9 +142,16 @@ const SCRIPT = `(() => {
     } else if (aftermath === "inspect") say({ aftermath: "inspected", n, all: inspect(e.data.selectors, e.data.names) });
     else if (aftermath === "style") {
       for (const path of e.data.selectors) for (const [name, value] of Object.entries(e.data.set)) find(path)?.style?.setProperty(name, value);
+    } else if (aftermath === "near") say({ aftermath: "outlined", n, nodes: near(e.data.path, e.data.how) });
+    else if (aftermath === "reorder") say({ aftermath: "outlined", n, nodes: reorder(e.data.path, e.data.by) });
+    else if (aftermath === "drop") say({ aftermath: "dropped", n, at: drop(e.data.path, e.data.x, e.data.y) });
+    else if (aftermath === "stack") {
+      const nodes = [];
+      for (let el = document.elementFromPoint(e.data.x, e.data.y); el && el !== document.body && el !== root; el = el.parentElement) nodes.push(node(el));
+      say({ aftermath: "outlined", n, nodes });
     } else if (aftermath === "pick") {
       let el = document.elementFromPoint(e.data.x, e.data.y);
-      el = el?.closest("button, a, [role=button], svg, select, label") ?? el;
+      if (e.data.deep !== true) el = el?.closest("button, a, [role=button], svg, select, label") ?? el;
       say({ aftermath: "picked", n, target: el && el !== document.body && el !== root ? describe(el) : null });
     }
   });

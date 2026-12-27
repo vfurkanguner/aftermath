@@ -261,7 +261,7 @@ export const ArtifactRpcs = RpcGroup.make(
   Rpc.make("SendDesignComment", { payload: { commentId: Schema.String }, success: Schema.Void, error: ArtifactFailed }),
   /** A request about a picked element, to the design's chat. */
   Rpc.make("SendDesignRequest", {
-    payload: { id: Schema.String, screenId: Schema.String, target: Schema.NullOr(DesignTarget), text: Schema.String },
+    payload: { id: Schema.String, screenId: Schema.String, target: Schema.NullOr(DesignTarget), /** Taken with it. */ more: Schema.optionalKey(Schema.Array(Schema.Struct({ screenId: Schema.String, target: DesignTarget })).check(Schema.isMaxLength(60))), text: Schema.String },
     success: Schema.Void,
     error: ArtifactFailed,
   }),

@@ -124,6 +124,8 @@ export const pickedHex = (value: string): string => hexOf(value) ?? "#ffffff";
 const LOOK = ["font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-transform", "color", "background-color", "background-image", "opacity", ...sides("padding").map((f) => f.name), "border-width", "border-style", "border-color", "border-radius", "box-shadow"] as const;
 /** Every property that is asked for. */
 export const ASKED: readonly string[] = [...new Set([...FIELDS.map((f) => f.name), ...LOOK])];
+/** What the canvas asks for: those, and what its own hand on an element needs. */
+export const INSPECTED: readonly string[] = [...new Set([...ASKED, "display", "position", "translate", "scale", "box-sizing", "text-decoration-line"])];
 export const lookOf = (shown: Styles): Record<string, string> => Object.fromEntries(LOOK.flatMap((name) => (shown[name] === undefined || shown[name] === "" ? [] : [[name, shown[name]]])));
 const PLAIN: ReadonlySet<string> = new Set(["", "none", "normal", "auto", "0px", "rgba(0, 0, 0, 0)", "transparent"]);
 /** An element's CSS as text to paste elsewhere, without what says nothing. */

@@ -78,8 +78,9 @@ const ask = <A>(frame: HTMLIFrameElement | null | undefined, question: Record<st
   });
 };
 
-export const pickAt = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, point: Point): Promise<Picked | null> =>
-  ask(frame, { aftermath: "pick", x: point.x, y: point.y }, (data, n) => pickedOf(data, n, screen));
+/** `deep`: what is under the pointer itself, inside a button too. */
+export const pickAt = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, point: Point, deep = false): Promise<Picked | null> =>
+  ask(frame, { aftermath: "pick", x: point.x, y: point.y, deep }, (data, n) => pickedOf(data, n, screen));
 
 /** One element of a screen in the Layers panel; `depth` 0 is at the top. */
 export interface Layer extends Picked {
@@ -106,14 +107,39 @@ export const layersOf = (data: unknown, n: number, screen: { readonly width: num
 export const askLayers = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen): Promise<Layer[] | null> =>
   ask(frame, { aftermath: "outline" }, (data, n) => layersOf(data, n, screen));
 
+/** What is around an element: what holds it, what is in it, or what stands beside it (`siblings`: itself too). */
+export const askNear = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, path: string, how: "parent" | "children" | "siblings" | "next" | "previous"): Promise<Layer[] | null> =>
+  ask(frame, { aftermath: "near", path, how }, (data, n) => layersOf(data, n, screen));
+/** Everything under a point, the innermost first. */
+export const askStack = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, point: Point): Promise<Layer[] | null> =>
+  ask(frame, { aftermath: "stack", x: point.x, y: point.y }, (data, n) => layersOf(data, n, screen));
+/** Moves an element among its siblings before that is stored: the element as it is then; `"end"`: it is at the end already. */
+export const previewOrder = async (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, path: string, by: number): Promise<Layer | "end" | null> => {
+  const now = await ask(frame, { aftermath: "reorder", path, by }, (data, n) => layersOf(data, n, screen));
+  return now === null ? null : (now[0] ?? "end");
+};
+
+const Dropped = Schema.Struct({ aftermath: Schema.Literal("dropped"), n: Schema.Number, at: Schema.NullOr(Schema.Struct({ by: Schema.Finite, line: Shown.fields.box })) });
+const decodeDropped = Schema.decodeUnknownOption(Dropped);
+/** Where an element let go at a point goes among its siblings: how many places on, and the line there. */
+export const askDrop = (frame: HTMLIFrameElement | null | undefined, path: string, point: Point): Promise<{ readonly by: number; readonly line: Box } | null> =>
+  ask(frame, { aftermath: "drop", path, x: point.x, y: point.y }, (data, n) => {
+    const answer = decodeDropped(data);
+    return answer._tag === "None" || answer.value.n !== n ? undefined : answer.value.at === null ? null : { by: Math.trunc(answer.value.at.by), line: answer.value.at.line };
+  });
+
 /** An element's styles: as they show, and those written on it itself (`""`: not). */
 export interface Inspected {
   readonly box: Box;
+  /** Not cut to its screen. */
+  readonly full: Box;
   readonly shown: Readonly<Record<string, string>>;
   readonly own: Readonly<Record<string, string>>;
+  /** How much of what it grows it goes by itself, where it is placed by its right or its middle. */
+  readonly pull: Point;
 }
 const Styles = Schema.Record(Schema.String, Schema.String);
-const InspectedAnswer = Schema.Struct({ aftermath: Schema.Literal("inspected"), n: Schema.Number, all: Schema.Array(Schema.NullOr(Schema.Struct({ box: Shown.fields.box, shown: Styles, own: Styles }))) });
+const InspectedAnswer = Schema.Struct({ aftermath: Schema.Literal("inspected"), n: Schema.Number, all: Schema.Array(Schema.NullOr(Schema.Struct({ box: Shown.fields.box, shown: Styles, own: Styles, pull: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })) }))) });
 const decodeInspected = Schema.decodeUnknownOption(InspectedAnswer);
 const STYLE_MAX = 400;
 /** Every element asked for, or null when one is not there. */
@@ -121,7 +147,7 @@ export const inspectedOf = (data: unknown, n: number, names: readonly string[], 
   const answer = decodeInspected(data);
   if (answer._tag === "None" || answer.value.n !== n) return undefined;
   const cut = (all: Readonly<Record<string, string>>) => Object.fromEntries(names.map((name) => [name, (all[name] ?? "").slice(0, STYLE_MAX)]));
-  const found = answer.value.all.flatMap((one) => (one === null ? [] : [{ box: within(one.box, screen), shown: cut(one.shown), own: cut(one.own) }]));
+  const found = answer.value.all.flatMap((one) => (one === null ? [] : [{ box: within(one.box, screen), full: one.box, shown: cut(one.shown), own: cut(one.own), pull: one.pull ?? { x: 0, y: 0 } }]));
   return found.length === count ? found : null;
 };
 export const inspect = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, selectors: readonly string[], names: readonly string[]): Promise<readonly Inspected[] | null> =>

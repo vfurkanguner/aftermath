@@ -1,5 +1,5 @@
-import { alignScreens, type Artifact, DESIGN_ALIGNS, type DesignAlign, type DesignComments, type DesignEdit, type DesignPeer, type DesignPoint, designValues, type ExportKind, type GrantedDesign, type GrantedScreen, newGroup, pageOf, pagesOf, withGroups } from "@aftermath/contracts";
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { alignScreens, type Artifact, DESIGN_ALIGNS, DESIGN_SIZE, type DesignAlign, type DesignComments, type DesignEdit, type DesignPeer, type DesignPoint, designValues, type ExportKind, type GrantedDesign, type GrantedScreen, newGroup, pageOf, pagesOf, withGroups } from "@aftermath/contracts";
+import { type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -9,20 +9,24 @@ import { pushNoticeToast } from "@/board/toast-store";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { openKeyboardShortcuts } from "@/shell/keyboard-shortcuts-open";
 import { TOOL_BAR, ToolButton, ToolDivider } from "./canvas-tools";
-import { actualSize, type Box } from "./canvas-view";
-import { type DesignMode, DesignCanvas, NameBox, pickedIn, useCanvas, useDesignTools } from "./design-canvas";
+import { actualSize, type Box, boundsOf } from "./canvas-view";
+import { type DesignMode, DesignCanvas, fromTheEnd, hasWords, isFree, NameBox, pathsIn, pickedIn, placedAt, sameElement, spotOf, type Taken, TAKEN_MAX, useCanvas, useDesignTools } from "./design-canvas";
+import { clearClip, clipNow, copyElements, copyScreens } from "./design-clip";
 import { ColumnsPanel, FIRST_GRID } from "./design-columns";
 import type { DesignEdits } from "./design-edits";
 import { copyExport, EXPORT_NAMES, type ExportOf, saveExport } from "./design-export";
 import { FindPanel } from "./design-find";
 import { RULER } from "./design-guides";
-import { DESIGN_KEYS, type DesignAction, designAction } from "./design-keys";
+import { resized, translated } from "./design-geometry";
+import { DESIGN_KEYS, type DesignAction, designAction, passesBox } from "./design-keys";
 import { LayersPanel } from "./design-layers";
 import { type DesignLive } from "./design-live";
 import { CommentsPanel, useAgentLabel } from "./design-notes";
 import { PeerList, PeerMarks, peerName } from "./design-peers";
 import { DesignPlay } from "./design-play";
 import { cssText, hexOf, lookOf } from "./design-properties";
+import { askLayers, askNear, askStack, type Layer, previewOrder, screenAt } from "./design-pick";
+import { pathOn } from "./design-paths";
 import { PropertiesPanel, useElementStyles } from "./design-properties-panel";
 import { DesignSystemItems } from "./design-system-menu";
 import { TweaksPanel } from "./design-tweaks";
@@ -50,8 +54,9 @@ const Tool = ({ action, ...rest }: { action: DesignAction; label: string; icon: 
 const ALIGN_NAMES: Readonly<Record<DesignAlign, string>> = { left: "Left edges", center: "Centres, across", right: "Right edges", top: "Top edges", middle: "Centres, down", bottom: "Bottom edges", "spread-x": "Spread across", "spread-y": "Spread down" };
 /** The styles copied last, for any design. */
 let look: Readonly<Record<string, string>> | null = null;
-/** The last in the page first, so a removal leaves the paths before it right; none inside another. */
-const fromTheEnd = (selectors: readonly string[]): string[] => selectors.filter((s) => !selectors.some((o) => s.startsWith(`${o} > `))).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+/** Further than any element has siblings: to the end, or the start. */
+const ALL_THE_WAY = 100_000;
+const takenOf = (screenId: string, l: Layer): Taken => ({ target: l.target, box: l.box, screenId });
 
 /** The values as the owner drags them, over the stored ones. */
 const useLiveTweaks = (design: GrantedDesign, edits: DesignEdits) => {
@@ -124,6 +129,8 @@ export function DesignView({
   const onDrawn = useCallback(() => setDrawn((n) => n + 1), []);
   const [hidden, setHidden] = useState<Readonly<Record<string, readonly string[]>>>({});
   const [pointed, setPointed] = useState<{ readonly screenId: string; readonly box: Box } | null>(null);
+  /** Everything under the place the menu was opened at, the innermost first. */
+  const [stack, setStack] = useState<readonly (Taken & { readonly name: string })[]>([]);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const body = useRef<HTMLDivElement>(null);
   /** The pages there were when the owner made one: the one that joins them is shown. */
@@ -134,24 +141,39 @@ export function DesignView({
     before.current = null;
     setPage(made.id);
   }, [design.pages]);
+  /** The same for copies of screens. */
+  const copying = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    const made = copying.current === null ? [] : design.screens.filter((s) => !copying.current!.has(s.id));
+    if (made.length === 0) return;
+    copying.current = null;
+    tools.setTaken(made.map((s) => s.id));
+  }, [design.screens]);
+  const duplicateScreens = (all: readonly DesignEdit[]): void => {
+    copying.current = new Set(design.screens.map((s) => s.id));
+    void edits.edit(all).then((ok) => {
+      if (!ok) copying.current = null;
+    });
+  };
   const flow = shown.filter((s) => s.rev !== null);
   const takenAll = there.filter((s) => tools.taken.includes(s.id));
   const taken = takenAll.length === 1 ? takenAll[0]! : null;
   const free = takenAll.filter((s) => s.locked !== true);
   const values = useMemo(() => designValues({ ...design, tweaks }), [design, tweaks]);
   const colors = useMemo(() => values.flatMap((t) => (hexOf(t.value) === null ? [] : [{ id: t.id, value: t.value }])), [values]);
-  const elements = pickedIn(tools.spot);
-  const selectors = elements.map((p) => p.target.selector).filter((s) => s !== "");
-  const within = design.screens.find((s) => s.id === tools.spot?.screenId) ?? null;
-  const styles = useElementStyles(frames, within, selectors, drawn, edits);
-  const canStyle = !old && within !== null && within.locked !== true && selectors.length > 0;
+  const elements = pickedIn(tools.spot).filter((t) => t.target.selector !== "");
+  const selectors = elements.map((t) => t.target.selector);
+  const screenOf = (id: string): GrantedScreen | undefined => design.screens.find((s) => s.id === id);
+  const within = design.screens.filter((s) => elements.some((t) => t.screenId === s.id));
+  const styles = useElementStyles(frames, elements.flatMap((t) => { const screen = screenOf(t.screenId); return screen === undefined ? [] : [{ screen, selector: t.target.selector }]; }), drawn, edits);
+  const canStyle = !old && elements.length > 0 && within.every((s) => s.locked !== true);
   const remote = isRemoteWindow();
   const labelOf = useAgentLabel();
   const selfIsOwner = useIsHostOwner();
   const nameOfPeer = (p: DesignPeer): string => peerName(p, selfIsOwner, labelOf);
   const peers = old ? [] : live.peers;
   const pointer = useRef<DesignPoint | null>(null);
-  const takenHere = (tools.spot === null ? tools.taken : [tools.spot.screenId]).join(" ");
+  const takenHere = (tools.spot === null ? tools.taken : [...new Set([tools.spot.screenId, ...elements.map((t) => t.screenId)])]).join(" ");
   const tellPeers = (): void => live.point(old || pointer.current?.page !== page.id ? null : pointer.current, old || takenHere === "" ? [] : takenHere.split(" "));
   useEffect(tellPeers, [live.point, old, page.id, takenHere]);
   const onPointer = (e: PointerEvent<HTMLDivElement>): void => {
@@ -162,6 +184,12 @@ export function DesignView({
     tellPeers();
   };
   const focusCanvas = (): void => body.current?.querySelector<HTMLElement>('[data-testid="design-canvas"]')?.focus();
+  // The box that had the keys is gone with the selection: they are the canvas's again.
+  const hadSpot = useRef(false);
+  useEffect(() => {
+    if (hadSpot.current && tools.spot === null && document.activeElement === document.body) focusCanvas();
+    hadSpot.current = tools.spot !== null;
+  }, [tools.spot]);
 
   // A comment opened from the list may be on another page.
   const commented = notes?.comments.find((c) => c.id === tools.comment)?.screenId;
@@ -201,9 +229,171 @@ export function DesignView({
     pushNoticeToast("Copied the styles.");
   };
   const onElements = (act: "remove-element" | "duplicate-element"): void => {
-    if (within === null) return;
-    void edits.edit(fromTheEnd(selectors).map((selector) => ({ do: act, screen: within.id, selector })));
-    if (act === "remove-element") tools.setSpot(null);
+    styles.flush();
+    const all = fromTheEnd(elements);
+    const paths = pathsIn(all);
+    // The copies are taken: a drag or an arrow is about them.
+    const next = act === "remove-element" ? null : spotOf(all.map((t, i) => ({ ...t, target: { ...t.target, selector: paths[i]!.copy } })));
+    const before = tools.spot;
+    tools.setSpot(next);
+    void edits
+      .edit(all.map((t) => ({ do: act, screen: t.screenId, selector: t.target.selector })), undefined, { before: () => tools.setSpot(before), after: () => tools.setSpot(next) })
+      .then((ok) => !ok && tools.setSpot(before));
+  };
+  /** Takes these elements, in Select. */
+  const take = (all: readonly Taken[]): void => {
+    const spot = spotOf(all.filter((t) => t.target.selector !== ""));
+    if (spot === null) return;
+    if (tools.mode !== "select") tools.setMode("select");
+    tools.setSpot(spot);
+  };
+  /** Undo or redo; elements that may stand elsewhere then are let go. */
+  const goBack = (way: () => boolean): void => {
+    styles.flush();
+    if (way() && elements.length > 0) tools.setSpot(null);
+  };
+  const near = async (t: Taken, how: Parameters<typeof askNear>[3]): Promise<Taken[]> => {
+    const s = screenOf(t.screenId);
+    return s === undefined ? [] : ((await askNear(frames.current.get(s.id), s, t.target.selector, how)) ?? []).map((l) => takenOf(s.id, l));
+  };
+  const goInside = async (): Promise<void> => {
+    const [one] = elements;
+    if (one === undefined) {
+      const s = taken!;
+      const first = (await askLayers(frames.current.get(s.id), s))?.find((l) => l.target.selector !== "");
+      return first === undefined ? undefined : take([takenOf(s.id, first)]);
+    }
+    if (hasWords(one.target) && screenOf(one.screenId)?.locked !== true) {
+      take([one]);
+      return tools.write(one);
+    }
+    const inner = await near(one, "children");
+    if (inner.length > 0) take([inner[0]!]);
+  };
+  const goOutside = async (one: Taken): Promise<void> => {
+    const outer = await near(one, "parent");
+    if (outer.length > 0) return take(outer);
+    tools.setMode("move");
+    tools.setScreen(one.screenId);
+    focusCanvas();
+  };
+  const takeMatching = async (one: Taken): Promise<void> => {
+    const found = await Promise.all(
+      shown.filter((s) => s.rev !== null && s.id !== one.screenId).map(async (s) => ((await askLayers(frames.current.get(s.id), s)) ?? []).filter((l) => l.target.selector === one.target.selector && l.target.kind === one.target.kind).map((l) => takenOf(s.id, l))),
+    );
+    take([one, ...found.flat()]);
+  };
+  /** One order after the other: each is about where the one before it left the element. */
+  const ordering = useRef<Promise<unknown>>(Promise.resolve());
+  const lately = useRef<{ readonly spot: typeof tools.spot; readonly to: Taken } | null>(null);
+  const order = (asked: Taken, by: number, copy: boolean): void => {
+    if (by === 0 && !copy) return;
+    const { spot } = tools;
+    ordering.current = ordering.current.then(() => orderNow(lately.current?.spot === spot && spot !== null ? lately.current.to : asked, by, copy, spot)).catch(() => undefined);
+  };
+  /** Until the page has it moved; what is stored follows by itself. */
+  const orderNow = async (one: Taken, by: number, copy: boolean, spot: typeof tools.spot): Promise<void> => {
+    const s = screenOf(one.screenId);
+    if (s === undefined) return;
+    const about = { screen: one.screenId, selector: one.target.selector };
+    styles.flush();
+    const frame = frames.current.get(s.id);
+    const now = await previewOrder(frame, s, one.target.selector, by);
+    if (now === "end" && !copy) return;
+    const moved = now === null || now === "end" || now.target.selector === "" ? null : takenOf(s.id, now);
+    // A copy stands where it was: one more of its kind before it, when it went on.
+    const next = moved === null ? spotOf([one]) : spotOf([copy ? { ...moved, target: { ...moved.target, selector: pathOn(moved.target.selector, by > 0 ? 1 : 0) } } : moved]);
+    const round = { before: () => tools.setSpot(spotOf([one])), after: () => tools.setSpot(next) };
+    lately.current = { spot, to: next === null ? one : pickedIn(next)[0]! };
+    round.after();
+    // The copy stands right after it: one more to pass on the way on.
+    const all: DesignEdit[] = copy ? [{ do: "duplicate-element", ...about }, ...(by === 0 ? [] : [{ do: "move-element", ...about, selector: pathOn(about.selector, 0), by: by > 0 ? by + 1 : by } as const])] : [{ do: "move-element", ...about, by }];
+    void edits.edit(all, undefined, round).then((ok) => {
+      if (ok) return;
+      round.before();
+      if (moved !== null) void previewOrder(frame, s, moved.target.selector, -by);
+    });
+  };
+  const loose = canStyle && styles.seen !== null && styles.seen.length === elements.length && styles.seen.every(isFree);
+  /** Freely placed elements in line with each other; one alone, with its screen. */
+  const align = (how: DesignAlign): boolean => {
+    if (elements.length === 0) {
+      const moves = old ? [] : alignScreens(takenAll, how);
+      if (moves.length > 0) void edits.edit(moves);
+      return moves.length > 0;
+    }
+    if (!loose || within.length !== 1) return false;
+    const [s] = within;
+    const boxes = styles.seen!.map((one, i) => ({ ...one.full, id: String(i), name: "", rev: null }));
+    const moves = alignScreens(boxes.length > 1 ? boxes : [...boxes, { id: "screen", name: "", rev: null, x: 0, y: 0, width: s!.width, height: s!.height, locked: true }], how);
+    if (moves.length === 0) return false;
+    styles.set(
+      boxes.map((b, i): Readonly<Record<string, string>> => {
+        const m = moves.find((one) => "screen" in one && one.screen === b.id) as { readonly x?: number; readonly y?: number } | undefined;
+        return m === undefined ? {} : { translate: translated(styles.seen![i]!.shown["translate"] ?? "", (m.x ?? b.x) - b.x, (m.y ?? b.y) - b.y) };
+      }),
+      true,
+    );
+    return true;
+  };
+  const copy = (cut: boolean): void => {
+    if (elements.length === 0) {
+      copyScreens(artifact.id, cut ? free : takenAll, cut);
+      return pushNoticeToast(cut ? "Paste them on another page to move them there." : `Copied ${takenAll.length === 1 ? takenAll[0]!.name : `${takenAll.length} screens`}.`);
+    }
+    styles.flush();
+    void (old ? Promise.resolve(version) : edits.settled()).then((at) => copyElements(artifact.id, at, elements)).then((ok) => {
+      if (!ok) return pushNoticeToast("Couldn't copy it.");
+      if (cut) onElements("remove-element");
+    });
+  };
+  const paste = (): void => {
+    const clip = clipNow();
+    if (clip === null || old) return;
+    if (clip.kind === "screens") {
+      const there = design.screens.filter((s) => clip.ids.includes(s.id));
+      if (clip.design !== artifact.id || there.length === 0) return pushNoticeToast("Screens are pasted in the design they come from.");
+      if (!clip.cut) return duplicateScreens(there.map((s) => ({ do: "duplicate", screen: s.id, page: page.id })));
+      const moved = there.filter((s) => s.locked !== true && pageOf(design, s) !== page.id);
+      if (moved.length === 0) return;
+      clearClip();
+      return void edits.edit(moved.map((s) => ({ do: "screen", screen: s.id, page: page.id }))).then((ok) => ok && tools.setTaken(moved.map((s) => s.id)));
+    }
+    const target = elements.at(-1);
+    const screens = target === undefined ? takenAll.filter((s) => s.rev !== null) : [screenOf(target.screenId)!];
+    if (screens.length === 0) return pushNoticeToast("Take the screen to paste it in first.");
+    if (screens.some((s) => s.locked === true)) return pushNoticeToast("That screen is locked.");
+    const html = clip.parts.map((p) => p.html).join("\n");
+    styles.flush();
+    // The others may stand further on once it is in, and this one may not be the only one of its kind.
+    if (target !== undefined) tools.setSpot(spotOf([{ ...target, target: { ...target.target, selector: pathOn(target.target.selector, 0) } }]));
+    void edits.edit(screens.map((s) => ({ do: "insert-element", screen: s.id, html, ...(target === undefined ? {} : { after: target.target.selector }) })));
+  };
+  const onPaste = (e: ClipboardEvent<HTMLDivElement>): void => {
+    const at = e.target instanceof HTMLElement ? e.target : null;
+    const clip = clipNow();
+    if (at === null || clip === null || (at.matches("input, textarea, select, [contenteditable]") && !at.matches("[data-canvas-keys]"))) return;
+    // Something else was copied since: it is the box's.
+    if (e.clipboardData.getData("text/plain").replace(/\r\n/g, "\n").trim() !== clip.text.replace(/\r\n/g, "\n").trim()) return;
+    e.preventDefault();
+    paste();
+  };
+  const toggleStyle = (name: string, on: string, off: string, isOn: (value: string) => boolean): boolean => {
+    if (!canStyle || styles.seen === null) return false;
+    styles.set({ [name]: styles.seen.every((s) => isOn(s.shown[name] ?? "")) ? off : on }, true);
+    return true;
+  };
+  const flip = (across: boolean): boolean => {
+    if (!canStyle || styles.seen === null) return false;
+    styles.set(
+      styles.seen.map((s) => {
+        const [x = "1", y = x] = (s.shown["scale"] ?? "none").replace("none", "1").split(" ");
+        const to = across ? [-Number(x), Number(y)] : [Number(x), -Number(y)];
+        return { scale: to[0] === 1 && to[1] === 1 ? "none" : `${to[0]} ${to[1]}` };
+      }),
+      true,
+    );
+    return true;
   };
   const play = (from?: string): void => {
     const start = flow.find((s) => s.id === (from ?? tools.screen)) ?? flow[0];
@@ -222,6 +412,8 @@ export function DesignView({
         return act(flow.length > 0, play);
       case "move":
         return act(own, () => tools.setMode("move"));
+      case "hand":
+        return act(own, () => mode("hand"));
       case "select":
       case "comment":
         return act(own && !(remote && action === "comment"), () => mode(action));
@@ -234,7 +426,10 @@ export function DesignView({
       case "actual-size":
         return act(canvas.size !== null, () => canvas.change((v) => actualSize(v, canvas.size!)));
       case "zoom-to-screen":
-        return act(shown.length > 0, () => toScreen(shown.find((s) => s.id === tools.screen) ?? shown[0]!));
+        return act(shown.length > 0, () => {
+          const boxes = elements.flatMap((t, i) => { const s = screenOf(t.screenId); const b = styles.seen?.[i]?.box ?? t.box; return s === undefined ? [] : [{ ...b, x: b.x + s.x, y: b.y + s.y }]; });
+          canvas.show(boundsOf(boxes) ?? boundsOf(shown.filter((s) => tools.taken.includes(s.id))) ?? shown[0]!);
+        });
       case "zoom-in":
         return act(true, () => canvas.zoom(1));
       case "zoom-out":
@@ -252,7 +447,7 @@ export function DesignView({
         return act(own && taken !== null && taken.locked !== true, () => tools.setNaming(taken!.id));
       case "duplicate":
         if (canStyle) return act(true, () => onElements("duplicate-element"));
-        return act(own && takenAll.length > 0, () => void edits.edit(takenAll.map((s) => ({ do: "duplicate", screen: s.id }))));
+        return act(own && takenAll.length > 0, () => duplicateScreens(takenAll.map((s) => ({ do: "duplicate", screen: s.id }))));
       case "hide":
         return act(own && free.length > 0, () => setAll(free, { hidden: free.some((s) => s.hidden !== true) }));
       case "remove":
@@ -263,10 +458,51 @@ export function DesignView({
       case "lock":
         return act(own && takenAll.length > 0, () => lock(takenAll));
       case "select-all":
+        if (elements[0] !== undefined) return act(own, () => void near(elements[0]!, "siblings").then(take));
         return act(own && shown.length > 0, () => {
           tools.setMode("move");
           tools.setTaken(shown.map((s) => s.id));
         });
+      case "invert":
+        if (elements[0] !== undefined) return act(own, () => void near(elements[0]!, "siblings").then((all) => take(all.filter((t) => !elements.some((o) => sameElement(o, t))))));
+        return act(own && takenAll.length > 0, () => tools.setTaken(shown.filter((s) => !tools.taken.includes(s.id)).map((s) => s.id)));
+      case "matching":
+        return act(own && elements.length > 0, () => void takeMatching(elements[0]!));
+      case "inside":
+        return act(own && (elements.length > 0 || (tools.spot === null && taken !== null && taken.rev !== null && taken.hidden !== true)), () => void goInside());
+      case "outside":
+        return act(own && elements.length > 0, () => void goOutside(elements[0]!));
+      case "next-sibling":
+      case "previous-sibling":
+        if (elements[0] !== undefined) return act(own, () => void near(elements[0]!, action === "next-sibling" ? "next" : "previous").then(take));
+        return act(own && takenAll.length > 0, () => step(action === "next-sibling" ? 1 : -1));
+      case "copy":
+        return act(elements.length > 0 || takenAll.length > 0, () => copy(false));
+      case "cut":
+        return act(elements.length > 0 ? canStyle : own && free.length > 0, () => copy(true));
+      case "forward":
+      case "backward":
+      case "to-front":
+      case "to-back":
+        return act(canStyle && elements.length === 1, () => order(elements[0]!, { forward: 1, backward: -1, "to-front": ALL_THE_WAY, "to-back": -ALL_THE_WAY }[action], false));
+      case "align-left":
+      case "align-center":
+      case "align-right":
+      case "align-top":
+      case "align-middle":
+      case "align-bottom":
+      case "align-spread-x":
+      case "align-spread-y":
+        return align(action.replace("align-", "") as DesignAlign);
+      case "flip-x":
+      case "flip-y":
+        return flip(action === "flip-x");
+      case "bold":
+        return toggleStyle("font-weight", "700", "400", (v) => Number(v) >= 600);
+      case "italic":
+        return toggleStyle("font-style", "italic", "normal", (v) => v === "italic");
+      case "underline":
+        return toggleStyle("text-decoration-line", "underline", "none", (v) => v.includes("underline"));
       case "group":
         return act(own && free.length > 1, () => setAll(free, { group: newGroup(design.screens) }));
       case "ungroup":
@@ -289,9 +525,9 @@ export function DesignView({
       case "arrange":
         return act(own, () => void edits.edit([{ do: "arrange", page: page.id }]).then(canvas.fit));
       case "undo":
-        return act(own, edits.undo);
+        return act(own, () => goBack(edits.undo));
       case "redo":
-        return act(own, edits.redo);
+        return act(own, () => goBack(edits.redo));
       case "help":
         return act(true, () => openKeyboardShortcuts("Design"));
       case "leave":
@@ -305,16 +541,32 @@ export function DesignView({
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.defaultPrevented || e.nativeEvent.isComposing) return;
     const at = e.target instanceof HTMLElement ? e.target : null;
-    if (at === null || !e.currentTarget.contains(at) || at.matches("input, textarea, select, [contenteditable]")) return;
-    const onCanvas = at.dataset["testid"] === "design-canvas";
+    if (at === null || !e.currentTarget.contains(at)) return;
+    // An empty request box keeps only the letters that begin a request.
+    const empty = at.matches("[data-canvas-keys]");
+    if (empty ? !passesBox(e) : at.matches("input, textarea, select, [contenteditable]")) return;
+    const onCanvas = empty || at.dataset["testid"] === "design-canvas";
     const arrow = ARROWS[e.key];
-    if (arrow !== undefined && onCanvas && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (arrow !== undefined && onCanvas && e.metaKey === e.ctrlKey && !e.altKey) {
+      const by = e.shiftKey ? NUDGE.many : NUDGE.one;
+      const [dx, dy] = [arrow[0] * by, arrow[1] * by];
       const moved = free.filter((s) => s.hidden !== true);
-      if (moved.length === 0 || old) canvas.change((v) => ({ ...v, x: v.x - arrow[0] * ARROW_STEP, y: v.y - arrow[1] * ARROW_STEP }));
+      if (elements.length > 0) {
+        if (!canStyle || styles.seen === null) return e.preventDefault();
+        if (e.metaKey) {
+          styles.set(styles.seen.map((s) => ({ ...placedAt(s, { ...s.full, width: Math.max(1, s.full.width + dx), height: Math.max(1, s.full.height + dy) }), "box-sizing": "border-box", ...(s.shown["display"] === "inline" ? { display: "inline-block" } : {}), ...(dx === 0 ? { height: `${Math.max(1, Math.round(s.full.height + dy))}px` } : { width: `${Math.max(1, Math.round(s.full.width + dx))}px` }) })), false);
+        } else if (loose) styles.set(styles.seen.map((s) => ({ translate: translated(s.shown["translate"] ?? "", dx, dy) })), false);
+        else if (elements.length === 1) order(elements[0]!, arrow[0] + arrow[1], false);
+      } else if (moved.length === 0 || old) canvas.change((v) => ({ ...v, x: v.x - arrow[0] * ARROW_STEP, y: v.y - arrow[1] * ARROW_STEP }));
       else {
-        const by = e.shiftKey ? NUDGE.many : NUDGE.one;
         canvas.change((v) => v);
-        void edits.edit(moved.map((s) => ({ do: "screen", screen: s.id, x: s.x + arrow[0] * by, y: s.y + arrow[1] * by })));
+        void edits.edit(
+          moved.map((s) => {
+            if (!e.metaKey) return { do: "screen", screen: s.id, x: s.x + dx, y: s.y + dy };
+            const { width, height } = resized(s, "se", dx, dy, { keep: false, centre: false }, DESIGN_SIZE);
+            return { do: "screen", screen: s.id, width, height };
+          }),
+        );
       }
     } else {
       const action = designAction(e, onCanvas);
@@ -357,8 +609,59 @@ export function DesignView({
       </M.SubContent>
     </M.Sub>
   );
+  const cutAndPaste = (M: Menu, can: boolean): ReactNode => (
+    <>
+      <M.Item data-testid="design-copy" shortcut={["⌘", "C"]} onSelect={() => copy(false)}>
+        Copy
+      </M.Item>
+      <M.Item disabled={!can} shortcut={["⌘", "X"]} onSelect={() => copy(true)}>
+        Cut
+      </M.Item>
+      <M.Item data-testid="design-paste" disabled={old || clipNow() === null} shortcut={["⌘", "V"]} onSelect={paste}>
+        Paste
+      </M.Item>
+      <M.Separator />
+    </>
+  );
+  const alignMenu = (M: Menu): ReactNode => (
+    <M.Sub>
+      <M.SubTrigger>Align</M.SubTrigger>
+      <M.SubContent>
+        {DESIGN_ALIGNS.map((how) => (
+          <M.Item key={how} data-testid={`design-align-${how}`} shortcut={DESIGN_KEYS.find((k) => k.action === `align-${how}`)!.shown!} onSelect={() => align(how)}>
+            {ALIGN_NAMES[how]}
+          </M.Item>
+        ))}
+      </M.SubContent>
+    </M.Sub>
+  );
   const elementMenu = (M: Menu): ReactNode => (
     <>
+      {cutAndPaste(M, canStyle)}
+      {stack.length < 2 ? null : (
+        <M.Sub>
+          <M.SubTrigger data-testid="design-stack">Select layer</M.SubTrigger>
+          <M.SubContent>
+            {stack.map((t, i) => (
+              <M.Item key={i} onPointerEnter={() => setPointed({ screenId: t.screenId, box: t.box })} onPointerLeave={() => setPointed(null)} onSelect={() => (setPointed(null), take([t]))}>
+                {t.name}
+              </M.Item>
+            ))}
+          </M.SubContent>
+        </M.Sub>
+      )}
+      {elements.length !== 1 ? null : (
+        <>
+          <M.Item disabled={!canStyle} shortcut={["⌘", "]"]} onSelect={() => run("forward")}>
+            One place on
+          </M.Item>
+          <M.Item disabled={!canStyle} shortcut={["⌘", "["]} onSelect={() => run("backward")}>
+            One place back
+          </M.Item>
+        </>
+      )}
+      {loose ? alignMenu(M) : null}
+      <M.Separator />
       <M.Item disabled={styles.seen === null} onSelect={copyStyles}>
         Copy styles
       </M.Item>
@@ -368,7 +671,7 @@ export function DesignView({
       <M.Item disabled={styles.seen === null} data-testid="design-copy-css" onSelect={() => void navigator.clipboard?.writeText(cssText(styles.seen![0]!.shown)).then(() => pushNoticeToast("Copied the CSS."), () => pushNoticeToast("Couldn't copy it."))}>
         Copy CSS
       </M.Item>
-      {within === null || selectors.length !== 1 ? null : exportMenu({ id: artifact.id, version, screens: [within.id], selector: selectors[0]! }, true, M)}
+      {elements.length !== 1 ? null : exportMenu({ id: artifact.id, version, screens: [elements[0]!.screenId], selector: selectors[0]! }, true, M)}
       <M.Separator />
       <M.Item disabled={!canStyle} onSelect={() => onElements("duplicate-element")}>
         Duplicate
@@ -383,29 +686,14 @@ export function DesignView({
     const pictured = takenAll.filter((s) => s.rev !== null);
     return (
       <>
+        {cutAndPaste(M, free.length > 0)}
         <M.Item disabled={free.length < 2} data-testid="design-group" onSelect={() => run("group")}>
           Group
         </M.Item>
         <M.Item disabled={!free.some((s) => s.group)} data-testid="design-ungroup" onSelect={() => run("ungroup")}>
           Ungroup
         </M.Item>
-        <M.Sub>
-          <M.SubTrigger>Align</M.SubTrigger>
-          <M.SubContent>
-            {DESIGN_ALIGNS.map((how) => (
-              <M.Item
-                key={how}
-                data-testid={`design-align-${how}`}
-                onSelect={() => {
-                  const moves = alignScreens(takenAll, how);
-                  if (moves.length > 0) void edits.edit(moves);
-                }}
-              >
-                {ALIGN_NAMES[how]}
-              </M.Item>
-            ))}
-          </M.SubContent>
-        </M.Sub>
+        {alignMenu(M)}
         <M.Separator />
         {pictured.length === 0 ? null : exportMenu({ id: artifact.id, version, screens: pictured.map((s) => s.id) }, false, M)}
         <M.Item onSelect={() => run("duplicate")}>Duplicate</M.Item>
@@ -431,7 +719,7 @@ export function DesignView({
       <M.Item disabled={s.locked === true} onSelect={() => tools.setNaming(s.id)}>
         Rename
       </M.Item>
-      <M.Item onSelect={() => void edits.edit([{ do: "duplicate", screen: s.id }])}>Duplicate</M.Item>
+      <M.Item onSelect={() => duplicateScreens([{ do: "duplicate", screen: s.id }])}>Duplicate</M.Item>
       <M.Item data-testid="design-screen-lock" onSelect={() => lock([s])}>
         {s.locked === true ? "Unlock" : "Lock"}
       </M.Item>
@@ -561,6 +849,9 @@ export function DesignView({
           <span className="hidden @md/design:contents">
             <Tool action="move" label="Move" icon="cursor" on={tools.mode === "move"} testId="design-mode-move" onClick={() => tools.setMode("move")} />
           </span>
+          <span className="hidden @md/design:contents">
+            <Tool action="hand" label="Hand" icon="ask" on={tools.mode === "hand"} testId="design-mode-hand" onClick={() => mode("hand")} />
+          </span>
           <Tool action="select" label="Select" icon="select" on={tools.mode === "select"} testId="design-mode-select" onClick={() => mode("select")} />
           {remote ? null : <Tool action="comment" label="Comment" icon="chatCircle" on={tools.mode === "comment"} testId="design-mode-comment" onClick={() => mode("comment")} />}
           <ToolDivider />
@@ -591,35 +882,47 @@ export function DesignView({
   );
 
   return (
-    <div ref={body} onKeyDown={onKeyDown} className="relative flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
+    <div ref={body} data-design-keys={canStyle ? "text" : !old && takenAll.length > 0 ? "" : undefined} onKeyDown={onKeyDown} onPaste={onPaste} className="relative flex min-h-0 flex-1 flex-col @3xl/design:flex-row">
       {layers ? (
         <LayersPanel
           screens={there}
-          taken={tools.spot === null ? tools.taken : [tools.spot.screenId]}
-          selectors={selectors}
+          taken={tools.spot === null ? tools.taken : [tools.spot.screenId, ...elements.map((t) => t.screenId)]}
+          elements={elements}
           naming={tools.naming}
           onName={(id, name) => {
             tools.setNaming(null);
             if (name !== null) void edits.edit([{ do: "screen", screen: id, name }]);
           }}
           hidden={hidden}
-          onClose={() => setLayers(false)}
+          onClose={() => (setLayers(false), setPointed(null))}
           actions={{
             frames,
             menu: old ? null : (s) => screenMenu(s, MENUS.dropdown),
-            onTakeScreen: (id, also) => {
+            onTakeScreen: (id, how) => {
               tools.setSpot(null);
+              if (how === "range") {
+                const [a, b] = [there.findIndex((s) => s.id === tools.taken.at(-1)), there.findIndex((s) => s.id === id)];
+                const line = a === -1 ? [id] : there.slice(Math.min(a, b), Math.max(a, b) + 1).map((s) => s.id);
+                // The one it began at stays the last: the next range is from there too.
+                return tools.setTaken([...new Set([...tools.taken, ...line])].sort((x, y) => Number(x === tools.taken.at(-1)) - Number(y === tools.taken.at(-1))));
+              }
               const ids = withGroups(there, [id]);
-              if (!also) tools.setTaken(ids);
+              if (how === "only") tools.setTaken(ids);
               else tools.setTaken(tools.taken.includes(id) ? tools.taken.filter((t) => !ids.includes(t)) : [...tools.taken, ...ids]);
             },
-            onTake: (s, l, also) => {
-              if (old) return;
-              const { spot } = tools;
-              if (also && spot?.screenId === s.id && spot.picked !== null && l.target.selector !== "" && !selectors.includes(l.target.selector)) return tools.setSpot({ ...spot, more: [...(spot.more ?? []), l] });
-              tools.setMode("select");
-              tools.setScreen(s.id);
-              tools.setSpot({ screenId: s.id, point: { x: l.box.x + l.box.width / 2, y: l.box.y + l.box.height / 2 }, picked: l });
+            onTake: (s, l, how, layers) => {
+              if (old || l.target.selector === "") return;
+              const one = takenOf(s.id, l);
+              const from = elements[0] === undefined || elements[0].screenId !== s.id ? -1 : layers.findIndex((o) => o.target.selector === selectors[0]);
+              let next: readonly Taken[] = [one];
+              if (how === "toggle") next = elements.some((t) => sameElement(t, one)) ? elements.filter((t) => !sameElement(t, one)) : [...elements, one];
+              else if (how === "range" && from !== -1) {
+                const to = layers.indexOf(l);
+                const line = layers.slice(Math.min(from, to), Math.max(from, to) + 1).map((o) => takenOf(s.id, o)).filter((t) => t.target.selector !== "");
+                next = (to < from ? line.reverse() : line).slice(0, TAKEN_MAX);
+              }
+              if (next.length === 0) return tools.setSpot(null);
+              take(next);
             },
             onPoint: setPointed,
             onHideScreen: hideScreen,
@@ -633,12 +936,20 @@ export function DesignView({
           <div
             className="relative flex min-h-0 min-w-0 flex-1"
             onPointerMove={onPointer}
+            onContextMenu={(e) => {
+              const { view } = canvas;
+              setStack([]);
+              if (tools.mode !== "select" || view === null) return;
+              const box = e.currentTarget.getBoundingClientRect();
+              const found = screenAt(shown, view, { x: e.clientX - box.left, y: e.clientY - box.top });
+              if (found !== null) void askStack(frames.current.get(found.screen.id), found.screen, found.point).then((all) => setStack((all ?? []).filter((l) => l.target.selector !== "").map((l) => ({ ...takenOf(found.screen.id, l), name: l.name }))));
+            }}
             onPointerLeave={() => {
               pointer.current = null;
               tellPeers();
             }}
           >
-            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={layers ? pointed : null} boxes={styles.seen?.map((s) => s.box) ?? null} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn}>
+            <DesignCanvas artifact={artifact} newest={!old} screens={shown} tweaks={values} canvas={canvas} tools={old ? null : tools} edits={edits} notes={notes} frames={frames} hidden={hidden} pointed={pointed} styles={styles} canStyle={canStyle} onDuplicate={duplicateScreens} onOrder={(one, by, again) => order(one, by, again)} guides={design.guides.filter((g) => g.page === page.id)} grid={columns ? (design.grid ?? null) : null} rulers={rulers} page={page.id} onDrawn={onDrawn}>
               <PeerMarks peers={peers} nameOf={nameOfPeer} page={page.id} screens={shown} view={canvas.view} />
               <PeerList peers={peers} nameOf={nameOfPeer} onGo={goToPeer} />
               {pageMenu}
@@ -685,11 +996,17 @@ export function DesignView({
           ) : takenAll.length > 1 ? (
             manyMenu(MENUS.context)
           ) : taken !== null ? (
-            screenMenu(taken, MENUS.context)
+            <>
+              {cutAndPaste(MENUS.context, taken.locked !== true)}
+              {screenMenu(taken, MENUS.context)}
+            </>
           ) : (
             <>
               <ContextMenuItem disabled={flow.length === 0} onSelect={() => play()}>
                 Play
+              </ContextMenuItem>
+              <ContextMenuItem disabled={clipNow() === null} shortcut={["⌘", "V"]} onSelect={paste}>
+                Paste
               </ContextMenuItem>
               <ContextMenuItem onSelect={() => run("fit")}>Fit the page</ContextMenuItem>
               <ContextMenuItem onSelect={() => run("arrange")}>Tidy up</ContextMenuItem>
@@ -700,7 +1017,7 @@ export function DesignView({
       </ContextMenu>
       {panel && tools.mode !== "comment" ? (
         <PropertiesPanel
-          screen={within}
+          within={within}
           screens={takenAll}
           name={elements[0]?.target.label || (elements[0]?.target.kind === "area" ? "Group" : (elements[0]?.target.kind ?? ""))}
           count={tools.mode === "select" ? selectors.length : 0}

@@ -1,4 +1,4 @@
-import { type DefaultTreeAdapterMap, parse } from "parse5";
+import { type DefaultTreeAdapterMap, parse, parseFragment } from "parse5";
 
 /*
  * A screen's HTML changed by hand: the element the canvas picked is found by its path as the page
@@ -26,7 +26,7 @@ const bodyOf = (html: string): { readonly document: Node; readonly body: Element
   return { document, body: root === undefined ? undefined : elementsIn(root).find((e) => e.tagName === "body") };
 };
 
-/** The element at a picked path in the page as it is written; null when a script made it, or it is gone. */
+/** The element at a picked path in the page as it is written (of several with one id the first, as a browser finds it: a copy stands after its own); null when a script made it, or it is gone. */
 const elementAt = (html: string, selector: string): Element | null => {
   const { document, body } = bodyOf(html);
   if (body === undefined || selector === "") return null;
@@ -39,7 +39,7 @@ const elementAt = (html: string, selector: string): Element | null => {
       if (i > 0) return null;
       const all: Element[] = [];
       walk(document, (n) => void (isElement(n) && attr(n, "id") === step[1] && all.push(n)));
-      next = all.length === 1 ? all[0] : undefined;
+      next = all[0];
     } else {
       const same = elementsIn(at).filter((e) => e.tagName.toLowerCase() === step[2]!.toLowerCase());
       next = step[3] === undefined ? (same.length === 1 ? same[0] : undefined) : same[Number(step[3]) - 1];
@@ -133,6 +133,60 @@ export const withoutElement = (html: string, selector: string): string | null =>
 export const withCopy = (html: string, selector: string): string | null => {
   const at = placeOf(elementAt(html, selector));
   return at === null ? null : html.slice(0, at.end) + html.slice(at.start, at.end) + html.slice(at.end);
+};
+/** Not a layer: the canvas passes over these when it counts siblings (`design-picker.ts`). */
+const NO_LAYER = new Set(["script", "style", "link", "meta", "template", "br"]);
+/** The element `by` places on among its siblings, or back; null when it, or where it goes, is not in the text. */
+export const movedElement = (html: string, selector: string, by: number): string | null => {
+  const el = elementAt(html, selector);
+  const own = placeOf(el);
+  if (el === null || own === null || el.parentNode === null) return null;
+  const all = elementsIn(el.parentNode).filter((e) => !NO_LAYER.has(e.tagName));
+  const from = all.indexOf(el);
+  const to = Math.max(0, Math.min(all.length - 1, from + Math.trunc(by)));
+  const there = placeOf(all[to] ?? null);
+  if (from === -1 || there === null) return null;
+  const text = html.slice(own.start, own.end);
+  if (to > from) return html.slice(0, own.start) + html.slice(own.end, there.end) + text + html.slice(there.end);
+  if (to < from) return html.slice(0, there.start) + text + html.slice(there.start, own.start) + html.slice(own.end);
+  return html;
+};
+
+const UNPASTED = new Set(["script", "iframe", "frame", "object", "embed", "link", "meta", "base", "noscript"]);
+/** Pasted HTML without what runs or loads a page; the rest stays as it was written. */
+export const plainFragment = (html: string): string => {
+  const cuts: [number, number][] = [];
+  walk(parseFragment(html, { sourceCodeLocationInfo: true }), (node) => {
+    if (!isElement(node) || node.sourceCodeLocation == null) return;
+    const at = node.sourceCodeLocation;
+    if (UNPASTED.has(node.tagName.toLowerCase())) return void cuts.push([at.startOffset, at.endOffset]);
+    for (const a of node.attrs) {
+      const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
+      const place = at.attrs?.[name];
+      if (place !== undefined && (/^on/i.test(a.name) || a.name === "srcdoc" || /^javascript:/i.test(a.value.replace(/\s/g, "")))) cuts.push([place.startOffset, place.endOffset]);
+    }
+  });
+  let end = 0;
+  let out = "";
+  for (const [from, to] of cuts.sort((a, b) => a[0] - b[0])) {
+    if (to <= end) continue;
+    out += html.slice(end, Math.max(end, from));
+    end = to;
+  }
+  return out + html.slice(end);
+};
+/** The screen with `part` right after the element at `after`; without one, at the end of what holds the page. */
+export const withPart = (html: string, part: string, after: string | undefined): string | null => {
+  if (after !== undefined) {
+    const at = placeOf(elementAt(html, after));
+    return at === null ? null : html.slice(0, at.end) + part + html.slice(at.end);
+  }
+  const { body } = bodyOf(html);
+  if (body === undefined) return null;
+  const all = elementsIn(body).filter((e) => !NO_LAYER.has(e.tagName));
+  const last = all.length === 1 ? (elementsIn(all[0]!).findLast((e) => !NO_LAYER.has(e.tagName)) ?? all[0]) : all.at(-1);
+  const end = placeOf(last ?? null)?.end ?? body.sourceCodeLocation?.endTag?.startOffset ?? html.length;
+  return html.slice(0, end) + part + html.slice(end);
 };
 /** What `change` makes of the element's own text; null when either is not there. */
 export const inElement = (html: string, selector: string, change: (part: string) => string | null): string | null => {

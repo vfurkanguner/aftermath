@@ -412,11 +412,11 @@ test("pages, tweaks and links: agents declare them, the owner sets them, and eac
       // The owner's: a version of their own, then in place; the turn at work goes on in it.
       const set = (value: string) => artifacts.editDesign(id, [{ do: "set-tweak", tweak: "accent", value }]);
       expect((yield* set("#000000")).version).toBe(2);
-      expect((yield* artifacts.editDesign(id, [{ do: "words", screen: "cart", from: "Your cart", to: "A < B" }, { do: "screen", screen: "payment", hidden: true }, { do: "duplicate", screen: "cart" }])).version).toBe(2);
-      expect(readFileSync(at(id, "v2", "cart-copy.html"), "utf8")).toContain("<h1> A &lt; B </h1>");
-      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Pay", new_text: "Paid" })).text).toContain("version 2");
-      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Paid", new_text: "P" }, undefined, "turn-2")).text).toContain("version 3");
-      expect((yield* set("#111111")).version).toBe(4);
+      expect((yield* artifacts.editDesign(id, [{ do: "words", screen: "cart", from: "Your cart", to: "A < B" }, { do: "screen", screen: "payment", hidden: true }, { do: "duplicate", screen: "cart" }])).version).toBe(3);
+      expect(readFileSync(at(id, "v3", "cart-copy.html"), "utf8")).toContain("<h1> A &lt; B </h1>");
+      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Pay", new_text: "Paid" })).text).toContain("version 3");
+      expect((yield* tool("design_edit", { design: id, screen: "payment", old_text: "Paid", new_text: "P" }, undefined, "turn-2")).text).toContain("version 4");
+      expect((yield* set("#111111")).version).toBe(5);
       expect(yield* Effect.flip(set("url(x)"))).toMatchObject({ reason: "refused" });
       expect(yield* Effect.flip(artifacts.editDesign(id, [{ do: "remove", screen: "cart" }, { do: "remove", screen: "gone" }]))).toMatchObject({ reason: "refused" });
       expect((yield* artifacts.canvas(id, 1)).tweaks[0]!.value).toBe("#1f5c44");
@@ -427,10 +427,10 @@ test("pages, tweaks and links: agents declare them, the owner sets them, and eac
       expect(Buffer.from(pack.files[0]!.bytes).toString()).toContain(":root{--accent:#111111;--radius:12px}");
 
       yield* artifacts.editDesign(id, [{ do: "remove-page", page: "page-1" }]);
-      expect((yield* artifacts.canvas(id, 4)).pages, "what was removed stays in the version before").toHaveLength(2);
-      const left = yield* artifacts.canvas(id, 5);
+      expect((yield* artifacts.canvas(id, 5)).pages, "what was removed stays in the version before").toHaveLength(2);
+      const left = yield* artifacts.canvas(id, 6);
       expect([left.pages.length, left.screens.map((s) => s.id)]).toEqual([1, ["wide-cart"]]);
-      expect(existsSync(at(id, "v5", "cart.html"))).toBe(false);
+      expect(existsSync(at(id, "v6", "cart.html"))).toBe(false);
     }),
   ));
 

@@ -124,7 +124,7 @@ test("design-together", async () => {
   await screenshot(remote, t, "person");
 
   // A change by one shows on the other's canvas: a name, then the page itself.
-  await remote.getByTestId("design-canvas").press("Enter");
+  await remote.getByTestId("design-canvas").press("F2");
   await remote.getByTestId("design-name-box").fill("Card");
   await remote.getByTestId("design-name-box").press("Enter");
   await expect(nameOf(a.page, "payment")).toHaveText("Card", { timeout: UI_MS });

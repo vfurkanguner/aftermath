@@ -1,11 +1,11 @@
 import { cn } from "@/lib/utils";
 import { type GrantedScreen } from "@aftermath/contracts";
-import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import type { Box } from "./canvas-view";
-import { NameBox } from "./design-canvas";
+import { NameBox, type Taken } from "./design-canvas";
 import { askLayers, type Layer } from "./design-pick";
 
 /*
@@ -57,13 +57,31 @@ function Eye({ name, hidden, onToggle }: { name: string; hidden: boolean; onTogg
   );
 }
 
+/** Alone; in or out of what is taken (Command); with everything up to it (Shift). */
+export type TakeHow = "only" | "toggle" | "range";
+const howOf = (e: { readonly shiftKey: boolean; readonly metaKey: boolean; readonly ctrlKey: boolean }): TakeHow => (e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "only");
+/** Up and Down go from row to row, Right opens a screen, Left closes it. */
+const onRowKeys = (e: KeyboardEvent<HTMLUListElement>): void => {
+  const at = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>("[data-layer-row]") : null;
+  if (at === null || e.metaKey || e.ctrlKey || e.altKey || !e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    const opener = at.querySelector<HTMLElement>("[aria-expanded]");
+    if (opener !== null && (opener.getAttribute("aria-expanded") === "true") === (e.key === "ArrowLeft")) opener.click();
+    return;
+  }
+  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-layer-row]")];
+  rows[rows.indexOf(at) + (e.key === "ArrowDown" ? 1 : -1)]?.querySelector<HTMLElement>("[data-layer-take]")?.focus();
+};
+
 interface LayerActions {
   readonly frames: RefObject<Map<string, HTMLIFrameElement>>;
   /** Null on an earlier version: it is only looked at. */
   readonly menu: ((screen: GrantedScreen) => ReactNode) | null;
-  /** `also`: with what is taken already. */
-  readonly onTakeScreen: (id: string, also: boolean) => void;
-  readonly onTake: (screen: GrantedScreen, layer: Layer, also: boolean) => void;
+  readonly onTakeScreen: (id: string, how: TakeHow) => void;
+  /** `layers`: its screen's, in the order they are listed. */
+  readonly onTake: (screen: GrantedScreen, layer: Layer, how: TakeHow, layers: readonly Layer[]) => void;
   readonly onPoint: (at: { readonly screenId: string; readonly box: Box } | null) => void;
   readonly onHideScreen: (screen: GrantedScreen) => void;
   readonly onLockScreen: (screen: GrantedScreen) => void;
@@ -78,14 +96,14 @@ function ScreenLayers({ screen, taken, takenSelectors, naming, onName, hidden, a
   const layers = useLayers(actions.frames, screen, open && drawn);
   return (
     <li>
-      <div data-testid="design-layer-screen" data-screen={screen.id} className={cn(ROW, taken && "bg-surface-2", screen.hidden === true && "text-text-muted")} onPointerEnter={() => actions.onPoint(screen.hidden === true ? null : { screenId: screen.id, box: { x: 0, y: 0, width: screen.width, height: screen.height } })}>
+      <div data-testid="design-layer-screen" data-layer-row="" data-screen={screen.id} className={cn(ROW, taken && "bg-surface-2", screen.hidden === true && "text-text-muted")} onPointerEnter={() => actions.onPoint(screen.hidden === true ? null : { screenId: screen.id, box: { x: 0, y: 0, width: screen.width, height: screen.height } })}>
         <button type="button" aria-label={open ? `Close ${screen.name}` : `Open ${screen.name}`} aria-expanded={open && drawn} disabled={!drawn} onClick={() => setOpen((o) => !o)} className="flex size-6 shrink-0 items-center justify-center rounded-sm text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:invisible">
           <Icon name={open && drawn ? "chevronDown" : "chevronRight"} size="sm" />
         </button>
         {naming ? (
           <NameBox name={screen.name} label="Screen name" className="h-6 flex-1" onDone={onName} />
         ) : (
-          <button type="button" aria-current={taken} onClick={(e) => actions.onTakeScreen(screen.id, e.shiftKey)} className="min-w-0 flex-1 truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <button type="button" data-layer-take="" aria-current={taken} onClick={(e) => actions.onTakeScreen(screen.id, howOf(e))} className="min-w-0 flex-1 truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {screen.name}
             {screen.group ? <span className="pl-1.5 text-ui-sm text-text-muted">{screen.group}</span> : null}
           </button>
@@ -128,9 +146,9 @@ function ScreenLayers({ screen, taken, takenSelectors, naming, onName, hidden, a
               const { selector } = l.target;
               const gone = hidden.includes(selector);
               return (
-                <li key={`${selector} ${i}`} data-testid="design-layer" className={cn(ROW, selector !== "" && takenSelectors.includes(selector) && "bg-surface-2", gone && "text-text-muted")} style={{ paddingLeft: 24 + Math.min(l.depth, 8) * 12 }} onPointerEnter={() => actions.onPoint({ screenId: screen.id, box: l.box })}>
+                <li key={`${selector} ${i}`} data-testid="design-layer" data-layer-row="" className={cn(ROW, selector !== "" && takenSelectors.includes(selector) && "bg-surface-2", gone && "text-text-muted")} style={{ paddingLeft: 24 + Math.min(l.depth, 8) * 12 }} onPointerEnter={() => actions.onPoint({ screenId: screen.id, box: l.box })}>
                   <Icon name={KIND_ICONS[l.target.kind]} size="sm" className="shrink-0 text-text-muted" aria-hidden />
-                  <button type="button" onClick={(e) => actions.onTake(screen, l, e.shiftKey)} className="min-w-0 flex-1 truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <button type="button" data-layer-take="" onClick={(e) => actions.onTake(screen, l, howOf(e), layers)} className="min-w-0 flex-1 truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     {l.name}
                   </button>
                   {selector === "" ? null : <Eye name={l.name} hidden={gone} onToggle={() => actions.onHide(screen.id, selector)} />}
@@ -145,9 +163,7 @@ function ScreenLayers({ screen, taken, takenSelectors, naming, onName, hidden, a
   );
 }
 
-const NONE: readonly string[] = [];
-
-export function LayersPanel({ screens, taken, selectors, naming, onName, hidden, actions, onClose }: { screens: readonly GrantedScreen[]; taken: readonly string[]; /** Of the one screen taken, when elements of it are. */ selectors: readonly string[]; naming: string | null; onName: (id: string, name: string | null) => void; hidden: Readonly<Record<string, readonly string[]>>; actions: LayerActions; onClose: () => void }) {
+export function LayersPanel({ screens, taken, elements, naming, onName, hidden, actions, onClose }: { screens: readonly GrantedScreen[]; taken: readonly string[]; elements: readonly Taken[]; naming: string | null; onName: (id: string, name: string | null) => void; hidden: Readonly<Record<string, readonly string[]>>; actions: LayerActions; onClose: () => void }) {
   return (
     <aside
       data-testid="design-layers"
@@ -161,9 +177,9 @@ export function LayersPanel({ screens, taken, selectors, naming, onName, hidden,
           <Icon name="close" />
         </Button>
       </header>
-      <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3 text-text">
+      <ul onKeyDown={onRowKeys} className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3 text-text">
         {screens.map((s) => (
-          <ScreenLayers key={s.id} screen={s} taken={taken.includes(s.id)} takenSelectors={taken.includes(s.id) ? selectors : NONE} naming={naming === s.id} onName={(name) => onName(s.id, name)} hidden={hidden[s.id] ?? []} actions={actions} />
+          <ScreenLayers key={s.id} screen={s} taken={taken.includes(s.id)} takenSelectors={elements.filter((t) => t.screenId === s.id).map((t) => t.target.selector)} naming={naming === s.id} onName={(name) => onName(s.id, name)} hidden={hidden[s.id] ?? []} actions={actions} />
         ))}
         {screens.length === 0 ? <li className="px-2 text-ui-sm text-text-muted">No screens on this page</li> : null}
       </ul>

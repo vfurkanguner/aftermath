@@ -49,7 +49,7 @@ export interface DesignCommentsShape {
   readonly reply: (commentId: string, agent: AgentId | null, text: string, version?: number | null) => Effect.Effect<void, ArtifactFailed>;
   readonly resolve: (commentId: string, resolved: boolean) => Effect.Effect<void, ArtifactFailed>;
   readonly send: (commentId: string) => Effect.Effect<void, ArtifactFailed>;
-  readonly request: (input: { readonly id: string; readonly screenId: string; readonly target: DesignTarget | null; readonly text: string }) => Effect.Effect<void, ArtifactFailed>;
+  readonly request: (input: { readonly id: string; readonly screenId: string; readonly target: DesignTarget | null; readonly more?: ReadonlyArray<{ readonly screenId: string; readonly target: DesignTarget }>; readonly text: string }) => Effect.Effect<void, ArtifactFailed>;
   /** The agent a chat runs on. */
   readonly agentOf: (threadId: string) => Effect.Effect<AgentId, ArtifactFailed>;
   /** Puts each finished turn's last message under the comment it answers. Runs until interrupted. */
@@ -261,13 +261,15 @@ export const makeDesignComments = (opts: {
           const text = cleanText(input.text);
           if (artifact.threadId === null || text === "") return yield* fail("not-sent");
           const target = input.target === null ? null : cleanTarget(input.target);
+          const more = yield* Effect.forEach(input.more ?? [], (m) => screenOf(artifact, m.screenId).pipe(Effect.map((s) => ({ screenId: s.id, selector: cleanTarget(m.target).selector }))));
           yield* deliver(
             artifact.threadId,
             designNoteText({
               artifactId: artifact.id,
               screenId: screen.id,
               selector: target?.selector ?? "",
-              label: target === null ? screen.name : `${targetText(target)} in ${screen.name}`,
+              ...(more.length === 0 ? {} : { more }),
+              label: `${target === null ? screen.name : `${targetText(target)} in ${screen.name}`}${more.length === 0 ? "" : ` and ${more.length} more`}`,
               text,
             }),
             null,

@@ -81,10 +81,18 @@ export const cleanTarget = (t: DesignTarget): DesignTarget => ({
 /** `“Pay $84” button`, or `area` when it has no words. */
 export const targetText = (t: DesignTarget): string => (t.label === "" ? t.kind : `“${t.label}” ${t.kind}`);
 
+/** An element of a screen. */
+export interface DesignPlace {
+  readonly screenId: string;
+  readonly selector: string;
+}
+
 export interface DesignNote {
   readonly artifactId: string;
   readonly screenId: string;
   readonly selector: string;
+  /** What else the owner took with it. */
+  readonly more?: readonly DesignPlace[];
   /** The comment it is; absent: a request about a picked element. */
   readonly commentId?: string;
   readonly label: string;
@@ -92,9 +100,9 @@ export interface DesignNote {
 }
 
 export const designNoteText = (n: DesignNote): string =>
-  `[design-${n.commentId === undefined ? "select" : "comment"}:${[n.artifactId, n.screenId, ...(n.commentId === undefined ? [] : [n.commentId])].join("/")}#${n.selector}] ${n.label.replace(/\s+/g, " ").trim()}\n\n${n.text}`;
+  `[design-${n.commentId === undefined ? "select" : "comment"}:${[n.artifactId, n.screenId, ...(n.commentId === undefined ? [] : [n.commentId])].join("/")}#${n.selector}${(n.more ?? []).map((m) => `|${m.screenId}#${m.selector}`).join("")}] ${n.label.replace(/\s+/g, " ").trim()}\n\n${n.text}`;
 
-const NOTE = /^\[design-(select|comment):([A-Za-z0-9-]{1,64})\/([a-z0-9-]{1,64})(?:\/([A-Za-z0-9-]{1,64}))?#([a-zA-Z0-9 >:()_#-]{0,400})\] ([^\n]*)\n\n/;
+const NOTE = /^\[design-(select|comment):([A-Za-z0-9-]{1,64})\/([a-z0-9-]{1,64})(?:\/([A-Za-z0-9-]{1,64}))?#([a-zA-Z0-9 >:()_#-]{0,400})((?:\|[a-z0-9-]{1,64}#[a-zA-Z0-9 >:()_#-]{0,400}){0,60})\] ([^\n]*)\n\n/;
 /** The note a message is, or null. */
 export const designNoteOf = (message: string): DesignNote | null => {
   const m = NOTE.exec(message);
@@ -104,7 +112,8 @@ export const designNoteOf = (message: string): DesignNote | null => {
     screenId: m[3]!,
     selector: m[5]!,
     ...(m[4] === undefined ? {} : { commentId: m[4] }),
-    label: m[6]!,
+    ...(m[6] === "" ? {} : { more: m[6]!.slice(1).split("|").map((one) => ({ screenId: one.slice(0, one.indexOf("#")), selector: one.slice(one.indexOf("#") + 1) })) }),
+    label: m[7]!,
     text: message.slice(m[0].length),
   };
 };
@@ -119,6 +128,7 @@ export const withoutNoteMarker = (message: string): string => {
 export const designNotePrompt = (n: DesignNote): string =>
   [
     `${n.commentId === undefined ? "The owner picked something on" : "The owner commented on"} the design you draw on the canvas, screen ${n.screenId}: ${n.label}.${n.selector === "" ? "" : ` Its CSS path in the screen: ${n.selector}`}`,
+    ...(n.more === undefined ? [] : [`They took these with it, and mean them all:\n${n.more.map((m) => `- screen ${m.screenId}, ${m.selector === "" ? "the whole of it" : m.selector}`).join("\n")}`]),
     n.text,
     [
       `Do it in the design, with the design_ tools (aftermath-artifacts): read the screen first (artifact_read, file ${n.screenId}.html), then design_edit, or design_screen for a larger change. Change only what was asked, not the project's files.`,

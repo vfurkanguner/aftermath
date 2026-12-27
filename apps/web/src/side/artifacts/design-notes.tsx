@@ -41,6 +41,7 @@ export function NoteBox({
   failure,
   autoFocus = false,
   testId,
+  passes,
   onSend,
   onCancel,
 }: {
@@ -51,6 +52,8 @@ export function NoteBox({
   failure: string;
   autoFocus?: boolean;
   testId: string;
+  /** Keys the canvas under it gets while the box is empty. */
+  passes?: (e: KeyboardEvent) => boolean;
   onSend: (text: string) => Promise<boolean>;
   onCancel?: () => void;
 }) {
@@ -68,6 +71,7 @@ export function NoteBox({
     if (ok) setText("");
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (text === "" && !e.nativeEvent.isComposing && passes?.(e) === true) return;
     e.stopPropagation();
     if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape" && onCancel !== undefined) onCancel();
@@ -78,7 +82,7 @@ export function NoteBox({
   };
   return (
     <div data-testid={testId} className="flex flex-col gap-2">
-      <Textarea ref={box} aria-label={label} placeholder={placeholder} value={text} maxLength={DESIGN_NOTE_MAX} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} className="max-h-40 min-h-9 resize-none" />
+      <Textarea ref={box} {...(passes !== undefined && text === "" ? { "data-canvas-keys": "" } : {})} aria-label={label} placeholder={placeholder} value={text} maxLength={DESIGN_NOTE_MAX} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} className="max-h-40 min-h-9 resize-none" />
       {state === "failed" ? (
         <p role="alert" className="text-ui-sm text-status-danger">
           {failure}

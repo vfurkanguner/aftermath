@@ -81,16 +81,22 @@ const TABLE = IDS.flatMap((id) => SHORTCUTS[id].map((keys) => ({ id, chord: pars
 const CODE_EDITOR = ".cm-editor";
 const SHEET = "[data-sheet-keys]";
 const PDF = "[data-pdf-keys]";
+const DESIGN = "[data-design-keys]";
+/** With an element of a design taken. */
+const DESIGN_TEXT = "[data-design-keys=text]";
 /**
  * Where a key already means something else to what has the focus: the code editor's comment (⌘/),
  * next match (⌘D) and extra cursors (⌥⌘↑/↓), a spreadsheet's bold (⌘B), fill down (⌘D) and own keys
- * (⌘/), a PDF's previous match (⇧⌘G), the Git page's push and pull, a terminal program's F6.
+ * (⌘/), a design's duplicate (⌘D), ungroup (⇧⌘G), select the others (⇧⌘A), bold (⌘B) and underline
+ * (⌘U), a PDF's previous match (⇧⌘G), the Git page's push and pull, a terminal program's F6.
  */
 const YIELDS: Partial<Record<ShortcutId, string>> = {
-  board: SHEET,
-  git: PDF,
+  board: `${SHEET}, ${DESIGN_TEXT}`,
+  usage: DESIGN_TEXT,
+  git: `${PDF}, ${DESIGN}`,
+  "choose-access": DESIGN,
   shortcuts: `${CODE_EDITOR}, ${SHEET}`,
-  changes: `${CODE_EDITOR}, ${SHEET}`,
+  changes: `${CODE_EDITOR}, ${SHEET}, ${DESIGN}`,
   "previous-thread": `${CODE_EDITOR}, [data-scm-keys]`,
   "next-thread": `${CODE_EDITOR}, [data-scm-keys]`,
 };

@@ -28,7 +28,7 @@ import {
   tweakValue,
 } from "@aftermath/contracts";
 import { Schema } from "effect";
-import { escapeHtml, escapeRegExp, inElement, plainStyle, replaced, styled, withCopy, withoutElement } from "./screen-html.js";
+import { escapeHtml, escapeRegExp, inElement, movedElement, plainFragment, plainStyle, replaced, styled, withCopy, withoutElement, withPart } from "./screen-html.js";
 
 /*
  * A design's files: `canvas.json` (its pages, tweaks and screens, their places and sizes) and one
@@ -426,8 +426,9 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
     return { canvas: { ...canvas, screens: canvas.screens.filter((s) => s.id !== known.id) }, files: new Map([[screenFile(known.id), null]]) };
   }
   if (change.do === "duplicate") {
-    const next = add(canvas, nameOf(`${known.name} copy`), pageOf(canvas, known), known);
-    const copy = { ...next.screens.at(-1)!, rev: known.rev };
+    const next = add(canvas, nameOf(`${known.name} copy`), change.page === undefined ? pageOf(canvas, known) : pageNamed(canvas, change.page).id, known);
+    const beside = next.screens.at(-1)!;
+    const copy = { ...beside, x: placeOf(change.x, beside.x), y: placeOf(change.y, beside.y), rev: known.rev };
     return { canvas: swap(next, copy), files: known.rev === null ? NONE : new Map([[screenFile(copy.id), read(screenFile(known.id))]]) };
   }
   if (known.rev === null) throw new DesignRefused(DESIGN_COPY.notDrawn(known.name));
@@ -456,6 +457,19 @@ export const applyDesignChange = (canvas: Canvas, change: DesignChange, read: (f
     const selector = cleanSelector(change.selector);
     const next = (change.do === "remove-element" ? withoutElement : withCopy)(source, selector);
     if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
+    return written(next);
+  }
+  if (change.do === "move-element") {
+    const selector = cleanSelector(change.selector);
+    const next = movedElement(source, selector, change.by);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(selector));
+    return written(next);
+  }
+  if (change.do === "insert-element") {
+    const part = plainFragment(change.html).trim();
+    const after = change.after === undefined ? undefined : cleanSelector(change.after);
+    const next = part === "" ? null : withPart(source, part, after);
+    if (next === null) throw new DesignRefused(DESIGN_COPY.noElement(after ?? ""));
     return written(next);
   }
   if (change.oldText === change.newText) throw new DesignRefused(DESIGN_COPY.same);
