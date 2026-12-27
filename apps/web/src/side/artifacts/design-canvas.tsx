@@ -1,10 +1,8 @@
-import { type Artifact, awaitsReply, DESIGN_LABEL_MAX, DESIGN_NAME_MAX, DESIGN_SIZE, type DesignComments, type DesignEdit, type DesignGrid, type DesignGuide, type DesignTarget, type DesignTweak, gridColumns, type GrantedScreen, targetText, withGroups } from "@aftermath/contracts";
-import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type Artifact, awaitsReply, DESIGN_LABEL_MAX, DESIGN_NAME_MAX, DESIGN_SIZE, type DesignComments, type DesignEdit, type DesignGrid, type DesignGuide, type DesignTarget, type DesignTweak, gridColumns, type GrantedScreen, pageOfPlace, placeOnPage, targetText, withGroups } from "@aftermath/contracts";
+import { type CSSProperties, Fragment, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
-import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { call } from "@/data/connection";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
@@ -13,20 +11,20 @@ import { type Box, boundsOf, type CanvasView, fitView, type Size, wheelScale, zo
 import { isRemoteWindow } from "@/remote/remote-config";
 import type { DesignEdits } from "./design-edits";
 import { FollowerHint, NOTE_COPY, NoteBox, Pin, useAgentLabel } from "./design-notes";
-import { boxOf, distances, type Handle, hasPoint, layersIn, resized, type SnapLine, snapped, touches, translated } from "./design-geometry";
+import { boxOf, distances, type Handle, hasPoint, layersIn, resizedAll, type SnapLine, snapped, touches, translated } from "./design-geometry";
 import { passesBox } from "./design-keys";
 import { pathsCopied } from "./design-paths";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Rulers } from "./design-rulers";
 import type { ElementStyles } from "./design-properties-panel";
 import { Band, Frame, Handles, Lines, SizeTag } from "./design-selection";
-import { askDrop, askLayers, askNear, type Inspected, type Layer, type Picked, pickAt, type Point, screenAt, sendHidden, sendTweaks, withTweaks } from "./design-pick";
+import { askDrop, askLayers, askNear, askWords, type Inspected, type Layer, type Picked, pickAt, type Point, screenAt, sendHidden, sendTweaks, tellWords, type WordsAt, withTweaks } from "./design-pick";
 
 /*
  * A design's canvas: its screens side by side, each its own page in a sandboxed frame that reaches
  * no network. Scroll or drag moves it, pinch or Command-scroll zooms, and it fits what is there
  * until the owner moves it. The frames take no input: the canvas has the pointer. With Select a click
- * picks an element to ask for a change of; with Comment it pins a comment there. With Move a click
+ * picks an element to ask for a change of; with Comment it pins a comment there, or on the empty canvas. With Move a click
  * takes a screen and a drag moves it. A drag from an empty place takes what it goes over; Shift takes
  * more, or keeps a drag to one line; Command goes inside, or leaves the snapping out; Option copies,
  * or shows distances. Space and the middle button move the canvas in every mode. A group is taken and
@@ -105,6 +103,9 @@ export const useCanvas = (screens: readonly Box[] | null, page: string): CanvasC
   };
 };
 
+/** What a page without screens shows. */
+export const EMPTY_PAGE: Box = { x: 0, y: 0, width: 1200, height: 800 };
+
 /** How far the pointer may slip in a click, in pixels. */
 const CLICK_SLOP = 4;
 /** How near a line a carried screen falls onto it, in pixels. */
@@ -144,7 +145,7 @@ export const pathsIn = (all: readonly Taken[]): { readonly own: string; readonly
   return all.map((t) => of.get(t.screenId)!.next().value!);
 };
 /** Whether its words can be written over by hand. */
-export const hasWords = (target: DesignTarget | null): target is DesignTarget => target !== null && target.label !== "" && target.kind !== "image" && target.kind !== "field" && target.label.length < DESIGN_LABEL_MAX;
+export const hasWords = (target: DesignTarget | null): target is DesignTarget => target !== null && target.label !== "" && target.kind !== "image" && target.kind !== "field" && target.kind !== "area";
 
 export interface DesignTools {
   readonly mode: DesignMode;
@@ -165,7 +166,8 @@ export interface DesignTools {
   readonly setNaming: (id: string | null) => void;
   /** The element whose words are being written, as `<screen> <path>`. */
   readonly writing: string | null;
-  readonly write: (what: Taken) => void;
+  /** Null: no more. */
+  readonly write: (what: Taken | null) => void;
 }
 
 export const useDesignTools = (): DesignTools => {
@@ -177,7 +179,7 @@ export const useDesignTools = (): DesignTools => {
   const [writing, setWriting] = useState<string | null>(null);
   return {
     writing,
-    write: (what) => setWriting(`${what.screenId} ${what.target.selector}`),
+    write: (what) => setWriting(what === null ? null : `${what.screenId} ${what.target.selector}`),
     taken,
     setTaken,
     screen: taken[0] ?? null,
@@ -277,35 +279,80 @@ export function NameBox({ name, label, className, onDone }: { name: string; labe
   );
 }
 
-/** The owner's own hand on a few words: written over, they change with no agent. */
-function WordsBox({ target, writing, onSave, onLeave }: { target: DesignTarget | null; /** It has the keys. */ writing: boolean; onSave: (to: string) => void; onLeave: () => void }) {
-  const [text, setText] = useState(target?.label ?? "");
-  const box = useRef<HTMLInputElement>(null);
+/** An element's words, written over right where they stand on its screen: Enter or a click elsewhere keeps them, Escape does not. */
+function WordsOver({ frame, path, drawn, view, origin, onSave, onLeave }: { /** Goes up as the screen is drawn again. */ drawn: number; frame: () => HTMLIFrameElement | undefined; path: string; view: CanvasView; /** The screen's corner, in the viewport. */ origin: Point; onSave: (from: string, to: string) => void; /** `byKey`: the canvas gets the keys back. */ onLeave: (byKey: boolean) => void }) {
+  const [at, setAt] = useState<WordsAt | null>(null);
+  const [text, setText] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
+  const over = useRef(false);
   useEffect(() => {
-    if (!writing) return;
+    let stale = false;
+    void askWords(frame(), path).then((found) => {
+      if (stale) return;
+      if (found !== null && (at === null || found.words === at.words)) {
+        setAt(found);
+        if (at === null) setText(found.words);
+        return;
+      }
+      tellWords(frame(), null);
+      pushNoticeToast(at === null ? "That text is in several parts. Command-click the part to change." : "That text was changed meanwhile.");
+      over.current = true;
+      onLeave(true);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [drawn]);
+  useEffect(() => () => void (over.current || tellWords(frame(), null)), []);
+  useEffect(() => {
+    if (at === null) return;
     box.current?.focus();
     box.current?.select();
-  }, [writing]);
-  if (!hasWords(target)) return null;
-  const changed = text.trim() !== "" && text.trim() !== target.label;
+  }, [at === null]);
+  if (at === null) return null;
+  // Where the page keeps line breaks, so does the box: Shift-Enter makes one.
+  const kept = /^(?:pre|break-spaces)/.test(at.style["white-space"] ?? "");
+  const done = (to: string | null, byKey: boolean): void => {
+    if (over.current) return;
+    over.current = true;
+    const next = (kept ? to : to?.replace(/[ \t\r\n\f]+/g, " "))?.trim() ?? "";
+    const changed = next !== "" && next !== at.words;
+    tellWords(frame(), changed ? next : null);
+    if (changed) onSave(at.words, next);
+    onLeave(byKey);
+  };
+  const { style } = at;
+  const high = Number.parseFloat(style["line-height"] ?? "") || at.line;
+  const single = at.box.height < at.line + high / 2;
+  const align = /^(?:center|right|end)$/.exec(style["text-align"] ?? "")?.[0];
+  const part = align === undefined ? 0 : align === "center" ? 0.5 : 1;
+  const looks = { fontFamily: style["font-family"], fontSize: style["font-size"], fontWeight: style["font-weight"], fontStyle: style["font-style"], letterSpacing: style["letter-spacing"], textTransform: style["text-transform"], textAlign: style["text-align"], color: style["color"], caretColor: style["color"], lineHeight: `${high}px` } as CSSProperties;
   return (
-    <form
-      className="mb-2 flex items-center gap-2"
-      onSubmit={(e) => {
+    <textarea
+      ref={box}
+      data-testid="design-words"
+      aria-label="Its text"
+      rows={1}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => done(text, false)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing || (e.key !== "Escape" && e.key !== "Enter") || (kept && e.shiftKey)) return;
         e.preventDefault();
-        if (changed) onSave(text.trim());
+        done(e.key === "Enter" ? text : null, true);
       }}
-    >
-      <Input ref={box} data-testid="design-words" aria-label="Its text" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) onLeave();
-        }} className="h-8 text-ui-base" />
-      {changed ? (
-        <Button type="submit" size="xs" data-testid="design-words-save">
-          Change text
-        </Button>
-      ) : null}
-    </form>
+      className="absolute m-0 block origin-top-left cursor-text resize-none overflow-hidden border-0 bg-transparent p-0 outline-none select-text"
+      style={{
+        ...looks,
+        ...({ fieldSizing: "content" } as CSSProperties),
+        left: origin.x + (at.box.x + at.box.width * part) * view.scale,
+        // A line's words stand in its middle.
+        top: origin.y + (at.box.y - (high - at.line) / 2) * view.scale,
+        transform: `scale(${view.scale}) translateX(${-100 * part}%)`,
+        ...(kept && at.style["white-space"] !== "pre" ? { whiteSpace: at.style["white-space"], width: Math.max(at.room, at.box.width) } : single || kept ? { whiteSpace: "pre" } : { width: Math.max(at.room, at.box.width) }),
+      }}
+    />
   );
 }
 
@@ -321,16 +368,18 @@ interface Carried {
   /** Copies are carried, the screens stay. */
   readonly copy: boolean;
   readonly lines: readonly SnapLine[];
+  /** Free spaces that are the same. */
+  readonly gaps: readonly SnapLine[];
 }
 /** What a drag does, from what was under the pointer as it began. */
 type Act =
   | { readonly kind: "pan" }
   | { readonly kind: "carry"; readonly screens: readonly GrantedScreen[] }
   | { readonly kind: "band"; readonly screens: boolean; readonly had: readonly string[]; readonly read: Map<string, Promise<readonly Layer[] | null>> }
-  | { readonly kind: "size-screen"; readonly screen: GrantedScreen; readonly handle: Handle }
-  | { readonly kind: "size-element"; readonly seen: Inspected; readonly handle: Handle }
+  | { readonly kind: "size-screens"; readonly screens: readonly GrantedScreen[]; readonly handle: Handle }
+  | { readonly kind: "size-elements"; readonly seen: readonly Inspected[]; /** On the canvas, as `seen`. */ readonly boxes: readonly Box[]; readonly handle: Handle }
   | { readonly kind: "place"; readonly seen: readonly Inspected[]; readonly box: Box; readonly others: Box[]; sets: readonly Readonly<Record<string, string>>[] }
-  | { readonly kind: "order"; readonly element: Taken; asking: boolean; by: number };
+  | { readonly kind: "order"; readonly element: Taken; asking: boolean; /** The pointer went on while the page was asked. */ missed: boolean; by: number };
 interface Held {
   readonly shiftKey: boolean;
   readonly metaKey: boolean;
@@ -353,9 +402,9 @@ export const isFree = (s: Inspected): boolean => /^(?:absolute|fixed)$/.test(s.s
 /** What keeps an element where the hand has it as it grows, whatever side it is placed by. */
 export const placedAt = (s: Inspected, to: Box): Record<string, string> =>
   isFree(s) ? { translate: translated(s.shown["translate"] ?? "", to.x - s.full.x - s.pull.x * (to.width - s.full.width), to.y - s.full.y - s.pull.y * (to.height - s.full.height)) } : {};
-/** The last in the page first, so a change leaves the paths before it right; none inside another. */
-export const fromTheEnd = (all: readonly Taken[]): Taken[] =>
-  all.filter((t) => !all.some((o) => o.screenId === t.screenId && t.target.selector.startsWith(`${o.target.selector} > `))).sort((a, b) => a.screenId.localeCompare(b.screenId) || b.target.selector.localeCompare(a.target.selector, "en", { numeric: true }));
+/** The last in the page first, so a change leaves the paths before it right; none inside another, as their pages tell (`seen`) where a path by id does not. */
+export const fromTheEnd = (all: readonly Taken[], seen: readonly Inspected[] | null = null): Taken[] =>
+  all.filter((t, i) => seen?.[i]?.inside !== true && !all.some((o) => o.screenId === t.screenId && t.target.selector.startsWith(`${o.target.selector} > `))).sort((a, b) => a.screenId.localeCompare(b.screenId) || b.target.selector.localeCompare(a.target.selector, "en", { numeric: true }));
 
 const COMMENT_BOX = { width: 288, height: 128 } as const;
 
@@ -425,10 +474,12 @@ export function DesignCanvas({
   /** The screens on their way, and how far. */
   const [carried, setCarried] = useState<Carried | null>(null);
   const [band, setBand] = useState<{ readonly box: Box; readonly taken: readonly Taken[] } | null>(null);
-  /** The screen being resized, as it is now. */
-  const [sizing, setSizing] = useState<{ readonly id: string; readonly box: Box } | null>(null);
+  /** The screens being resized, as they are now. */
+  const [sizing, setSizing] = useState<ReadonlyMap<string, Box> | null>(null);
   /** Over the elements being carried or resized: lines they fell in with, where one will stand, a size. */
-  const [over, setOver] = useState<{ readonly lines?: readonly SnapLine[]; readonly drop?: { readonly screenId: string; readonly line: Box }; readonly size?: true } | null>(null);
+  const [over, setOver] = useState<{ readonly lines?: readonly SnapLine[]; readonly gaps?: readonly SnapLine[]; readonly drop?: { readonly screenId: string; readonly line: Box }; readonly size?: true } | null>(null);
+  /** How often a screen was drawn. */
+  const [drawn, setDrawn] = useState(0);
   /** Space is held: the pointer moves the canvas. */
   const [space, setSpace] = useState(false);
   /** Option is held: the screen under the pointer, to tell the distance to; null: not held. */
@@ -454,6 +505,12 @@ export function DesignCanvas({
     [viewportRef],
   );
   const elements = pickedIn(spot);
+  /** What is taken, known before it is drawn: a quick Shift-click adds to the click before it. */
+  const spotNow = useRef(spot);
+  spotNow.current = spot;
+  /** The taken screens a hand can change, with Move. */
+  const sizable = mode === "move" && tools !== null ? screens.filter((s) => tools.taken.includes(s.id) && s.locked !== true) : [];
+  const around = boundsOf(sizable.map((s) => sizing?.get(s.id) ?? s));
   const boxAt = (i: number): Box => styles.seen?.[i]?.box ?? elements[i]!.box;
   /** A box of a screen, on the canvas. */
   const onCanvas = (screenId: string, b: Box): Box | null => {
@@ -478,9 +535,8 @@ export function DesignCanvas({
     const handle = e.target instanceof Element ? (e.target.closest("[data-design-handle]")?.getAttribute("data-design-handle") as Handle | null | undefined) : null;
     if (handle != null) {
       const { seen } = styles;
-      if (mode === "select" && spot !== null) return seen?.length === 1 ? { kind: "size-element", seen: seen[0]!, handle } : pan;
-      const one = screens.find((s) => s.id === tools.taken[0]);
-      return one === undefined ? pan : { kind: "size-screen", screen: one, handle };
+      if (mode === "select" && spot !== null) return seen === null || seen.length !== elements.length ? pan : { kind: "size-elements", seen, boxes: elements.map((t, i) => onCanvas(t.screenId, seen[i]!.full) ?? seen[i]!.full), handle };
+      return { kind: "size-screens", screens: sizable, handle };
     }
     if (screen !== null && (named || screen.locked !== true)) {
       const ids = tools.taken.includes(screen.id) ? tools.taken : e.metaKey ? [screen.id] : withGroups(screens, [screen.id]);
@@ -501,7 +557,7 @@ export function DesignCanvas({
         }
         return act;
       }
-      if (elements.length === 1) return { kind: "order", element: elements[0]!, asking: false, by: 0 };
+      if (elements.length === 1) return { kind: "order", element: elements[0]!, asking: false, missed: false, by: 0 };
     }
     return { kind: "band", screens: mode === "move", had: e.shiftKey ? tools.taken : [], read: new Map() };
   };
@@ -547,12 +603,12 @@ export function DesignCanvas({
       const ids = act.kind === "carry" ? act.screens.map((s) => s.id) : [];
       const others = act.kind === "place" ? act.others : held.altKey ? screens : screens.filter((s) => !ids.includes(s.id));
       const moved = { ...box, x: box.x + dx, y: box.y + dy };
-      const to = held.metaKey ? { x: Math.round(moved.x), y: Math.round(moved.y), lines: [] } : snapped(moved, others, rulers ? guides : [], SNAP / v.scale);
+      const to = held.metaKey ? { x: Math.round(moved.x), y: Math.round(moved.y), lines: [], gaps: [] } : snapped(moved, others, rulers ? guides : [], SNAP / v.scale);
       const by = { x: held.shiftKey && dx === 0 ? 0 : Math.round(to.x - box.x), y: held.shiftKey && dy === 0 ? 0 : Math.round(to.y - box.y) };
-      if (act.kind === "carry") return setCarried({ ids, ...by, copy: held.altKey, lines: to.lines });
-      act.sets = act.seen.map((s) => ({ translate: translated(s.shown["translate"] ?? "", by.x, by.y) }));
+      if (act.kind === "carry") return setCarried({ ids, ...by, copy: held.altKey, lines: to.lines, gaps: to.gaps });
+      act.sets = act.seen.map((s): Readonly<Record<string, string>> => (s.inside ? {} : { translate: translated(s.shown["translate"] ?? "", by.x, by.y) }));
       styles.set(act.sets, "held");
-      return setOver({ lines: to.lines });
+      return setOver({ lines: to.lines, gaps: to.gaps });
     }
     if (act.kind === "band") {
       const box = boxOf(g.from, p);
@@ -565,34 +621,46 @@ export function DesignCanvas({
       return void inBand(act, box, held).then((taken) => gesture.current === g && setBand((b) => (b === null ? b : { ...b, taken })));
     }
     const how = { keep: held.shiftKey, centre: held.altKey };
-    if (act.kind === "size-screen") return setSizing({ id: act.screen.id, box: resized(act.screen, act.handle, dx, dy, how, DESIGN_SIZE) });
-    if (act.kind === "size-element") {
-      const { seen, handle } = act;
-      const was = seen.full;
-      const free = isFree(seen);
-      const to = resized(was, handle, dx, dy, { ...how, centre: how.centre && free }, ELEMENT_SIZE);
+    if (act.kind === "size-screens") {
+      const boxes = resizedAll(act.screens, act.handle, dx, dy, how, DESIGN_SIZE);
+      return setSizing(new Map(act.screens.map((s, i) => [s.id, boxes[i]!])));
+    }
+    if (act.kind === "size-elements") {
+      const { seen, boxes, handle } = act;
+      const [wide, high] = [how.keep || /[ew]/.test(handle), how.keep || /[ns]/.test(handle)];
+      const all = resizedAll(boxes, handle, dx, dy, { ...how, centre: how.centre && seen.every(isFree) }, ELEMENT_SIZE);
       styles.set(
-        {
-          "box-sizing": "border-box",
-          ...(seen.shown["display"] === "inline" ? { display: "inline-block" } : {}),
-          ...(how.keep || /[ew]/.test(handle) ? { width: `${to.width}px` } : {}),
-          ...(how.keep || /[ns]/.test(handle) ? { height: `${to.height}px` } : {}),
-          ...placedAt(seen, { x: to.x, y: to.y, width: how.keep || /[ew]/.test(handle) ? to.width : was.width, height: how.keep || /[ns]/.test(handle) ? to.height : was.height }),
-        },
+        seen.map((s, i): Readonly<Record<string, string>> => {
+          // What is in another of them goes with it.
+          if (s.inside) return {};
+          const [was, to] = [boxes[i]!, all[i]!];
+          return {
+            "box-sizing": "border-box",
+            ...(s.shown["display"] === "inline" ? { display: "inline-block" } : {}),
+            ...(wide ? { width: `${to.width}px` } : {}),
+            ...(high ? { height: `${to.height}px` } : {}),
+            ...placedAt(s, { x: s.full.x + to.x - was.x, y: s.full.y + to.y - was.y, width: wide ? to.width : was.width, height: high ? to.height : was.height }),
+          };
+        }),
         "held",
       );
       return setOver({ size: true });
     }
-    if (act.kind === "order" && !act.asking) {
+    if (act.kind === "order") {
+      if (act.asking) return void (act.missed = true);
       const { screenId, target: el } = act.element;
       const s = screens.find((one) => one.id === screenId);
       if (s === undefined) return;
       act.asking = true;
+      act.missed = false;
       void askDrop(frames.current.get(screenId), el.selector, { x: p.x - s.x, y: p.y - s.y }).then((found) => {
         act.asking = false;
-        if (gesture.current !== g || found === null) return;
-        act.by = found.by;
-        setOver(found.by === 0 && !g.held.altKey ? null : { drop: { screenId, line: found.line } });
+        if (gesture.current !== g) return;
+        if (found !== null) {
+          act.by = found.by;
+          setOver(found.by === 0 && !g.held.altKey ? null : { drop: { screenId, line: found.line } });
+        }
+        if (act.missed) latest.current();
       });
     }
   };
@@ -607,7 +675,7 @@ export function DesignCanvas({
     setSizing(null);
     setOver(null);
     if (!undo || g === null || !g.moved) return;
-    if (g.act.kind === "place" || g.act.kind === "size-element") styles.cancel();
+    if (g.act.kind === "place" || g.act.kind === "size-elements") styles.cancel();
     if (g.act.kind === "band" && g.act.screens) tools?.setTaken(g.act.had);
   };
   const abandon = useRef(letGo);
@@ -664,7 +732,7 @@ export function DesignCanvas({
       if (found === null) return setHover(null);
       // One question at a time: the pointer's next move asks again.
       asking.current = true;
-      void pickAt(frames.current.get(found.screen.id), found.screen, found.point, e.metaKey && mode === "select").then((picked) => {
+      void pickAt(frames.current.get(found.screen.id), found.screen, found.point, e.metaKey).then((picked) => {
         asking.current = false;
         setHover(picked === null ? null : { screenId: found.screen.id, picked });
       });
@@ -706,17 +774,14 @@ export function DesignCanvas({
       return void edits.edit(act.screens.map((s) => ({ do: "screen", screen: s.id, x: s.x + to.x, y: s.y + to.y })));
     }
     if (act.kind === "band" && !act.screens) return void inBand(act, boxOf(g.from, toCanvas(g.last)), held).then((all) => tools.setSpot(spotOf(all)));
-    if (act.kind === "size-screen" && size !== null) {
-      const { x, y, width, height } = size.box;
-      return void edits.edit([{ do: "screen", screen: size.id, x, y, width, height }]);
-    }
-    if (act.kind === "size-element") return styles.set({}, true);
+    if (act.kind === "size-screens" && size !== null) return void edits.edit([...size].map(([screen, { x, y, width, height }]) => ({ do: "screen", screen, x, y, width, height })));
+    if (act.kind === "size-elements") return styles.set({}, true);
     if (act.kind === "place") {
       if (!held.altKey) return styles.set({}, true);
       // The copies stay, what was carried goes on.
       const { sets } = act;
       styles.take();
-      const all = fromTheEnd(elements);
+      const all = fromTheEnd(elements, act.seen);
       if (all.length > TAKEN_MAX / 2) {
         styles.set(sets, "held");
         styles.cancel();
@@ -739,13 +804,20 @@ export function DesignCanvas({
   };
   const onClickAt = (e: PointerEvent<HTMLDivElement>, g: Gesture): void => {
     if (tools === null || view === null || space || mode === "hand" || e.button !== 0) return;
+    const found = screenAt(screens, view, at(e));
+    if (mode === "comment" && (found === null || found.screen.rev === null)) {
+      tools.setTaken([]);
+      // By its name, at its top; else on the screen that is not drawn yet, or on the page itself.
+      const p = toCanvas({ x: e.clientX, y: e.clientY });
+      if (found === null && g.screen !== null) return tools.setSpot({ screenId: g.screen.id, point: { x: Math.max(0, p.x - g.screen.x), y: 0 }, picked: null });
+      return tools.setSpot(found === null ? { screenId: placeOnPage(page), point: { x: Math.round(p.x), y: Math.round(p.y) }, picked: null } : { screenId: found.screen.id, point: found.point, picked: null });
+    }
     if (g.screen !== null) {
       if (e.shiftKey) toggle(g.screen.id);
       // One of several, pressed and not moved: that one alone. Command leaves its group out.
       else tools.setTaken(e.metaKey ? [g.screen.id] : withGroups(screens, [g.screen.id]));
       return;
     }
-    const found = screenAt(screens, view, at(e));
     if (mode === "move") return e.shiftKey ? undefined : tools.setTaken([]);
     if (found === null || found.screen.rev === null) {
       if (e.shiftKey) return;
@@ -753,12 +825,17 @@ export function DesignCanvas({
       return tools.setSpot(null);
     }
     const { screen, point } = found;
-    void pickAt(frames.current.get(screen.id), screen, point, e.metaKey && mode === "select").then((picked) => {
-      if (!e.shiftKey || mode !== "select" || elements.length === 0) return tools.setSpot({ screenId: screen.id, point, picked });
+    void pickAt(frames.current.get(screen.id), screen, point, e.metaKey).then((picked) => {
+      const had = pickedIn(spotNow.current);
+      const go = (next: Spot | null): void => {
+        spotNow.current = next;
+        tools.setSpot(next);
+      };
+      if (!e.shiftKey || mode !== "select" || had.length === 0) return go({ screenId: screen.id, point, picked });
       if (picked === null || picked.target.selector === "") return;
       const one: Taken = { ...picked, screenId: screen.id };
-      const rest = elements.filter((t) => !sameElement(t, one));
-      tools.setSpot(spotOf(rest.length < elements.length ? rest : [...elements, one]));
+      const rest = had.filter((t) => !sameElement(t, one));
+      go(spotOf(rest.length < had.length ? rest : [...had, one]));
     });
   };
   /** Twice on a screen goes into it, twice on words writes them. */
@@ -783,7 +860,8 @@ export function DesignCanvas({
   const screenOf = (id: string): GrantedScreen | undefined => screens.find((s) => s.id === id);
   /** A place in a screen, in the viewport. */
   const placeOf = (screenId: string, point: Point): Point | null => {
-    const s = screenOf(screenId);
+    const onPage = pageOfPlace(screenId);
+    const s = onPage === null ? screenOf(screenId) : onPage === page ? { x: 0, y: 0 } : undefined;
     return s === undefined || view === null ? null : { x: view.x + (s.x + point.x) * view.scale, y: view.y + (s.y + point.y) * view.scale };
   };
   const outline = (screenId: string, box: Box, strong: boolean): ReactNode => {
@@ -799,7 +877,6 @@ export function DesignCanvas({
   };
   /** All the taken elements, on the canvas. */
   const together = boundsOf(elements.flatMap((t, i) => onCanvas(t.screenId, boxAt(i)) ?? []));
-  const one = tools?.taken.length === 1 && mode === "move" ? (screenOf(tools.taken[0]!) ?? null) : null;
   /** While Option is held: from what is taken to what is under the pointer. */
   const measured = ((): SnapLine[] | null => {
     if (measuring === null || tools === null) return null;
@@ -874,7 +951,7 @@ export function DesignCanvas({
       {view === null
         ? null
         : screens.map((stored) => {
-            const s = sizing?.id === stored.id ? { ...stored, ...sizing.box } : carried?.ids.includes(stored.id) === true && !carried.copy ? { ...stored, x: stored.x + carried.x, y: stored.y + carried.y } : stored;
+            const s = sizing?.has(stored.id) === true ? { ...stored, ...sizing.get(stored.id) } : carried?.ids.includes(stored.id) === true && !carried.copy ? { ...stored, x: stored.x + carried.x, y: stored.y + carried.y } : stored;
             const src = s.url === null ? null : screenSrc(s.url);
             const taken = tools?.taken.includes(s.id) === true;
             return (
@@ -920,7 +997,10 @@ export function DesignCanvas({
                           if (el === null) frames.current.delete(s.id);
                           else frames.current.set(s.id, el);
                         }}
-                        onReady={onDrawn}
+                        onReady={() => {
+                          setDrawn((n) => n + 1);
+                          onDrawn();
+                        }}
                       />
                       {grid === null ? null : gridColumns(grid, s.width).map((c, i) => <span key={i} data-testid="design-column" className="absolute inset-y-0 bg-tint/15" style={{ left: c.x, width: c.width }} />)}
                     </div>
@@ -937,15 +1017,19 @@ export function DesignCanvas({
       {view === null ? null : (
         <>
           {tools === null || band !== null ? null : mode === "select" && spot !== null ? (
-            canStyle && styles.seen?.length === 1 && over?.drop === undefined && together !== null ? <Handles view={view} box={together} {...(isFree(styles.seen[0]!) ? {} : { only: GROWS })} /> : null
-          ) : one !== null && one.locked !== true && carried === null ? (
-            <Handles view={view} box={sizing?.id === one.id ? sizing.box : one} />
+            canStyle && !writing && styles.seen !== null && over?.drop === undefined && together !== null ? <Handles view={view} box={together} {...(styles.seen.every(isFree) ? {} : { only: GROWS })} /> : null
+          ) : around !== null && carried === null ? (
+            <>
+              {sizable.length > 1 ? <Frame view={view} box={around} testId="design-together" /> : null}
+              <Handles view={view} box={around} />
+            </>
           ) : null}
           {elements.length > 1 && together !== null && band === null ? <Frame view={view} box={together} testId="design-together" /> : null}
           {carried?.copy === true ? screens.filter((s) => carried.ids.includes(s.id)).map((s) => <Frame key={s.id} testId="design-copy" view={view} box={{ x: s.x + carried.x, y: s.y + carried.y, width: s.width, height: s.height }} />) : null}
           <Lines view={view} lines={carried?.lines ?? over?.lines ?? []} />
+          <Lines view={view} lines={carried?.gaps ?? over?.gaps ?? []} measured />
           {over?.drop === undefined ? null : dropLine(view, over.drop)}
-          {sizing !== null ? <SizeTag view={view} box={sizing.box} /> : over?.size === true && together !== null ? <SizeTag view={view} box={together} /> : null}
+          {sizing !== null ? <SizeTag view={view} box={boundsOf([...sizing.values()])!} /> : over?.size === true && together !== null ? <SizeTag view={view} box={together} /> : null}
           {measured === null ? null : <Lines view={view} lines={measured} measured />}
           {band === null ? null : <Band view={view} box={band.box} />}
         </>
@@ -982,7 +1066,7 @@ export function DesignCanvas({
           <NoteBox
             key={`${spot.screenId} ${spot.point.x} ${spot.point.y}`}
             testId="design-comment-box"
-            label={`Comment on ${screenOf(spot.screenId)?.name ?? "the screen"}`}
+            label={`Comment on ${screenOf(spot.screenId)?.name ?? "this place"}`}
             placeholder={target === null || target.label === "" ? "Comment" : `Comment on ${targetText(target)}`}
             submit="Comment"
             hint={<FollowerHint follower={notes.follower} />}
@@ -997,7 +1081,28 @@ export function DesignCanvas({
           />
         </div>
       ) : null}
-      {mode === "select" && spot !== null && tools !== null ? (
+      {writing && spot !== null && target !== null && tools !== null && view !== null && mode === "select" ? (
+        <div {...own} className="contents">
+          <WordsOver
+            key={tools.writing}
+            drawn={drawn}
+            frame={() => frames.current.get(spot.screenId)}
+            path={target.selector}
+            view={view}
+            origin={placeOf(spot.screenId, { x: 0, y: 0 }) ?? { x: 0, y: 0 }}
+            onLeave={(byKey) => {
+              tools.write(null);
+              if (byKey) root.current?.focus();
+            }}
+            onSave={(from, to) => {
+              const { screenId } = spot;
+              tools.setSpot({ ...spot, picked: { ...spot.picked!, target: { ...target, label: to.slice(0, DESIGN_LABEL_MAX) } } });
+              void edits.edit([{ do: "words", screen: screenId, from, to, ...(target.selector === "" ? {} : { selector: target.selector }) }]).then((ok) => !ok && tellWords(frames.current.get(screenId), from, target.selector));
+            }}
+          />
+        </div>
+      ) : null}
+      {mode === "select" && spot !== null && tools !== null && !writing ? (
         <div {...own} data-testid="design-request" className="absolute inset-x-2 bottom-16 mx-auto max-w-150 cursor-auto rounded-xl border border-menu-border bg-menu-bg p-3 shadow-menu select-text">
           <div className="mb-2 flex w-fit max-w-full items-center gap-1.5 rounded-md border border-tint px-2 py-1 text-ui-sm">
             <Icon name="select" size="sm" aria-hidden />
@@ -1014,15 +1119,6 @@ export function DesignCanvas({
               <Icon name="close" size="sm" />
             </button>
           </div>
-          {(spot.more?.length ?? 0) > 0 || screenOf(spot.screenId)?.locked === true ? null : (
-            <WordsBox
-              key={`${spot.screenId} ${target?.selector} words`}
-              target={target}
-              writing={writing}
-              onLeave={() => tools.setSpot(null)}
-              onSave={(to) => void edits.edit([{ do: "words", screen: spot.screenId, from: target?.label ?? "", to, ...(target === null || target.selector === "" ? {} : { selector: target.selector }) }]).then((ok) => ok && tools.setSpot(null))}
-            />
-          )}
           {remote ? null : <NoteBox
             key={`${spot.screenId} ${spot.point.x} ${spot.point.y}`}
             testId="design-request-box"
@@ -1040,7 +1136,7 @@ export function DesignCanvas({
               )
             }
             failure={NOTE_COPY.sendFailed}
-            autoFocus={!writing}
+            autoFocus
             passes={passesBox}
             onCancel={() => tools.setSpot(null)}
             onSend={async (text) => {

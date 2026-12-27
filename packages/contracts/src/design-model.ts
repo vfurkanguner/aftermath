@@ -164,6 +164,10 @@ export const DesignEdit = Schema.Union([
   Schema.Struct({ do: Schema.Literal("duplicate-element"), screen: Schema.String, selector: Schema.String }),
   /** This many places on (or back) among its siblings, at most to either end. */
   Schema.Struct({ do: Schema.Literal("move-element"), screen: Schema.String, selector: Schema.String, by: Num }),
+  /** Puts siblings together in one element of their own, with these styles, where the first of them is. */
+  Schema.Struct({ do: Schema.Literal("group-elements"), screen: Schema.String, selectors: Schema.Array(Schema.String), set: Schema.Record(Schema.String, Schema.String) }),
+  /** Leaves what is in an element in its place. */
+  Schema.Struct({ do: Schema.Literal("ungroup-element"), screen: Schema.String, selector: Schema.String }),
   /** Puts HTML after the element at `after`, or at the end of the screen. Scripts are left out. */
   Schema.Struct({ do: Schema.Literal("insert-element"), screen: Schema.String, html: Schema.String.check(Schema.isMaxLength(DESIGN_INSERT_MAX)), after: Schema.optionalKey(Schema.String) }),
   /** Other words wherever they stand, in every drawn screen or in these. */
@@ -178,7 +182,7 @@ export const DesignEdit = Schema.Union([
 export type DesignEdit = typeof DesignEdit.Type;
 export const DESIGN_EDITS_MAX = 60;
 /** Changes whose way back is the version before them: each makes one of its own. */
-export const DESIGN_APART: ReadonlySet<DesignEdit["do"]> = new Set<DesignEdit["do"]>(["duplicate", "remove", "remove-page", "remove-element", "duplicate-element", "move-element", "insert-element", "replace", "system"]);
+export const DESIGN_APART: ReadonlySet<DesignEdit["do"]> = new Set<DesignEdit["do"]>(["duplicate", "remove", "remove-page", "remove-element", "duplicate-element", "move-element", "group-elements", "ungroup-element", "insert-element", "replace", "system"]);
 
 /** What `FindInDesign` found in one screen. */
 export const DesignFound = Schema.Struct({ screen: Schema.String, name: Schema.String, count: Schema.Number, /** The words around the first. */ around: Schema.String, locked: Schema.Boolean });

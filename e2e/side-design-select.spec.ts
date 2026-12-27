@@ -87,8 +87,21 @@ test("design-select-screens", async () => {
   });
   await expect(page.getByTestId("design-band")).toHaveCount(0);
   expect(Math.abs((await view()) - x)).toBeLessThan(1);
-  await expect(page.getByTestId("design-handle")).toHaveCount(0);
   await expect(page.locator('[data-testid="design-screen"][data-taken="true"]')).toHaveCount(3);
+  // One corner grows them all, and they stay a row.
+  await expect(page.getByTestId("design-together")).toBeVisible();
+  const before = await gap(page, "cart", "done");
+  const row = (await page.getByTestId("design-together").boundingBox())!;
+  const wide = async () => Math.round((await screenOf(page, "cart").boundingBox())!.width);
+  const wasWide = await wide();
+  await drag(page, [row.x + row.width, row.y + row.height], [row.x + row.width - 60, row.y + row.height - 40], [], async () => {
+    await expect(page.getByTestId("design-size")).toBeVisible();
+    await page.screenshot({ path: join(SHOTS, "resize-together.png") });
+  });
+  await expect.poll(wide).toBeLessThan(wasWide - 10);
+  await canvas.press("Meta+z");
+  await expect.poll(wide).toBe(wasWide);
+  expect(await gap(page, "cart", "done")).toEqual(before);
   // The three go together: each is as far from the others as before.
   const apart = await gap(page, "cart", "done");
   await canvas.press("ArrowDown");
@@ -189,6 +202,7 @@ test("design-select-elements", async () => {
   await page.keyboard.press("ArrowUp");
   await expect(rows.nth(0)).toContainText("Trail bottle", { timeout: UI_MS });
   await page.waitForTimeout(400);
+  await expect(page.getByTestId("design-handle").first()).toBeAttached();
   await drag(page, [one.x + one.width / 2, one.y + 6], [two.x + two.width / 2, two.y + two.height - 3], [], async () => {
     await expect(page.getByTestId("design-drop")).toBeVisible();
     await page.screenshot({ path: join(SHOTS, "reorder.png") });
@@ -213,10 +227,13 @@ test("design-select-elements", async () => {
 
   // Copied and pasted after itself; Delete takes one away with the request box open.
   await page.waitForTimeout(400);
-  await page.keyboard.press("Meta+c");
-  await page.waitForTimeout(400);
-  await page.keyboard.press("Meta+v");
-  await expect(rows).toHaveCount(3, { timeout: UI_MS });
+  // The clipboard is the Mac's: a test beside this one may write it in between.
+  await expect(async () => {
+    await page.keyboard.press("Meta+c");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Meta+v");
+    await expect(rows).toHaveCount(3, { timeout: 2_000 });
+  }).toPass({ timeout: UI_MS });
   await page.keyboard.press("Backspace");
   await expect(rows).toHaveCount(2, { timeout: UI_MS });
 
@@ -227,6 +244,52 @@ test("design-select-elements", async () => {
   await page.keyboard.press("Enter");
   await expect(cart.locator("h1")).toHaveText("Basket", { timeout: UI_MS });
   await page.screenshot({ path: join(SHOTS, "words.png") });
+
+  // Escape leaves them as they were and what is taken stays; a click elsewhere keeps them.
+  await expect(page.getByTestId("design-words")).toHaveCount(0);
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("design-words")).toBeFocused();
+  const [text, over] = [await boxIn(page, "cart", cart.locator("h1")), (await page.getByTestId("design-words").boundingBox())!];
+  expect(Math.abs(over.x - text.x) + Math.abs(over.y - text.y)).toBeLessThan(4);
+  await page.keyboard.type("Nothing");
+  await page.screenshot({ path: join(SHOTS, "words-in-place.png") });
+  await page.keyboard.press("Escape");
+  await expect(cart.locator("h1")).toHaveText("Basket");
+  await expect(picked).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("design-words")).toBeFocused();
+  await page.keyboard.type("My basket");
+  await page.mouse.click(...(await middle(cart.locator("section > p b").first())));
+  await expect(cart.locator("h1")).toHaveText("My basket", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+
+  // Two rows in one group, and apart again: nothing on the screen moves.
+  await page.waitForTimeout(400);
+  const tops = () => rows.evaluateAll((all) => all.map((p) => Math.round(p.getBoundingClientRect().y))).catch(() => []);
+  const stood = await tops();
+  const at = await boxIn(page, "cart", rows.nth(0));
+  const next = await boxIn(page, "cart", rows.nth(1));
+  await page.mouse.click(at.x + at.width / 2, at.y + 6);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(next.x + next.width / 2, next.y + 6);
+  await page.keyboard.up("Shift");
+  await expect(picked).toHaveCount(2);
+  await page.keyboard.press("Meta+g");
+  await expect(cart.locator("section > div > p")).toHaveCount(2, { timeout: UI_MS });
+  await expect(picked).toHaveCount(1);
+  await expect.poll(() => cart.locator("section > div > p").evaluateAll((all) => all.map((p) => Math.round(p.getBoundingClientRect().y))).catch(() => []), { timeout: UI_MS }).toEqual(stood);
+  await page.waitForTimeout(500);
+  await page.keyboard.press("Shift+Meta+g");
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  await expect(picked).toHaveCount(2);
+  await expect.poll(tops).toEqual(stood);
+
+  // What is asked about both reaches the agent with both.
+  await page.waitForTimeout(400);
+  await page.getByTestId("design-request-box").getByRole("textbox").fill("Closer together");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("message-design-note").last()).toContainText("and 1 more", { timeout: UI_MS });
 });
 
 test("design-select-placed", async () => {
@@ -281,4 +344,178 @@ test("design-select-placed", async () => {
   await page.screenshot({ path: join(SHOTS, "placed.png") });
   await page.keyboard.press("Meta+z");
   await expect(title).toHaveCount(1, { timeout: UI_MS });
+});
+
+test("design-select-together", async () => {
+  test.setTimeout(150_000);
+  const { page, canvas } = await open();
+  const id = (await page.getByTestId("artifact-view").getAttribute("data-artifact-id"))!;
+  const boxAt = (name: string, left: number, top: number, more = "") => `<div ${more} style="position:absolute;left:${left}px;top:${top}px;width:60px;height:40px;background:#ddd">${name}</div>`;
+  await rpcValue(page, "EditDesign", { id, edits: [{ do: "insert-element", screen: "cart", after: "section", html: `<main style="position:absolute;left:20px;top:300px;width:340px;height:300px">${boxAt("A", 10, 20)}${boxAt("B", 100, 50)}${boxAt("C", 210, 180)}<section style="position:absolute;left:10px;top:120px;width:120px;height:60px;background:#eee"><i id="held">Held</i></section></main>` }] });
+  const cart = inScreen(page, "cart");
+  const boxes = cart.locator("main div:not(:has(div))");
+  await expect(boxes).toHaveCount(3, { timeout: UI_MS });
+  await canvas.press("v");
+  await nameOf(page, "cart").click();
+  await canvas.press("Shift+@");
+  await canvas.press("s");
+  await page.waitForTimeout(400);
+  const all = () => boxes.evaluateAll((els) => els.map((el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); })).catch(() => []);
+  const click = async (l: Locator, keys: readonly string[] = []) => {
+    const b = await boxIn(page, "cart", l);
+    for (const k of keys) await page.keyboard.down(k);
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    for (const k of keys) await page.keyboard.up(k);
+  };
+  const picked = page.locator('[data-testid="design-picked"]');
+  const start = await all();
+  expect(start).toEqual([[30, 320, 60, 40], [120, 350, 60, 40], [230, 480, 60, 40]]);
+
+  // C falls in as far from B as B is from A, and both gaps are shown.
+  await click(boxes.nth(2));
+  await expect(page.getByTestId("design-handle")).toHaveCount(8);
+  let c = await boxIn(page, "cart", boxes.nth(2));
+  const scale = c.width / 60;
+  await drag(page, [c.x + 8, c.y + 8], [c.x + 8 - 22 * scale, c.y + 8 - 143 * scale], [], async () => {
+    await expect(page.getByTestId("design-distance")).toHaveCount(2);
+    await page.screenshot({ path: join(SHOTS, "even-gaps.png") });
+  });
+  await expect.poll(async () => (await all())[2]?.[0], { timeout: UI_MS }).toBe(210);
+  await page.keyboard.press("Meta+z");
+  await expect.poll(all, { timeout: UI_MS }).toEqual(start);
+
+  // Aligned, flipped, resized and grouped together; each is one way back.
+  await page.waitForTimeout(400);
+  await click(boxes.nth(0));
+  await click(boxes.nth(1), ["Shift"]);
+  await expect(picked).toHaveCount(2);
+  await expect(page.getByTestId("design-handle")).toHaveCount(8);
+  await page.keyboard.press("Alt+w");
+  await expect.poll(async () => (await all()).slice(0, 2).map((b) => b[1]), { timeout: UI_MS }).toEqual([320, 320]);
+  await page.keyboard.press("Meta+z");
+  await expect.poll(all, { timeout: UI_MS }).toEqual(start);
+  await page.waitForTimeout(400);
+  await canvas.focus();
+  await page.keyboard.press("Shift+H");
+  await expect(boxes.nth(0)).toHaveCSS("scale", "-1 1", { timeout: UI_MS });
+  await page.keyboard.press("Meta+z");
+  await expect(boxes.nth(0)).toHaveCSS("scale", "none", { timeout: UI_MS });
+  await page.waitForTimeout(500);
+  const frame = (await page.getByTestId("design-together").boundingBox())!;
+  await drag(page, [frame.x + frame.width, frame.y + frame.height], [frame.x + frame.width + 150 * scale, frame.y + frame.height + 70 * scale]);
+  await expect.poll(async () => { const [a, b] = await all(); return a === undefined || b === undefined ? 99 : Math.abs(a[2]! - 120) + Math.abs(b[0]! - 210) + Math.abs(b[3]! - 80); }, { timeout: UI_MS }).toBeLessThan(5);
+  await page.screenshot({ path: join(SHOTS, "resize-elements.png") });
+  await page.keyboard.press("Meta+z");
+  await expect.poll(all, { timeout: UI_MS }).toEqual(start);
+  await page.waitForTimeout(500);
+  // Twice at once is once.
+  await page.keyboard.press("Meta+g");
+  await page.keyboard.press("Meta+g");
+  await expect(cart.locator("main > div > div")).toHaveCount(2, { timeout: UI_MS });
+  await expect(cart.locator("main > div")).toHaveCount(2);
+  await expect.poll(all, { timeout: UI_MS }).toEqual(start);
+  await expect(picked).toHaveCount(1);
+  // The group is carried as one, and leaves them there when it is taken apart.
+  await page.waitForTimeout(500);
+  await page.keyboard.press("Shift+ArrowDown");
+  const moved = [[30, 330, 60, 40], [120, 360, 60, 40], start[2]];
+  await expect.poll(all, { timeout: UI_MS }).toEqual(moved);
+  await page.waitForTimeout(600);
+  await page.keyboard.press("Shift+Meta+g");
+  await expect(cart.locator("main > div")).toHaveCount(3, { timeout: UI_MS });
+  await expect.poll(all, { timeout: UI_MS }).toEqual(moved);
+  await expect(picked).toHaveCount(2);
+
+  // Option tells the distance to what is under the pointer.
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Escape");
+  await click(boxes.nth(0));
+  await expect(picked).toHaveCount(1);
+  c = await boxIn(page, "cart", boxes.nth(1));
+  await page.keyboard.down("Alt");
+  await page.mouse.move(c.x + 5, c.y + 5);
+  await page.mouse.move(c.x + 9, c.y + 9);
+  await expect(page.getByTestId("design-distance").first()).toHaveText("30");
+  await page.keyboard.up("Alt");
+
+  // One and what is in it, found by its id: both go, in one change.
+  await page.keyboard.press("Escape");
+  const outer = await boxIn(page, "cart", cart.locator("main > section"));
+  await page.mouse.click(outer.x + outer.width - 5, outer.y + outer.height - 5);
+  await click(cart.locator("#held"), ["Shift"]);
+  await expect(picked).toHaveCount(2);
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Backspace");
+  await expect(cart.locator("main > section")).toHaveCount(0, { timeout: UI_MS });
+  await page.keyboard.press("Meta+z");
+  await expect(cart.locator("#held")).toHaveCount(1, { timeout: UI_MS });
+});
+
+test("design-select-pages", async () => {
+  test.setTimeout(150_000);
+  const { page, canvas } = await open();
+  await canvas.press("v");
+  // Shift in Layers takes all from one to the other.
+  await canvas.press("l");
+  const rows = page.getByTestId("design-layer-screen");
+  await rows.nth(0).getByText("Cart").click();
+  await rows.nth(2).getByText("Done").click({ modifiers: ["Shift"] });
+  await expect(page.locator('[data-testid="design-screen"][data-taken="true"]')).toHaveCount(3);
+  await canvas.press("l");
+
+  // Cut here and pasted on another page, it is there and not here.
+  await expect(async () => {
+    if (!(await screenOf(page, "cart").isVisible())) await canvas.press("[");
+    await nameOf(page, "done").click();
+    await canvas.press("Meta+x");
+    await canvas.press("]");
+    await expect(screenOf(page, "wide-cart")).toBeVisible();
+    await canvas.press("Meta+v");
+    await expect(screenOf(page, "done")).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: UI_MS });
+  await canvas.press("[");
+  await expect(page.getByTestId("design-screen")).toHaveCount(2, { timeout: UI_MS });
+
+  // Nobody follows: the scripted agent would make another design of each.
+  await rpcValue(page, "SetDesignFollower", { id: (await page.getByTestId("artifact-view").getAttribute("data-artifact-id"))!, follower: "nobody" });
+  // A comment stands anywhere: on the empty canvas, by a screen's name, on an element.
+  const pins = page.getByTestId("design-pin");
+  const say = async (text: string) => {
+    await expect(page.getByTestId("design-comment-draft")).toBeVisible();
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("design-comment-draft")).toHaveCount(0, { timeout: UI_MS });
+  };
+  await canvas.press("c");
+  await expect(page.getByTestId("design-comments")).toContainText("Click anywhere to comment.");
+  await canvas.press("Shift+!");
+  await page.waitForTimeout(400);
+  const cart = (await screenOf(page, "cart").boundingBox())!;
+  // The gap beside it: the tools stand under it.
+  const spot = [cart.x + cart.width + 8, cart.y + cart.height / 2] as const;
+  await page.mouse.click(...spot);
+  await page.screenshot({ path: join(SHOTS, "comment-empty.png") });
+  await say("A receipt here");
+  await expect(pins).toHaveCount(1);
+  const pin = (await pins.first().boundingBox())!;
+  expect(Math.abs(pin.x - spot[0]) + Math.abs(pin.y + pin.height - spot[1])).toBeLessThan(4);
+  await expect(page.getByTestId("design-comment").first()).toContainText("Page 1, right of Cart");
+  const title = await boxIn(page, "cart", inScreen(page, "cart").locator("h1"));
+  await page.mouse.click(title.x + title.width / 3, title.y + title.height / 2);
+  await expect(page.locator('[data-testid="design-picked"]')).toHaveCount(1);
+  await say("Shorter");
+  await expect(pins).toHaveCount(2);
+  await expect(page.getByTestId("design-comment").first()).toContainText("Your cart in Cart");
+  await nameOf(page, "payment").click();
+  await say("Rename it");
+  await expect(pins).toHaveCount(3);
+  await page.screenshot({ path: join(SHOTS, "comments.png") });
+
+  // The one on the canvas is this page's only, and the list leads back to it.
+  await canvas.press("]");
+  await expect(screenOf(page, "wide-cart")).toBeVisible();
+  await expect(pins).toHaveCount(0);
+  await page.getByTestId("design-comment").filter({ hasText: "A receipt here" }).getByRole("button").first().click();
+  await expect(screenOf(page, "cart")).toBeVisible();
+  await expect(pins).toHaveCount(3);
 });

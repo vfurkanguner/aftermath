@@ -14,7 +14,7 @@ import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadActivity } from "../chat/chat-service.js";
-import { type DesignCommentsShape, makeDesignComments } from "./comments.js";
+import { besideIn, type DesignCommentsShape, makeDesignComments } from "./comments.js";
 import { DESIGN_COPY } from "./design.js";
 import { ARTIFACT_TOOL_COPY, artifactToolsProvider, type ArtifactToolsTurn, READ_MAX_CHARS } from "./mcp-tools.js";
 import { samplePdf } from "../test-support/sample-pdf.js";
@@ -749,6 +749,23 @@ const turnRows = (sql: SqlClient.SqlClient, turnId: string, text: string, reply:
     ],
     (body, i) => sql`INSERT INTO messages (thread_id, turn_id, seq, type, body, at) VALUES ('t1', ${turnId}, ${Number(turnId.slice(1)) * 10 + i}, ${body.type}, ${JSON.stringify(body)}, '2026-01-01')`,
   );
+
+test("a comment stands on a page's empty canvas too, by the screen it is nearest to", () =>
+  run(({ comments, chat, tool }) =>
+    Effect.gen(function* () {
+      const id = yield* designWithCart(tool);
+      const first = yield* comments.add({ id, screenId: "page:page-1", x: 500.4, y: -20, target: { label: "x", kind: "text", selector: "p" }, text: "A receipt here" });
+      expect(designNoteOf(chat.calls[0]!)).toEqual({ artifactId: id, screenId: "page:page-1", commentId: first, selector: "500 -20", label: "Comment 1 on Page 1, right of Cart", text: "A receipt here" });
+      expect((yield* comments.list(id)).comments[0]).toMatchObject({ screenId: "page:page-1", screenName: "Page 1, right of Cart", x: 500, y: -20, target: null });
+      expect(yield* Effect.flip(comments.add({ id, screenId: "page:gone", x: 1, y: 1, target: null, text: "c" }))).toMatchObject({ reason: "not-found" });
+    }),
+  ));
+
+test("a place among screens is told by the nearest", () => {
+  const s = (name: string, x: number) => ({ name, x, y: 0, width: 100, height: 100 });
+  const at = (x: number, y: number) => besideIn([s("A", 0), s("B", 300)], { x, y });
+  expect([at(120, 10), at(290, 10), at(10, -30), at(320, 400), at(50, 50), besideIn([], { x: 0, y: 0 })]).toEqual(["right of A", "left of B", "above A", "below B", "on A", null]);
+});
 
 test("a comment goes to the follower in the design's chat, and the turn's last words come back under it", () =>
   run(({ artifacts, comments, chat, tool, sql }) =>

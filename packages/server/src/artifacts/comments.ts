@@ -12,9 +12,13 @@ import {
   type DesignCommentMessage,
   type DesignComments,
   type DesignFollower,
+  type DesignScreen,
   DesignTarget,
   designNoteOf,
   designNoteText,
+  pageOf,
+  pageOfPlace,
+  pagesOf,
   targetText,
 } from "@aftermath/contracts";
 import { Clock, Effect, Option, PubSub, Schema, Semaphore, Stream } from "effect";
@@ -80,6 +84,18 @@ const COMMENT = `id, artifact_id AS "artifactId", number, screen_id AS "screenId
 const decodeTarget = Schema.decodeUnknownOption(Schema.fromJsonString(DesignTarget));
 const fail = (reason: ArtifactFailed["reason"]) => Effect.fail(new ArtifactFailed({ reason }));
 const LOCAL_ACTOR: Actor | undefined = undefined;
+/** As far from the middle of a page as a comment goes. */
+const PAGE_EDGE = 1_000_000;
+
+/** `right of Cart`: a place among screens, by the nearest one; null without any. */
+export const besideIn = (screens: ReadonlyArray<Pick<DesignScreen, "name" | "x" | "y" | "width" | "height">>, at: { readonly x: number; readonly y: number }): string | null => {
+  const near = screens
+    .map((s) => ({ s, dx: at.x < s.x ? at.x - s.x : Math.max(0, at.x - s.x - s.width), dy: at.y < s.y ? at.y - s.y : Math.max(0, at.y - s.y - s.height) }))
+    .sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy))[0];
+  if (near === undefined) return null;
+  const { s, dx, dy } = near;
+  return `${dx === 0 && dy === 0 ? "on" : Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right of" : "left of") : dy > 0 ? "below" : "above"} ${s.name}`;
+};
 
 export const makeDesignComments = (opts: {
   readonly sql: SqlClient.SqlClient;
@@ -177,7 +193,8 @@ export const makeDesignComments = (opts: {
           artifactId: artifact.id,
           screenId: row.screenId,
           commentId,
-          selector: target?.selector ?? "",
+          // On a page's empty canvas there is no element: where it is instead.
+          selector: pageOfPlace(row.screenId) === null ? (target?.selector ?? "") : `${row.x} ${row.y}`,
           label: `${said.length === 1 ? "Comment" : "Reply to comment"} ${row.number} on ${row.screenName}${target === null ? "" : `, ${targetText(target)}`}`,
           text: last.text,
         });
@@ -198,6 +215,23 @@ export const makeDesignComments = (opts: {
         Effect.flatMap((s) => (s === undefined ? fail("not-found") : Effect.succeed(s))),
       );
 
+    /** What a comment is pinned to: a screen and a place within it, or a page and any place on it. */
+    const pinnedTo = (artifact: Artifact, input: { readonly screenId: string; readonly x: number; readonly y: number }) =>
+      Effect.gen(function* () {
+        const onPage = pageOfPlace(input.screenId);
+        const within = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+        if (onPage === null) {
+          const s = yield* screenOf(artifact, input.screenId);
+          return { id: s.id, name: s.name, x: within(input.x, 0, s.width), y: within(input.y, 0, s.height), page: false };
+        }
+        const canvas = yield* artifacts.canvas(artifact.id, artifact.version);
+        const page = pagesOf(canvas).find((p) => p.id === onPage);
+        if (page === undefined) return yield* fail("not-found");
+        const at = { x: Math.round(within(input.x, -PAGE_EDGE, PAGE_EDGE)), y: Math.round(within(input.y, -PAGE_EDGE, PAGE_EDGE)) };
+        const beside = besideIn(canvas.screens.filter((s) => s.hidden !== true && pageOf(canvas, s) === page.id), at);
+        return { id: input.screenId, name: beside === null ? page.name : `${page.name}, ${beside}`, ...at, page: true };
+      });
+
     return {
       watch,
       list,
@@ -210,18 +244,17 @@ export const makeDesignComments = (opts: {
       add: (input) =>
         Effect.gen(function* () {
           const artifact = yield* designOf(input.id);
-          const screen = yield* screenOf(artifact, input.screenId);
+          const pinned = yield* pinnedTo(artifact, input);
           const text = cleanText(input.text);
           if (text === "") return yield* fail("not-found");
           const commentId = randomUUID();
-          const target = input.target === null ? null : JSON.stringify(cleanTarget(input.target));
-          const within = (v: number, max: number) => Math.min(max, Math.max(0, v));
+          const target = input.target === null || pinned.page ? null : JSON.stringify(cleanTarget(input.target));
           yield* db(
             sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`INSERT INTO design_comments (id, artifact_id, number, screen_id, screen_name, x, y, target)
                   VALUES (${commentId}, ${artifact.id}, (SELECT COALESCE(MAX(number), 0) + 1 FROM design_comments WHERE artifact_id = ${artifact.id}),
-                    ${screen.id}, ${screen.name}, ${within(input.x, screen.width)}, ${within(input.y, screen.height)}, ${target})`;
+                    ${pinned.id}, ${pinned.name}, ${pinned.x}, ${pinned.y}, ${target})`;
                 yield* insertMessage(commentId, null, text, null);
               }),
             ),

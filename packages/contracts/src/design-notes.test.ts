@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { cleanTarget, designBuildPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, withoutNoteMarker } from "./design-notes.js";
+import { cleanTarget, designBuildPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, pageOfPlace, placeOnPage, withoutNoteMarker } from "./design-notes.js";
 
 const note: DesignNote = { artifactId: "a-1", screenId: "payment", selector: "main > button:nth-of-type(2)", commentId: "c-1", label: "Comment 2 on Payment", text: "Shorter\n\nplease" };
 
@@ -28,4 +28,12 @@ it("the building agent is told the version and each screen's file and size", () 
   const prompt = designBuildPrompt({ id: "a-1", title: "Checkout", version: 3, screens: [{ id: "cart", name: "Cart", width: 390, height: 844 }] });
   expect(prompt).toContain("artifact a-1, version 3");
   expect(prompt).toContain("- Cart, 390 × 844: cart.html");
+});
+
+it("a comment on a page's empty canvas tells the page and the place", () => {
+  const onPage: DesignNote = { ...note, screenId: placeOnPage("page-1"), selector: "500 -20", label: "Comment 3 on Page 1, right of Cart" };
+  expect(designNoteOf(designNoteText(onPage))).toEqual(onPage);
+  expect(designNotePrompt(onPage)).toContain("page page-1, x 500, y -20");
+  expect(designNotePrompt(onPage)).not.toContain("page:page-1");
+  expect([pageOfPlace("page:page-1"), pageOfPlace("payment")]).toEqual(["page-1", null]);
 });

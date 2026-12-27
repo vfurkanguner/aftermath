@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { declarations, elementHtml, inElement, movedElement, plainFragment, plainStyle, replaced, styled, withCopy, withoutElement, withPart } from "./screen-html.js";
+import { declarations, elementHtml, grouped, movedElement, plainFragment, plainStyle, replaced, reworded, styled, ungrouped, withCopy, withoutElement, withPart } from "./screen-html.js";
 
 const PAGE = `<!doctype html>
 <html><head><title>Pay</title><style>.a{color:red}</style></head>
@@ -24,8 +24,6 @@ test("an element is found by its path as the browser has it, and only it is writ
   expect(styled(styled(PAGE, "main > img", { width: "10px" })!, "main > img", { width: "" })).toBe(PAGE);
   expect(withoutElement(PAGE, "main > div:nth-of-type(1)")).toBe(PAGE.replace('<div class="a">One</div>', ""));
   expect(withCopy(PAGE, "#last")).toContain('<li id="last">Pay &amp; go<li id="last">Pay &amp; go</ul>');
-  expect(inElement(PAGE, "main > div:nth-of-type(1)", (p) => p.replace("One", "1"))).toBe(PAGE.replace("One", "1"));
-  expect(inElement(PAGE, "main > div:nth-of-type(1)", () => null)).toBeNull();
 });
 
 test("an element moves among its siblings, at most to either end", () => {
@@ -64,4 +62,28 @@ test("an id that several have is the first's, as a browser has it: a copy stands
   const page = withCopy("<main><h1 id=a>1</h1><p>2</p></main>", "#a")!;
   expect(styled(withCopy(page, "main > p")!, "main > p:nth-of-type(1)", { color: "red" })).toBe('<main><h1 id=a>1</h1><h1 id=a>1</h1><p style="color: red">2</p><p>2</p></main>');
   expect(withoutElement(page, "#a")).toBe("<main><h1 id=a>1</h1><p>2</p></main>");
+});
+
+test("siblings go in one element where the first stands, and come out of it as they were", () => {
+  const page = "<main><h1>A</h1> and <p>B</p><i>C</i> <b id=d>D</b></main>";
+  expect(grouped(page, ["main > p", "main > h1"], {})).toBe("<main><div><h1>A</h1> and <p>B</p></div><i>C</i> <b id=d>D</b></main>");
+  const apart = grouped(page, ["main > h1", "#d"], { display: "flex", "font-family": '"Inter"' })!;
+  expect(apart).toBe('<main><div style="display: flex; font-family: &quot;Inter&quot;"><h1>A</h1><b id=d>D</b></div> and <p>B</p><i>C</i> </main>');
+  expect(ungrouped(apart, "main > div")).toBe("<main><h1>A</h1><b id=d>D</b> and <p>B</p><i>C</i> </main>");
+  // A paragraph would end where a div begins.
+  expect(grouped("<p><b>1</b><i>2</i></p>", ["p > b", "p > i"], {})).toBe("<p><span><b>1</b><i>2</i></span></p>");
+  expect(grouped(page, ["main", "main > h1"], {})).toBeNull();
+  expect(grouped(page, ["main > h1", "main > h1"], {})).toBeNull();
+  expect(grouped("<ul><li>1</li><li>2</li></ul>", ["ul > li:nth-of-type(1)", "ul > li:nth-of-type(2)"], {})).toBeNull();
+  expect(grouped(page, [], {})).toBeNull();
+  expect(ungrouped(page, "main > h1")).toBeNull();
+  expect(ungrouped("<table><tr><td><b>1</b></td></tr></table>", "table > tbody > tr > td")).toBeNull();
+});
+
+test("words change in their own element only, however they are written there", () => {
+  const page = "<title>Tom's</title><h1> Tom&#39;s </h1><p>10&nbsp;km <b>a</b></p><i>x<b>x</b></i><pre>\none\ntwo</pre>";
+  expect(reworded(page, "h1", "Tom's", "Ann <3")).toBe(page.replace("Tom&#39;s", "Ann &lt;3"));
+  expect(reworded(page, "p", "10\u00a0km", "5 km")).toBe(page.replace("10&nbsp;km", "5 km"));
+  expect(reworded(page, "pre", "one\ntwo", "one\n2")).toBe(page.replace("two", "2"));
+  for (const [path, words] of [["h1", "10 km"], ["i", "x"], ["h1", ""], ["h2", "Tom's"]] as const) expect(reworded(page, path, words, "y")).toBeNull();
 });

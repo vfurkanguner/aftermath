@@ -1,4 +1,4 @@
-import { cleanTarget, DESIGN_TARGET_KINDS, DesignTarget, type DesignTweak, type GrantedScreen, tweakCss } from "@aftermath/contracts";
+import { cleanSelector, cleanTarget, DESIGN_TARGET_KINDS, DesignTarget, type DesignTweak, type GrantedScreen, tweakCss } from "@aftermath/contracts";
 import { Schema } from "effect";
 import type { Box, CanvasView } from "./canvas-view";
 
@@ -20,6 +20,7 @@ export interface Picked {
 }
 
 const ANSWER_MS = 300;
+const ORDER_TRIES = 4;
 const Shown = Schema.Struct({
   label: Schema.String,
   kind: Schema.Literals(DESIGN_TARGET_KINDS),
@@ -114,9 +115,14 @@ export const askNear = (frame: HTMLIFrameElement | null | undefined, screen: Gra
 export const askStack = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, point: Point): Promise<Layer[] | null> =>
   ask(frame, { aftermath: "stack", x: point.x, y: point.y }, (data, n) => layersOf(data, n, screen));
 /** Moves an element among its siblings before that is stored: the element as it is then; `"end"`: it is at the end already. */
-export const previewOrder = async (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, path: string, by: number): Promise<Layer | "end" | null> => {
-  const now = await ask(frame, { aftermath: "reorder", path, by }, (data, n) => layersOf(data, n, screen));
-  return now === null ? null : (now[0] ?? "end");
+export const previewOrder = async (frame: () => HTMLIFrameElement | null | undefined, screen: GrantedScreen, path: string, by: number): Promise<Layer | "end" | null> => {
+  const key = crypto.randomUUID();
+  // A page drawn anew just then never heard it: the one there now is asked.
+  for (let i = 0; i < ORDER_TRIES; i++) {
+    const now = await ask(frame(), { aftermath: "reorder", path, by, key }, (data, n) => layersOf(data, n, screen));
+    if (now !== null) return now[0] ?? "end";
+  }
+  return null;
 };
 
 const Dropped = Schema.Struct({ aftermath: Schema.Literal("dropped"), n: Schema.Number, at: Schema.NullOr(Schema.Struct({ by: Schema.Finite, line: Shown.fields.box })) });
@@ -128,6 +134,58 @@ export const askDrop = (frame: HTMLIFrameElement | null | undefined, path: strin
     return answer._tag === "None" || answer.value.n !== n ? undefined : answer.value.at === null ? null : { by: Math.trunc(answer.value.at.by), line: answer.value.at.line };
   });
 
+const Styles = Schema.Record(Schema.String, Schema.String);
+const STYLE_MAX = 400;
+const cutStyles = (all: Readonly<Record<string, string>>): Readonly<Record<string, string>> => Object.fromEntries(Object.entries(all).slice(0, 40).map(([name, value]) => [name.slice(0, 60), value.slice(0, STYLE_MAX)]));
+
+const Grouped = Schema.Struct({
+  aftermath: Schema.Literal("grouped"),
+  n: Schema.Number,
+  made: Schema.NullOr(Schema.Struct({ nodes: Outline.fields.nodes, set: Styles, each: Schema.Array(Schema.Struct({ selector: Schema.String, set: Styles })) })),
+});
+const decodeGrouped = Schema.decodeUnknownOption(Grouped);
+/** What a grouping comes to: the elements to take then, the group's own styles, and those that keep what was placed freely where it stood, by the paths from before. */
+export interface Regrouped {
+  readonly made: readonly Layer[];
+  readonly set: Readonly<Record<string, string>>;
+  readonly each: readonly { readonly selector: string; readonly set: Readonly<Record<string, string>> }[];
+}
+/** Groups siblings in the page, or takes a group apart, before that is stored; `"no"`: they are not side by side. */
+export const previewGroup = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, how: "group" | "ungroup", paths: readonly string[], key: string): Promise<Regrouped | "no" | null> =>
+  ask(frame, { aftermath: how, paths, key }, (data, n) => {
+    const answer = decodeGrouped(data);
+    if (answer._tag === "None" || answer.value.n !== n) return undefined;
+    const { made } = answer.value;
+    if (made === null) return "no";
+    return { made: layersOf({ aftermath: "outlined", n, nodes: made.nodes }, n, screen) ?? [], set: cutStyles(made.set), each: made.each.slice(0, OUTLINE_MAX).map((e) => ({ selector: cleanSelector(e.selector), set: cutStyles(e.set) })) };
+  });
+/** Puts the page back as it was before the grouping of this key. */
+export const dropGroup = (frame: HTMLIFrameElement | null | undefined, key: string): void => frame?.contentWindow?.postMessage({ aftermath: "ungrouped", key }, "*");
+
+const WORDS_MAX = 2_000;
+const Writing = Schema.Struct({ aftermath: Schema.Literal("writing"), n: Schema.Number, at: Schema.NullOr(Schema.Struct({ words: Schema.String, box: Shown.fields.box, line: Schema.Finite, room: Schema.Finite, style: Styles })) });
+const decodeWriting = Schema.decodeUnknownOption(Writing);
+/** An element's words where they stand in its screen, and how they look. */
+export interface WordsAt {
+  readonly words: string;
+  readonly box: Box;
+  /** One line of them, high. */
+  readonly line: number;
+  /** As wide as they can go. */
+  readonly room: number;
+  readonly style: Readonly<Record<string, string>>;
+}
+/** Hides an element's words to write them over, until `tellWords`; null: they are in several parts, or there are none. */
+export const askWords = (frame: HTMLIFrameElement | null | undefined, path: string): Promise<WordsAt | null> =>
+  ask(frame, { aftermath: "write", path }, (data, n) => {
+    const answer = decodeWriting(data);
+    if (answer._tag === "None" || answer.value.n !== n) return undefined;
+    const { at } = answer.value;
+    return at === null || at.words.length > WORDS_MAX ? null : { ...at, style: cutStyles(at.style) };
+  });
+/** Shows them again: these instead, or as they were. With `path`: words told before are not stored after all, these are there. */
+export const tellWords = (frame: HTMLIFrameElement | null | undefined, to: string | null, path?: string): void => frame?.contentWindow?.postMessage({ aftermath: "wrote", to, ...(path === undefined ? {} : { path }) }, "*");
+
 /** An element's styles: as they show, and those written on it itself (`""`: not). */
 export interface Inspected {
   readonly box: Box;
@@ -137,17 +195,17 @@ export interface Inspected {
   readonly own: Readonly<Record<string, string>>;
   /** How much of what it grows it goes by itself, where it is placed by its right or its middle. */
   readonly pull: Point;
+  /** Another one asked about holds it. */
+  readonly inside: boolean;
 }
-const Styles = Schema.Record(Schema.String, Schema.String);
-const InspectedAnswer = Schema.Struct({ aftermath: Schema.Literal("inspected"), n: Schema.Number, all: Schema.Array(Schema.NullOr(Schema.Struct({ box: Shown.fields.box, shown: Styles, own: Styles, pull: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })) }))) });
+const InspectedAnswer = Schema.Struct({ aftermath: Schema.Literal("inspected"), n: Schema.Number, all: Schema.Array(Schema.NullOr(Schema.Struct({ box: Shown.fields.box, shown: Styles, own: Styles, pull: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })), inside: Schema.optional(Schema.Boolean) }))) });
 const decodeInspected = Schema.decodeUnknownOption(InspectedAnswer);
-const STYLE_MAX = 400;
 /** Every element asked for, or null when one is not there. */
 export const inspectedOf = (data: unknown, n: number, names: readonly string[], count: number, screen: { readonly width: number; readonly height: number }): readonly Inspected[] | null | undefined => {
   const answer = decodeInspected(data);
   if (answer._tag === "None" || answer.value.n !== n) return undefined;
   const cut = (all: Readonly<Record<string, string>>) => Object.fromEntries(names.map((name) => [name, (all[name] ?? "").slice(0, STYLE_MAX)]));
-  const found = answer.value.all.flatMap((one) => (one === null ? [] : [{ box: within(one.box, screen), full: one.box, shown: cut(one.shown), own: cut(one.own), pull: one.pull ?? { x: 0, y: 0 } }]));
+  const found = answer.value.all.flatMap((one) => (one === null ? [] : [{ box: within(one.box, screen), full: one.box, shown: cut(one.shown), own: cut(one.own), pull: one.pull ?? { x: 0, y: 0 }, inside: one.inside === true }]));
   return found.length === count ? found : null;
 };
 export const inspect = (frame: HTMLIFrameElement | null | undefined, screen: GrantedScreen, selectors: readonly string[], names: readonly string[]): Promise<readonly Inspected[] | null> =>
