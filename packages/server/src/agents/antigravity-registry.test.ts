@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { READ_DENIED_HOME_PATHS } from "../sandbox/policy.js";
 import { atOrUnder, bwrapArgs } from "../sandbox/suite-sandbox.js";
-import { antigravityPolicy, antigravitySignInOf, confineAntigravity } from "./registry.js";
+import { antigravityPolicy, antigravitySignInOf, confineAntigravity, DNS_RULE } from "./registry.js";
 
 const policy = {
   allowWrite: ["/repo"],
@@ -59,6 +59,23 @@ describe("Antigravity in the registry", () => {
     ]) {
       expect(canWrite(path), path).toBe(false);
     }
+  });
+
+  test("a sandboxed agy finds its Google login: the login keychain file and the marker's presence, nothing more", () => {
+    const denied = { ...policy, denyRead: [...policy.denyRead, "/home/me/Library/Keychains"] };
+    const p = antigravityPolicy(denied, "/home/me");
+    const keychains = p.allowRead.filter((path) => path.includes("Keychains"));
+    // Its real path is there too (macOS resolves `/home`).
+    expect(keychains[0]).toBe("/home/me/Library/Keychains/login.keychain-db");
+    expect(keychains.every((path) => path.endsWith("/home/me/Library/Keychains/login.keychain-db"))).toBe(true);
+    expect(p.allowWrite.some((path) => path.includes("Keychains"))).toBe(false);
+    expect(p.allowRead.some((path) => path.includes("unified-session"))).toBe(false);
+    const profile = String(confineAntigravity(denied, "agy", ["acp"], "darwin", "/home/me")![1][1]);
+    // Seatbelt's last matching rule wins, so the marker's comes after the read denies.
+    expect(profile.trimEnd().split("\n").at(-1)).toMatch(/^\(allow file-read-metadata \(literal "\/home\/me\/\.gemini\/antigravity-unified-session"\)/);
+    expect(profile).toContain(DNS_RULE);
+    // Another agent's sandbox opens neither.
+    expect(denied.allowRead).toEqual([]);
   });
 
   test("under bubblewrap agy's log and history stay writable, and the rest of ~/.gemini read-only or hidden", () => {

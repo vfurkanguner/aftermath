@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { confineMuse, MUSE_DNS_RULE, musePolicy } from "./registry.js";
+import { confineMuse, DNS_RULE, musePolicy } from "./registry.js";
 
 const policy = {
   allowWrite: ["/repo"],
@@ -37,7 +37,7 @@ describe("Muse in the registry", () => {
     const [, args] = confineMuse(policy, "muse", ["acp"], "darwin", "/home/me")!;
     const profile = String(args[1]);
     // The DNS re-open comes after the suite's unix-socket deny, so it wins only for that socket.
-    expect(profile.lastIndexOf(MUSE_DNS_RULE)).toBeGreaterThan(profile.indexOf("(deny network-outbound (remote unix-socket))"));
+    expect(profile.lastIndexOf(DNS_RULE)).toBeGreaterThan(profile.indexOf("(deny network-outbound (remote unix-socket))"));
   });
 
   test("a platform that cannot confine refuses the sandboxed turn (null)", () => {
