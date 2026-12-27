@@ -107,6 +107,7 @@ import { FilePlusIcon } from "@phosphor-icons/react/FilePlus";
 import { FileTextIcon } from "@phosphor-icons/react/FileText";
 import { FileVideoIcon } from "@phosphor-icons/react/FileVideo";
 import { FilePdfIcon } from "@phosphor-icons/react/FilePdf";
+import { BezierCurveIcon } from "@phosphor-icons/react/BezierCurve";
 import { FileZipIcon } from "@phosphor-icons/react/FileZip";
 import { FilmStripIcon } from "@phosphor-icons/react/FilmStrip";
 import { FlaskIcon } from "@phosphor-icons/react/Flask";
@@ -403,6 +404,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   fileVideo: FileVideoIcon,
   filePdf: FilePdfIcon,
   fileZip: FileZipIcon,
+  vector: BezierCurveIcon,
   fileLock: FileLockIcon,
   fileAdd: FilePlusIcon,
   fileEdit: PencilLineIcon,

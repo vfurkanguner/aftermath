@@ -19,7 +19,7 @@ export const boxScript = (selector: string): string => `(() => { ${FIND}
   return { x: b.x + scrollX, y: b.y + scrollY, width: b.width, height: b.height };
 })()`;
 
-export const svgScript = (box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }, selector: string | null): string => `(async () => { ${FIND}
+export const svgScript = (box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }, selector: string | null, clear = false): string => `(async () => { ${FIND}
   const box = ${JSON.stringify(box)};
   const r = (n) => Math.round(n * 100) / 100;
   const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]/g, "");
@@ -179,7 +179,7 @@ export const svgScript = (box: { readonly x: number; readonly y: number; readonl
   };
   let body = "";
   const chosen = ${selector === null ? "null" : `find(${JSON.stringify(selector)})`};
-  if (chosen === null) {
+  if (chosen === null && !${clear}) {
     // The page's own ground: the root's background, or the body's, fills all of it.
     const ground = color(getComputedStyle(document.documentElement).backgroundColor) ?? color(getComputedStyle(document.body).backgroundColor) ?? { hex: "#ffffff", alpha: 1 };
     body += '<rect x="' + r(box.x) + '" y="' + r(box.y) + '" width="' + r(box.width) + '" height="' + r(box.height) + '" ' + paint("fill", ground) + "/>";

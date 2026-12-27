@@ -203,6 +203,8 @@ export const SERVER_TO_SHELL = Schema.Union([
     height: Schema.NullOr(Schema.Number),
     selector: Schema.NullOr(Schema.String),
     scale: Schema.Number,
+    /** Nothing behind the page: a PNG is see-through where it draws nothing. */
+    clear: Schema.optionalKey(Schema.Boolean),
   }),
   /** MCP servers: the managed servers' secrets changed; the main keeps all of them in the Keychain. */
   Schema.Struct({ type: Schema.Literal("mcp-secrets"), values: McpSecrets }),

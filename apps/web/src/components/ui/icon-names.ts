@@ -200,6 +200,7 @@ export const ICON_NAMES = [
   "fileVideo",
   "filePdf",
   "fileZip",
+  "vector",
   "fileLock",
   "fileAdd",
   "fileEdit",

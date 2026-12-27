@@ -16,6 +16,8 @@ export interface Drawing {
   readonly selector: string | null;
   /** Pixels to a CSS pixel. */
   readonly scale: number;
+  /** Nothing behind the page. */
+  readonly clear?: boolean;
 }
 
 export interface PagePrinter {

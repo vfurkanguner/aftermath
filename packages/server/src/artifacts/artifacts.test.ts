@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { ARTIFACT_MAX_FILES, artifactOfToolResult, DB_FILE, DEFAULT_CLAUDE_ACCOUNT_ID, designNoteOf, NotFound, panelEffectOf, parseWhiteboard, PRINT_A4, type PrintPaper, ThreadBusy, parseWorkbook, unzipOf, writeXlsx } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, PubSub, Stream } from "effect";
@@ -526,6 +526,9 @@ test("a design is taken out as pictures, pages and a zip, and an agent looks at 
       yield* tool("design_screen", { design: id, screen: "pay-ment", html: "<p>Pay</p>" });
       const both = yield* artifacts.exportAs(null, { artifactId: id, as: "svg" });
       expect([both.name, Object.keys(unzipOf(both.bytes))]).toEqual(["Shop one.zip", ["Cart.svg", "Pay ment.svg"]]);
+      const clear = yield* artifacts.exportAs(null, { artifactId: id, as: "png", screens: ["cart"], scale: 3, clear: true });
+      expect(drawn.at(-1)).toMatchObject({ scale: 3, clear: true });
+      expect(Buffer.from(clear.bytes).toString()).toContain("background:transparent!important");
       const zip = unzipOf((yield* artifacts.exportAs(null, { artifactId: id, as: "zip" })).bytes);
       expect(Object.keys(zip)).toEqual(["cart.html", "pay-ment.html", "index.html"]);
       expect(Buffer.from(zip["cart.html"]!).toString()).toContain("data-go");
@@ -534,7 +537,7 @@ test("a design is taken out as pictures, pages and a zip, and an agent looks at 
       const look = yield* tool("design_look", { design: id, screen: "Cart", selector: "main > b" });
       expect([look.isError, drawn.at(-1)]).toEqual([false, { as: "png", width: 390, height: 844, selector: "main > b", scale: 1 }]);
       expect(Buffer.from(look.image!.data, "base64").toString()).toContain("png of");
-      expect((yield* tool("design_export", { design: id, screen: "Cart", as: "svg" })).text).toContain("svg of");
+      expect((yield* tool("design_export", { design: id, screens: "Cart", as: "svg", as_text: "true" })).text).toContain("svg of");
       expect((yield* tool("design_people", { design: id })).text).toBe(ARTIFACT_TOOL_COPY.nobody);
       yield* Effect.forkChild(Stream.runDrain(live.watch(id, 7, { accountId: "bob", name: "Bob", isOwner: false })));
       yield* Effect.sleep(20);
@@ -688,6 +691,9 @@ test("a PDF made of a page: from html, from a design with a page a screen, and r
       const both = yield* artifacts.print(null, { artifactId: design }, PRINT_A4);
       expect(printed.at(-1)!.paper).toMatchObject({ width: 5, height: 10, margin: 0 });
       expect((yield* Effect.promise(() => pdfWork("text", both, { pages: "1-", max: 1_000 }))).pages.map((p) => p.text)).toEqual([expect.stringContaining("Cart"), expect.stringContaining("Payment")]);
+      const one = yield* artifacts.print(null, { artifactId: design, screens: ["payment"] }, PRINT_A4);
+      expect((yield* Effect.promise(() => pdfWork("text", one, { pages: "1-", max: 1_000 }))).pages.map((p) => p.text)).toEqual([expect.stringContaining("Payment")]);
+      expect(yield* Effect.flip(artifacts.print(null, { artifactId: design, screens: ["gone"] }, PRINT_A4))).toMatchObject({ message: ARTIFACT_COPY.nothingDrawn });
     }),
   ));
 
@@ -814,5 +820,50 @@ test("agents list, answer and resolve comments; an earlier version is restored a
       expect(readFileSync(at(id, "v3", "cart.html"), "utf8")).toBe("<h1>Cart</h1>");
       expect((yield* artifacts.get(id)).versions[0]!.note).toBe("Restored version 1");
       expect(yield* Effect.flip(artifacts.restore(id, 9))).toMatchObject({ reason: "not-found" });
+    }),
+  ));
+
+test("an agent takes out the screens and pages it names, as files it can copy", () =>
+  run(({ tool, drawn, printed }) =>
+    Effect.gen(function* () {
+      const { id } = artifactOfToolResult((yield* tool("design_create", { title: "Shop", screens: "Cart\nPayment\nDone" })).text)!;
+      yield* tool("design_screen", { design: id, screen: "Cart", html: "<p>Cart</p>" });
+      yield* tool("design_screen", { design: id, screen: "Payment", html: "<p>Payment</p>" });
+      yield* tool("design_page", { design: id, name: "Desktop", screens: "Desktop cart" });
+      yield* tool("design_screen", { design: id, screen: "Desktop cart", html: "<p>Wide</p>" });
+      const made: string[] = [];
+      const take = (input: Record<string, string>) =>
+        tool("design_export", { design: id, ...input }).pipe(
+          Effect.map((r) => {
+            expect(r.isError ? r.text : "").toBe("");
+            const paths = r.text.split("\n").slice(1);
+            made.push(...paths.map((p) => dirname(p)));
+            return paths;
+          }),
+        );
+      const names = (paths: readonly string[]) => paths.map((p) => basename(p));
+
+      const two = yield* take({ screens: "payment\nCart", as: "png", scale: "3", background: "false" });
+      expect(names(two)).toEqual(["Payment.png", "Cart.png"]);
+      expect(readFileSync(two[1]!, "utf8")).toContain("<p>Cart</p>");
+      expect(drawn.at(-1)).toMatchObject({ scale: 3, clear: true });
+      expect(names(yield* take({ pages: "desktop", as: "svg" }))).toEqual(["Desktop cart.svg"]);
+      expect(names(yield* take({ as: "html" }))).toEqual(["Cart.html", "Payment.html", "Desktop cart.html"]);
+      expect(names(yield* take({ screens: "Cart", as: "zip" }))).toEqual(["Shop.zip"]);
+      expect(names(yield* take({ screen: "Cart", as: "html" }))).toEqual(["Cart.html"]);
+      const prints = printed.length;
+      expect(names(yield* take({ screens: "Cart", pages: "Desktop", as: "pdf" }))).toEqual(["Shop.pdf"]);
+      expect(printed.length - prints).toBe(2);
+      for (const dir of made) rmSync(dir, { recursive: true, force: true });
+
+      for (const [input, message] of [
+        [{ screens: "Nope", as: "png" }, 'There is no screen "Nope"'],
+        [{ screens: "Done", as: "pdf" }, DESIGN_COPY.notDrawn("Done")],
+        [{ pages: "Nope", as: "png" }, 'There is no page "Nope"'],
+        [{ as: "gif" }, "as must be one of png, svg, html, zip, pdf."],
+        [{ as: "png", screens: "Cart", as_text: "true" }, "as_text is for one screen"],
+        [{ as: "pdf", screens: "Cart", selector: "main" }, "One element can be"],
+      ] as const) expect((yield* tool("design_export", { design: id, ...input })).text).toContain(message);
+      expect((yield* tool("design_export", { design: id, as: "png" }, "other-project")).isError).toBe(true);
     }),
   ));

@@ -139,22 +139,71 @@ export const designNotePrompt = (n: DesignNote): string =>
     `The design's id: ${n.artifactId}`,
   ].join("\n\n");
 
-/** What the building agent is told: which screens, at which version, and that they are a picture, not code. */
-export const designBuildPrompt = (d: {
+const BUILD_HOW =
+  "They show how the result looks and reads. Build it with the project's own components, styles and data, not by pasting their HTML: match the layout, the copy and the states, and connect what the screens imply. Check the result against each screen before you finish, and say what you left out.";
+const BUILD_NOTE = "\n\nThe owner adds:\n";
+const tweaksLine = (tweaks: ReadonlyArray<DesignTweak> | undefined): readonly string[] =>
+  tweaks === undefined || tweaks.length === 0
+    ? []
+    : [`Their CSS reads these values; the owner has set them, so use these and not the fallbacks: ${tweaks.map((t) => `--${t.id} ${tweakCss(t)}`).join(", ")}. Links between them (data-go, href="<screen>.html") show where each control leads.`];
+const noteText = (note: string | undefined): string => (note === undefined || note.trim() === "" ? "" : `${BUILD_NOTE}${note.trim()}`);
+
+interface DesignBuildInput {
   readonly id: string;
   readonly title: string;
   readonly version: number;
   readonly screens: ReadonlyArray<DesignScreenRef>;
   readonly tweaks?: ReadonlyArray<DesignTweak>;
-}): string =>
+  /** The owner's own words to the agent. */
+  readonly note?: string;
+}
+/** What the building agent is told: which screens, at which version, and that they are a picture, not code. */
+export const designBuildPrompt = (d: DesignBuildInput): string =>
   [
     `Build the design “${d.title}” in this project.`,
     `Its screens, each a page to read with artifact_read (aftermath-artifacts; artifact ${d.id}, version ${d.version}):\n${d.screens.map((s) => `- ${s.name}, ${s.width} × ${s.height}: ${s.id}.html`).join("\n")}`,
-    ...(d.tweaks === undefined || d.tweaks.length === 0
-      ? []
-      : [`Their CSS reads these values; the owner has set them, so use these and not the fallbacks: ${d.tweaks.map((t) => `--${t.id} ${tweakCss(t)}`).join(", ")}. Links between them (data-go, href="<screen>.html") show where each control leads.`]),
-    "They show how the result looks and reads. Build it with the project's own components, styles and data, not by pasting their HTML: match the layout, the copy and the states, and connect what the screens imply. Check the result against each screen before you finish, and say what you left out.",
-  ].join("\n\n");
+    ...tweaksLine(d.tweaks),
+    BUILD_HOW,
+  ].join("\n\n") + noteText(d.note);
+
+/** The same for an agent outside Aftermath, which has no artifact_read: the screens' own HTML comes with it. */
+export const designCopyPrompt = (d: Omit<DesignBuildInput, "id" | "version" | "screens"> & { readonly screens: ReadonlyArray<DesignScreenRef & { readonly html: string }> }): string =>
+  [
+    `Build the design “${d.title}” in this project. Its screens, each an HTML page:`,
+    ...d.screens.map((s) => {
+      // Longer than any run of backticks in the page.
+      const fence = "`".repeat(Math.max(3, ...(s.html.match(/`+/g) ?? []).map((run) => run.length + 1)));
+      return `${s.name}, ${s.width} × ${s.height} (${s.id}.html)\n${fence}html\n${s.html.trim()}\n${fence}`;
+    }),
+    ...tweaksLine(d.tweaks),
+    BUILD_HOW,
+  ].join("\n\n") + noteText(d.note);
+
+/** A design handed to an agent, as the message that did it says. */
+export interface DesignBuild {
+  readonly artifactId: string;
+  readonly title: string;
+  readonly version: number;
+  readonly screenIds: readonly string[];
+  readonly note: string;
+}
+const BUILD = /^Build the design “([^\n]*)” in this project\.\n\nIts screens, each a page to read with artifact_read \(aftermath-artifacts; artifact ([A-Za-z0-9-]{1,64}), version (\d{1,9})\):\n((?:- [^\n]*, \d+ × \d+: [a-z0-9-]{1,64}\.html\n)+)\n/;
+/** The hand-off a message is (`designBuildPrompt`, unchanged), or null. */
+export const designBuildOf = (message: string): DesignBuild | null => {
+  const m = BUILD.exec(message);
+  if (m === null) return null;
+  const at = message.indexOf(BUILD_HOW, m[0].length);
+  if (at === -1) return null;
+  const rest = message.slice(at + BUILD_HOW.length);
+  if (rest !== "" && !rest.startsWith(BUILD_NOTE)) return null;
+  return {
+    title: m[1]!,
+    artifactId: m[2]!,
+    version: Number(m[3]),
+    screenIds: m[4]!.trimEnd().split("\n").map((line) => line.slice(line.lastIndexOf(": ") + 2, -".html".length)),
+    note: rest.slice(BUILD_NOTE.length),
+  };
+};
 
 interface DesignScreenRef {
   readonly id: string;

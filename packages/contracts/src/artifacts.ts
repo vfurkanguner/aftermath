@@ -147,6 +147,9 @@ export const SHARE_FAILURE_COPY: Partial<Record<ArtifactFailureReason, string>> 
 /** What an artifact is taken out as. */
 export const EXPORT_KINDS = ["png", "svg", "html", "zip"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
+/** A PNG's pixels to a CSS pixel. */
+export const EXPORT_SCALES = [1, 2, 3] as const;
+export type ExportScale = (typeof EXPORT_SCALES)[number];
 export const ExportedFile = Schema.Struct({ name: Schema.String, type: Schema.String, bytes: Schema.Uint8ArrayFromBase64 });
 export type ExportedFile = typeof ExportedFile.Type;
 
@@ -207,14 +210,15 @@ export const ArtifactRpcs = RpcGroup.make(
     success: Artifact,
     error: ArtifactFailed,
   }),
-  /** One version of any other artifact as a PDF, to download: a design's screens a page each. */
-  Rpc.make("PrintArtifact", { payload: { id: Schema.String, version: Schema.Number }, success: Schema.Struct({ bytes: Schema.Uint8ArrayFromBase64 }), error: ArtifactFailed }),
+  /** One version of any other artifact as a PDF, to download: a design's screens (every one that shows without `screens`) a page each. */
+  Rpc.make("PrintArtifact", { payload: { id: Schema.String, version: Schema.Number, screens: Schema.optionalKey(Schema.Array(Schema.String)) }, success: Schema.Struct({ bytes: Schema.Uint8ArrayFromBase64 }), error: ArtifactFailed }),
   /**
    * One version as files to keep. A design: these screens (every one that shows without any), one
    * file, or a zip of several; with `selector`, one element of one screen. `zip`: pages that work by themselves.
+   * `scale`: a PNG's (default 2). `clear`: a design's pictures without the page's own background.
    */
   Rpc.make("ExportArtifact", {
-    payload: { id: Schema.String, version: Schema.Number, as: Schema.Literals(EXPORT_KINDS), screens: Schema.optionalKey(Schema.Array(Schema.String)), selector: Schema.optionalKey(Schema.String) },
+    payload: { id: Schema.String, version: Schema.Number, as: Schema.Literals(EXPORT_KINDS), screens: Schema.optionalKey(Schema.Array(Schema.String)), selector: Schema.optionalKey(Schema.String), scale: Schema.optionalKey(Schema.Literals(EXPORT_SCALES)), clear: Schema.optionalKey(Schema.Boolean) },
     success: ExportedFile,
     error: ArtifactFailed,
   }),

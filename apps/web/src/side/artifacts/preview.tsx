@@ -17,7 +17,7 @@ const PAGE_WIDTH = 1200;
 const SCREENS_SHOWN = 3;
 
 /** The element's size once it came on screen; null before. */
-const useSeenSize = (ref: RefObject<HTMLElement | null>): Size | null => {
+export const useSeenSize = (ref: RefObject<HTMLElement | null>): Size | null => {
   const [size, setSize] = useState<Size | null>(null);
   useEffect(() => {
     const el = ref.current;

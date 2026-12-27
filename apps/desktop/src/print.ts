@@ -124,6 +124,7 @@ export interface Drawing {
   readonly height: number | null;
   readonly selector: string | null;
   readonly scale: number;
+  readonly clear?: boolean | undefined;
 }
 /** A picture of the page, or of one element of it: a PNG in base64, or an SVG's text. */
 export const drawPage = (port: number, path: string, d: Drawing): Promise<string | null> =>
@@ -138,9 +139,10 @@ export const drawPage = (port: number, path: string, d: Drawing): Promise<string
     const whole: Box = { x: 0, y: 0, width: d.width, height };
     const box = d.selector === null ? whole : await run<Box | null>(boxScript(d.selector));
     if (box === null || !(box.width > 0 && box.height > 0)) throw new Error("nothing to draw");
-    if (d.as === "svg") return run<string>(svgScript(box, d.selector));
+    if (d.as === "svg") return run<string>(svgScript(box, d.selector, d.clear === true));
     const scale = Math.min(d.scale, PICTURE_MAX / box.width, PICTURE_MAX / box.height);
     await metrics(page, { width: d.width, height }, scale);
+    if (d.clear === true) await page.debugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
     const shot = (await page.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...box, scale: 1 } })) as { readonly data: string };
     return shot.data;
   });

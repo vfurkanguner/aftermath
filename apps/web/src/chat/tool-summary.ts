@@ -50,7 +50,7 @@ const OWN_TOOL_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_use_system`]: ["Use a design system", "Used a design system"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_look`]: ["Look at a design", "Looked at a design"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__design_people`]: ["See who has a design open", "Saw who has a design open"],
-  [`mcp__${ARTIFACTS_SERVER_NAME}__design_export`]: ["Export a screen", "Exported a screen"],
+  [`mcp__${ARTIFACTS_SERVER_NAME}__design_export`]: ["Export a design", "Exported a design"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__system_read`]: ["Read a design system", "Read a design system"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__system_set`]: ["Change a design system", "Changed a design system"],
   [`mcp__${ARTIFACTS_SERVER_NAME}__system_remove`]: ["Remove from a design system", "Removed from a design system"],

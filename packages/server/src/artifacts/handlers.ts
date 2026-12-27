@@ -78,8 +78,8 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: Desig
     EditSheet: ({ id, edits }) => artifacts.editDoc(id, "sheet", sheetChange(() => edits)),
     GetPdf: ({ id, version }) => artifacts.pdfFile(id, version).pipe(Effect.map(({ bytes }) => ({ bytes }))),
     EditPdf: ({ id, edits }) => artifacts.editPdf(id, async (file) => (await pdfWork("edit", file ?? new Uint8Array(), { edits })).file),
-    PrintArtifact: ({ id, version }) =>
-      artifacts.print(null, { artifactId: id, version }, PRINT_A4).pipe(
+    PrintArtifact: ({ id, ...source }) =>
+      artifacts.print(null, { artifactId: id, ...source }, PRINT_A4).pipe(
         Effect.map((bytes) => ({ bytes })),
         Effect.mapError(refusal),
       ),

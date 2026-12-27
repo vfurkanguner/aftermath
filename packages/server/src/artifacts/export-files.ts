@@ -31,6 +31,9 @@ export const oneOrZip = (title: string, as: ExportKind, files: ReadonlyArray<{ r
 /** What Play does with `data-go`, for a screen opened as a file. */
 export const GO_TAIL = `\n<script>addEventListener("click",(e)=>{const el=e.target instanceof Element&&e.target.closest("[data-go]");if(!el)return;const to=el.getAttribute("data-go");if(!/^[\\w-]+$/.test(to))return;e.preventDefault();to==="back"?history.back():location.href=(to==="restart"?"index":to)+".html"})</script>\n`;
 
+/** Takes the page's own background away, for a picture with nothing behind it. */
+export const CLEAR_TAIL = "\n<style>html,body{background:transparent!important}</style>\n";
+
 interface ZippedScreen {
   readonly file: string;
   readonly name: string;

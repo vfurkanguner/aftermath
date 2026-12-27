@@ -1,4 +1,4 @@
-import { type Artifact, ArtifactFailed, type ArtifactVersion, designValues, type ExportKind } from "@aftermath/contracts";
+import { type Artifact, type ArtifactVersion, designValues, type ExportKind } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { kindIcon } from "@/artifacts/gallery-view";
 import { Button } from "@/components/ui/button";
@@ -27,14 +27,15 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { agoText } from "@/scm/scm-view";
 import { bridge, openInBrowser } from "../browser/browser-store";
 import { setTabArtifact, type SideTab } from "../side-tabs-store";
-import { BuildDialog } from "./build-dialog";
 import { ShareButton } from "./share-button";
 import { useDesign } from "./design-edits";
 import { useDesignLive } from "./design-live";
-import { EXPORT_NAMES, saveExport } from "./design-export";
+import { copyForAgent, EXPORT_NAMES, type FileKind, saveExport, type SaveOptions, savePdf } from "./design-export";
 import { DesignView } from "./design-view";
+import { ExportDialog } from "./export-dialog";
+import { ExportMenu } from "./export-menu";
+import { HandOffDialog, useHandOff } from "./hand-off-dialog";
 import { PdfView } from "./pdf-view";
-import { download, fileNameOf, PDF_TYPE } from "./download";
 import { SheetView } from "./sheet-view";
 import { SystemView } from "./system-view";
 import { WhiteboardView } from "./whiteboard-view";
@@ -159,8 +160,11 @@ function ArtifactView({
   const isDoc = detail?.artifact.kind === "whiteboard" || detail?.artifact.kind === "sheet" || detail?.artifact.kind === "pdf" || detail?.artifact.kind === "system";
   const old = newest !== undefined && version !== newest;
   const notes = useDesignComments(isDesign && own ? id : undefined);
-  const buildable = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
-  const [building, setBuilding] = useState(false);
+  const drawn = design.design?.screens.filter((s) => s.rev !== null && s.hidden !== true) ?? [];
+  const tweaks = design.design === null ? [] : designValues(design.design);
+  const handOff = useHandOff(chat, detail?.artifact.projectId);
+  /** The dialog that is open: the hand-off to this agent, or the choice of what to save. */
+  const [open, setOpen] = useState<{ readonly handOff: string } | "export" | null>(null);
   const [restoring, setRestoring] = useState(false);
   const restore = async (): Promise<void> => {
     if (version === undefined) return;
@@ -172,21 +176,15 @@ function ArtifactView({
     } else pushNoticeToast("Couldn't restore this version.");
     setRestoring(false);
   };
-  const [printing, setPrinting] = useState(false);
-  /** The version that shows, as a PDF: a design has a page per screen. */
-  const print = async (): Promise<void> => {
-    if (version === undefined || detail === null || printing) return;
-    setPrinting(true);
-    const r = await call<{ readonly bytes: Uint8Array }, unknown>((c) => c.PrintArtifact({ id, version }));
-    if (r.ok) download(`${fileNameOf(detail.artifact.title)}.pdf`, r.value.bytes, PDF_TYPE);
-    else pushNoticeToast(r.error instanceof ArtifactFailed && r.error.reason === "no-printer" ? "Only the Mac app makes PDFs." : "Couldn't make a PDF of this.");
-    setPrinting(false);
-  };
-  const save = async (as: ExportKind): Promise<void> => {
-    if (version === undefined || printing) return;
-    setPrinting(true);
-    await saveExport({ id, version }, as);
-    setPrinting(false);
+  const [saving, setSaving] = useState(false);
+  /** The version that shows, as a file. */
+  const save = async (as: FileKind, options: SaveOptions = {}): Promise<boolean> => {
+    if (version === undefined || detail === null || saving) return false;
+    setSaving(true);
+    const of = { id, version, ...options };
+    const saved = as === "pdf" ? await savePdf(of, detail.artifact.title) : await saveExport(of, as);
+    setSaving(false);
+    return saved;
   };
   // A frame is shown only for the version and attempt it was granted for.
   const wanted = version === undefined ? null : `${version}#${attempt}`;
@@ -242,12 +240,18 @@ function ArtifactView({
               {typeof src === "string" && bridge() !== undefined ? (
                 <Action label="Open in browser" icon="external" testId="artifact-open-browser" onClick={() => openInBrowser(chat.key, chat.projectId, src)} />
               ) : null}
-              {own && detail.artifact.kind !== "pdf" ? <DownloadMenu busy={printing} design={isDesign} onPrint={() => void print()} onSave={(as) => void save(as)} /> : null}
+              {own && !isDesign && detail.artifact.kind !== "pdf" ? <DownloadMenu busy={saving} onSave={(as) => void save(as)} /> : null}
               {detail.artifact.kind === "pdf" || remote ? null : <ShareButton detail={detail} />}
-              {isDesign && own && !old && buildable.length > 0 ? (
-                <Button type="button" variant="primary" size="xs" data-testid="design-build" onClick={() => setBuilding(true)}>
-                  Build
-                </Button>
+              {isDesign && own ? (
+                <ExportMenu
+                  busy={saving}
+                  screens={drawn.length}
+                  agents={old ? null : handOff.agents}
+                  onHandOff={(agent) => setOpen({ handOff: agent })}
+                  onCopy={() => void copyForAgent({ id, version, title: detail.artifact.title, screens: drawn, tweaks })}
+                  onSave={(as) => void save(as)}
+                  onChoose={() => setOpen("export")}
+                />
               ) : null}
               {old ? (
                 <ToolbarButton data-testid="artifact-restore" disabled={restoring} title="Make this the newest version" onClick={() => void restore()}>
@@ -259,16 +263,18 @@ function ArtifactView({
         )}
       </Toolbar>
       {body}
-      {building && detail !== null && design.design !== null ? <BuildDialog chat={chat} artifact={detail.artifact} screens={buildable} tweaks={designValues(design.design)} onClose={() => setBuilding(false)} /> : null}
+      {open === null || detail === null ? null : open === "export" ? (
+        <ExportDialog artifact={detail.artifact} screens={drawn} tweaks={tweaks} busy={saving} onSave={save} onClose={() => setOpen(null)} />
+      ) : (
+        <HandOffDialog to={handOff} agentId={open.handOff} artifact={detail.artifact} screens={drawn} tweaks={tweaks} onClose={() => setOpen(null)} />
+      )}
     </div>
   );
 }
 
-/** What the artifact can be taken out as; a design's pictures are one a screen. */
-function DownloadMenu({ busy, design, onPrint, onSave }: { busy: boolean; design: boolean; onPrint: () => void; onSave: (as: ExportKind) => void }) {
-  const about: Readonly<Record<ExportKind, string>> = design
-    ? { png: "A picture of each screen", svg: "Shapes and words a drawing tool can edit", html: "A page for each screen", zip: "Every screen, with the links between them" }
-    : { png: "A picture of the page", svg: "Shapes and words a drawing tool can edit", html: "The page as one file", zip: "The page with its files" };
+const ABOUT: Readonly<Record<ExportKind, string>> = { png: "A picture of the page", svg: "Shapes and words a drawing tool can edit", html: "The page as one file", zip: "The page with its files" };
+/** What an artifact can be taken out as; a design has its own way (`export-menu.tsx`). */
+function DownloadMenu({ busy, onSave }: { busy: boolean; onSave: (as: FileKind) => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -278,11 +284,11 @@ function DownloadMenu({ busy, design, onPrint, onSave }: { busy: boolean; design
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
         {(["png", "svg", "html", "zip"] as const).map((as) => (
-          <DropdownMenuItem key={as} data-testid={`artifact-export-${as}`} description={about[as]} onSelect={() => onSave(as)}>
+          <DropdownMenuItem key={as} data-testid={`artifact-export-${as}`} description={ABOUT[as]} onSelect={() => onSave(as)}>
             {EXPORT_NAMES[as]}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuItem data-testid="artifact-print" description={design ? "A page for each screen" : "The page, on paper"} onSelect={onPrint}>
+        <DropdownMenuItem data-testid="artifact-print" description="The page, on paper" onSelect={() => onSave("pdf")}>
           PDF
         </DropdownMenuItem>
       </DropdownMenuContent>

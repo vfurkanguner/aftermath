@@ -131,6 +131,7 @@ export const PROMPT_FILL_INS: Readonly<Record<string, (args: string) => string>>
         "- Use real copy and believable data, and draw the states that matter (empty, error, done), not only the happy one.",
         "- If artifact_list shows a design system, read it with system_read and put it on the design with design_use_system before you draw. If the owner asks for one, or the project has its own colours and type, make it with system_create.",
         "- Look at what you drew with design_look and fix what is off before you go on.",
+        "- If the owner asks for files (PNG, SVG, PDF, HTML, a zip), make them with design_export: these screens, these pages, or all.",
         "- For the look of one element use design_style; for words everywhere, design_find.",
         "- For a small change to a drawn screen use design_edit. Change only what was asked.",
         "- This is a design, not the implementation: do not change the project's files until the owner asks you to build it.",

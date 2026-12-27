@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { cleanTarget, designBuildPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, withoutNoteMarker } from "./design-notes.js";
+import { cleanTarget, designBuildOf, designBuildPrompt, designCopyPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, withoutNoteMarker } from "./design-notes.js";
 
 const note: DesignNote = { artifactId: "a-1", screenId: "payment", selector: "main > button:nth-of-type(2)", commentId: "c-1", label: "Comment 2 on Payment", text: "Shorter\n\nplease" };
 
@@ -28,4 +28,23 @@ it("the building agent is told the version and each screen's file and size", () 
   const prompt = designBuildPrompt({ id: "a-1", title: "Checkout", version: 3, screens: [{ id: "cart", name: "Cart", width: 390, height: 844 }] });
   expect(prompt).toContain("artifact a-1, version 3");
   expect(prompt).toContain("- Cart, 390 × 844: cart.html");
+});
+
+it("a hand-off reads back from the message that made it, with the owner's note", () => {
+  const screens = [
+    { id: "cart", name: "Cart: 1 × 2", width: 390, height: 844 },
+    { id: "thank-you", name: "Thank you", width: 390, height: 844 },
+  ];
+  const d = { id: "a-1", title: "Check “out”", version: 3, screens, tweaks: [{ id: "accent", name: "Accent", kind: "color", value: "#112233" }] as never };
+  const read = { artifactId: "a-1", title: "Check “out”", version: 3, screenIds: ["cart", "thank-you"] };
+  expect(designBuildOf(designBuildPrompt({ ...d, note: " Keep the API.\n\nAs it is. " }))).toEqual({ ...read, note: "Keep the API.\n\nAs it is." });
+  expect(designBuildOf(designBuildPrompt(d))).toEqual({ ...read, note: "" });
+  expect(designBuildOf(`${designBuildPrompt(d)} And more.`)).toBeNull();
+  expect(designBuildOf("Build the design “x” in this project.")).toBeNull();
+});
+
+it("an agent outside the app gets the screens' own HTML, fenced past their backticks", () => {
+  const text = designCopyPrompt({ title: "Checkout", screens: [{ id: "cart", name: "Cart", width: 390, height: 844, html: "<p>```</p>" }] });
+  expect(text).toContain("Cart, 390 × 844 (cart.html)\n````html\n<p>```</p>\n````");
+  expect(text).not.toContain("artifact_read");
 });

@@ -1,6 +1,8 @@
-import { alignScreens, DESIGN_ALIGNS, type DesignAlign, DESIGN_CANVAS_FILE, freshId, newGroup, pagesOf, type TurnTool, type TurnToolResult } from "@aftermath/contracts";
+import { alignScreens, DESIGN_ALIGNS, type DesignAlign, DESIGN_CANVAS_FILE, EXPORT_KINDS, freshId, newGroup, pageOf, pagesOf, PRINT_A4, type TurnTool, type TurnToolResult, unzipOf } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { type Canvas, DESIGN_COPY, DesignRefused, parseCanvas } from "./design.js";
+import { exportName } from "./export-files.js";
+import { exportFolder } from "./export-folder.js";
 import { declarations } from "./screen-html.js";
 import type { ArtifactsShape, DesignAsk } from "./service.js";
 import { flagOf, namesOf, NOTE_PARAM, numbersOf, ok, refused, textOf, wholeOf } from "./tool-input.js";
@@ -15,16 +17,43 @@ type Input = Readonly<Record<string, unknown>>;
 type Draw = (id: string | undefined, input: Input, change: ReadonlyArray<DesignAsk>, done: string) => Effect.Effect<TurnToolResult>;
 const ACTS = ["lock", "unlock", "group", "ungroup", "duplicate", ...DESIGN_ALIGNS.map((a) => (a.startsWith("spread") ? a : (`align-${a}` as const)))] as const;
 const EXPORT_CHARS = 100_000;
+const FILE_KINDS = [...EXPORT_KINDS, "pdf"] as const;
+const NOT_A_DESIGN = "There is no design with that id in this project. artifact_list lists them.";
+
+/** The ids of the screens to take out: those named, then those on the pages named; without either, every one that shows. */
+const exportedScreens = (canvas: Canvas, names: ReadonlyArray<string>, pages: ReadonlyArray<string>): string[] => {
+  const same = (one: { readonly id: string; readonly name: string }, wanted: string): boolean => one.id === wanted || one.name.toLowerCase() === wanted.toLowerCase();
+  const shown = canvas.screens.filter((s) => s.rev !== null && s.hidden !== true);
+  const named = names.map((name) => {
+    const s = canvas.screens.find((one) => one.id === name) ?? canvas.screens.find((one) => same(one, name));
+    if (s === undefined) throw new DesignRefused(DESIGN_COPY.noScreen(name, canvas));
+    if (s.rev === null) throw new DesignRefused(DESIGN_COPY.notDrawn(s.name));
+    return s;
+  });
+  const paged = pages.flatMap((name) => {
+    const page = pagesOf(canvas).find((p) => same(p, name));
+    if (page === undefined) throw new DesignRefused(DESIGN_COPY.noPage(name, canvas));
+    return shown.filter((s) => pageOf(canvas, s) === page.id);
+  });
+  const all = names.length + pages.length === 0 ? shown : [...named, ...paged];
+  if (all.length === 0) throw new DesignRefused("Nothing is drawn there yet, so there is nothing to take out.");
+  return [...new Set(all.map((s) => s.id))];
+};
+
+const saved = (files: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>) =>
+  Effect.tryPromise({ try: () => exportFolder(files), catch: () => ({ message: "Aftermath could not write the files; try again." }) }).pipe(
+    Effect.map((paths) => ok(`Made ${files.length === 1 ? "1 file" : `${files.length} files`}. They stay for a day; copy them to where they belong:\n${paths.join("\n")}`)),
+  );
 
 const DESIGN = { name: "design", description: "The design's id.", required: true } as const;
 const SCREEN = { name: "screen", description: "The screen's name or id.", required: true } as const;
 const SELECTOR = "Its CSS path as Aftermath gives it: from the body's children down, each step a tag with :nth-of-type(n) when it has siblings of its kind (main > div:nth-of-type(2) > button), or starting at a #id.";
 
-export const designTools = (artifacts: Pick<ArtifactsShape, "read" | "exportAs" | "find">, turn: { readonly projectId: string }, draw: Draw): ReadonlyArray<TurnTool> => {
+export const designTools = (artifacts: Pick<ArtifactsShape, "read" | "exportAs" | "print" | "find">, turn: { readonly projectId: string }, draw: Draw): ReadonlyArray<TurnTool> => {
   /** The design as it stands, for a change that is worked out of it. */
-  const canvasOf = (id: string) =>
-    artifacts.read(turn.projectId, id, undefined, DESIGN_CANVAS_FILE).pipe(
-      Effect.mapError(() => ({ message: "There is no design with that id in this project. artifact_list lists them." })),
+  const canvasOf = (id: string, version?: number) =>
+    artifacts.read(turn.projectId, id, version, DESIGN_CANVAS_FILE).pipe(
+      Effect.mapError(() => ({ message: NOT_A_DESIGN })),
       Effect.flatMap((r) => (r.bytes === null || r.artifact.kind !== "design" ? Effect.fail({ message: `That artifact is a ${r.artifact.kind}, not a design.` }) : Effect.succeed(parseCanvas(Buffer.from(r.bytes).toString("utf8"))))),
     );
   const idOf = (input: Input): string => textOf(input, "design")?.trim() ?? "";
@@ -187,27 +216,48 @@ export const designTools = (artifacts: Pick<ArtifactsShape, "read" | "exportAs" 
     },
     {
       name: "design_export",
-      description: "Take a screen, or one element of it, out of a design as text: svg (shapes and words a drawing tool can edit) or html (a whole page that works by itself; for an element, its own HTML). Write it where the owner wants it with your own file tools. The owner downloads PNG, SVG, HTML and zip from the side panel themselves.",
+      description:
+        "Take screens of a design out as files, when the owner asks for them: png, svg (shapes and words a drawing tool can edit), pdf (a page per screen), html (pages that work by themselves) or zip (every screen with the links between them). Name screens, or pages of the canvas for all that is on them; without either, every screen that shows. The files are put in a temporary folder and their paths answered: copy them to where the owner wants them, or to a sensible place in the project, with your own tools.",
       params: [
         DESIGN,
-        SCREEN,
-        { name: "as", description: "What to take it out as.", required: true, values: ["svg", "html"] },
-        { name: "selector", description: `One element of it. ${SELECTOR}`, required: false },
-        { name: "offset", description: "The character to start from, to read on in a long one (default 0).", required: false },
+        { name: "screens", description: "The screens' names or ids, one per line, in the order wanted.", required: false },
+        { name: "pages", description: "Pages of the canvas, by name, one per line: every drawn screen on them.", required: false },
+        { name: "as", description: "What to take them out as.", required: true, values: FILE_KINDS },
+        { name: "scale", description: "png: pixels to a CSS pixel, 1 to 3 (default 2).", required: false, values: ["1", "2", "3"] },
+        { name: "background", description: "png and svg: false leaves the page's own background out (default true).", required: false, values: ["true", "false"] },
+        { name: "selector", description: `png, svg and html: one element of one screen. ${SELECTOR}`, required: false },
+        { name: "version", description: "The version to take (default the newest).", required: false },
+        { name: "as_text", description: "svg and html of one screen: true answers with the text itself and makes no file.", required: false, values: ["true", "false"] },
+        { name: "offset", description: "With as_text: the character to start from, to read on in a long one (default 0).", required: false },
       ],
-      call: (input) => {
-        const selector = textOf(input, "selector");
-        const as = textOf(input, "as") === "html" ? "html" : "svg";
-        return artifacts.exportAs(turn.projectId, { artifactId: idOf(input), as, screens: [textOf(input, "screen") ?? ""], ...(selector === undefined ? {} : { selector }) }).pipe(
-          Effect.map((f) => {
-            const text = Buffer.from(f.bytes).toString("utf8");
+      call: (input) =>
+        Effect.gen(function* () {
+          const as = FILE_KINDS.find((k) => k === textOf(input, "as")?.trim().toLowerCase());
+          if (as === undefined) return yield* Effect.fail({ message: `as must be one of ${FILE_KINDS.join(", ")}.` });
+          const selector = textOf(input, "selector");
+          if (selector !== undefined && (as === "pdf" || as === "zip")) return yield* Effect.fail({ message: "One element can be a png, an svg or html." });
+          const version = wholeOf(input, "version", 1);
+          const artifactId = idOf(input);
+          const canvas = yield* canvasOf(artifactId, version);
+          // `screen`: what the tool took before it could take several.
+          const screens = yield* Effect.try({ try: () => exportedScreens(canvas, [...listed(input["screen"]), ...listed(input["screens"])], listed(input["pages"])), catch: (e) => ({ message: e instanceof DesignRefused ? e.message : "Aftermath could not read the design; try again." }) });
+          const text = flagOf(input, "as_text") === true;
+          if (text && (screens.length !== 1 || (as !== "svg" && as !== "html"))) return yield* Effect.fail({ message: "as_text is for one screen, as svg or html." });
+          const of = { artifactId, ...(version === undefined ? {} : { version }), screens };
+          if (as === "pdf") {
+            const title = yield* artifacts.read(turn.projectId, artifactId, version, DESIGN_CANVAS_FILE).pipe(Effect.map((r) => r.artifact.title), Effect.mapError(() => ({ message: NOT_A_DESIGN })));
+            return yield* saved([{ name: `${exportName(title)}.pdf`, bytes: yield* artifacts.print(turn.projectId, of, PRINT_A4) }]);
+          }
+          const file = yield* artifacts.exportAs(turn.projectId, { ...of, as, scale: Math.min(3, wholeOf(input, "scale", 1) ?? 2), clear: flagOf(input, "background") === false, ...(selector === undefined ? {} : { selector }) });
+          if (text) {
+            const all = Buffer.from(file.bytes).toString("utf8");
             const from = wholeOf(input, "offset", 0) ?? 0;
-            const end = Math.min(text.length, from + EXPORT_CHARS);
-            return ok(end < text.length ? `${text.slice(from, end)}\n\n[Read on with offset ${end} of ${text.length}.]` : text.slice(from));
-          }),
-          Effect.catch((e) => Effect.succeed(refused(e.message))),
-        );
-      },
+            const end = Math.min(all.length, from + EXPORT_CHARS);
+            return ok(end < all.length ? `${all.slice(from, end)}\n\n[Read on with offset ${end} of ${all.length}.]` : all.slice(from));
+          }
+          // Several come zipped for the owner's one download; an agent gets them side by side.
+          return yield* saved(as !== "zip" && file.name.endsWith(".zip") ? Object.entries(unzipOf(file.bytes)).map(([name, bytes]) => ({ name, bytes })) : [file]);
+        }).pipe(Effect.catch((e) => Effect.succeed(refused(e.message)))),
     },
   ];
 };

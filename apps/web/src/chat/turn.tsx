@@ -1,7 +1,8 @@
 import { ArtifactCard } from "./artifact-card";
+import { DesignBuildCard } from "./design-build-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, type AgentId, type CommandSource, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -719,7 +720,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   // Plain text like `/tmp is full` is not in the thread's catalog and stays plain text.
   // Said on a design's canvas: where, over the owner's own words.
   const note = useMemo(() => designNoteOf(turn.userText), [turn.userText]);
-  const { quote, text: userText } = useMemo(() => splitQuote(note?.text ?? turn.userText), [note, turn.userText]);
+  // A design handed to the agent: its card, over the owner's own note.
+  const build = useMemo(() => designBuildOf(turn.userText), [turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? turn.userText), [build, note, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -743,6 +746,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       {/* A soft fill, 14 px round, at most 72 % of the column. */}
       <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
+          {build === null ? null : <DesignBuildCard threadId={threadId} build={build} />}
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
               {turn.userAttachments.map((a, i) =>
