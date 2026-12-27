@@ -63,7 +63,7 @@ export const ARTIFACT_TOOL_COPY = {
   },
   renamed: (a: Artifact) => `${artifactChangedMarker(a.id)} Renamed to "${a.title}".`,
   deleted: (a: Artifact) => `${artifactChangedMarker(a.id)} Deleted "${a.title}" and all its versions.`,
-  shared: (id: string, url: string, version: number) => `${artifactChangedMarker(id)} Shared version ${version}: ${url}\nAnyone who has the link and signs in to an Aftermath account sees it. It stays at this version until you share it again.`,
+  shared: (id: string, url: string, version: number) => `${artifactChangedMarker(id)} Shared version ${version}: ${url}\nWho can open it is the owner's choice, in the artifact's Share panel; a new link opens for nobody else until they choose. It stays at this version until you share it again.`,
   unshared: (a: Artifact) => `${artifactChangedMarker(a.id)} "${a.title}" is no longer shared; its link stopped working.`,
   none: "This project has no artifacts yet.",
   notFound: "There is no such artifact or version in this project. artifact_list lists them.",
@@ -236,7 +236,7 @@ export const artifactToolServer = (artifacts: Pick<ArtifactsShape, "publish" | "
     {
       name: "artifact_share",
       description:
-        "Share an artifact by link, or put its newest version behind the link it has: a copy goes to the owner's Aftermath account online, for anyone who has the link and signs in. Only when the owner asked for it in this chat. Answers with the link.",
+        "Share an artifact by link, or put its newest version behind the link it has: a copy goes to the owner's Aftermath account online. The owner chooses who can open it, in the artifact's Share panel; a new link opens for them alone. Only when the owner asked for it in this chat. Answers with the link.",
       params: [{ name: "artifact", description: "The artifact's id.", required: true }],
       call: (input) => {
         const id = textOf(input, "artifact")?.trim() ?? "";

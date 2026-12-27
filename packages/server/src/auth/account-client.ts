@@ -1,4 +1,6 @@
+import { Option, Schema } from "effect";
 import {
+  ArtifactSharing,
   ACCOUNT_CLOUD_BOARDS_PATH,
   ACCOUNT_CLOUD_HOSTS_PATH,
   ACCOUNT_CLOUD_LIMITS_PATH,
@@ -210,13 +212,14 @@ export interface AccountClient {
   readonly pushSend: (push: PushSend) => Promise<PushAnswer | undefined>;
   /**
    * Artifacts shared by link: makes a share (`POST`, no id), replaces its files, or ends it. The
-   * Worker's status (0: no answer; 401: not signed in), and the share after one is stored.
+   * Worker's status (0: no answer; 401: not signed in), and the share after one is stored. `GET` and
+   * `PATCH` read and change who a link opens for (`sharing`).
    */
   readonly shareRequest: (
-    method: "POST" | "PUT" | "DELETE",
+    method: "POST" | "PUT" | "DELETE" | "GET" | "PATCH",
     id: string | null,
     body?: Uint8Array,
-  ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string } }>;
+  ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string }; readonly sharing?: ArtifactSharing }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -224,6 +227,7 @@ export interface AccountClient {
 }
 
 const FETCH_TIMEOUT_MS = 10_000;
+const readSharing = Schema.decodeUnknownOption(ArtifactSharing);
 /** A share carries up to 32 MB. */
 const UPLOAD_TIMEOUT_MS = 3 * 60_000;
 
@@ -344,11 +348,15 @@ export const makeAccountClient = (opts: {
           method,
           headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/octet-stream" }) },
           ...(body === undefined ? {} : { body: body as RequestInit["body"] }),
-          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+          signal: AbortSignal.timeout(method === "GET" ? FETCH_TIMEOUT_MS : UPLOAD_TIMEOUT_MS),
         }).catch(() => undefined),
       );
       // The refresh token was refused meanwhile: no longer signed in. Else the Worker did not answer.
       if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0 };
+      if (method === "GET" || method === "PATCH") {
+        const sharing = response.ok ? readSharing(await response.json().catch(() => null)) : Option.none();
+        return Option.isSome(sharing) ? { status: response.status, sharing: sharing.value } : { status: response.ok ? 0 : response.status };
+      }
       const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
       const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
       return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };

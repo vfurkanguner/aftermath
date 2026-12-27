@@ -20,6 +20,7 @@ import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verify
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 import { relayRoute } from "./relay.js";
+import { SHARE_EMAIL_WINDOW_S } from "./share-access.js";
 import { sharePages } from "./share-pages.js";
 import { sharesRoute } from "./shares.js";
 
@@ -155,7 +156,7 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
   }
 };
 
-/** The daily cleanup (cron): ended links and refresh tokens, Macs 30 days unrefreshed, phones' push tokens 90 days unregistered. */
+/** The daily cleanup (cron): ended links and refresh tokens, Macs 30 days unrefreshed, phones' push tokens 90 days unregistered, yesterday's count of share emails. */
 export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<void> => {
   const nowS = Math.floor(nowMs / 1000);
   await env.DB.batch([
@@ -163,5 +164,6 @@ export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<voi
     env.DB.prepare("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM macs WHERE updated_at <= ?").bind(nowS - MAC_STALE_S),
     env.DB.prepare("DELETE FROM push_devices WHERE updated_at <= ?").bind(nowS - PUSH_DEVICE_STALE_S),
+    env.DB.prepare("DELETE FROM share_emails WHERE sent_at <= ?").bind(nowS - SHARE_EMAIL_WINDOW_S),
   ]);
 };

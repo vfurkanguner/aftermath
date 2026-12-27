@@ -47,6 +47,8 @@ export const artifactHandlersLayer = (artifacts: ArtifactsShape, comments: Desig
       }),
     ShareArtifact: ({ id }) => shares.share(id),
     UnshareArtifact: ({ id }) => shares.unshare(id).pipe(Effect.asVoid),
+    GetArtifactSharing: ({ id }) => shares.sharing(id),
+    SetArtifactSharing: ({ id, change }) => shares.sharing(id, change),
     GetDesign: ({ id, version }) =>
       Effect.gen(function* () {
         const design = yield* artifacts.canvas(id, version);

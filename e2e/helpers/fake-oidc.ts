@@ -560,7 +560,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
       return;
     }
-    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards")) {
+    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards" || path === "/shares" || path.startsWith("/shares/"))) {
       if (path === "/cloud/boards" && req.method === "GET") lookups.push(new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "");
       teamsRoute(teams, req, res).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);

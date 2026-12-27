@@ -553,6 +553,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RestoreArtifact: project("design"),
   ShareArtifact: HOST_ONLY,
   UnshareArtifact: HOST_ONLY,
+  GetArtifactSharing: HOST_ONLY,
+  SetArtifactSharing: HOST_ONLY,
   WatchDesignComments: HOST_ONLY,
   SetDesignFollower: HOST_ONLY,
   AddDesignComment: HOST_ONLY,

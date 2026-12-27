@@ -172,3 +172,103 @@ describe("shared artifacts", () => {
     expect((await w.call("/shares", { method: "POST", headers: { authorization: `Bearer ${access_token}` }, body: "x" })).status).toBe(503);
   });
 });
+
+describe("who a link opens for", () => {
+  const sharing = async (w: World, token: string, id: string, change?: Record<string, unknown>) => {
+    const r = await api(w, change === undefined ? "GET" : "PATCH", `/shares/${id}`, token, change === undefined ? undefined : enc.encode(JSON.stringify(change)));
+    return { status: r.status, ...((await r.json()) as { access?: string; teamId?: string | null; people?: string[]; teams?: { id: string; name: string }[]; unsent?: string[] }) };
+  };
+  const ADA = { sub: "g-1", email: "ada@example.com", email_verified: true };
+  const BO = { sub: "g-2", email: "bo@example.com", email_verified: true };
+  const as = async (w: World, url: string, who: typeof ADA): Promise<string> => {
+    w.google.identity = who;
+    return session(w, url);
+  };
+  const opened = async (w: World, url: string, cookie = ""): Promise<number> => (await w.call(url, { headers: { cookie } })).status;
+  const start = async () => {
+    const w = await world();
+    const { access_token } = await w.tokensFor(ADA);
+    const made = await share(w, access_token, upload(PAGE, { access: "invited" }));
+    return { w, token: access_token, ...made, ada: await as(w, made.url, ADA), bo: await as(w, made.url, BO) };
+  };
+
+  it("a new link opens for its owner alone; a link made before the choice for anyone signed in", async () => {
+    const { w, token, id, url, ada, bo } = await start();
+    expect(await sharing(w, token, id)).toMatchObject({ access: "invited", people: [], teams: [] });
+    expect([await opened(w, url, ada), await opened(w, url, bo), await opened(w, url)]).toEqual([200, 403, 303]);
+    const refused = await (await w.call(url, { headers: { cookie: bo } })).text();
+    expect(refused).toContain("bo@example.com");
+    expect(refused).not.toContain("Report");
+    expect(refused).toContain(`href="/${id}?switch=1"`);
+    expect(await opened(w, `${url}?switch=1`, bo)).toBe(303);
+    const old = await share(w, token);
+    expect((await sharing(w, token, old.id)).access).toBe("account");
+    expect(await opened(w, old.url, bo)).toBe(200);
+  });
+
+  it("invites by verified email, once per person, and taking someone out closes their open page", async () => {
+    const { w, token, id, url, bo } = await start();
+    const eve = await as(w, url, { sub: "g-3", email: "cy@example.com", email_verified: false });
+    w.mail.length = 0;
+    expect(await sharing(w, token, id, { add: [" Bo@Example.com ", "cy@example.com"] })).toMatchObject({ people: ["bo@example.com", "cy@example.com"], unsent: [] });
+    expect(w.mail.map((m) => m.to)).toEqual(["bo@example.com", "cy@example.com"]);
+    expect(w.mail[0]!.text).toContain(url);
+    await sharing(w, token, id, { add: ["bo@example.com"] });
+    expect(w.mail.length).toBe(2);
+    expect([await opened(w, url, bo), await opened(w, url, eve)]).toEqual([200, 403]);
+    const [src] = frames(await (await w.call(url, { headers: { cookie: bo } })).text());
+    expect((await w.call(src!)).status).toBe(200);
+    expect((await sharing(w, token, id, { remove: ["bo@example.com"] })).people).toEqual(["cy@example.com"]);
+    expect([await opened(w, url, bo), (await w.call(src!)).status]).toEqual([403, 404]);
+  });
+
+  it("an organization's members get in while they are members; only one of the owner's own", async () => {
+    const { w, token, id, url, bo } = await start();
+    const other = await w.tokensFor(BO);
+    const team = async (t: string, name: string): Promise<string> =>
+      ((await (await w.call("/cloud/teams", { method: "POST", headers: { authorization: `Bearer ${t}` }, body: JSON.stringify({ name }) })).json()) as { team: { teamId: string } }).team.teamId;
+    const acme = await team(token, "Acme");
+    const theirs = await team(other.access_token, "Theirs");
+    expect((await sharing(w, token, id, { access: "team", teamId: theirs })).status).toBe(400);
+    expect((await sharing(w, token, id, { access: "team" })).status).toBe(400);
+    expect(await sharing(w, token, id, { access: "team", teamId: acme })).toMatchObject({ access: "team", teamId: acme, teams: [{ id: acme, name: "Acme" }] });
+    expect(await opened(w, url, bo)).toBe(403);
+    const boId = (w.sqlite.prepare("SELECT account_id AS id FROM identities WHERE email = 'bo@example.com'").get() as { id: string }).id;
+    w.sqlite.prepare("INSERT INTO team_members (team_id, account_id, permissions, created_at) VALUES (?, ?, 'project.read', 1)").run(acme, boId);
+    expect(await opened(w, url, bo)).toBe(200);
+    w.sqlite.prepare("DELETE FROM team_members WHERE team_id = ? AND account_id = ?").run(acme, boId);
+    expect(await opened(w, url, bo)).toBe(403);
+  });
+
+  it("a link for anyone needs no sign-in; an update keeps who it opens for", async () => {
+    const { w, token, id, url } = await start();
+    await sharing(w, token, id, { access: "anyone" });
+    const page = await w.call(url);
+    expect(page.status).toBe(200);
+    expect(await (await w.call(frames(await page.text())[0]!)).text()).toBe(PAGE["index.html"]);
+    await api(w, "PUT", `/shares/${id}`, token, upload(PAGE, { access: "invited" }));
+    expect(await opened(w, url)).toBe(200);
+    await sharing(w, token, id, { access: "invited" });
+    expect(await opened(w, url)).toBe(303);
+  });
+
+  it("is the owner's to read and change, checked, and limited in emails", async () => {
+    const { w, token, id } = await start();
+    const other = await w.tokensFor(BO);
+    expect((await sharing(w, other.access_token, id)).status).toBe(403);
+    expect((await sharing(w, other.access_token, id, { access: "anyone" })).status).toBe(403);
+    for (const bad of [{ access: "all" }, { add: ["nope"] }, { add: "bo@example.com" }, { remove: [1] }]) expect((await sharing(w, token, id, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect((await sharing(w, token, id)).access).toBe("invited");
+    const sent: boolean[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      sent.push((await sharing(w, token, id, { add: ["cy@example.com"] })).unsent!.length === 0);
+      await sharing(w, token, id, { remove: ["cy@example.com"] });
+    }
+    expect(sent).toEqual([true, true, true, true, true, false]);
+    const crowd = Array.from({ length: 100 }, (_, i) => `p${i}@example.com`);
+    expect((await sharing(w, token, id, { add: crowd })).unsent!.length).toBe(5);
+    expect((await sharing(w, token, id, { add: ["one-more@example.com"] })).status).toBe(409);
+    expect((await api(w, "DELETE", `/shares/${id}`, token)).status).toBe(200);
+    expect(w.sqlite.prepare("SELECT COUNT(*) AS n FROM share_people").get()!.n).toBe(0);
+  });
+});

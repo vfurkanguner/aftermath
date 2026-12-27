@@ -28,6 +28,7 @@ artifacts an account shares by link, nothing else. Observability is off and the 
 | `GET /relay/<hostId>` | The Mac's relay room (WebSocket): `?ticket=`, or the Mac's data socket `?sid=&key=`. A bad or missing ticket is refused here (401) before the Durable Object is touched. See "Relay". |
 | `GET /relay/<hostId>/stats` | The room's counters (relayed messages, bytes, admitted, refused) and presence (Mac online, devices paired and waiting). The Mac's owner only. |
 | `POST /shares`, `PUT`/`DELETE /shares/<id>` | Desktop app token only. Shares an artifact by link, replaces what the link shows, ends it. The body is one line of JSON (kind, title, screens, files with their sizes) and then the files' bytes; at most 32 MB. See "Sharing". |
+| `GET`, `PATCH /shares/<id>` | Desktop app token of the link's owner. Who the link opens for: `{ "access": "invited" \| "team" \| "account" \| "anyone", "teamId"?, "add"?: [email], "remove"?: [email] }`. People added get an email (5 a day to one address, 100 a day per owner); the answer's `unsent` lists those who got none. |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
@@ -52,8 +53,10 @@ Owner mode stays in the app: a headless server not signed in uses a key pasted i
 ### Sharing
 
 An artifact the owner shares is copied to R2 (one object per share, `aftermath-shares`); artifacts
-that are not shared never leave the Mac. `https://share.getaftermath.co/<id>` shows it to anyone who
-has the link and signs in to an Aftermath account. That host is this Worker too, but answers nothing
+that are not shared never leave the Mac. `https://share.getaftermath.co/<id>` shows it to whoever the
+owner chose: only people invited (by verified email; how a new link starts), an organization's members,
+or anyone with the link, without a sign-in. Links from before the choice stay open to every signed-in
+account. Narrowing it ends open pages too. That host is this Worker too, but answers nothing
 else, and the sign-in's host never shows a share: what people share must not sit at the address where
 Aftermath asks for a sign-in. The files run in sandboxed frames that reach no network. Ending a share
 deletes its files; open pages lose them at once.

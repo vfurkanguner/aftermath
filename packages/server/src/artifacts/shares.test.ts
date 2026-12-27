@@ -170,3 +170,26 @@ test("an agent shares and stops sharing, in its own project only", () =>
       expect(env.links()).toBe(0);
     }),
   ));
+
+test("a new link opens for nobody else, and who it opens for is read and changed on the account's server", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const a = yield* page(env, "a");
+      expect(yield* reason(env.shares.sharing(a.id))).toBe("not-found");
+      yield* env.shares.share(a.id);
+      expect(yield* env.shares.sharing(a.id)).toMatchObject({ access: "invited", people: [] });
+      expect(yield* env.shares.sharing(a.id, { access: "anyone", add: ["cy@example.com"] })).toMatchObject({ access: "anyone", people: ["cy@example.com"], unsent: [] });
+      // An update keeps it.
+      yield* env.shares.share(a.id);
+      expect((yield* env.shares.sharing(a.id)).access).toBe("anyone");
+      expect(yield* reason(env.shares.sharing(a.id, { add: Array.from({ length: 100 }, (_, i) => `p${i}@example.com`) }))).toBe("people-full");
+      expect(yield* reason(env.shares.sharing(a.id, { add: ["nope"] }))).toBe("refused");
+      env.net.down = true;
+      expect(yield* reason(env.shares.sharing(a.id))).toBe("offline");
+      env.net.down = false;
+      yield* Effect.promise(() => env.signIn("bo"));
+      expect(yield* reason(env.shares.sharing(a.id))).toBe("other-account");
+      yield* Effect.promise(() => env.signIn(null));
+      expect(yield* reason(env.shares.sharing(a.id))).toBe("signed-out");
+    }),
+  ));
