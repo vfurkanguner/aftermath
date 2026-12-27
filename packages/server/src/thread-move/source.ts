@@ -141,6 +141,9 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
       if (deps.cardBusy(card.value.id) || (merge !== null && Cards.MERGE_QUEUE_STATES.includes(merge as never))) return yield* Effect.fail(refused("card-busy"));
     }
     const threadIds = [root.id, ...childIds];
+    // Read before its turn is cut: that pauses the queue too.
+    const pause = p.start?.running === true ? yield* Queued.pauseOf(root.id) : undefined;
+    const start = p.start === undefined || pause === undefined ? p.start : { ...p.start, pause };
     yield* (p.start === undefined ? deps.chat.claimForMove(threadIds) : deps.chat.holdForMove(threadIds)).pipe(Effect.mapError(() => refused("busy")));
     yield* Effect.gen(function* () {
       for (const id of threadIds) yield* Moves.setThreadMove(id, "moving", p.peer);
@@ -156,7 +159,7 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
         state: "moving",
         bytesTotal: 0,
         manifest: null,
-        start: p.start === undefined ? null : JSON.stringify(p.start),
+        start: start === undefined ? null : JSON.stringify(start),
         // A thread sent to work there is followed, so its copy here shows what it does.
         follow: p.mode === "push" && p.start !== undefined,
         home: p.home === true,
@@ -199,13 +202,19 @@ export const buildOut = (deps: SourceDeps, moveId: string, target?: TargetProjec
       // What it goes on with there: the first message, or the turn cut here and what was queued behind it.
       const asked = Moves.startOf(claimed);
       let start: MoveStartMessage[] = asked?.first === undefined ? [] : [{ text: asked.first.text, attachments: [...asked.first.attachments] }];
+      let startPause: ThreadBundleV1["startPause"];
       if (asked?.running === true) {
-        const stopped = asked.stopped ?? (yield* deps.chat.settleForMove(threadIds).pipe(Effect.mapError(() => refused("busy")))).stopped;
-        if (asked.stopped === undefined) yield* Moves.update(moveId, "out", { start: JSON.stringify({ ...asked, stopped }) }, Date.now());
+        const { stopped, say } = asked.stopped !== undefined ? { stopped: asked.stopped, say: asked.say } : yield* deps.chat.settleForMove(threadIds).pipe(Effect.mapError(() => refused("busy")));
         const queued = yield* Queued.list(root.id);
-        start = [...(stopped ? [{ text: MOVE_COPY.resume, attachments: [] }] : []), ...queued.map((q) => ({ text: q.text, attachments: q.attachments.map((a) => a.id) }))];
+        // Cutting the turn paused the queue: that is the move's doing, not the person's.
+        const now = yield* Queued.pauseOf(root.id);
+        const pause = asked.pause ?? (now !== undefined && (!stopped || "until" in now) ? now : undefined);
+        yield* Moves.update(moveId, "out", { start: JSON.stringify({ ...asked, stopped, ...(say === undefined ? {} : { say }), ...(pause === undefined ? {} : { pause }), queued: queued.map((q) => q.id) } satisfies Moves.MoveStart) }, Date.now());
+        const resume = stopped ? [{ text: say ?? MOVE_COPY.resume, attachments: [] }] : [];
+        start = [...resume, ...queued.map((q) => ({ text: q.text, attachments: q.attachments.map((a) => a.id) }))];
+        if (pause !== undefined && queued.length > 0) startPause = { from: resume.length, ...pause };
         // It finished by itself: there is nothing to go on with there, so it stays.
-        if (start.length === 0 && claimed.mode === "push") {
+        if (resume.length === 0 && (queued.length === 0 || (pause !== undefined && "reason" in pause)) && claimed.mode === "push") {
           yield* abortOut(deps, moveId, null);
           return yield* Effect.fail(refused("busy"));
         }
@@ -360,6 +369,7 @@ export const buildOut = (deps: SourceDeps, moveId: string, target?: TargetProjec
         source: deps.me(),
         repo: { rootCommits: identity.rootCommits, originUrl: identity.originUrl, name: project.value.name, ...(head === undefined ? {} : { head }) },
         ...(start.length === 0 ? {} : { start }),
+        ...(startPause === undefined ? {} : { startPause }),
         git,
         threads,
         card: cardEntry,
@@ -425,7 +435,7 @@ export const abortOut = (deps: SourceDeps, moveId: string, error: string | null)
     if (start?.first !== undefined && row.threadId !== null) yield* keepUnsent(row.threadId, [start.first]);
     yield* deps.chat.workspaceChanged;
     // A turn that was cut to go goes on here.
-    if (start?.running === true && row.threadId !== null) yield* deps.chat.continueAfterMove(row.threadId, start.stopped === true);
+    if (start?.running === true && row.threadId !== null) yield* deps.chat.continueAfterMove(row.threadId, start.stopped === true, start);
     return true;
   }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
 
@@ -455,8 +465,8 @@ export const commitOut = (deps: SourceDeps, moveId: string, peer: MovePeer, targ
         }
         const start = Moves.startOf(row);
         if (start !== null && row.threadId !== null) {
-          // They went along: the thread there sends them.
-          yield* sql`DELETE FROM queued_messages WHERE thread_id = ${row.threadId}`;
+          // They went along: the thread there sends them. One queued since did not (`sendLeft`).
+          if (start.queued !== undefined) yield* sql`DELETE FROM queued_messages WHERE thread_id = ${row.threadId} AND id IN ${sql.in(["", ...start.queued])}`;
           yield* sql`DELETE FROM queue_pauses WHERE thread_id = ${row.threadId}`;
           if (start.first !== undefined) yield* sql`UPDATE attachments SET thread_id = ${row.threadId} WHERE thread_id IS NULL AND id IN ${sql.in(["", ...start.first.attachments])}`;
         }

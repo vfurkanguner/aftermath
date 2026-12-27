@@ -9,6 +9,7 @@
 // - "You can close your Mac" is said before every thread is there;
 // - the sidebar does not say that a thread works elsewhere;
 // - the morning shows without the Mac having been closed, or leaves out a thread;
+// - a thread that waits there for a free place holds up the way back until another is done;
 // - finished work does not come back, or comes back without its changes.
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
@@ -43,13 +44,13 @@ const shot = (page: Page, name: string) => page.screenshot({ path: test.info().o
 const look = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
 /** A signed-in Mac with one git project, cloud packages on sale, and links kept instead of opened. */
-const open = async () => {
+const open = async (agentsAtOnce?: number) => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const a = await launchInstance("A", { env: accountEnv(issuer) });
   instances.push(a);
   await signInAccount({ issuer, browser }, a, "owner");
-  issuer.sellCloud();
+  issuer.sellCloud(agentsAtOnce);
   await a.app.evaluate(({ shell }) => {
     shell.openExternal = async () => undefined;
   });
@@ -66,6 +67,23 @@ const send = async (page: Page, text: string, worktree: boolean) => {
   await expect(page.getByTestId("thread-row-title").filter({ hasText: text })).toBeVisible({ timeout: UI_MS });
 };
 
+/** From the offer through the purchase and the sign-in, to the window that asks which threads go. */
+const buyAndChoose = async (page: Page, issuer: FakeIssuer) => {
+  await page.getByTestId("night-card").getByTestId("night-continue").click();
+  const cloud = page.getByTestId("cloud-window");
+  await cloud.getByTestId("cloud-buy").click({ timeout: UI_MS });
+  await expect(cloud).toHaveAttribute("data-step", "pay", { timeout: UI_MS });
+  const host = issuer.payCloud();
+  await look(page);
+  box = await startCloudBox(issuer, host.hostId);
+  const claude = page.locator('[data-testid="cloud-agent"][data-agent="claude"]');
+  await claude.getByTestId("cloud-agent-sign-in").click({ timeout: HOST_MS });
+  await claude.getByTestId("cloud-agent-code").fill(LOGIN_CODE, { timeout: HOST_MS });
+  await claude.getByTestId("cloud-agent-connect").click();
+  await cloud.getByTestId("cloud-first-thread").click({ timeout: HOST_MS });
+  return page.getByTestId("night-window");
+};
+
 test("cloud6-night-first-time-move-morning-and-back", async () => {
   test.setTimeout(420_000);
   const { page, issuer } = await open();
@@ -79,20 +97,7 @@ test("cloud6-night-first-time-move-morning-and-back", async () => {
   await shot(page, "1-card");
 
   // The first time: the same purchase window, then on to the threads.
-  await card.getByTestId("night-continue").click();
-  const cloud = page.getByTestId("cloud-window");
-  await cloud.getByTestId("cloud-buy").click({ timeout: UI_MS });
-  await expect(cloud).toHaveAttribute("data-step", "pay", { timeout: UI_MS });
-  const host = issuer.payCloud();
-  await look(page);
-  box = await startCloudBox(issuer, host.hostId);
-  const claude = page.locator('[data-testid="cloud-agent"][data-agent="claude"]');
-  await claude.getByTestId("cloud-agent-sign-in").click({ timeout: HOST_MS });
-  await claude.getByTestId("cloud-agent-code").fill(LOGIN_CODE, { timeout: HOST_MS });
-  await claude.getByTestId("cloud-agent-connect").click();
-  await cloud.getByTestId("cloud-first-thread").click({ timeout: HOST_MS });
-
-  const night = page.getByTestId("night-window");
+  const night = await buyAndChoose(page, issuer);
   await expect(night).toHaveAttribute("data-step", "choose", { timeout: UI_MS });
   await expect(night.getByTestId("night-row")).toHaveCount(2);
   await expect(night.getByTestId("night-move")).toHaveText("Move 2 threads");
@@ -136,4 +141,36 @@ test("cloud6-night-first-time-move-morning-and-back", async () => {
   await expect(banner).toHaveCount(0);
   await expect(panel).toContainText("app.ts");
   await shot(page, "9-review");
+});
+
+test("cloud6-waiting-for-a-place-comes-back-at-once", async () => {
+  test.setTimeout(420_000);
+  const { page, issuer } = await open(1);
+  await send(page, "night-long replies", true);
+  await page.getByTestId("new-chat").click();
+  await send(page, "night-long parser", true);
+  await expect(page.getByTestId("night-card")).toContainText("2 agents are working", { timeout: OFFER_MS });
+  const night = await buyAndChoose(page, issuer);
+  await night.getByTestId("night-move").click({ timeout: UI_MS });
+  await expect(night).toHaveAttribute("data-step", "done", { timeout: HOST_MS });
+  await night.getByTestId("night-done").click();
+
+  // One of the two waits for the other.
+  const waits = page.getByText("This thread starts when one of them is done.").filter({ visible: true });
+  await expect(async () => {
+    for (const text of ["night-long replies", "night-long parser"]) {
+      await page.getByTestId("thread-row-title").filter({ hasText: text }).first().click();
+      if (await waits.first().isVisible({ timeout: 1_000 }).catch(() => false)) return;
+    }
+    expect(await waits.count()).toBeGreaterThan(0);
+  }).toPass({ timeout: HOST_MS });
+  await shot(page, "1-waits");
+  const back = page.getByTestId("thread-move-bring-back").filter({ visible: true });
+  await back.click();
+  // Here again, and at work, while the other one still works there.
+  const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: 40_000 });
+  await expect(panel.getByText("Moved from ")).toHaveCount(2);
+  await expect(panel.getByText("Continue where you left off.").filter({ visible: true })).toHaveCount(2);
+  await shot(page, "2-back");
 });

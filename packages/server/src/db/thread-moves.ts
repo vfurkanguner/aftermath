@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { MoveAway, MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import type { Pause } from "./queued-messages.js";
 
 /*
  * Thread move (migration 0048): one row per move and side (`out` on the source, `in` on the
@@ -60,6 +61,12 @@ export interface MoveStart {
   /** It was working: its step ends first. `stopped` once known: whether a turn was cut for the move. */
   readonly running?: boolean;
   readonly stopped?: boolean;
+  /** What a cut turn is sent again when its agent had not read the message yet; absent: it goes on. */
+  readonly say?: string;
+  /** What held the queue back before the move. */
+  readonly pause?: Pause;
+  /** The queued messages that went along; ones queued later did not. */
+  readonly queued?: ReadonlyArray<string>;
 }
 export const startOf = (r: Pick<MoveRow, "start">): MoveStart | null => {
   try {

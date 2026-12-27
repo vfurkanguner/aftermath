@@ -145,8 +145,8 @@ export type FakeIssuer = {
   controlToken(hostId: string, endpoint: string): string;
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
-  /** Sells the cloud packages (off until called: cloud hosts are free). */
-  sellCloud(): void;
+  /** Sells the cloud packages (off until called: cloud hosts are free); each host then runs `agentsAtOnce` (4). */
+  sellCloud(agentsAtOnce?: number): void;
   /** Pays the last package the app asked a payment page for, as Stripe says it: its host starts. */
   payCloud(): FakeCloudHost;
   /** Adds a package, or changes the one with this host. */
@@ -204,6 +204,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const booted = new Map<string, { hostId: string; endpoint: string; noisePub?: string }>();
   const wakes: string[] = [];
   let sold = false;
+  let agentsAtOnce = 4;
   const packages: FakeCloudPackage[] = [];
   const limits: { period: string; limitUsd: number }[] = [];
   const billingCalls: { path: string; body: Record<string, unknown> }[] = [];
@@ -386,7 +387,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       limitsReached: [],
       policy: null,
       subscriptionSignIn: true,
-      agentsAtOnce: 4,
+      agentsAtOnce,
     });
   };
   const cloudRows = (): FakeMac[] =>
@@ -672,7 +673,8 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       return token;
     },
     cloudWakes: () => [...wakes],
-    sellCloud: () => {
+    sellCloud: (agents = 4) => {
+      agentsAtOnce = agents;
       sold = true;
     },
     payCloud: () => {

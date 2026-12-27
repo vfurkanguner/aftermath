@@ -451,6 +451,10 @@ interface RunningTurn {
   /** C1 §4: tool calls not yet answered by their result, and subagents still running (by task id). */
   readonly openTools: Set<string>;
   readonly openSubagents: Set<string>;
+  /** It waits for a free place on its cloud host: the agent has not read its message yet. */
+  waiting: boolean;
+  /** The message as sent; null: nobody's words, or it has attachments, which go only once. */
+  readonly said: string | null;
   /** Tool results so far: a move waits for the next one (`settleForMove`). */
   steps: number;
   /** Who started it (Task 5b fix round 2): the device tools are attached by this. */
@@ -979,9 +983,12 @@ export interface ChatServiceShape {
    * its result (or it waits for an answer, which it asks again where it goes on). Whether a turn was
    * cut. `ThreadBusy` when a step takes too long. Their sessions are ended then.
    */
-  readonly settleForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<{ readonly stopped: boolean }, ThreadBusy>;
-  /** The move did not happen: a turn it cut goes on here. `stopped`: one cut before a restart. */
-  readonly continueAfterMove: (threadId: string, stopped: boolean) => Effect.Effect<void>;
+  readonly settleForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<{ readonly stopped: boolean; /** The cut turn's message, when its agent never read it: sent again. */ readonly say?: string }, ThreadBusy>;
+  /**
+   * The move did not happen: a turn it cut goes on here. `stopped`: one cut before a restart; `say`:
+   * its message, never read; `pause`: what held the queue back before the move.
+   */
+  readonly continueAfterMove: (threadId: string, stopped: boolean, was?: { readonly say?: string; readonly pause?: Queued.Pause }) => Effect.Effect<void>;
   /** What the thread is doing, for the machine it came from. */
   readonly awayState: (threadId: string) => Effect.Effect<MoveAway>;
   /** Adds what a thread that moved away did there to this machine's read-only copy; `within` (how far it was read) goes with the last of them. */
@@ -1994,7 +2001,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const placed = yield* places.enter({
               turnId,
               threadId,
-              told: (limit) => hub.append(threadId, turnId, { type: "notice", text: placeNotice(limit) }),
+              told: (limit) => {
+                turn.waiting = true;
+                return hub.append(threadId, turnId, { type: "notice", text: placeNotice(limit) });
+              },
               // The board's watchdog never counts the wait as the turn's idle or running time.
               waited: (ms) => {
                 turn.startedAtMs += ms;
@@ -2002,6 +2012,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               },
               stopped: () => turn.interrupted,
             });
+            turn.waiting = false;
             if (!placed) return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: undefined as TerminalBody | undefined, refused: false };
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
@@ -2523,6 +2534,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           openTools: new Set(),
           openSubagents: new Set(),
           steps: 0,
+          waiting: false,
+          said: unprompted || internalPrompt || attachmentIds.length > 0 ? null : text,
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
           // Remote final wave M1: a board run records its starter's account too, so only that
           // person (or the owner, for an owner's run) answers its asks.
@@ -3163,7 +3176,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* endSessionsForMove(threadIds);
       });
     /** Turns cut for a move that has not gone yet (`continueAfterMove`). */
-    const cutForMove = new Set<string>();
+    const cutForMove = new Map<string, string | null>();
     const holdForMove: ChatServiceShape["holdForMove"] = (threadIds) =>
       Effect.suspend(() => {
         const taken = threadIds.find((id) => held.has(id) || moveHeld.has(id));
@@ -3181,8 +3194,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const turn = turns.get(root);
           if (turn !== undefined && !turn.interrupted && !turn.ending) {
             const between = turn.openTools.size === 0 && turn.openSubagents.size === 0 && turn.steps > (turn === first ? stepsBefore : 0);
-            if (between || hub.status(root) === "awaiting-approval") {
-              if (yield* interruptTurn(root, undefined, "user", turn.turnId)) cutForMove.add(root);
+            // One that waits for a free place makes no step: its message goes along unread.
+            const unread = turn.waiting ? turn.said : null;
+            if (between || unread !== null || hub.status(root) === "awaiting-approval") {
+              if (yield* interruptTurn(root, undefined, "user", turn.turnId)) cutForMove.set(root, unread);
             }
           }
           const busy = threadIds.find((id) => turns.has(id) || hub.status(id) !== "idle" || hub.subagents(id).length > 0);
@@ -3191,18 +3206,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* Effect.sleep(MOVE_STEP_POLL);
         }
         yield* endSessionsForMove(threadIds);
-        return { stopped: cutForMove.has(root) };
+        const say = cutForMove.get(root) ?? undefined;
+        return { stopped: cutForMove.has(root), ...(say === undefined ? {} : { say }) };
       });
-    const continueAfterMove: ChatServiceShape["continueAfterMove"] = (threadId, stopped) =>
+    const continueAfterMove: ChatServiceShape["continueAfterMove"] = (threadId, stopped, was = {}) =>
       Effect.suspend(() => {
+        const say = was.say ?? cutForMove.get(threadId) ?? MOVE_COPY.resume;
         if (!cutForMove.delete(threadId) && !stopped) return queue.afterTurn(threadId, "completed");
         // The cut turn may still be on its way out: its end releases the thread.
         const resume = Effect.gen(function* () {
           const until = Date.now() + INTERRUPT_GRACE_MS * 2;
           while (turns.has(threadId) && Date.now() < until) yield* Effect.sleep(MOVE_STEP_POLL);
-          yield* sendMessage(threadId, MOVE_COPY.resume, [], "owner");
-          // What was queued behind the turn was not stopped by the person: it goes after this one.
-          yield* Queued.unpause(threadId).pipe(withDb);
+          yield* sendMessage(threadId, say, [], "owner");
+          // What was queued behind the turn was not stopped by the person: it goes after this one,
+          // unless it was held back before.
+          yield* (was.pause === undefined ? Queued.unpause(threadId) : Queued.pause(threadId, was.pause)).pipe(withDb);
           yield* hub.workspaceChanged;
         }).pipe(Effect.catchCause(() => log(`thread ${threadId} not continued after its move ended`)));
         return FiberSet.run(fibers, resume).pipe(Effect.asVoid);

@@ -13,6 +13,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
+import * as Queued from "../db/queued-messages.js";
 import * as Moves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -178,6 +179,12 @@ const accountsFor = (configDir: string, work: string): AccountServiceShape => {
   } as unknown as AccountServiceShape;
 };
 
+/** Machines nobody reaches, and those asked to wake. */
+const awayHosts = new Set<string>();
+const woken = new Set<string>();
+const reopened = new Map<string, () => Promise<unknown>>();
+const reopen = (m: Machine) => reopened.get(m.name)!();
+
 const machine = async (name: string, repo: string, cloud = false): Promise<Machine> => {
   const dir = join(base, name);
   mkdirSync(join(dir, "attachments"), { recursive: true });
@@ -218,20 +225,23 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
     addTurnPrompt: () => {},
   } as unknown as ChatServiceShape;
   const configDir = join(dir, "claude");
-  const moves = await Effect.runPromise(
+  const make = () => Effect.runPromise(
     makeThreadMove({
       dataDir: dir,
       attachmentsDir: join(dir, "attachments"),
       chat,
       accounts: accountsFor(configDir, join(dir, "claude-work")),
       me: (): MovePeer => ({ name, hostId: `host-${name}` }),
-      peer: (hostId) => Effect.succeed(peerHttp(name, hostId.replace(/^host-/, ""))),
+      peer: (hostId) => Effect.sync(() => (awayHosts.has(hostId.replace(/^host-/, "")) ? null : peerHttp(name, hostId.replace(/^host-/, "")))),
+      wake: (hostId) => Effect.sync(() => (woken.add(hostId), false)),
       cardBusy: () => false,
       boardChanged: () => Effect.void,
       ...(cloud ? { managed: true, projectsFolder: async () => repo } : {}),
       spawnLogin: () => Effect.succeed(fakeLoginProcess()),
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
   );
+  const moves = await make();
+  reopened.set(name, make);
   routesOf.set(name, moves.routes);
   return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, away, continued };
 };
@@ -677,6 +687,51 @@ moveTest("cloud: a working thread goes on there with its queue, and comes back o
   // The copy that stood for it is archived.
   await until("the copy away", async () => Option.getOrThrow(await run(A, Threads.get(threadId))).archivedAt !== undefined);
 }, 70_000);
+
+moveTest("cloud: a queue that was held back arrives held back, and what is queued meanwhile goes after it", async () => {
+  const C = await cloudHost();
+  const { threadId } = await worktreeChat("held");
+  A.busy.add(threadId);
+  const queue = (id: string, position: number, text: string) =>
+    Effect.runPromise(A.sql`INSERT INTO queued_messages (id, thread_id, position, text, attachments, actor, actor_is_owner, created_at) VALUES (${id}, ${threadId}, ${position}, ${text}, '[]', NULL, 1, '2026-12-01T00:00:00.000Z')`);
+  await queue("q-held", 0, "wait with this");
+  await Effect.runPromise(A.sql`INSERT INTO queue_pauses (thread_id, reason, at) VALUES (${threadId}, 'failed', '2026-12-01T00:00:00.000Z')`);
+  const { moveId } = await Effect.runPromise(A.moves.moveTo(threadId, `host-${C.name}`, { running: true }));
+  await until("the bundle", async () => (await run(A, Moves.get(moveId, "out")))?.manifest != null);
+  await queue("q-late", 1, "and this too");
+  await until("the late message", async () => C.sent.some((s) => s.text === "and this too"));
+  expect(C.sent.map((s) => s.text)).toEqual(["Continue where you left off.", "wait with this", "and this too"]);
+  const there = (await run(A, Moves.get(moveId, "out")))!.peerThreadId!;
+  expect(await run(C, Queued.pauseOf(there))).toEqual({ reason: "failed" });
+  expect(await run(A, Queued.list(threadId))).toEqual([]);
+}, 40_000);
+
+test("cloud: a host that can't be woken is refused before the thread is touched", async () => {
+  const { threadId } = await worktreeChat("no-hours");
+  A.busy.add(threadId);
+  awayHosts.add("B");
+  try {
+    const exit = await Effect.runPromiseExit(A.moves.moveTo(threadId, "host-B", { running: true }));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(A.holds.has(threadId)).toBe(false);
+    expect(A.busy.has(threadId)).toBe(true);
+  } finally {
+    awayHosts.delete("B");
+    A.busy.delete(threadId);
+  }
+}, 20_000);
+
+test("cloud: after a restart a followed thread whose host sleeps is woken for, not waited for", async () => {
+  const { threadId } = await worktreeChat("asleep");
+  awayHosts.add("Z");
+  await run(A, Moves.insert({ moveId: "2a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9", direction: "out", mode: "push", threadId, sourceThreadId: threadId, threadIds: [threadId], title: "t", peer: { name: "Z", hostId: "host-Z" }, state: "moving", bytesTotal: 0, manifest: null, start: "{}", follow: true, home: true, now: Date.now() - 3_600_000 }));
+  await run(A, Moves.update("2a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9", "out", { state: "done" }, Date.now()));
+  // The same data folder, as the app opens it again.
+  await reopen(A);
+  await until("the wake", async () => woken.has("host-Z"));
+  await run(A, Moves.update("2a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9", "out", { follow: false }, Date.now()));
+  awayHosts.delete("Z");
+});
 
 moveTest("cloud: a host too old for it keeps the message here, unsent", async () => {
   oldHosts.add("B");

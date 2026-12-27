@@ -11,6 +11,7 @@ import {
   MOVE_ID,
   MOVE_REFUSALS,
   type MovePeer,
+  type QueuePauseReason,
   type MoveRefusal,
   NotFound,
   ThreadBundleV1,
@@ -72,6 +73,8 @@ const FOLLOW_WORKING_MS = 2_000;
 const FOLLOW_IDLE_MS = 30_000;
 /** Events read there at once. */
 const FOLLOW_PAGE = 500;
+/** A machine whose link is only being made again answers within this. */
+const LINK_WAIT = "10 seconds";
 /** How long a move that may wait for its host does so (a cloud host starts in about a minute). */
 const HOST_WAIT = "15 minutes";
 /** A first message waits longer: for its host to be made, and its agent to be signed in there. */
@@ -291,6 +294,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           }
         }),
         (p) => Effect.sync(p.release),
+        // Else a wait with a limit would never end.
+        { interruptible: true },
       );
 
     const tryPromise = <A>(f: () => Promise<A>): Effect.Effect<A, "transport"> => Effect.tryPromise({ try: f, catch: () => "transport" as const });
@@ -378,10 +383,15 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         const after = importedOf(row)?.startSeq ?? 0;
         const begun = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id = ${threadId} AND seq > ${after} AND type = 'user-message'`;
         if ((begun[0]?.n ?? 0) === 0 && (yield* Queued.list(threadId)).length === 0) {
-          const [first, ...rest] = messages;
+          const pause = importedOf(row)?.startPause;
+          const [first, ...rest] = messages.slice(0, pause?.from);
           const sent = first === undefined ? true : yield* config.chat.sendMessage(threadId, first.text, first.attachments).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
           if (!sent) yield* keepUnsent(threadId, messages);
-          else for (const m of rest) yield* config.chat.queueMessage(threadId, m.text, m.attachments).pipe(Effect.ignore);
+          else {
+            // Held back as they were there, before the first of them is in the queue.
+            if (pause !== undefined) yield* Queued.pause(threadId, pause.until === undefined ? { reason: (pause.reason ?? "unsent") as QueuePauseReason } : { until: pause.until });
+            for (const m of [...rest, ...(pause === undefined ? [] : messages.slice(pause.from))]) yield* config.chat.queueMessage(threadId, m.text, m.attachments).pipe(Effect.ignore);
+          }
         }
         yield* Moves.update(moveId, "in", { start: null }, now());
         yield* config.chat.workspaceChanged;
@@ -615,6 +625,20 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         Effect.map((a) => Option.isSome(a) && a.value.status === 200 && (a.value.body as { signedIn?: unknown } | null)?.signedIn === false),
       );
 
+    /** Messages queued here after the bundle was made go after it. One with attachments can't: it stays in the queue. */
+    const sendLeft = (moveId: string, peer: PeerHttp) =>
+      Effect.gen(function* () {
+        const threadId = (yield* Moves.get(moveId, "out"))?.threadId ?? null;
+        if (threadId === null) return;
+        for (const q of yield* Queued.list(threadId)) {
+          if (q.attachments.length > 0) continue;
+          const answer = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/message`, { text: q.text })).pipe(Effect.option);
+          if (Option.isNone(answer) || answer.value.status !== 204) return;
+          yield* Queued.remove(threadId, q.id);
+          yield* config.chat.workspaceChanged;
+        }
+      }).pipe(withSql, Effect.catchCause(() => Effect.void));
+
     // ---- source: following a thread that works there -------------------------------------------
     /** Tells the target of the commit until it hears, then follows. */
     const followOn = (moveId: string, hostId: string, peer: PeerHttp) =>
@@ -623,7 +647,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           Effect.map((r) => (r.status === 204 || r.status === 404 ? { done: true as const, value: undefined } : { done: false as const })),
           Effect.orElseSucceed(() => ({ done: false as const })),
         ),
-      ).pipe(Effect.andThen(FiberMap.run(runners, `follow:${moveId}`, follow(moveId, hostId), { onlyIfMissing: true })), Effect.asVoid);
+      ).pipe(Effect.andThen(sendLeft(moveId, peer)), Effect.andThen(FiberMap.run(runners, `follow:${moveId}`, follow(moveId, hostId), { onlyIfMissing: true })), Effect.asVoid);
 
     /** One look at the thread there: its news goes into the read-only copy here. Null: not reachable. */
     const lookAway = (moveId: string, hostId: string) =>
@@ -723,6 +747,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           if (claimed === null) return;
           const giveUp = (reason: MoveRefusal) => abortOut(sourceDeps, moveId, reason).pipe(Effect.andThen(audit("move-abort", null, { moveId, reason })), Effect.andThen(publish));
           const start = Moves.startOf(claimed);
+          // Followed at once after a restart: its host may sleep, which only following it (`home`) wakes.
+          if (claimed.follow && (claimed.state === "committed" || claimed.state === "done")) {
+            yield* FiberMap.run(runners, `follow:${moveId}`, follow(moveId, hostId), { onlyIfMissing: true });
+            if (claimed.state === "done") return;
+          }
           // One that may wait for its host (it is starting, or was woken) does not wait for good.
           const first = start?.first !== undefined && claimed.manifest === null;
           const waited = yield* first
@@ -853,9 +882,13 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const p = yield* known === null ? config.peer(hostId) : config.peer(hostId).pipe(Effect.orElseSucceed(() => null));
           const start: Moves.MoveStart | undefined = options.start !== undefined ? { first: options.start } : options.running === true ? { running: true } : undefined;
           if (p !== null) yield* Effect.addFinalizer(() => Effect.sync(p.release));
-          // Work for a host that is still starting waits for it; one that sleeps is woken.
+          // Work for a host that is still starting waits for it; one that sleeps is woken. One that
+          // can't be (no hours left, no package, just away) is refused before the turn here is cut.
           else if (start === undefined) return yield* Effect.fail(refused("offline"));
-          else yield* wake(hostId);
+          else if (!(yield* wake(hostId))) {
+            const late = yield* Effect.scoped(peerOf(hostId).pipe(Effect.timeoutOption(LINK_WAIT))).pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isNone(late)) return yield* Effect.fail(refused("offline"));
+          }
           // AFT-644: refused before anything moves when the target's CLI for this chat's agent is
           // signed out (credentials are never copied). A host too old to answer is not refused.
           const agent = (yield* sql<{ agent: string }>`SELECT agent FROM threads WHERE id = ${threadId}`.pipe(Effect.orDie))[0]?.agent;

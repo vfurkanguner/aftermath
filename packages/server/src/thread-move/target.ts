@@ -76,6 +76,8 @@ export interface Imported {
   readonly sessionFiles?: ReadonlyArray<string>;
   /** What the root thread is sent once it is this machine's (attachment ids: the ones made here). */
   readonly start?: ReadonlyArray<MoveStartMessage>;
+  /** From which of them on they are held back, and by what. */
+  readonly startPause?: NonNullable<ThreadBundleV1["startPause"]>;
   /** The root's last event of the import: what follows is what it did here. */
   readonly startSeq?: number;
   /** Those attachments' ids here → on the source, which has them already. */
@@ -346,6 +348,7 @@ export const importBundle = (
           ? {}
           : {
               start: manifest.start.map((m) => ({ text: m.text, attachments: m.attachments.flatMap((id) => (stored.has(id) ? [attachmentIds.get(id)!] : [])) })),
+              ...(manifest.startPause === undefined ? {} : { startPause: manifest.startPause }),
               sentIds: Object.fromEntries(manifest.start.flatMap((m) => m.attachments.map((id) => [attachmentIds.get(id)!, id]))),
             }),
       };

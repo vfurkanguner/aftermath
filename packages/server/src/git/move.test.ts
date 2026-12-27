@@ -195,3 +195,27 @@ test("the repository is identified by its root commit", async () => {
   expect(clone.rootCommits).toEqual([baseSha]);
   expect(clone.originUrl).toBe(source);
 });
+
+test("a shallow clone is refused where its missing commits would be needed, not where they are there", async () => {
+  const origin = join(base, "deep");
+  mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  for (const n of ["1", "2", "3"]) {
+    writeFileSync(join(origin, "n.txt"), n);
+    git(origin, "add", ".");
+    git(origin, "commit", "-q", "-m", n);
+  }
+  const shallow = join(base, "shallow");
+  execFileSync("git", ["clone", "-q", "--depth", "1", `file://${origin}`, shallow], { stdio: "ignore" });
+  const root = realpathSync(shallow);
+  writeFileSync(join(root, "new.txt"), "new");
+  const capture = (tips: string[], moveId: string) => {
+    const staging = join(base, `staging-${moveId}`);
+    mkdirSync(staging);
+    return Effect.runPromiseExit(captureWorktree({ root, worktreePath: root, slug: "sh", storedBaseSha: null, staging, moveId, fromRoot: true, tips }));
+  };
+  const refusedAs = await capture([], "11111111-1111-4111-8111-111111111111");
+  expect(JSON.stringify(refusedAs)).toContain("shallow-repo");
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: origin }).toString().trim();
+  expect((await capture([head], "22222222-2222-4222-8222-222222222222"))._tag).toBe("Success");
+});

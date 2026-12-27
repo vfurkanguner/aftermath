@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRANCH_PREFIX, isMoveBranch, type MoveRefusal } from "@aftermath/contracts";
 import { Effect } from "effect";
@@ -168,6 +168,13 @@ const captureSince = (
       if (lines(missing).length > 0) refs.push([name, sha]);
     }
     if (refs.length === 0) return { ...captured, bundleFile: null };
+    // A shallow clone's oldest commits name parents it does not have: sent without them, the project
+    // made there would be broken.
+    const cut = yield* Effect.flatMap(repoFacts(git.realRoot), ({ commonDir }) => Effect.promise(() => readFile(join(commonDir, "shallow"), "utf8").catch(() => ""))).pipe(Effect.mapError(gitFailed));
+    if (cut !== "") {
+      const oldest = lines(yield* git.run(dir, ["rev-list", "--max-parents=0", ...refs.map(([, sha]) => sha), ...have.map((h) => `^${h}`)], { readOnly: true }).pipe(Effect.mapError(gitFailed)));
+      if (oldest.some((sha) => cut.includes(sha))) return yield* refuse("shallow-repo");
+    }
     const bundleFile = join(p.staging, "repo.bundle");
     const dropRefs = Effect.forEach(refs, ([name]) => git.run(dir, ["update-ref", "-d", name]).pipe(Effect.ignore), { discard: true });
     yield* Effect.gen(function* () {
