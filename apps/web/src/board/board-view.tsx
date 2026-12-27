@@ -2,9 +2,11 @@ import "./board.css";
 import {
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
+  BOARD_DISPLAY_COLUMNS,
   type BoardCard as BoardCardData,
   type BoardColumn as BoardColumnId,
   type BoardColumnDef,
+  isVerifyStage,
   resolveCardColumn,
 } from "@aftermath/contracts";
 import {
@@ -222,6 +224,7 @@ const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readon
 const stopsAgent = (card: BoardCardData | undefined, toColumn: BoardColumnId): boolean =>
   card !== undefined &&
   toColumn !== card.column &&
+  !(isVerifyStage(card.column) && isVerifyStage(toColumn)) &&
   ((card.column === "in_progress" && (card.badge === "running" || card.badge === "needs-approval")) ||
     (card.column === "review" && (card.badge === "reviewing" || card.badge === "needs-approval")));
 
@@ -309,8 +312,12 @@ const computeStageDrop = (
     }
   }
   // A column, or a swimlane's cell of one (Goals 2): the end of that column.
-  const dropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);
-  if (dropColumn !== null) {
+  // On a unified-Verify board, dropping a `test` card onto Verify's body keeps it in `test`
+  // instead of pulling it back into `review`.
+  const rawDropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);
+  if (rawDropColumn !== null) {
+    const hasSeparateTest = lanesOf(projectId)?.some((c) => c.countsAs === "test") ?? false;
+    const dropColumn = rawDropColumn === "review" && !hasSeparateTest && from?.column === "test" ? "test" : rawDropColumn;
     return { cardId, column: dropColumn, index: shown[dropColumn].filter((id) => id !== cardId).length };
   }
   const at = shownPosition(projectId, targetId);
@@ -778,7 +785,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
               className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-3.5"
             >
               {lanes === null
-                ? BOARD_COLUMNS.map((column) => <BoardColumn key={column} projectId={projectId} column={column} />)
+                ? BOARD_DISPLAY_COLUMNS.map((column) => <BoardColumn key={column} projectId={projectId} column={column} />)
                 : lanes.map((lane) => <BoardColumn key={lane.id} projectId={projectId} column={lane.countsAs} lane={lane} lanes={lanes} />)}
             </div>
           )}

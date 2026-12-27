@@ -83,6 +83,17 @@ const STAGE_ICON: Readonly<Record<BoardColumn, IconName>> = {
   done: "done",
 };
 
+/** Distinct stage labels in the "Counts as" picker (Verify covers both review and optional e2e). */
+const STAGE_PICK_LABEL: Readonly<Record<BoardColumn, string>> = {
+  backlog: BOARD_COLUMN_LABELS.backlog,
+  todo: BOARD_COLUMN_LABELS.todo,
+  in_progress: BOARD_COLUMN_LABELS.in_progress,
+  review: "Verify (review)",
+  test: "Verify (e2e)",
+  merge: BOARD_COLUMN_LABELS.merge,
+  done: BOARD_COLUMN_LABELS.done,
+};
+
 /** Actions that start no agent turn: no agent or prompt to set. */
 const NO_TURN: ReadonlySet<BoardColumnAction> = new Set(["none", "ask", "merge"]);
 
@@ -421,7 +432,7 @@ function ColumnPage({
               >
                 {BOARD_COLUMNS.map((s) => (
                   <option key={s} value={s}>
-                    {BOARD_COLUMN_LABELS[s]}
+                    {STAGE_PICK_LABEL[s]}
                   </option>
                 ))}
               </select>

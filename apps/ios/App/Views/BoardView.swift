@@ -204,13 +204,9 @@ struct ColumnPicker: View {
 }
 
 extension BoardColumn {
-    /// The lane's short name on the phone's switcher ("Review", "Test").
+    /// The lane's short name on the phone's switcher.
     var laneLabel: String {
-        switch self {
-        case .review: return "Review"
-        case .test: return "Test"
-        default: return label
-        }
+        label
     }
 
     /// The column's icon (the desktop's column icons).
@@ -219,8 +215,7 @@ extension BoardColumn {
         case .backlog: return .backlog
         case .todo: return .todo
         case .inProgress: return .inProgress
-        case .review: return .review
-        case .test: return .test
+        case .verify: return .review
         case .merge: return .merge
         case .done: return .done
         }

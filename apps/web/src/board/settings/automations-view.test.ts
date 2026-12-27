@@ -98,7 +98,7 @@ describe("ruleSummary", () => {
   });
   it("names each trigger", () => {
     const when = (trigger: BoardRule["trigger"]) => ruleSummary({ ...newRule(ID, columns), trigger }, columns).when;
-    expect(when({ kind: "enters-column", columnId: "review" })).toBe("Card enters Code Review");
+    expect(when({ kind: "enters-column", columnId: "review" })).toBe("Card enters Verify");
     expect(when({ kind: "needs-you", minutes: 60 })).toBe("Card needs you for 1 h");
     expect(when({ kind: "main-red" })).toBe("Main is red");
     expect(when({ kind: "tests" })).toBe("Tests finish");

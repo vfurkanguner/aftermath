@@ -1,4 +1,4 @@
-import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
+import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, BOARD_DISPLAY_COLUMNS, type BoardColumn } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useMemo } from "react";
 import { HUE_TEXT } from "@/components/ui/hue";
@@ -67,27 +67,41 @@ const LaneCell = memo(function LaneCell({
   laneId,
   column,
   ids,
+  testIds,
 }: {
   projectId: string;
   laneId: string;
   column: BoardColumn;
   ids: readonly string[];
+  /** Unified Verify cell: cards whose underlying engine stage is `test` (shown after `review`). */
+  testIds?: readonly string[];
 }) {
   const { ref } = useDroppable({ id: laneCellId(column, laneId), type: "column", accept: "card", collisionPriority: CELL_COLLISION_PRIORITY });
-  const indicator = useDropIndicator(projectId, column);
+  const stageIndicator = useDropIndicator(projectId, column);
+  const testIndicator = useDropIndicator(projectId, "test");
+  const unifiedVerify = column === "review" && testIds !== undefined;
+  const indicator = stageIndicator ?? (unifiedVerify ? testIndicator : null);
   const dragged = useBoardCard(projectId, indicator?.cardId ?? "");
   // The dragged card's shown lane: its goal's while that goal is active, else "No goal" (as `laneLists`).
   const draggedGoal = useBoardCard(projectId, dragged?.parentId ?? "");
   const draggedLane = dragged === undefined ? null : shownLaneOf(dragged, () => draggedGoal !== undefined && isActiveGoal(draggedGoal));
   const columnIds = useColumnIds(projectId, column);
+  const testColumnIds = useColumnIds(projectId, "test");
+  const allIds = useMemo(() => (unifiedVerify && testIds.length > 0 ? [...ids, ...testIds] : ids), [unifiedVerify, ids, testIds]);
+  const testIdSet = useMemo(() => (unifiedVerify && testIds.length > 0 ? new Set(testIds) : null), [unifiedVerify, testIds]);
   // The drop index counts the whole column with the dragged card left out; the line shows only in
   // the dragged card's own lane (a drag never changes a card's goal).
   const lineAt = useMemo(() => {
     if (indicator === null || draggedLane !== laneId) return null;
+    if (unifiedVerify && indicator.column === "test") {
+      const others = testColumnIds.filter((id) => id !== indicator.cardId);
+      const before = testIds.find((id) => id !== indicator.cardId && others.indexOf(id) >= indicator.index);
+      return before ?? "end";
+    }
     const others = columnIds.filter((id) => id !== indicator.cardId);
     const before = ids.find((id) => id !== indicator.cardId && others.indexOf(id) >= indicator.index);
-    return before ?? "end";
-  }, [indicator, draggedLane, laneId, columnIds, ids]);
+    return before ?? (unifiedVerify && testIds.length > 0 ? testIds[0]! : "end");
+  }, [indicator, draggedLane, laneId, unifiedVerify, columnIds, testColumnIds, ids, testIds]);
   return (
     <div
       ref={ref}
@@ -97,10 +111,10 @@ const LaneCell = memo(function LaneCell({
       data-drop-target={lineAt !== null ? "true" : undefined}
       className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-3 rounded-card bg-s3-fill p-2"
     >
-      {ids.map((id) => (
+      {allIds.map((id) => (
         <Fragment key={id}>
           {lineAt === id ? <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" /> : null}
-          <BoardCard projectId={projectId} id={id} column={column} inLane />
+          <BoardCard projectId={projectId} id={id} column={testIdSet?.has(id) ? "test" : column} inLane />
         </Fragment>
       ))}
       {lineAt === "end" ? <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" /> : null}
@@ -209,8 +223,15 @@ const Lane = memo(function Lane({
       </header>
       {collapsed ? null : (
         <div id={bodyId} className="flex items-stretch gap-3">
-          {BOARD_COLUMNS.map((column) => (
-            <LaneCell key={column} projectId={projectId} laneId={laneId} column={column} ids={lists[column]} />
+          {BOARD_DISPLAY_COLUMNS.map((column) => (
+            <LaneCell
+              key={column}
+              projectId={projectId}
+              laneId={laneId}
+              column={column}
+              ids={lists[column]}
+              testIds={column === "review" ? lists.test : undefined}
+            />
           ))}
         </div>
       )}
@@ -226,7 +247,7 @@ const Lane = memo(function Lane({
 function LaneColumnHeads({ projectId }: { projectId: string }) {
   return (
     <div className="sticky top-0 z-10 flex gap-3 bg-bg pb-1">
-      {BOARD_COLUMNS.map((column) => (
+      {BOARD_DISPLAY_COLUMNS.map((column) => (
         <div
           key={column}
           data-testid="lane-column-head"

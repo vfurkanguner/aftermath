@@ -1,7 +1,7 @@
 import {
   ARCHIVE_LABEL,
   BOARD_COLUMN_LABELS,
-  BOARD_COLUMNS,
+  BOARD_DISPLAY_COLUMNS,
   type BoardColumn,
   CARD_PRIORITIES,
   CARD_PRIORITY_LABELS,
@@ -9,6 +9,7 @@ import {
   CARD_TYPES,
   type CardPriority,
   type CardType,
+  displayColumnOf,
 } from "@aftermath/contracts";
 import { forwardRef, memo, type ComponentProps } from "react";
 import {
@@ -113,7 +114,7 @@ export const MoveMenu = memo(function MoveMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger data-testid="card-move-to">Move to</DropdownMenuSubTrigger>
           <DropdownMenuSubContent data-testid="card-move-columns">
-            {BOARD_COLUMNS.filter((c) => c !== column).map((c) => (
+            {BOARD_DISPLAY_COLUMNS.filter((c) => c !== displayColumnOf(column)).map((c) => (
               <DropdownMenuItem
                 key={c}
                 data-testid="card-move-target"

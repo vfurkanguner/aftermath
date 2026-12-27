@@ -5,15 +5,37 @@ import Foundation
 // `packages/contracts/src/board.ts`, tolerant as every mirror here (spec §3): an unknown column or
 // badge keeps the card, read neutrally; a card that doesn't decode is dropped, not the board.
 
-/// `BOARD_COLUMNS` with `BOARD_COLUMN_LABELS`.
-public enum BoardColumn: String, CaseIterable, Equatable, Sendable, Identifiable {
+/// `BOARD_DISPLAY_COLUMNS` with `BOARD_COLUMN_LABELS`: `review` and `test` unify into `Verify`.
+public enum BoardColumn: CaseIterable, Equatable, Hashable, Sendable, Identifiable, RawRepresentable {
     case backlog
     case todo
-    case inProgress = "in_progress"
-    case review
-    case test
+    case inProgress
+    case verify
     case merge
     case done
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "backlog": self = .backlog
+        case "todo": self = .todo
+        case "in_progress": self = .inProgress
+        case "review", "test": self = .verify
+        case "merge": self = .merge
+        case "done": self = .done
+        default: return nil
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .backlog: return "backlog"
+        case .todo: return "todo"
+        case .inProgress: return "in_progress"
+        case .verify: return "review"
+        case .merge: return "merge"
+        case .done: return "done"
+        }
+    }
 
     public var id: String { rawValue }
 
@@ -22,10 +44,17 @@ public enum BoardColumn: String, CaseIterable, Equatable, Sendable, Identifiable
         case .backlog: return "Backlog"
         case .todo: return "To do"
         case .inProgress: return "In progress"
-        case .review: return "Code Review"
-        case .test: return "Test (e2e)"
+        case .verify: return "Verify"
         case .merge: return "Merge"
         case .done: return "Done"
+        }
+    }
+
+    /// Whether a card's wire stage belongs to this column (`review` and `test` both live in `Verify`).
+    public func matches(wire: String) -> Bool {
+        switch self {
+        case .verify: return wire == "review" || wire == "test"
+        default: return wire == rawValue
         }
     }
 }
@@ -184,7 +213,7 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         case .starting:
             if liveKind == "setup" { return "Setting up e2e…" }
             if liveKind == "review" { return "Reviewing…" }
-            if column == BoardColumn.test.rawValue { return "Testing…" }
+            if column == "test" { return "Testing…" }
             return "Starting…"
         case .running: return "Running"
         case .needsApproval: return "Needs approval"
@@ -236,9 +265,9 @@ public struct BoardSnapshot: Decodable, Equatable, Sendable {
     }
 
     /// A column's cards in board order (the host's: column order, then rank). Goals 2: a goal is
-    /// never a card in a column (the header shows it).
+    /// never a card in a column (the header shows it). Unified Verify combines `review` and `test`.
     public func cards(in column: BoardColumn) -> [BoardCard] {
-        cards.filter { $0.column == column.rawValue && !$0.isGoal }
+        cards.filter { column.matches(wire: $0.column) && !$0.isGoal }
     }
 
     /// Cards with an attention flag, per column (the picker's badges).
@@ -259,7 +288,7 @@ public struct BoardSnapshot: Decodable, Equatable, Sendable {
     /// first with live work, else In progress.
     public var suggestedColumn: BoardColumn {
         if let c = BoardColumn.allCases.first(where: { attentionCount(in: $0) > 0 }) { return c }
-        if let c = BoardColumn.allCases.first(where: { col in cards.contains { $0.column == col.rawValue && $0.badge?.tone == .live } }) { return c }
+        if let c = BoardColumn.allCases.first(where: { col in cards.contains { col.matches(wire: $0.column) && $0.badge?.tone == .live } }) { return c }
         return .inProgress
     }
 }

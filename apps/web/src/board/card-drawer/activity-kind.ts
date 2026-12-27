@@ -39,6 +39,7 @@ const MOVED_TO: ReadonlyArray<readonly [string, IconName]> = [
   ["Backlog", "backlog"],
   ["To do", "todo"],
   ["In progress", "inProgress"],
+  ["Verify", "review"],
   ["Review", "review"],
   ["Code Review", "review"],
   ["Test", "test"],

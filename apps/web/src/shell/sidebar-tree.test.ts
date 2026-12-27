@@ -47,7 +47,7 @@ const boardCard = (
 describe("childState: the row says what the board card says", () => {
   // [case, thread, data-child-status, lamp, status word, danger tone, tooltip]
   const rows: ReadonlyArray<[string, Thread, string, string, string, boolean, string]> = [
-    ["reviewing", t("a", boardCard("review", "reviewing")), "reviewing", "running", "Reviewing", false, "Code Review · Reviewing"],
+    ["reviewing", t("a", boardCard("review", "reviewing")), "reviewing", "running", "Reviewing", false, "Verify · Reviewing"],
     [
       "review starting",
       t("a", boardCard("review", "starting", { liveKind: "review" })),
@@ -55,9 +55,9 @@ describe("childState: the row says what the board card says", () => {
       "queued",
       "Reviewing…",
       false,
-      "Code Review · Reviewing…",
+      "Verify · Reviewing…",
     ],
-    ["testing", t("a", boardCard("test", "starting", { liveKind: "test" })), "starting", "queued", "Testing…", false, "Test (e2e) · Testing…"],
+    ["testing", t("a", boardCard("test", "starting", { liveKind: "test" })), "starting", "queued", "Testing…", false, "Verify · Testing…"],
     ["running", t("a", { status: "running", ...boardCard("in_progress", "running") }), "running", "running", "Running", false, "In progress · Running"],
     ["starting", t("a", boardCard("in_progress", "starting", { liveKind: "first" })), "starting", "queued", "Starting…", false, "In progress · Starting…"],
     [
@@ -67,7 +67,7 @@ describe("childState: the row says what the board card says", () => {
       "failed",
       "Test error",
       true,
-      "Test (e2e) · Test error. Run tests again on the board",
+      "Verify · Test error. Run tests again on the board",
     ],
     [
       "tests failed",
@@ -104,19 +104,19 @@ describe("childState: the row says what the board card says", () => {
       "needs-you",
       "Rounds used up",
       false,
-      "Code Review · Rounds used up",
+      "Verify · Rounds used up",
     ],
-    ["review error", t("a", boardCard("review", "review-error")), "review-error", "failed", "Review error", true, "Code Review · Review error"],
+    ["review error", t("a", boardCard("review", "review-error")), "review-error", "failed", "Review error", true, "Verify · Review error"],
     ["to do", t("a", boardCard("todo", null)), "todo", "idle", "To do", false, "To do"],
     ["backlog", t("a", boardCard("backlog", null)), "backlog", "idle", "Backlog", false, "Backlog"],
     ["done", t("a", boardCard("done", null)), "done", "idle", "Done", false, "Done"],
-    ["review, nothing live", t("a", boardCard("review", null)), "review", "idle", "Code Review", false, "Code Review"],
-    ["test, nothing live", t("a", boardCard("test", null)), "test", "idle", "Test (e2e)", false, "Test (e2e). Run tests again on the board"],
+    ["review, nothing live", t("a", boardCard("review", null)), "review", "idle", "Verify", false, "Verify"],
+    ["test, nothing live", t("a", boardCard("test", null)), "test", "idle", "Verify", false, "Verify. Run tests again on the board"],
     // An older host sends no badge: the thread's status, then the stored attention.
-    ["old host: running", t("a", { status: "running", ...card("review", "failed") }), "running", "running", "Running", false, "Code Review · Running"],
-    ["old host: approval", t("a", { status: "awaiting-approval", ...card("test") }), "needs-approval", "needs-you", "Needs approval", false, "Test (e2e) · Needs approval"],
-    ["old host: attention", t("a", card("test", "test-error")), "test-error", "failed", "Test error", true, "Test (e2e) · Test error. Run tests again on the board"],
-    ["old host: quiet", t("a", card("review")), "review", "idle", "Code Review", false, "Code Review"],
+    ["old host: running", t("a", { status: "running", ...card("review", "failed") }), "running", "running", "Running", false, "Verify · Running"],
+    ["old host: approval", t("a", { status: "awaiting-approval", ...card("test") }), "needs-approval", "needs-you", "Needs approval", false, "Verify · Needs approval"],
+    ["old host: attention", t("a", card("test", "test-error")), "test-error", "failed", "Test error", true, "Verify · Test error. Run tests again on the board"],
+    ["old host: quiet", t("a", card("review")), "review", "idle", "Verify", false, "Verify"],
     ["no card", t("a"), "idle", "idle", "", false, ""],
   ];
   test.each(rows)("%s", (_n, thread, key, lamp, text, failed, tooltip) => {
@@ -136,13 +136,13 @@ describe("childState: the row says what the board card says", () => {
   });
   test("a badge update for a moved card shows the new column's label, not the stale snapshot's", () => {
     // The thread snapshot was taken in Review; the card-state update (badge plus the card's row)
-    // says Test (e2e) with a test error. Everything the row shows comes from that one update.
+    // says Verify (test sub-stage) with a test error. Everything the row shows comes from that one update.
     const stale = t("a", boardCard("review", null));
     const updated = t("a", { card: { ...stale.card!, column: "test", badge: "test-error", attention: "test-error" } });
-    expect(childState(stale).tooltip).toBe("Code Review");
+    expect(childState(stale).tooltip).toBe("Verify");
     const state = childState(updated);
     expect(state.text).toBe("Test error");
-    expect(state.tooltip).toBe("Test (e2e) · Test error. Run tests again on the board");
+    expect(state.tooltip).toBe("Verify · Test error. Run tests again on the board");
     // The Delete rule reads the same fresh column: a card moved out of To do is not deletable.
     const todo = t("b", boardCard("todo", null));
     expect(childDeletable(todo)).toBe(true);

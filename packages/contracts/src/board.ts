@@ -52,13 +52,31 @@ export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardCol
           ? "done"
           : asked;
 
-/** The UI label of each column, in sentence case. */
+/**
+ * The visible board columns in default order: Code Review and Test (e2e) are unified into a single
+ * `Verify` column (`id: "review"`), which runs parallel Tier 1 checks + Adaptive Review + (when
+ * required by risk policy) Golden E2E without splitting cards across two columns.
+ */
+export const BOARD_DISPLAY_COLUMNS = ["backlog", "todo", "in_progress", "review", "merge", "done"] as const;
+export type BoardDisplayColumn = (typeof BOARD_DISPLAY_COLUMNS)[number];
+
+/** Whether an internal engine stage belongs to the unified Verify column. */
+export const isVerifyStage = (column: BoardColumn): boolean => column === "review" || column === "test";
+
+/** The unified display column a card's internal engine stage belongs to (`test` → `review` / Verify). */
+export const displayColumnOf = (column: BoardColumn): BoardDisplayColumn => (column === "test" ? "review" : column);
+
+/** The internal engine stages rendered inside a unified display column. */
+export const stagesForDisplayColumn = (column: BoardDisplayColumn): readonly BoardColumn[] =>
+  column === "review" ? ["review", "test"] : [column];
+
+/** The UI label of each column, in sentence case. Both `review` and `test` live under `Verify`. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
   todo: "To do",
   in_progress: "In progress",
-  review: "Code Review",
-  test: "Test (e2e)",
+  review: "Verify",
+  test: "Verify",
   merge: "Merge",
   done: "Done",
 };
@@ -2142,9 +2160,9 @@ export const BoardColumns = Schema.Struct({
 });
 export type BoardColumns = typeof BoardColumns.Type;
 
-/** The fixed columns as `BoardColumnDef`s: each built-in column, counting as itself. */
+/** The default 6 board columns as `BoardColumnDef`s: `Verify` unifies the `review` and `test` stages. */
 export const defaultBoardColumns = (): ReadonlyArray<BoardColumnDef> =>
-  BOARD_COLUMNS.map((id) => ({ id, name: BOARD_COLUMN_LABELS[id], countsAs: id }));
+  BOARD_DISPLAY_COLUMNS.map((id) => ({ id, name: BOARD_COLUMN_LABELS[id], countsAs: id }));
 
 /** A column's action: its own, else its stage's. */
 export const columnActionOf = (def: Pick<BoardColumnDef, "action" | "countsAs">): BoardColumnAction =>
@@ -2152,8 +2170,9 @@ export const columnActionOf = (def: Pick<BoardColumnDef, "action" | "countsAs">)
 
 /**
  * The column a card sits in: its `columnId` while that column counts as the card's stage, else
- * the stage's first column. Undefined only when no column counts as the stage (never, for
- * columns `boardColumnsInvalid` accepts).
+ * the stage's first column. When `stage === "test"` on a unified-Verify board (no separate `test`
+ * column), falls back to the first `review` (`Verify`) column. Undefined only when no column
+ * covers the stage (never, for columns `boardColumnsInvalid` accepts).
  */
 export const resolveCardColumn = (
   columns: ReadonlyArray<BoardColumnDef>,
@@ -2161,11 +2180,13 @@ export const resolveCardColumn = (
   columnId: string | null | undefined,
 ): BoardColumnDef | undefined =>
   (columnId === null || columnId === undefined ? undefined : columns.find((c) => c.id === columnId && c.countsAs === stage)) ??
-  columns.find((c) => c.countsAs === stage);
+  columns.find((c) => c.countsAs === stage) ??
+  (stage === "test" ? columns.find((c) => c.countsAs === "review") : undefined);
 
 /**
  * Why `columns` cannot be a board's columns, or null when they can: ids unique and well formed,
- * names 1..`BOARD_COLUMN_NAME_MAX`, at least one column per stage, stages in board order
+ * names 1..`BOARD_COLUMN_NAME_MAX`, at least one column per required display stage (`test` is
+ * optional because `review` / Verify covers both `review` and `test`), stages in board order
  * (`countsAs` never goes back), a column with a built-in id counts as that column, actions in a
  * stage that runs them, prompts up to `PRESET_MAX_CHARS`, WIP in 1..`BOARD_COLUMN_WIP_MAX`, next
  * steps naming columns of the board, WIP only on the first Started column.
@@ -2191,7 +2212,7 @@ export const boardColumnsInvalid = (columns: ReadonlyArray<BoardColumnDef>): str
     if (c.prompt !== undefined && Array.from(c.prompt).length > PRESET_MAX_CHARS) return "prompt";
     if (c.agent !== undefined && (c.agent.model.trim() === "" || c.agent.model.length > 200)) return "agent";
   }
-  for (const stage of BOARD_COLUMNS) if (!columns.some((c) => c.countsAs === stage)) return "missing-stage";
+  for (const stage of BOARD_DISPLAY_COLUMNS) if (!columns.some((c) => c.countsAs === stage)) return "missing-stage";
   for (const c of columns) {
     if (c.onApproved !== undefined && !ids.has(c.onApproved)) return "next-step";
     if (c.onChangesRequested !== undefined && !ids.has(c.onChangesRequested)) return "next-step";

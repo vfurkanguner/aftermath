@@ -48,7 +48,7 @@ describe("templates", () => {
     for (const t of BOARD_TEMPLATES) expect(boardColumnsInvalid(t.columns), t.id).toBeNull();
     expect(templateOf(defaultBoardColumns(), false)).toBe("ship");
     expect(templateOf(BOARD_TEMPLATES[2]!.columns, true)).toBe("research");
-    expect(templateOf([...defaultBoardColumns().slice(0, 6), { id: "done", name: "Shipped", countsAs: "done" }], true)).toBeNull();
+    expect(templateOf([...defaultBoardColumns().slice(0, 5), { id: "done", name: "Shipped", countsAs: "done" }], true)).toBeNull();
   });
 
   test("a template is written only when the board does not have it; Ship code resets", () => {
@@ -59,7 +59,7 @@ describe("templates", () => {
   });
 
   test("the chain names the columns in order", () => {
-    expect(columnChain(BOARD_TEMPLATES[1]!.columns)).toBe("Triage → To do → Fix → Code Review → Test (e2e) → Merge → Done");
+    expect(columnChain(BOARD_TEMPLATES[1]!.columns)).toBe("Triage → To do → Fix → Verify → Merge → Done");
   });
 });
 

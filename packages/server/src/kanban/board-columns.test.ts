@@ -42,10 +42,10 @@ const run = <A>(body: (projectId: string) => Effect.Effect<A, unknown, SqlClient
   );
 };
 
-/** The fixed columns with a Security review after Code review and a Research column before In progress. */
+/** The fixed columns with a Security review after Verify and a Research column before In progress. */
 const custom = (): BoardColumnDef[] => {
   const cols: BoardColumnDef[] = defaultBoardColumns().map((c) =>
-    c.id === "review" ? { ...c, onApproved: "test", onChangesRequested: "research" } : c,
+    c.id === "review" ? { ...c, onApproved: "merge", onChangesRequested: "research" } : c,
   );
   cols.splice(2, 0, { id: "research", name: "Research", countsAs: "in_progress", action: "research", wip: 2 });
   cols.splice(cols.findIndex((c) => c.id === "review") + 1, 0, {
@@ -69,12 +69,12 @@ describe("landingColumnDefId", () => {
     expect(landingColumnDefId(cols, "review", null, "review")).toBeNull();
   });
   test("forward follows onApproved, back onChangesRequested, only where the engine sends the card", () => {
-    expect(landingColumnDefId(cols, "review", null, "test")).toBe("test");
+    expect(landingColumnDefId(cols, "review", null, "merge")).toBe("merge");
     expect(landingColumnDefId(cols, "review", null, "in_progress")).toBe("research");
     // Security review names no next step: the stage's first column.
     expect(landingColumnDefId(cols, "review", "security", "in_progress")).toBeNull();
     // A next step in another stage than the engine's target is ignored.
-    expect(landingColumnDefId(cols, "review", null, "merge")).toBeNull();
+    expect(landingColumnDefId(cols, "review", null, "test")).toBeNull();
   });
 });
 
@@ -108,7 +108,7 @@ describe("columns that wait, turn text, WIP", () => {
   test("an unreadable or invalid stored value is no columns", () => {
     expect(parseBoardColumns("{")).toBeNull();
     expect(parseBoardColumns(JSON.stringify([{ id: "x", name: "X", countsAs: "todo" }]))).toBeNull();
-    expect(parseBoardColumns(JSON.stringify(custom()))).toHaveLength(9);
+    expect(parseBoardColumns(JSON.stringify(custom()))).toHaveLength(8);
   });
 });
 
@@ -120,7 +120,7 @@ describe("writeBoardColumns", () => {
         expect(saved.custom).toBe(true);
         expect(saved.columns.find((c) => c.id === "security")?.prompt).toBe("Check {card.title}.");
         expect((yield* readBoardColumns(projectId)).map((c) => c.id)).toContain("security");
-        expect((yield* readAllBoardColumns).get(projectId)).toHaveLength(9);
+        expect((yield* readAllBoardColumns).get(projectId)).toHaveLength(8);
         const reset = yield* writeBoardColumns(projectId, []);
         expect(reset).toMatchObject({ custom: false, columns: defaultBoardColumns() });
         expect(Option.isNone(yield* Settings.get(boardColumnsKey(projectId)))).toBe(true);
@@ -130,7 +130,7 @@ describe("writeBoardColumns", () => {
   test("invalid columns fail and write nothing", async () => {
     await run((projectId) =>
       Effect.gen(function* () {
-        const err = yield* writeBoardColumns(projectId, custom().filter((c) => c.countsAs !== "test")).pipe(Effect.flip);
+        const err = yield* writeBoardColumns(projectId, custom().filter((c) => c.countsAs !== "merge")).pipe(Effect.flip);
         expect(err).toMatchObject({ _tag: "CardInvalid", reason: "board-columns" });
         expect(Option.isNone(yield* Settings.get(boardColumnsKey(projectId)))).toBe(true);
       }),
