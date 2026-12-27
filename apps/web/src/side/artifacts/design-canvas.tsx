@@ -212,7 +212,9 @@ export const useDesignTools = (): DesignTools => {
     setSpot: (next) => {
       setStickyState(null);
       setSpot(next);
-      if (next === null) setWriting(null);
+      // Another element is not written because the one before it was.
+      const picked = next?.picked;
+      setWriting((what) => (picked != null && what === `${next!.screenId} ${picked.target.selector}` ? what : null));
     },
     comment,
     openComment: (id) => {

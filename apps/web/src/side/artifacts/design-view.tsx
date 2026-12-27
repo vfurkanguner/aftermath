@@ -235,16 +235,32 @@ export function DesignView({
     pushNoticeToast("Copied the styles.");
   };
   const onElements = (act: "remove-element" | "duplicate-element"): void => {
-    styles.flush();
-    const all = fromTheEnd(elements, styles.seen);
-    const paths = pathsIn(all);
-    // The copies are taken: a drag or an arrow is about them.
-    const next = act === "remove-element" ? null : spotOf(all.map((t, i) => ({ ...t, target: { ...t.target, selector: paths[i]!.copy } })));
-    const before = tools.spot;
-    tools.setSpot(next);
-    void edits
-      .edit(all.map((t) => ({ do: act, screen: t.screenId, selector: t.target.selector })), undefined, { before: () => tools.setSpot(before), after: () => tools.setSpot(next) })
-      .then((ok) => !ok && tools.setSpot(before));
+    const { spot } = tools;
+    const asked = fromTheEnd(elements, styles.seen);
+    const since = refused.current;
+    const now = (): void => {
+      if (since !== refused.current) return;
+      styles.flush();
+      // Moved just before: the one that was meant, where it stands now.
+      const followed = asked.length === 1 ? movedTo(spot) : null;
+      const all = followed === null ? asked : [followed];
+      const paths = pathsIn(all);
+      // The copies are taken: a drag or an arrow is about them.
+      const next = act === "remove-element" ? null : spotOf(all.map((t, i) => ({ ...t, target: { ...t.target, selector: paths[i]!.copy } })));
+      const before = followed === null ? spot : spotOf(all);
+      // Keys that wait behind this one were about what is gone, or are about the copy.
+      if (next === null) refused.current++;
+      lately.current = next === null || all.length !== 1 ? null : { spots: new Set([...(followed === null ? [] : lately.current!.spots), spot, next]), to: pickedIn(next)[0]!, line: false };
+      tools.setSpot(next);
+      void edits
+        .edit(all.map((t) => ({ do: act, screen: t.screenId, selector: t.target.selector })), undefined, { before: () => tools.setSpot(before), after: () => tools.setSpot(next) })
+        .then((ok) => {
+          if (ok) return;
+          lately.current = null;
+          tools.setSpot(before);
+        });
+    };
+    ordering.current = ordering.current.then(now).catch(() => undefined);
   };
   /** Takes these elements, in Select. */
   const take = (all: readonly Taken[]): void => {
@@ -256,6 +272,7 @@ export function DesignView({
   /** Undo or redo; elements that may stand elsewhere then are let go. */
   const goBack = (way: () => boolean): void => {
     styles.flush();
+    lately.current = null;
     if (way() && elements.length > 0) tools.setSpot(null);
   };
   const near = async (t: Taken, how: Parameters<typeof askNear>[3]): Promise<Taken[]> => {
@@ -291,14 +308,16 @@ export function DesignView({
   };
   /** One order after the other: each is about where the one before it left the element. */
   const ordering = useRef<Promise<unknown>>(Promise.resolve());
-  const lately = useRef<{ readonly spot: typeof tools.spot; readonly to: Taken; /** By an arrow, one place on in its line. */ readonly line: boolean } | null>(null);
-  /** Groupings that were not stored: what was asked after one is about a page that is gone. */
+  const lately = useRef<{ /** Every selection since the first of these orders: a key may have been pressed on any. */ readonly spots: ReadonlySet<typeof tools.spot>; readonly to: Taken; /** By an arrow, one place on in its line. */ readonly line: boolean } | null>(null);
+  /** Where the one element of this selection stands now, when it was moved since. */
+  const movedTo = (spot: typeof tools.spot): Taken | null => (spot !== null && lately.current?.spots.has(spot) === true ? lately.current.to : null);
+  /** Groupings that were not stored, and removals: what was asked before one is about a page that is gone. */
   const refused = useRef(0);
   const order = (asked: Taken, by: number, copy: boolean, line = false): void => {
     if (by === 0 && !copy) return;
     const { spot } = tools;
     const since = refused.current;
-    ordering.current = ordering.current.then(() => (since === refused.current ? orderNow(lately.current?.spot === spot && spot !== null ? lately.current.to : asked, by, copy, spot, line) : undefined)).catch(() => undefined);
+    ordering.current = ordering.current.then(() => (since === refused.current ? orderNow(movedTo(spot) ?? asked, by, copy, spot, line) : undefined)).catch(() => undefined);
   };
   /** Until the page has it moved; what is stored follows by itself. */
   const orderNow = async (one: Taken, by: number, copy: boolean, spot: typeof tools.spot, line: boolean): Promise<void> => {
@@ -313,7 +332,8 @@ export function DesignView({
     // A copy stands where it was: one more of its kind before it, when it went on.
     const next = moved === null ? spotOf([one]) : spotOf([copy ? { ...moved, target: { ...moved.target, selector: pathOn(moved.target.selector, by > 0 ? 1 : 0) } } : moved]);
     const round = { before: () => tools.setSpot(spotOf([one])), after: () => tools.setSpot(next) };
-    lately.current = { spot, to: next === null ? one : pickedIn(next)[0]!, line };
+    const known = lately.current?.to === one ? lately.current.spots : [];
+    lately.current = { spots: new Set([...known, spot, next]), to: next === null ? one : pickedIn(next)[0]!, line };
     round.after();
     // The copy stands right after it: one more to pass on the way on.
     const all: DesignEdit[] = copy ? [{ do: "duplicate-element", ...about }, ...(by === 0 ? [] : [{ do: "move-element", ...about, selector: pathOn(about.selector, 0), by: by > 0 ? by + 1 : by } as const])] : [{ do: "move-element", ...about, by }];
@@ -354,7 +374,7 @@ export function DesignView({
         if (since !== refused.current) return;
         styles.flush();
         // Moved just before: from where it stands now.
-        const paths = (all.length === 1 && lately.current?.spot === spot ? [lately.current!.to] : all).map((t) => t.target.selector);
+        const paths = (all.length === 1 ? [movedTo(spot) ?? all[0]!] : all).map((t) => t.target.selector);
         const frame = frames.current.get(s!.id);
         const done = await previewGroup(frame, s!, how, paths, key);
         if (done === null || done === "no" || done.each.length >= TAKEN_MAX) {

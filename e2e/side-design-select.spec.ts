@@ -225,10 +225,38 @@ test("design-select-elements", async () => {
   await expect(rows).toHaveCount(2, { timeout: UI_MS });
   await expect(picked).toHaveCount(1);
 
+  // A held arrow goes on with the element it began on, while the page is drawn again under it.
+  await expect.poll(order, { timeout: UI_MS }).toEqual(["Day p", "Trail"]);
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Meta+d");
+  await expect(rows).toHaveCount(3, { timeout: UI_MS });
+  await page.keyboard.press("Meta+d");
+  await expect(rows).toHaveCount(4, { timeout: UI_MS });
+  await page.waitForTimeout(400);
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(40);
+  }
+  await expect.poll(order, { timeout: UI_MS }).toEqual(["Trail", "Day p", "Trail", "Trail"]);
+  // Moved and deleted at once: the one that was moved is gone.
+  await page.waitForTimeout(400);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Backspace");
+  await expect.poll(order, { timeout: UI_MS }).toEqual(["Day p", "Trail", "Trail"]);
+  for (let i = 0; i < 7; i++) await page.keyboard.press("Meta+z");
+  await expect.poll(order, { timeout: UI_MS }).toEqual(["Day p", "Trail"]);
+  await expect(picked).toHaveCount(1);
+
   // Copied and pasted after itself; Delete takes one away with the request box open.
   await page.waitForTimeout(400);
   // The clipboard is the Mac's: a test beside this one may write it in between.
+  // What it wrote is then in the request box, which has the keys until it is empty.
   await expect(async () => {
+    for (const box of await canvas.locator("textarea").all()) {
+      if ((await box.inputValue()) === "") continue;
+      await box.press("Meta+a");
+      await box.press("Backspace");
+    }
     await page.keyboard.press("Meta+c");
     await page.waitForTimeout(400);
     await page.keyboard.press("Meta+v");
