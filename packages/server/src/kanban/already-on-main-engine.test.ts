@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Option } from "effect";
@@ -11,6 +12,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
+import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -641,5 +643,117 @@ gitTest("AFT-605: Mark merged and close closes a hand-merged card in To do; one 
         expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("in_progress");
       }),
     "in_progress",
+  );
+});
+
+/*
+ * The rule-file gate on work already on main. A card turn can move the live main ref onto its own
+ * commit, so "already on main" never says the owner let the card's rule files through: every close
+ * as merged passes the diff gates, against the main the harness recorded, like any move into Done.
+ */
+const CARD_WORKFLOW = ".github/workflows/card.yml";
+
+/** The card commits a workflow of its own; main holds the commit, by a move nobody recorded. */
+const workflowOnMain = (r: Repo): string => {
+  mkdirSync(join(r.repo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(r.repo, CARD_WORKFLOW), "on: push\n");
+  git(r.repo, "add", CARD_WORKFLOW);
+  git(r.repo, "commit", "-qm", "card: workflow");
+  git(r.proj, "merge", "--ff-only", "-q", "aftermath/t");
+  return git(r.repo, "rev-parse", "HEAD");
+};
+
+/** The card is where it was, flagged for the owner with the file named, and nothing closed it. */
+const heldForOwner = (column: Cards.CardRow["column"]) =>
+  Effect.gen(function* () {
+    const card = Option.getOrNull(yield* Cards.get("card-1"));
+    expect([card?.column, card?.attention]).toEqual([column, "rule-file"]);
+    expect(card?.lastError).toContain(CARD_WORKFLOW);
+    const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+    expect(lines.some((l) => l.startsWith("Already on"))).toBe(false);
+  });
+
+gitTest("rule files: the owner's drag to Done of a card on main is held for the go-ahead", { timeout: 60_000 }, async () => {
+  await inReview("rule-drag", (r) => void workflowOnMain(r), (engine) =>
+    Effect.gen(function* () {
+      const err = yield* Effect.flip(
+        engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, actorIsOwner: false }),
+      );
+      expect(err).toMatchObject({ _tag: "CardInvalid", reason: "rule-file" });
+      yield* heldForOwner("review");
+    }),
+  );
+});
+
+gitTest("rule files: the owner's chat cannot move a card on main to Done past them", { timeout: 60_000 }, async () => {
+  await inReview("rule-chat", (r) => void workflowOnMain(r), (engine) =>
+    Effect.gen(function* () {
+      const err = yield* Effect.flip(
+        engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, agent: ownerChat("review") }),
+      );
+      expect(err).toMatchObject({ _tag: "AgentMoveRefused" });
+      expect((err as { message: string }).message).toContain(CARD_WORKFLOW);
+      yield* heldForOwner("review");
+    }),
+  );
+});
+
+gitTest("rule files: Mark merged and close is refused until the owner lets them through, then closes", { timeout: 60_000 }, async () => {
+  let repo: Repo | null = null;
+  await inReview("rule-menu", (r) => {
+    workflowOnMain(r);
+    repo = r;
+  }, (engine) =>
+    Effect.gen(function* () {
+      const refused = yield* engine.closeAlreadyMerged("card-1");
+      expect(refused.kind).toBe("refused");
+      expect(refused.kind === "refused" ? refused.reason : "").toContain(CARD_WORKFLOW);
+      yield* heldForOwner("review");
+      // The owner lets exactly this content through: the close goes on.
+      const sha256 = createHash("sha256").update(readFileSync(join(repo!.repo, CARD_WORKFLOW))).digest("hex");
+      yield* Cards.setRuleFilesAccepted("card-1", [{ path: CARD_WORKFLOW, sha256 }]);
+      expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
+      const card = Option.getOrNull(yield* Cards.get("card-1"));
+      expect([card?.column, card?.attention]).toEqual(["done", null]);
+    }),
+  );
+});
+
+gitTest("rule files: a card that only merged main's own workflow (recorded) still closes as merged", { timeout: 60_000 }, async () => {
+  let main: { readonly from: string; readonly to: string } | null = null;
+  await inReview(
+    "rule-mains",
+    (r) => {
+      // Main's workflow, not the card's; then the card's own fix, merged by hand.
+      mkdirSync(join(r.proj, ".github", "workflows"), { recursive: true });
+      writeFileSync(join(r.proj, ".github", "workflows", "deploy.yml"), "on: push\n");
+      git(r.proj, "add", ".github");
+      git(r.proj, "commit", "-qm", "owner: deploy workflow");
+      main = { from: r.baseSha, to: git(r.proj, "rev-parse", "HEAD") };
+      git(r.repo, "merge", "-q", "--no-edit", "main");
+      cardFix(r);
+      git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        const card = Option.getOrThrow(yield* Cards.get("card-1"));
+        yield* GitRefMoves.record({ projectId: card.projectId, ref: "refs/heads/main", oldSha: main!.from, newSha: main!.to, reason: "pull" });
+        yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, actorIsOwner: false });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
+      }),
+  );
+});
+
+gitTest("rule files: a review's start never closes a card on main past them; it stops at the gate", { timeout: 60_000 }, async () => {
+  await scenario(
+    "rule-review",
+    (r) => void workflowOnMain(r),
+    "review",
+    (r) => {
+      expect([r.card?.column, r.card?.attention]).toEqual(["review", "rule-file"]);
+      expect(r.card?.lastError).toContain(CARD_WORKFLOW);
+      expect(r.lines.some((l) => l.startsWith("Already on"))).toBe(false);
+    },
+    (card) => card?.column === "done" || card?.attention != null,
   );
 });

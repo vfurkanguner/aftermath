@@ -7,6 +7,14 @@
       "output": "Wrote card.txt",
       "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
     },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "git add -- 'card.txt' && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m \"the card\" -- 'card.txt' || true"
+      ]
+    },
     { "type": "text", "text": "Done, no verdict." }
   ]
 }

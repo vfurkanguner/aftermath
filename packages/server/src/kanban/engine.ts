@@ -4413,8 +4413,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * move to Done). A card in Code Review or Test closes as already merged only when the check a
      * Review or Test start makes holds (the base fetched and fast-forwarded first, then
      * `readCardAlreadyOnMain` from the card's recorded base, its regression test run on main for a
-     * bug card): to Done, no review, no test, no round spent. A card in Merge goes to the merge
-     * queue's own close (AFT-561). Anything else is refused with the reason.
+     * bug card): to Done, no review, no test, no round spent. Its change still passes the diff gates
+     * (`ownerMoveGate`): held, the card is flagged with what was found. A card in Merge goes to the
+     * merge queue's own close (AFT-561). Anything else is refused with the reason.
      */
     const closeAlreadyMerged = (cardId: string, opts?: { readonly runTest?: boolean }): Effect.Effect<CloseMergedResult> =>
       Effect.gen(function* () {
@@ -4436,6 +4437,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const base = w.baseRef === null ? "its base" : w.baseRef.replace(/^refs\/heads\//, "");
         if (outcome.kind === "no" || outcome.kind === "recheck") return refused(alreadyMergedRefusal(base));
         if (outcome.kind === "owner") return refused(outcome.message);
+        // C0 §3: Done's diff gates hold here too. A card turn can move the live main ref onto its own
+        // commit, so work "already on main" says nothing about the owner's go-ahead for its rule files.
+        const held = yield* ownerMoveGate(cardId);
+        if (held !== null) {
+          yield* withProject(
+            card.projectId,
+            Effect.gen(function* () {
+              const current = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+              if (current === null || current.column !== card.column || current.attention === "cancelled") return;
+              const flag = ownerRefusalAttention(held, liveRunOf(cardId) !== undefined);
+              if (flag !== null) yield* Cards.setAttention(cardId, flag, held.message).pipe(withDb);
+            }),
+          );
+          yield* changed(card.projectId);
+          return refused(held.message.replace(/\.$/, ""));
+        }
         const did = yield* withProject(
           card.projectId,
           Effect.suspend(() =>
@@ -5870,14 +5887,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (!stillStarting(run)) return;
         }
         // A branch that exists takes what landed on main first (outside every lock, bounded).
-        const worktree = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
-        if (worktree === null || !stillStarting(run)) return;
+        const updated = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
+        if (updated === null || !stillStarting(run)) return;
+        let worktree: WorktreeRow = updated;
         // Harness 2026-12-14: a Review or Test run of a card whose work is already on main (it
         // landed through another card): no turn, the card closes as already on main. AFT-581: its
         // own commits are read from git alone (`ownCommits`), never from the base the update moved.
         if (run.kind === "review" || run.kind === "test") {
           const onMain = yield* readCardAlreadyOnMain(run.cardId, worktree);
-          if (onMain.kind === "close" || onMain.kind === "owner") {
+          // C0 §3: only a change that passes the diff gates closes without the owner. They are read
+          // from the base the card had before the update above: that one moved it onto the live main,
+          // which a card turn can put on its own commit, leaving nothing to see. Held: the card keeps
+          // that earlier base (its go-ahead and its later moves read it too), and the run goes on to
+          // its own gate: a review stops there, a test before the card leaves Test.
+          const before: WorktreeRow = { ...worktree, baseSha: ensured.baseSha };
+          const held = onMain.kind === "close" && ownerMoveGateRefusal(yield* cardGates(run.cardId, before)) !== null;
+          if (held) {
+            yield* logRun(run.id, "already-on-main:held-by-gates");
+            if (worktree.baseSha !== before.baseSha) yield* Worktrees.setBaseSha(worktree.id, before.baseSha).pipe(withDb);
+            worktree = before;
+          }
+          if ((onMain.kind === "close" && !held) || onMain.kind === "owner") {
             yield* stopAlreadyOnMain(run, onMain);
             return;
           }
@@ -7804,7 +7834,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // AFT-581: the owner's move of a card in Code Review or Test to Done (a drag, or the owner's
         // chat) closes it as already merged when its work is already in the base: no review or
-        // approval is needed for work the base already holds. Otherwise the move goes on as before.
+        // approval is needed for work the base already holds, but the diff gates still are (a rule
+        // file needs the owner's go-ahead). Otherwise the move goes on as before.
         // The board's own drag comes as `local` (no actor); a remote viewer's only when it is the owner.
         const ownerAsks =
           agent !== undefined

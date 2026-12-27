@@ -2808,7 +2808,7 @@ test("owner-move-into-review-refused-with-uncommitted-work", async () => {
   await setWindowSize(e, WINDOW_WIDE);
   // The card's run writes card.txt and ends without committing it: with the pipeline on, the card
   // stays in In progress with the named reason instead of going to a review that cannot start.
-  const title = "pipe-approve dirtymove";
+  const title = "pipe-dirty move";
   const c = await rpcCard(e.page, e.projectId, title);
   await rpcMove(e.page, c.id, "in_progress", 0);
   await waitRuns(e, c.id, ["first:completed"]);
