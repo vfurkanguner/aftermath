@@ -1,3 +1,4 @@
+import { type MediaKind, mediaKindOf } from "@aftermath/contracts";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { riseIn } from "@/motion/small-motion";
 import { fileIconOf, formatBytes } from "./attachment-kind";
+import { MediaThumb, StoredThumb } from "./attachment-thumb";
 
 /**
  * A tag (`[Image #1]`) as a small inline chip: on a tray chip, in the `@` menu, and in a sent
@@ -57,9 +59,20 @@ function TextPreview({ file }: { file: File }) {
   );
 }
 
+/** What the chip draws of an item: an image or a video, by its file's own type, else by its kind. */
+const mediaOf = (item: TrayItem): MediaKind | null =>
+  mediaKindOf(item.file?.type ?? "") ?? (item.kind === "image" || item.kind === "video" ? item.kind : null);
+
 function Chip({ item, asks, onRemove, onAllow }: { item: TrayItem; asks: boolean; onRemove: () => void; onAllow: () => void }) {
   const failed = item.state === "error";
   const icon = fileIconOf(item.kind, item.name);
+  const media = failed || asks ? null : mediaOf(item);
+  const glyph = (
+    <span data-testid="attachment-icon" data-icon={icon} className={cn("shrink-0", failed ? "text-danger" : asks ? "text-status-warning" : "text-text-muted")}>
+      <Icon name={failed ? "error" : asks ? "warning" : icon} size="sm" weight={asks && !failed ? "fill" : "regular"} aria-hidden="true" />
+    </span>
+  );
+  const thumb = { name: item.name, testId: "attachment-thumb", className: "-ml-1 size-9 rounded-md", fallback: glyph };
   const detail =
     item.state === "uploading" ? (
       <span className="flex items-center gap-1">
@@ -89,9 +102,13 @@ function Chip({ item, asks, onRemove, onAllow }: { item: TrayItem; asks: boolean
         failed ? "border-danger" : asks ? "border-status-warning" : "border-transparent",
       )}
     >
-      <span data-testid="attachment-icon" data-icon={icon} className={cn("shrink-0", failed ? "text-danger" : asks ? "text-status-warning" : "text-text-muted")}>
-        <Icon name={failed ? "error" : asks ? "warning" : icon} size="sm" weight={asks && !failed ? "fill" : "regular"} aria-hidden="true" />
-      </span>
+      {media !== null && item.previewUrl !== "" ? (
+        <MediaThumb kind={media} src={item.previewUrl} {...thumb} />
+      ) : media !== null && item.attachmentId !== null ? (
+        <StoredThumb kind={media} attachmentId={item.attachmentId} {...thumb} />
+      ) : (
+        glyph
+      )}
       <span className="flex min-w-0 flex-col items-start">
         <span className="max-w-60 truncate text-ui-base font-medium text-text" title={item.name}>
           {item.name}
@@ -113,8 +130,10 @@ function Chip({ item, asks, onRemove, onAllow }: { item: TrayItem; asks: boolean
   );
   // On hover: the picture, or a text file's first lines, both from the local file (no round trip).
   const preview =
-    item.kind === "image" && item.previewUrl !== "" ? (
+    item.previewUrl !== "" && mediaOf(item) === "image" ? (
       <img src={item.previewUrl} alt={item.name} className="max-h-60 w-full rounded-md object-contain" />
+    ) : item.previewUrl !== "" ? (
+      <video src={item.previewUrl} aria-label={item.name} controls muted preload="metadata" className="max-h-60 w-full rounded-md" />
     ) : item.kind === "text" && item.file !== null ? (
       <TextPreview file={item.file} />
     ) : null;

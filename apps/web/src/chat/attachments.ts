@@ -19,7 +19,7 @@ export interface TrayItem {
   localId: string;
   name: string;
   size: number;
-  /** A `blob:` URL of the local file; empty for an attachment restored after a failed send. */
+  /** A `blob:` URL of a local image or video; empty for other files and for one taken back or restored. */
   previewUrl: string;
   /** The declared kind until the server judged the bytes, then the server's. */
   kind: AttachmentKind | null;
@@ -407,8 +407,9 @@ export function useAttachmentTray(
           localId: nextLocalId(),
           name: file.name,
           size: file.size,
-          // A blob URL only for what the chip shows as a thumbnail: an image.
-          previewUrl: kindOfFile(file) === "image" ? createPreviewUrl(file) : "",
+          // A blob URL only for what the chip shows as a thumbnail. By the type alone: a `.mov` the
+          // agent gets as a plain file is still a video to the owner.
+          previewUrl: mediaKindOf(file.type) === null ? "" : createPreviewUrl(file),
           kind: kindOfFile(file),
           file,
           secrets: [],

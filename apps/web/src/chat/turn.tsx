@@ -55,7 +55,8 @@ import { WorkCounts } from "./work-counts";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
 import { MessageEditor } from "./message-edit";
-import { JobEnded, JobFollowUp } from "./job-ended";
+import { JobEnded } from "./job-ended";
+import { NextSteps } from "./next-steps";
 import { MessageActions, TurnActions, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
 import { useAfterEdit, useEdit } from "./turn-editing";
@@ -810,7 +811,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               />
             ) : null}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
-            {running ? null : <JobFollowUp threadId={threadId} turn={turn} />}
+            {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>

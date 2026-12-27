@@ -1,13 +1,9 @@
 import type { EndedJob } from "@aftermath/contracts";
-import { useCallback, useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useState } from "react";
 import { Icon } from "@/components/ui/icon";
-import { send } from "@/data/store";
-import type { ThreadView, TurnView } from "@/data/thread-view";
-import { useThreadSelector } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { openInEditorLater } from "@/side/editor/open-later";
-import { endedLine, findOutWhy, jobToFollowUp, logInCheckout, runAgain } from "./job-text";
+import { endedLine, logInCheckout } from "./job-text";
 
 /*
  * A background job that ended, in its thread (Background-finished.dc.html): one quiet line, which
@@ -69,27 +65,6 @@ export function JobEnded({ threadId, job }: { threadId: string; job: EndedJob })
           {command ? <code className="font-mono text-ui-sm break-words text-text">{job.command}</code> : null}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-/** After the agent said what a failed job came to: ask why, or have it run again. The thread's last turn only. */
-export function JobFollowUp({ threadId, turn }: { threadId: string; turn: TurnView }) {
-  const job = useThreadSelector(threadId, useCallback((view: ThreadView) => (view.turns.at(-1)?.turnId === turn.turnId ? jobToFollowUp(view.turns) : null), [turn.turnId]));
-  const [sending, setSending] = useState(false);
-  if (job === null) return null;
-  const ask = (text: string): void => {
-    setSending(true);
-    void send(threadId, text).finally(() => setSending(false));
-  };
-  return (
-    <div data-testid="job-follow-up" className="mt-2 flex flex-wrap gap-2">
-      <Button size="sm" variant="primary" data-testid="job-find-out-why" disabled={sending} onClick={() => ask(findOutWhy(job))}>
-        Find out why
-      </Button>
-      <Button size="sm" variant="chip" data-testid="job-run-again" disabled={sending} onClick={() => ask(runAgain(job))}>
-        Run it again
-      </Button>
     </div>
   );
 }

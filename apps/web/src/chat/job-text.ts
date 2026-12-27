@@ -1,5 +1,4 @@
 import type { BackgroundJob, EndedJob } from "@aftermath/contracts";
-import type { TurnView } from "@/data/thread-view";
 
 /** What a background job is called: the agent's own few words, else its command. */
 export const jobTitle = (job: Pick<BackgroundJob, "title" | "command">): string => job.title ?? job.command;
@@ -50,22 +49,4 @@ const CHECKOUT_LOGS = "/.aftermath/jobs/";
 export const logInCheckout = (logFile: string | undefined): string | null => {
   const at = logFile?.lastIndexOf(CHECKOUT_LOGS) ?? -1;
   return logFile === undefined || at === -1 ? null : logFile.slice(at + 1);
-};
-
-const FAILED: ReadonlySet<EndedJob["state"]> = new Set(["failed", "died", "cut"]);
-
-/**
- * The failed job the thread's end is about: the last one to end, in its last turn, or in the one
- * before when the last is the agent's own report on it (no message of the owner's since).
- */
-export const jobToFollowUp = (turns: ReadonlyArray<Pick<TurnView, "state" | "parts" | "userText" | "userAttachments">>): EndedJob | null => {
-  const last = turns.at(-1);
-  if (last === undefined || last.state === "running" || last.state === "failed") return null;
-  const jobOf = (turn: typeof last | undefined): EndedJob | null => {
-    const part = turn?.parts.findLast((p) => p.kind === "notice" && p.job !== undefined);
-    return part?.kind === "notice" ? (part.job ?? null) : null;
-  };
-  const report = last.userText === "" && last.userAttachments.length === 0;
-  const job = jobOf(last) ?? (report ? jobOf(turns.at(-2)) : null);
-  return job !== null && FAILED.has(job.state) ? job : null;
 };

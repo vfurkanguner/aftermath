@@ -1,10 +1,8 @@
 import type { EndedJob } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { endedLine, jobToFollowUp, logInCheckout, runningFor, tookText } from "./job-text";
+import { endedLine, logInCheckout, runningFor, tookText } from "./job-text";
 
 const job = (patch: Partial<EndedJob> = {}): EndedJob => ({ id: "j1", kind: "board", command: "pnpm test", title: "Checkout test", state: "failed", ranMs: 268_000, ...patch });
-const turn = (patch: Record<string, unknown> = {}) => ({ state: "completed" as const, parts: [], userText: "Test it", userAttachments: [], ...patch });
-const ended = (j: EndedJob) => ({ kind: "notice" as const, seq: 1, text: "", job: j });
 
 describe("a background job in words", () => {
   test("its line names it as the agent did, else by its command", () => {
@@ -26,22 +24,5 @@ describe("a background job in words", () => {
     expect(logInCheckout("/Users/ada/shop/.aftermath/jobs/a.log")).toBe(".aftermath/jobs/a.log");
     expect(logInCheckout("/private/tmp/claude/a.output")).toBeNull();
     expect(logInCheckout(undefined)).toBeNull();
-  });
-});
-
-describe("the way on after a failed job", () => {
-  test("offered on the agent's own report, not after the owner wrote again", () => {
-    const failed = turn({ parts: [ended(job())] });
-    expect(jobToFollowUp([failed])?.id).toBe("j1");
-    expect(jobToFollowUp([failed, turn({ userText: "" })])?.id).toBe("j1");
-    expect(jobToFollowUp([failed, turn({ userText: "" , state: "running" })])).toBeNull();
-    expect(jobToFollowUp([failed, turn()])).toBeNull();
-  });
-
-  test("never for one that went well or that the owner stopped", () => {
-    expect(jobToFollowUp([turn({ parts: [ended(job({ state: "done" }))] })])).toBeNull();
-    expect(jobToFollowUp([turn({ parts: [ended(job({ state: "stopped" }))] })])).toBeNull();
-    // The last job decides.
-    expect(jobToFollowUp([turn({ parts: [ended(job()), ended(job({ id: "j2", state: "done" }))] })])).toBeNull();
   });
 });

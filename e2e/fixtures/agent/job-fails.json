@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "turnTool", "server": "aftermath-jobs", "tool": "board_run_job", "input": { "command": "sleep 1; echo no such port; exit 3" } }, { "type": "text", "text": "The job runs on its own." }] }

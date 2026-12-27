@@ -1,8 +1,7 @@
-import { type MediaSource, type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
+import { type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
-import { useMemo } from "react";
-import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
+import { StoredThumb } from "./attachment-thumb";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -27,42 +26,16 @@ const preview = (text: string): string => text.split(/\r?\n/).find((l) => l.trim
 const THUMBS_MAX = 3;
 const THUMB_CLASS = "size-6 shrink-0 overflow-hidden rounded-sm ring-1 ring-inset ring-border";
 
-/**
- * One attachment of a queued message, at row height: an image as its thumbnail (granted like any
- * attachment: a pending one is its uploader's), a video or any other file as its kind's icon tile. Until the grant arrives,
- * or if it never does, the tile shows the kind's icon.
- */
+/** One attachment of a queued message, at row height: an image or a video as its thumbnail, any other file (or one still loading) as its kind's icon. */
 function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
-  const isImage = attachment.kind === "image";
-  const source = useMemo(
-    (): MediaSource | null => (isImage ? { kind: "attachment", attachmentId: attachment.id } : null),
-    [isImage, attachment.id],
-  );
-  const grant = useMediaGrant(source);
-  if (isImage && grant.state === "ready") {
-    return (
-      <img
-        data-testid="queued-message-thumb"
-        data-kind="image"
-        src={grant.src}
-        alt={attachment.name}
-        title={attachment.name}
-        onError={() => source !== null && mediaLoadFailed(source, grant.src)}
-        className={`${THUMB_CLASS} object-cover`}
-      />
-    );
-  }
-  const glyph = isImage ? "image" : attachment.kind === "video" ? "video" : fileIconOf(attachment.kind, attachment.name);
-  return (
-    <span
-      data-testid="queued-message-thumb"
-      data-kind={attachment.kind}
-      title={attachment.name}
-      className={`${THUMB_CLASS} flex items-center justify-center bg-surface-2 text-text-muted`}
-    >
+  const { kind, name } = attachment;
+  const glyph = kind === "image" ? "image" : kind === "video" ? "video" : fileIconOf(kind, name);
+  const tile = (
+    <span data-testid="queued-message-thumb" data-kind={kind} title={name} className={`${THUMB_CLASS} flex items-center justify-center bg-surface-2 text-text-muted`}>
       <Icon name={glyph} size="sm" aria-hidden="true" />
     </span>
   );
+  return kind === "image" || kind === "video" ? <StoredThumb kind={kind} attachmentId={attachment.id} name={name} testId="queued-message-thumb" className={THUMB_CLASS} fallback={tile} /> : tile;
 }
 
 const ROW_BUTTON_CLASS = "shrink-0 text-text-muted hover:text-text";
