@@ -171,6 +171,25 @@ test("an agent shares and stops sharing, in its own project only", () =>
     }),
   ));
 
+test("an agent sets who a link opens for only as told, and invites nobody", () =>
+  run((env) =>
+    Effect.gen(function* () {
+      const a = yield* page(env, "a");
+      const access = Effect.map(env.shares.sharing(a.id), (s) => s.access);
+      expect((yield* env.tool("artifact_share", { artifact: a.id, access: "bo@example.com" })).isError).toBe(true);
+      expect(env.links()).toBe(0);
+      expect((yield* env.tool("artifact_share", { artifact: a.id })).text).toContain("owner alone");
+      expect(yield* access).toBe("invited");
+      expect((yield* env.tool("artifact_share", { artifact: a.id, access: "anyone", add: "bo@example.com" })).text).toContain("anyone with the link");
+      expect(yield* env.shares.sharing(a.id)).toMatchObject({ access: "anyone", people: [] });
+      // No organization to open it for: said beside the link, and nothing changed.
+      expect((yield* env.tool("artifact_share", { artifact: a.id, access: "organization" })).text).toMatch(/https?:.*\n.*NOT be changed.*no organization/);
+      expect(yield* access).toBe("anyone");
+      expect((yield* env.tool("artifact_share", { artifact: a.id, access: "invited" })).isError).toBe(false);
+      expect(yield* access).toBe("invited");
+    }),
+  ));
+
 test("a new link opens for nobody else, and who it opens for is read and changed on the account's server", () =>
   run((env) =>
     Effect.gen(function* () {
