@@ -755,6 +755,16 @@ describe("cloud hosts: what a sleeping host costs", () => {
 });
 
 describe("cloud hosts: a run the client cuts off", () => {
+  it("a create cut off before it stored the address: the host's first report completes it, without waiting for the tick", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    t.w.sqlite.prepare("UPDATE cloud_hosts SET volume_id = NULL, machine_id = NULL, public_host = NULL WHERE id = ?").run(host.hostId);
+    expect((await t.beat(t.controlToken())).status).toBe(200);
+    const after = await t.host(host.hostId);
+    expect(after.state).toBe("running");
+    expect(after.endpoint).toMatch(/^wss:\/\//);
+  });
+
   it("a create cut off after the provider made the host: the host reports in and the tick adopts it, so it sleeps", async () => {
     const t = await world();
     t.w.deferred.cutOff = true;

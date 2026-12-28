@@ -596,6 +596,10 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
       .bind(ctx.nowS, nextWakeAt ?? null, body.active ? 1 : 0, ctx.nowS, up ? 1 : 0, up ? 1 : 0, up ? 1 : 0, ctx.nowS, up ? 1 : 0, ctx.nowS, noisePub ?? null, row.id),
   );
   await db.batch(statements);
+  // A new server takes longer than the runtime lets its creation run past the answer, so its address is
+  // often not stored yet: its first report completes it, not the next tick (nobody can connect until then).
+  const provider = ctx.cloud;
+  if (row.volume_id === null && provider !== null) ctx.defer(async () => adopt(db, row.id, await provider.find(row.id)).catch(() => undefined));
 
   return json(200, {
     hostId: row.id,
@@ -647,6 +651,16 @@ export const SNAPSHOTS_PER_HOST = 3;
 /** A creation cut off this long ago (no volume stored) is finished or undone by the tick. */
 export const CREATE_GRACE_S = 5 * 60;
 
+/** Stores what the provider has for a host whose creation was cut off before it could. */
+const adopt = async (db: D1Database, id: string, found: Awaited<ReturnType<CloudProvider["find"]>>): Promise<boolean> => {
+  if (found.volumeId === null || found.machineId === null) return false;
+  await db
+    .prepare("UPDATE cloud_hosts SET volume_id = ?, machine_id = ?, public_host = COALESCE(?, public_host) WHERE id = ? AND volume_id IS NULL")
+    .bind(found.volumeId, found.machineId, found.publicHost, id)
+    .run();
+  return true;
+};
+
 /**
  * Finishes or undoes what an interrupted run left (the runtime cancels a deferred run when the
  * client goes): a removal is tried again; a host whose creation never stored its volume is matched
@@ -671,13 +685,7 @@ const reconcile = async (env: Env, provider: CloudProvider, nowS: number): Promi
     } catch {
       continue; // the provider did not answer: next tick
     }
-    if (found.volumeId !== null && found.machineId !== null) {
-      await db
-        .prepare("UPDATE cloud_hosts SET volume_id = ?, machine_id = ?, public_host = COALESCE(?, public_host) WHERE id = ?")
-        .bind(found.volumeId, found.machineId, found.publicHost, row.id)
-        .run();
-      continue;
-    }
+    if (await adopt(db, row.id, found)) continue;
     await provider.destroy(anyRef(row)).catch(() => undefined);
     await setState(db, row.id, "failed", "It was not created (the request was cut off). Remove it and try again.", nowS);
   }
