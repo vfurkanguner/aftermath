@@ -1376,7 +1376,7 @@ export const startServer = (
         managed: controlToken() !== undefined,
         projectsFolder: () => cloneFolder(homedir()),
         wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
-        hostName: (hostId) => machines.snapshot.pipe(Effect.map((all) => all.find((m) => m.id === hostId)?.name ?? null), Effect.orElseSucceed(() => null)),
+        hostName: (hostId) => machines.nameNow(hostId).pipe(Effect.orElseSucceed(() => null)),
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,

@@ -1,4 +1,4 @@
-import { type EventBody, type MoveAway } from "@aftermath/contracts";
+import { type ApprovalRequest, type EventBody, type MoveAway } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -8,6 +8,8 @@ import { SqlClient } from "effect/sql";
  */
 
 const LINE_MAX = 160;
+/** Requests longer than this together (a big file to write) are not sent along: they are answered on that machine. */
+const ASKS_MAX = 128 * 1024;
 
 /** The first line that says something, without its Markdown marks. */
 export const firstLine = (text: string): string | null => {
@@ -40,8 +42,12 @@ export const awayState = (threadId: string, status: Status, waiting: boolean) =>
         WHERE r.thread_id = ${threadId} AND r.type = 'approval-request'
           AND NOT EXISTS (SELECT 1 FROM messages v WHERE v.thread_id = r.thread_id AND v.type = 'approval-resolved'
             AND json_extract(v.body, '$.requestId') = json_extract(r.body, '$.requestId'))
-        ORDER BY r.seq DESC LIMIT 1`;
-      return { state: "asking", line: rows[0] === undefined ? null : askLine(JSON.parse(rows[0].body) as never) } satisfies MoveAway;
+        ORDER BY r.seq`;
+      // Read back as stored, through the event's own schema where the other machine reads it.
+      const asks = rows.map((r) => JSON.parse(r.body) as typeof ApprovalRequest.Type);
+      const last = asks.at(-1);
+      const small = rows.reduce((n, r) => n + r.body.length, 0) <= ASKS_MAX;
+      return { state: "asking", line: last === undefined ? null : askLine(last), ...(last !== undefined && small ? { asks } : {}) } satisfies MoveAway;
     }
     // The last answer: the text parts of the newest turn that wrote any, its last part.
     const texts = yield* sql<{ text: string }>`SELECT json_extract(body, '$.text') AS text FROM messages

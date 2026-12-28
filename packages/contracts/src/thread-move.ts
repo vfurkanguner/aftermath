@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { BOARD_COLUMNS } from "./board.js";
 import { AgentId, MovePeer, PermissionMode, SANDBOX_MODES, THREAD_ORIGINS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
+import { ApprovalAnswer, ApprovalRequest } from "./events.js";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design.md): an idle thread (with its sub-chats, its card,
@@ -245,6 +246,8 @@ export const MoveAway = Schema.Struct({
   state: Schema.Literals(MOVE_AWAY_STATES),
   /** Its question, else the first line of its last answer. */
   line: Schema.NullOr(Schema.String),
+  /** `asking`: what waits there for an answer, oldest first. Absent from an older host, or when too big to send. */
+  asks: Schema.optionalKey(Schema.Array(ApprovalRequest)),
 });
 export type MoveAway = typeof MoveAway.Type;
 
@@ -391,11 +394,7 @@ export const MOVE_COPY = {
   },
   /** A thread that was sent to work elsewhere, on its copy here. */
   there: {
-    cloud: "Working in the cloud",
-    other: "Working on {name}",
-    note: "You can close your Mac",
-    doneCloud: "Done in the cloud",
-    doneOther: "Done on {name}",
+    bringBack: "Bring back to this Mac",
     asking: "{agent} needs your answer",
     failed: "It stopped before it was done",
     answer: "Answer",
@@ -560,6 +559,12 @@ export const ThreadMoveRpcs = RpcGroup.make(
   /** Stops what a thread does on another machine, from the copy here. */
   Rpc.make("StopMovedThread", {
     payload: { threadId: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  /** Answers what a thread asks on another machine (`MoveAway.asks`), from the copy here. */
+  Rpc.make("AnswerMovedThread", {
+    payload: { threadId: Schema.String, ...ApprovalAnswer.fields },
     success: Schema.Void,
     error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
   }),

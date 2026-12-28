@@ -4,7 +4,8 @@ import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Account, type MoveAway, type MovePeer, ThreadMoveRefused } from "@aftermath/contracts";
-import { Context, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
+import { randomBytes } from "node:crypto";
+import { Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import type { AccountServiceShape } from "../accounts/account-service.js";
@@ -57,6 +58,8 @@ interface Machine {
   readonly sent: { threadId: string; text: string; attachments: ReadonlyArray<string> }[];
   /** What a thread says it does (`awayState`). */
   readonly away: Map<string, MoveAway>;
+  /** What its threads' questions were answered (`respondToApproval`). */
+  readonly answered: { threadId: string; requestId: string; decision: string }[];
   /** Threads whose cut turn went on here again. */
   readonly continued: string[];
 }
@@ -81,6 +84,8 @@ const run = <A, E>(m: Machine, e: Effect.Effect<A, E, SqlClient.SqlClient>) => E
 const callerFrom = (name: string): RemoteCaller => ({ deviceId: `dev-${name}`, accountId: `acc-${name}`, name, isOwner: true }) as RemoteCaller;
 
 /** The other machine's routes as `PeerHttp` (what `client.ts` does over a link). */
+/** How long each uploaded slice takes (a slow line). */
+let uploadDelay = 0;
 const peerHttp = (from: string, to: string): PeerHttp => {
   const caller = callerFrom(from);
   const routes = () => routesOf.get(to)!;
@@ -138,6 +143,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     },
     upload: async (path, file, offset, length) => {
       const { id, rest } = split(path);
+      if (uploadDelay > 0) await new Promise((r) => setTimeout(r, uploadDelay));
       const input = length === 0 ? createReadStream("/dev/null") : createReadStream(file, { start: offset, end: offset + length - 1 });
       const a = await Effect.runPromise(routes().inPut(id!, rest!, offset, input));
       return { status: a.status, body: a.body ?? null };
@@ -181,8 +187,12 @@ const accountsFor = (configDir: string, work: string): AccountServiceShape => {
       const a = all.find((x) => x.id === id)!;
       return Effect.succeed({ ...a, status: signedOutDirs.has(a.configDir ?? "") ? "needs-login" : "ok" });
     },
+    cliMissing: (id: string) => noCli.has(id),
   } as unknown as AccountServiceShape;
 };
+
+/** Accounts whose agent is not installed. */
+const noCli = new Set<string>();
 
 /** Machines nobody reaches, and those asked to wake. */
 const awayHosts = new Set<string>();
@@ -199,6 +209,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
   const sent: Machine["sent"] = [];
   const away: Machine["away"] = new Map();
   const continued: string[] = [];
+  const answered: Machine["answered"] = [];
   const withSql = <A, E>(e: Effect.Effect<A, E, SqlClient.SqlClient>) => e.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const activity = await Effect.runPromise(PubSub.unbounded<ThreadActivity>());
   const busy = new Set<string>();
@@ -227,6 +238,8 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
     addProject: (path: string) => withSql(Projects.insertOrGet({ name: path.split("/").at(-1)!, path })),
     workspaceChanged: Effect.void,
     activity: Stream.fromPubSub(activity),
+    respondToApproval: (threadId: string, requestId: string, decision: string) =>
+      requestId === "gone" ? Effect.fail({ _tag: "ApprovalNotPending" }) : Effect.sync(() => void answered.push({ threadId, requestId, decision })),
     addTurnPrompt: () => {},
   } as unknown as ChatServiceShape;
   const configDir = join(dir, "claude");
@@ -248,7 +261,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
   const moves = await make();
   reopened.set(name, make);
   routesOf.set(name, moves.routes);
-  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, away, continued };
+  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, away, continued, answered };
 };
 
 /**
@@ -461,6 +474,22 @@ moveTest("push: A moves its own thread to B (a host that never dials A)", async 
   expect(titled[0]?.n).toBe(1);
 });
 
+moveTest("a big thread's upload shows how far it is while it runs, not only at its end", async () => {
+  const { threadId, path } = await worktreeChat("push-big");
+  writeFileSync(join(path, "big.bin"), randomBytes(20 * 1024 * 1024));
+  uploadDelay = 400;
+  const seen: number[] = [];
+  const watching = Effect.runFork(Stream.runForEach(A.moves.watch, (list) => Effect.sync(() => void seen.push(...list.filter((m) => m.threadId === threadId && m.bytesTotal > 0).map((m) => m.bytesDone / m.bytesTotal)))));
+  try {
+    const { moveId } = await Effect.runPromise(A.moves.moveTo(threadId, "host-B"));
+    await until("A's commit", async () => (await moveState(A, moveId, "out")) === "committed", 20_000);
+    expect(seen.filter((x) => x > 0 && x < 1).length).toBeGreaterThan(0);
+  } finally {
+    uploadDelay = 0;
+    await Effect.runPromise(Fiber.interrupt(watching));
+  }
+}, 30_000);
+
 test("an imported move is not cancelled on the target: only the source may undo it", async () => {
   const moveId = "0f1e2d3c-4b5a-4968-8776-655443322110";
   const imported = { projectId: B.projectId, projectRoot: B.repo, threadIds: ["t-imported"], rootThreadId: "t-imported", cardId: null, applied: null, tipSha: null, attachmentFiles: [] };
@@ -614,6 +643,13 @@ test("a target signed in answers ready; an agent without accounts is never refus
   } finally {
     signedOutDirs.delete(B.configDir);
   }
+  // Not installed there: its check says nothing, and it is not signed in either.
+  noCli.add("claude-default");
+  try {
+    expect(await ready("claude")).toEqual({ status: 200, body: { signedIn: false } });
+  } finally {
+    noCli.delete("claude-default");
+  }
 });
 
 test("a target without the project refuses after the transfer; the source unfreezes", async () => {
@@ -696,6 +732,24 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     // A message written on the copy goes to it.
     await Effect.runPromise(A.moves.message("first", "and this"));
     expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and this" });
+
+    // What it asks there comes with it, and the answer given on the copy goes back.
+    const ask = { type: "approval-request" as const, requestId: "r1", toolCallId: "c1", toolName: "Bash", input: { command: "ls" }, reason: "ask-mode" as const, path: null, allowAlways: true };
+    C.away.set(there, { state: "asking", line: "Wants to use Bash", asks: [ask] });
+    const awayNow = async () => (await Effect.runPromise(A.moves.watch.pipe(Stream.runHead, Effect.map(Option.getOrThrow)))).find((v) => v.threadId === "first")?.away;
+    await until("its question", async () => (await awayNow())?.asks?.[0]?.requestId === "r1");
+    expect((await awayNow())?.asks).toEqual([ask]);
+    await Effect.runPromise(A.moves.answer("first", { requestId: "r1", decision: "approve" }));
+    expect(C.answered).toEqual([{ threadId: there, requestId: "r1", decision: "approve" }]);
+    // One this app can't show (a newer host's): its line alone, and the thread is still followed.
+    C.away.set(there, { state: "asking", line: "Something new", asks: [{ ...ask, reason: "new-reason" as never }] });
+    await until("the line of a newer question", async () => (await awayNow())?.line === "Something new");
+    expect((await awayNow())?.asks).toBeUndefined();
+    C.away.set(there, { state: "working", line: null });
+    await until("at work again", async () => (await awayNow())?.state === "working");
+    expect((await awayNow())?.asks).toBeUndefined();
+    // Answered meanwhile in that machine's own window: no error here.
+    await Effect.runPromise(A.moves.answer("first", { requestId: "gone", decision: "deny" }));
 
     // A second one finds the project; it waits until its agent is signed in there.
     await rootThread("second");

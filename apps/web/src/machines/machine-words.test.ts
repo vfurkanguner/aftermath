@@ -65,6 +65,15 @@ describe("machine words", () => {
       cloud: { state, detail, limitsReached: [] },
     });
 
+    it("a running host this Mac let go of is online, never unknown; one being dialed is connecting", () => {
+      const running: Machine = { ...cloud("running"), state: "unknown", lastSeenAt: "2026-12-12T09:00:00Z" };
+      expect(stateBadge(running).text).toBe("Online");
+      expect(machineSubtitle(running, NOW)).toBe("Cloud host");
+      expect(stateBadge({ ...running, connecting: true })).toEqual({ text: "Connecting…", tone: "info", icon: "spinner", motion: "spin" });
+      expect(stateBadge({ ...running, problem: "identity-changed" }).text).toBe("Unknown");
+      expect(stateBadge({ ...base, state: "unknown", connecting: true }).text).toBe("Connecting…");
+    });
+
     it("a sleeping host offers Wake, a failed wake Try again; waking or failed hosts are never opened", () => {
       expect(primaryAction(cloud("asleep"))).toBe("wake");
       expect(primaryAction({ ...cloud("asleep"), connected: false })).toBe("wake");

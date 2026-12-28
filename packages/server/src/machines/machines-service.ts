@@ -54,7 +54,7 @@ import { diagnose, type NetworkProbe, type Probes } from "./diagnosis.js";
 import { makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
 import { healthNotices, measureHealth } from "./health.js";
-import { activityOfWorkspace, machineState, type ObservedActivity, problemOf } from "./state.js";
+import { isConnecting, activityOfWorkspace, machineState, type ObservedActivity, problemOf } from "./state.js";
 import { belowMinimumVersion, type TeamPolicy } from "@aftermath/contracts";
 
 /*
@@ -220,6 +220,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.runFork(withSql(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE paired_hosts SET last_seen_at = ${at} WHERE host_id = ${hostId}`)).pipe(Effect.ignore));
   };
 
+  /** A managed host reports its container's id as its name: the control plane's is the one the owner gave it. */
+  const nameOf = (row: PairedRow, control: CloudHostRow | undefined): string => {
+    const name = control?.name;
+    if (name === undefined || name === "" || name === row.name) return row.name;
+    Effect.runFork(withSql(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE paired_hosts SET name = ${name} WHERE host_id = ${row.hostId}`)).pipe(Effect.ignore));
+    return name;
+  };
+
   /** The control plane's view (read at most every 15 s; it never reaches a host). */
   const readCloud = (force: boolean) =>
     deps.cloud === undefined ? Effect.succeed(new Map<string, CloudHostRow>() as ReadonlyMap<string, CloudHostRow>) : Effect.promise(() => deps.cloud!.gate.hosts(force));
@@ -251,19 +259,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const via = link?.via();
       const health = link?.health();
       const control = cloud.get(row.hostId);
+      const observed = { link: linkState, activity: link?.activity(), dialFailed: link?.dialFailed(), asleep: control !== undefined && control.state !== "running" };
       const said = link?.capabilities();
       if (said !== undefined) lastCapabilities.set(row.hostId, said);
       return {
         id: row.hostId,
         kind: row.kind,
-        name: row.name,
-        state: machineState({
-          kind: row.kind,
-          link: linkState,
-          activity: link?.activity(),
-          asleep: control !== undefined && control.state !== "running",
-          everSeen: row.lastSeenAt !== null || online,
-        }),
+        name: nameOf(row, control),
+        state: machineState({ kind: row.kind, ...observed, everSeen: row.lastSeenAt !== null || online }),
         route: online && via !== undefined ? via : null,
         routes: kindsOf([...routes, ...learned]),
         // Cloud 2: what the host itself measured, over its live link (none while it is not online).
@@ -272,6 +275,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         problem: problemOf(linkState),
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,
+        ...(isConnecting(observed) ? { connecting: true } : {}),
         cloud: cloudStatusOf(control),
         ...withCapabilities(lastCapabilities.get(row.hostId)),
       };
@@ -306,7 +310,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           id: d.hostId,
           // The route names its kind (`?kind=`); one the control plane lists is a cloud host whatever its route says.
           kind: control !== undefined ? "cloud" : direct === undefined ? "mac" : direct.kind,
-          name: d.name,
+          name: control?.name || d.name,
           state: control !== undefined && control.state !== "running" ? "asleep" : "unknown",
           route: null,
           routes: direct === undefined ? ["lan"] : ["direct"],
@@ -319,6 +323,13 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       });
     return [mine, ...paired, ...listed, ...controlOnly];
   });
+
+  /** The machine's name; null: not one of this account's. A cloud host bought a moment ago is not in the list yet, so it is asked for. */
+  const nameNow = (machineId: string) =>
+    Effect.gen(function* () {
+      const listed = (yield* snapshot).find((m) => m.id === machineId);
+      return listed?.name ?? (yield* readCloud(true)).get(machineId)?.name ?? null;
+    });
 
   /** The list, at once and on every change; holds the links of Macs and own servers meanwhile. */
   const watch: Stream.Stream<readonly Machine[]> = Stream.callback<readonly Machine[]>((queue) =>
@@ -790,7 +801,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, nameNow, connect, wake, createCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

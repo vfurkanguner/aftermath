@@ -7,6 +7,7 @@ import { dbBoundary } from "../handlers/chat.js";
 import { currentRemote } from "./caller.js";
 import { cloneRepo } from "./clone-repo.js";
 import { findRepos } from "./find-repos.js";
+import { listGithubRepos } from "./github-repos.js";
 import { RemoteAccessRegistry } from "./registry.js";
 
 /*
@@ -80,6 +81,7 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
           try: () => cloneRepo(repo),
           catch: (error) => (error instanceof CloneFailed ? error : new CloneFailed({ reason: "failed" })),
         }),
+      ListGithubRepos: () => listGithubRepos,
       SetGrants: ({ accountId, projectIds, permissions }) =>
         registry.setGrants(accountId, projectIds, permissions).pipe(
           Effect.map(({ granted, removed }) => ({ granted, removed })),

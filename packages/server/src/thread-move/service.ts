@@ -24,6 +24,7 @@ import {
   type SignInAgent,
   ThreadMoveRefused,
   type ThreadMoveView,
+  ApprovalAnswer,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schema, type Scope, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -57,7 +58,16 @@ import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, i
  */
 
 const decodeManifest = Schema.decodeUnknownOption(ThreadBundleV1);
-const decodeNews = Schema.decodeUnknownOption(MoveNews);
+const decodeWholeNews = Schema.decodeUnknownOption(MoveNews);
+/** A newer host may ask in a way this app can't show: then its line alone, so the thread is still followed. */
+const decodeNews = (raw: unknown): Option.Option<MoveNews> => {
+  const whole = decodeWholeNews(raw);
+  const away = (raw as { away?: unknown } | null | undefined)?.away;
+  if (Option.isSome(whole) || typeof away !== "object" || away === null) return whole;
+  const { asks: _asks, ...rest } = away as Record<string, unknown>;
+  return decodeWholeNews({ ...(raw as object), away: rest });
+};
+const decodeAnswer = Schema.decodeUnknownOption(ApprovalAnswer);
 const decodeEvent = Schema.decodeUnknownOption(EventBody);
 const decodeRepo = Schema.decodeUnknownOption(ThreadBundleV1.fields.repo);
 /** A thread that just went is not looked for on a sleeping host yet. */
@@ -144,6 +154,8 @@ export interface ThreadMoveShape {
   readonly message: (threadId: string, text: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   /** Stops what it does there. */
   readonly stop: (threadId: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
+  /** Answers what the thread asks there. */
+  readonly answer: (threadId: string, answer: ApprovalAnswer) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   readonly bringBack: (threadId: string, running?: boolean) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
   /** Push: sends this machine's idle thread to a paired host; answers once it is frozen here. */
   readonly moveTo: (threadId: string, hostId: string, options?: MoveToOptions) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
@@ -238,6 +250,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     };
     /** When each host was last woken for its finished work. */
     const wokenAt = new Map<string, number>();
+    /** When a thread working elsewhere was last told something: what it does with it is looked for soon. */
+    const toldAt = new Map<string, number>();
     const wake = (hostId: string) => (config.wake ?? (() => Effect.succeed(false)))(hostId);
 
     // ---- views ------------------------------------------------------------------------------
@@ -713,7 +727,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             wokenAt.set(hostId, now());
             yield* wake(hostId);
           }
-          yield* sleep(away?.state === "working" ? FOLLOW_WORKING_MS : FOLLOW_IDLE_MS);
+          yield* sleep(away?.state === "working" || now() - (toldAt.get(moveId) ?? 0) < FOLLOW_IDLE_MS ? FOLLOW_WORKING_MS : FOLLOW_IDLE_MS);
         }
       }).pipe(Effect.catchCause(() => Effect.void));
 
@@ -820,6 +834,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                 const put = yield* tryPromise(() => peer.upload(`/thread-move/in/${moveId}/${part.name}?offset=${at}`, file, at, length)).pipe(Effect.option);
                 if (Option.isSome(put) && put.value.status === 204) {
                   offsets = { ...offsets, [part.name]: at + length };
+                  progress.set(`out:${moveId}`, sent + at + length);
+                  Effect.runFork(publishSoon);
                   continue;
                 }
                 if (Option.isSome(put) && put.value.status === 409) {
@@ -854,6 +870,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             const missing = importAnswer.status === 409 ? haveOfBody(importAnswer.body) : undefined;
             if (missing !== undefined && ++rounds <= REUPLOAD_ROUNDS_MAX) {
               offsets = { ...offsets, ...missing };
+              // Sending again: not all there after all.
+              yield* Moves.update(moveId, "out", { bytesDone: 0 }, now()).pipe(withSql);
               continue;
             }
             break;
@@ -891,7 +909,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const moveTo: ThreadMoveShape["moveTo"] = (threadId, hostId, options = {}) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const known = options.start === undefined ? null : yield* (config.hostName ?? (() => Effect.succeed(null)))(hostId);
+          const listed = yield* (config.hostName ?? (() => Effect.succeed(null)))(hostId);
+          const known = options.start === undefined ? null : listed;
           const p = yield* known === null ? config.peer(hostId) : config.peer(hostId).pipe(Effect.orElseSucceed(() => null));
           const start: Moves.MoveStart | undefined = options.start !== undefined ? { first: options.start } : options.running === true ? { running: true } : undefined;
           if (p !== null) yield* Effect.addFinalizer(() => Effect.sync(p.release));
@@ -905,7 +924,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           // AFT-644: refused before anything moves when the target's CLI for this chat's agent is
           // signed out (credentials are never copied). A host too old to answer is not refused.
           if (p !== null && options.start === undefined && (yield* signedOutThere(p, threadId))) return yield* Effect.fail(refused("agent-signed-out"));
-          const name = p?.name ?? known ?? (yield* sql<{ name: string }>`SELECT name FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))[0]?.name ?? "";
+          const name = listed ?? p?.name ?? (yield* sql<{ name: string }>`SELECT name FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))[0]?.name ?? "";
           const moveId = randomUUID();
           // Only the claim here (quick); the runner builds the bundle, then uploads it.
           yield* claimOut(sourceDeps, { threadId, moveId, peer: { name, hostId }, mode: "push", ...(start === undefined ? {} : { start }), home: options.home === true });
@@ -917,7 +936,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       );
 
     /** Tells the machine a thread went to (`/message` there). */
-    const tellThere = (threadId: string, body: { readonly text: string } | { readonly stop: true }) =>
+    const tellThere = (threadId: string, body: { readonly text: string } | { readonly stop: true } | { readonly answer: ApprovalAnswer }) =>
       Effect.scoped(
         Effect.gen(function* () {
           const gone = yield* Moves.goneOutOf(threadId).pipe(withSql);
@@ -926,6 +945,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const answer = yield* tryPromise(() => p.json("POST", `/thread-move/in/${gone.moveId}/message`, body)).pipe(Effect.mapError(() => refused("offline")));
           if (answer.status !== 204) return yield* Effect.fail(refused(answer.status === 404 ? "host-old" : reasonOf(answer.body)));
           // Its copy shows it, and what follows, at once.
+          toldAt.set(gone.moveId, now());
           if (gone.follow) {
             yield* FiberMap.remove(runners, `follow:${gone.moveId}`);
             yield* FiberMap.run(runners, `follow:${gone.moveId}`, follow(gone.moveId, gone.peerHostId));
@@ -935,6 +955,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
 
     const message: ThreadMoveShape["message"] = (threadId, text) => tellThere(threadId, { text });
     const stop: ThreadMoveShape["stop"] = (threadId) => tellThere(threadId, { stop: true });
+    const answer: ThreadMoveShape["answer"] = (threadId, given) => tellThere(threadId, { answer: given });
 
     /** The host's HTTP; a cloud host that sleeps is woken for it. Refused when it stays away. */
     const awakePeer = (hostId: string): Effect.Effect<PeerHttp, NotFound | ThreadMoveRefused, Scope.Scope> =>
@@ -1288,11 +1309,20 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         owner(
           caller,
           Effect.gen(function* () {
-            const { text, stop: stopping } = (body ?? {}) as { text?: unknown; stop?: unknown };
+            const { text, stop: stopping, answer: given } = (body ?? {}) as { text?: unknown; stop?: unknown; answer?: unknown };
+            const answered = Option.getOrNull(decodeAnswer(given));
             const row = yield* Moves.get(moveId, "in").pipe(withSql);
-            if (((typeof text !== "string" || text.trim() === "") && stopping !== true) || row === null || row.state !== "committed" || row.threadId === null) return notFound;
+            if (((typeof text !== "string" || text.trim() === "") && stopping !== true && answered === null) || row === null || row.state !== "committed" || row.threadId === null) return notFound;
             const threadId = row.threadId;
             if ((yield* Moves.threadMoveState(threadId).pipe(withSql)) !== null) return conflict("moving");
+            if (answered !== null) {
+              const { requestId, decision, answers, mode, feedback } = answered;
+              const said = yield* config.chat
+                .respondToApproval(threadId, requestId, decision, { accountId: caller.accountId, name: caller.name, remote: true }, true, answers, { ...(mode === undefined ? {} : { mode }), ...(feedback === undefined ? {} : { feedback }) })
+                .pipe(Effect.result);
+              // Answered already (in that machine's own window): the next look says so.
+              return said._tag === "Failure" && said.failure._tag !== "ApprovalNotPending" ? conflict("refused") : ok();
+            }
             if (typeof text !== "string") {
               yield* config.chat.interruptTurn(threadId);
               return ok();
@@ -1461,6 +1491,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       bringBack,
       message,
       stop,
+      answer,
       moveTo,
       cancel,
       watch: SubscriptionRef.changes(views),

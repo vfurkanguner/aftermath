@@ -309,6 +309,8 @@ export interface HostLink {
   /** AFT-627: asks the host again now (no-op while it is not online). */
   readonly refreshCapabilities: () => void;
   readonly failingRoutes: () => ReadonlySet<string>;
+  /** The last dial did not come online (a link that never did stays `connecting` through all of them). */
+  readonly dialFailed: () => boolean;
   /** "Try now" in the host's window: dials at once instead of waiting out the backoff (no-op while online or ended). */
   readonly dialNow: () => void;
 }
@@ -805,11 +807,12 @@ const makeLink = (
       };
     });
 
+  /** Dials in a row that never came online (the reset hint after `LINK_RESET_HINT_AFTER_DIALS`). */
+  let failed = 0;
   const loop = async () => {
     running = true;
     let attempt = 0;
-    /** Dials in a row that never came online (the reset hint after `LINK_RESET_HINT_AFTER_DIALS`). */
-    let failed = 0;
+    failed = 0;
     while (!stopped) {
       const outcome = await controlOnce();
       if (stopped) break;
@@ -920,6 +923,7 @@ const makeLink = (
     activity: () => (state === "online" ? observed : undefined),
     health: () => (state === "online" ? hostHealth : undefined),
     capabilities: () => hostCapabilities,
+    dialFailed: () => state !== "online" && failed > 0,
     refreshCapabilities: () => {
       if (state === "online" && control !== undefined) askCapabilities(control);
     },

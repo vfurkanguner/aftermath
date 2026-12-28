@@ -31,7 +31,14 @@ test("what a thread is doing: at work, asking, done, failed", () => {
     yield* Events.append("t", "1", { type: "text-delta", partId: "s", text: "a subagent's words", parentToolCallId: "x" });
     expect(yield* awayState("t", "running", false)).toEqual({ state: "working", line: "Looking at the page" });
     yield* Events.append("t", "1", { type: "approval-request", requestId: "r", toolCallId: "c", toolName: "Bash", input: {}, reason: "ask-mode", path: null, allowAlways: true });
-    expect(yield* awayState("t", "awaiting-approval", true)).toEqual({ state: "asking", line: "Wants to use Bash" });
+    expect(yield* awayState("t", "awaiting-approval", true)).toEqual({
+      state: "asking",
+      line: "Wants to use Bash",
+      asks: [{ type: "approval-request", requestId: "r", toolCallId: "c", toolName: "Bash", input: {}, reason: "ask-mode", path: null, allowAlways: true }],
+    });
+    // One too big to send along: only its line.
+    yield* Events.append("t", "1", { type: "approval-request", requestId: "big", toolCallId: "c2", toolName: "Write", input: { content: "x".repeat(600_000) }, reason: "ask-mode", path: null, allowAlways: true });
+    expect(yield* awayState("t", "awaiting-approval", true)).toEqual({ state: "asking", line: "Wants to use Write" });
     yield* Events.append("t", "1", { type: "turn-completed" });
     expect(yield* awayState("t", "idle", false)).toEqual({ state: "done", line: "Looking at the page" });
     yield* Events.append("t", "2", { type: "turn-failed", message: "Usage limit reached" });

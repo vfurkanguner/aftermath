@@ -13,12 +13,12 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** The service with agents that have no status command, so no CLI ever starts. */
-const withAccounts = <A>(config: object, run: (accounts: AccountServiceShape) => Effect.Effect<A, unknown>): Promise<A> => {
+/** The service with agents whose status command is `status`; by default none, so no CLI ever starts. */
+const withAccounts = <A>(config: object, run: (accounts: AccountServiceShape) => Effect.Effect<A, unknown>, status: ReadonlyArray<string> | null = null): Promise<A> => {
   const dir = mkdtempSync(join(tmpdir(), "account-identity-"));
   dirs.push(dir);
   const registry = Layer.succeed(AgentRegistry, {
-    get: () => ({ accountRecipe: { sharedEntries: [], authArgv: () => null, env: () => ({}) }, closeAccount: () => {} }),
+    get: () => ({ accountRecipe: { sharedEntries: [], authArgv: () => status, env: () => ({}) }, closeAccount: () => {} }),
     onMcpShare: () => {},
   } as unknown as AgentRegistry["Service"]);
   return Effect.runPromise(
@@ -50,6 +50,21 @@ test("a seeded account the start's check finds no login for is not signed in; a 
   expect(accountSignedIn(before)).toBe(false);
   expect(after.signedOut).toBeUndefined();
   expect(accountSignedIn(after)).toBe(true);
+});
+
+test("an agent that is not installed is told apart from one that answered", async () => {
+  const home = process.env.HOME;
+  const scratch = mkdtempSync(join(tmpdir(), "account-home-"));
+  dirs.push(scratch);
+  process.env.HOME = scratch;
+  const missing = (testAccountCli: string) =>
+    withAccounts({ profile: "dev", testAccountCli }, (accounts) => Effect.map(accounts.checkLogin(DEFAULT_CODEX_ACCOUNT_ID), () => accounts.cliMissing(DEFAULT_CODEX_ACCOUNT_ID)), []);
+  try {
+    expect(await missing(join(scratch, "codex"))).toBe(true);
+    expect(await missing("/usr/bin/true")).toBe(false);
+  } finally {
+    process.env.HOME = home;
+  }
 });
 
 test("a usage check's login names the account, unless a sign-in opened while it ran", async () => {

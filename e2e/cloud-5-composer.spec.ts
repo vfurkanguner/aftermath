@@ -103,20 +103,35 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
   await expect(panel).toContainText("You said: echo Fix the checkout total", { timeout: HOST_MS });
   const banner = panel.getByTestId("thread-move-banner");
-  await expect(banner).toHaveAttribute("data-state", "there-done", { timeout: HOST_MS });
-  await expect(panel.getByTestId("thread-runs-there")).toBeVisible();
+  await expect(panel.getByTestId("thread-runs-there")).toBeVisible({ timeout: HOST_MS });
+  // Done, with nothing for the person to do: no box over the composer.
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await expect(banner).toHaveCount(0);
   await shot(page, "6-answered");
 
   // A second message goes there too; Stop reaches a turn that would never end.
   await panel.getByTestId("composer-input").fill("hang on this one");
   await panel.getByTestId("composer-send").click();
-  await expect(banner).toHaveAttribute("data-state", "there-working", { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-stop")).toBeVisible({ timeout: HOST_MS });
   await shot(page, "7-working");
   await panel.getByTestId("composer-stop").click();
-  await expect(banner).not.toHaveAttribute("data-state", "there-working", { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+
+  // What the agent asks there is answered here, on the card a thread of this Mac gets.
+  await panel.getByTestId("composer-input").fill("cloud-ask");
+  await panel.getByTestId("composer-send").click();
+  const ask = panel.getByTestId("pending-approvals");
+  await expect(ask.getByTestId("approval-approve")).toBeVisible({ timeout: HOST_MS });
+  await expect(banner).toHaveCount(0);
+  await shot(page, "7-asks");
+  await ask.getByTestId("approval-approve").click();
+  await expect(ask).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await expect(ask).toHaveCount(0);
 
   // Back on this Mac, with everything said there.
-  await banner.getByTestId("thread-move-bring-back").click();
+  await panel.getByTestId("thread-runs-there").click();
+  await page.getByTestId("thread-move-bring-back").click();
   await expect(panel.getByTestId("thread-runs-there")).toHaveCount(0, { timeout: HOST_MS });
   await expect(panel.getByTestId("composer-input")).toBeEditable({ timeout: HOST_MS });
   await expect(panel).toContainText("You said: echo Fix the checkout total");
@@ -124,7 +139,7 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("composer-send").click();
   await expect(panel).toContainText("You said: echo Now here", { timeout: HOST_MS });
   // The line about the move sits in the turn before: no empty message, nothing left working.
-  await expect(panel.getByTestId("message-user")).toHaveCount(3);
+  await expect(panel.getByTestId("message-user")).toHaveCount(4);
   await shot(page, "8-back");
 });
 
@@ -155,7 +170,8 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await signIn(page);
   await page.getByTestId("cloud-window").getByTestId("cloud-first-thread").click();
   await expect(panel).toContainText("You said: echo Sent early", { timeout: HOST_MS });
-  await expect(banner).toHaveAttribute("data-state", "there-done", { timeout: HOST_MS });
+  await expect(panel.getByTestId("thread-runs-there")).toBeVisible({ timeout: HOST_MS });
+  await expect(banner).toHaveCount(0);
   await expect(panel.getByRole("log").getByText("echo Sent early", { exact: true })).toHaveCount(1);
   await shot(page, "7-answered");
 });

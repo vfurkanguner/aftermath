@@ -162,6 +162,26 @@ export class CloneFailed extends Schema.TaggedError<CloneFailed>()("CloneFailed"
   reason: Schema.Literals(CLONE_FAILURES),
 }) {}
 
+/** The most repositories `ListGithubRepos` answers with (the most recently pushed first). */
+export const GITHUB_REPOS_MAX = 1000;
+
+/** A GitHub repository the owner's `gh` account can clone. */
+export const GithubRepo = Schema.Struct({
+  /** `owner/repo`: what `CloneRepo` takes. */
+  name: Schema.String,
+  private: Schema.Boolean,
+  /** ISO time of the last push; null when nothing was pushed. */
+  pushedAt: Schema.NullOr(Schema.String),
+});
+export type GithubRepo = typeof GithubRepo.Type;
+
+/** The repositories, or why there is no list: no GitHub CLI, not signed in to it, or it failed. */
+export const GithubRepos = Schema.Struct({
+  state: Schema.Literals(["ok", "no-gh", "no-auth", "error"]),
+  repos: Schema.Array(GithubRepo),
+});
+export type GithubRepos = typeof GithubRepos.Type;
+
 /**
  * A git remote URL as `host/owner/repo` (lower case, no scheme, user, port or `.git`), so the
  * SSH and HTTPS forms of one repository read the same: `git@github.com:Acme/api.git` and
@@ -230,6 +250,11 @@ export const AccessRpcs = RpcGroup.make(
     success: FoundRepo,
     error: CloneFailed,
   }),
+  /**
+   * The repositories "Clone from GitHub" offers: every one the host's `gh` account owns, collaborates
+   * on or reaches through an organization (at most `GITHUB_REPOS_MAX`). The token stays inside `gh`.
+   */
+  Rpc.make("ListGithubRepos", { payload: {}, success: GithubRepos }),
   /**
    * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
    * end that account's streams in them within `REMOTE_REVOKE_REACH_MS`; every change reaches the
@@ -670,6 +695,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListHostDirectory: OWNER_REMOTE,
   FindRepos: OWNER_REMOTE,
   CloneRepo: HOST_ONLY,
+  ListGithubRepos: HOST_ONLY,
   // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
   GetEnvironment: OWNER_REMOTE,
   SetEnvironment: OWNER_REMOTE,
@@ -767,6 +793,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   BringThreadBack: HOST_ONLY,
   MessageMovedThread: HOST_ONLY,
   StopMovedThread: HOST_ONLY,
+  AnswerMovedThread: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
   StartAgentSignIn: HOST_ONLY,

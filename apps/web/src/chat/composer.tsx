@@ -49,7 +49,7 @@ import {
   setDraftWorktree,
 } from "@/dock/dock-store";
 import { AgentSwitchStrip } from "./agent-switch-strip";
-import { AgentModelPill, ProjectChip, UNDER_CLASS, UNDER_NAME_CLASS } from "./composer-controls";
+import { AgentModelPill, ProjectChip } from "./composer-controls";
 import { ACCOUNT_BUSY_HINT, AccountPicker, ComposerModeControls } from "./composer-under";
 import { type Box, boxOf, growFrom, leave, shrinkInto } from "./composer-fold";
 import { DraftMachinePicker, CLOUD_HOST, DraftPlaceNote, isSignInAgent } from "./draft-machine";
@@ -90,6 +90,8 @@ import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags"
 import { HistoryBanner } from "./history-banner";
 import { getQuote, setQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
+import { ThereChip } from "./there-chip";
+import type { There } from "./thread-move";
 import { ThreadRoom } from "./thread-room";
 import { TURN_SCROLL_CLASS } from "./turn-list";
 import { AttachmentTray } from "./attachment-tray";
@@ -179,7 +181,7 @@ export type ComposerTarget =
       /** A root chat: it can move to another machine (the machine picker). */
       movable?: boolean | undefined;
       /** It works on another machine: messages and Stop go there, its settings stay as they are. */
-      there?: { readonly name: string; readonly cloud: boolean } | undefined;
+      there?: Omit<There, "working"> | undefined;
     };
 
 
@@ -1213,6 +1215,8 @@ export function Composer({
   const openCloudRef = useRef(openCloud);
   openCloudRef.current = openCloud;
   const there = target.kind === "thread" ? target.there : undefined;
+  const bringBackRef = useRef(there?.onBringBack);
+  bringBackRef.current = there?.onBringBack;
   // One element while nothing about it changed: the controls beside it are memoised.
   const machine = useMemo(
     () =>
@@ -1226,13 +1230,10 @@ export function Composer({
           }}
         />
       ) : there === undefined ? null : (
-        <span data-testid="thread-runs-there" title={there.name} className={cn(UNDER_CLASS, "inline-flex min-w-0 items-center")}>
-          <Icon name={there.cloud ? "cloud" : "server"} size="sm" aria-hidden="true" />
-          <span className={cn("min-w-0 truncate", UNDER_NAME_CLASS)}>{there.name}</span>
-        </span>
+        <ThereChip name={there.name} cloud={there.cloud} bringing={there.bringing} onBringBack={() => bringBackRef.current?.()} />
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `there` by its parts
-    [placeable, place, starting, there?.name, there?.cloud],
+    [placeable, place, starting, there?.name, there?.cloud, there?.bringing],
   );
 
   // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.

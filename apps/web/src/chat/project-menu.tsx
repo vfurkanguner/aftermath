@@ -120,7 +120,7 @@ export function ProjectMenu({ projectId, onChange, children }: { readonly projec
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className="flex w-89 flex-col overflow-hidden rounded-xl bg-surface p-0" onKeyDown={onKeyDown}>
+      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className="flex max-h-(--radix-popover-content-available-height) w-89 flex-col overflow-x-hidden overflow-y-auto rounded-xl bg-surface p-0" onKeyDown={onKeyDown}>
         {first ? (
           <>
             <div className="flex flex-col gap-3 border-b border-sidebar-line px-3.5 pt-5 pb-3">

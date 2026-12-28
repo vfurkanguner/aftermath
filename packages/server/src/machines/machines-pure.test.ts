@@ -4,7 +4,7 @@ import { diagnose, type Probes } from "./diagnosis.js";
 import { type KindedRoute, makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
 import { healthNotices } from "./health.js";
-import { activityOfWorkspace, machineState, problemOf } from "./state.js";
+import { activityOfWorkspace, isConnecting, machineState, problemOf } from "./state.js";
 
 describe("machine state mapping", () => {
   const idle = { running: 0, waiting: 0 };
@@ -24,6 +24,23 @@ describe("machine state mapping", () => {
     expect(machineState({ kind: "server", link: undefined, activity: undefined, everSeen: false })).toBe("unknown");
     expect(machineState({ kind: "server", link: undefined, activity: idle, everSeen: true })).toBe("unknown");
     expect(machineState({ kind: "mac", link: "connecting", activity: undefined, everSeen: true })).toBe("unknown");
+  });
+
+  it("is connecting in its first dial, and until its workspace was seen", () => {
+    expect(isConnecting({ link: "connecting", activity: undefined })).toBe(true);
+    expect(isConnecting({ link: "online", activity: undefined })).toBe(true);
+    expect(isConnecting({ link: "online", activity: idle })).toBe(false);
+    expect(isConnecting({ link: "reconnecting", activity: idle })).toBe(false);
+    expect(isConnecting({ link: undefined, activity: undefined })).toBe(false);
+  });
+
+  it("a machine that is off is not connecting forever: after a failed dial it is offline when it was reached before", () => {
+    const failed = { link: "connecting", activity: undefined, dialFailed: true } as const;
+    expect(isConnecting(failed)).toBe(false);
+    expect(machineState({ kind: "mac", ...failed, everSeen: true })).toBe("offline");
+    expect(machineState({ kind: "mac", ...failed, everSeen: false })).toBe("unknown");
+    // A cloud host asleep says so, dialed or not.
+    expect(isConnecting({ link: "connecting", activity: undefined, asleep: true })).toBe(false);
   });
 
   it("reconnecting and clock skew are offline; final states are offline with a problem", () => {

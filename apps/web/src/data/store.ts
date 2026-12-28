@@ -45,12 +45,15 @@ export interface StoreState {
   workspace: Workspace | null;
   agents: AgentInfo[];
   error: string | null;
+  /** Requests of threads on other machines, answered here: gone before the next look there says so. */
+  answeredThere: ReadonlyArray<string>;
 }
 
 let state: StoreState = {
   workspace: null,
   agents: [],
   error: null,
+  answeredThere: [],
 };
 const listeners = new Set<() => void>();
 
@@ -657,6 +660,8 @@ export const stopSubagent = async (threadId: string, runId: string): Promise<voi
   if (!r.ok) fail("Could not stop the subagent", r.error, threadId);
 };
 
+export const useAnsweredThere = (): ReadonlyArray<string> => useSyncExternalStore(subscribe, () => state.answeredThere);
+
 export const respond = async (
   threadId: string,
   requestId: string,
@@ -666,16 +671,22 @@ export const respond = async (
   /** A plan (`ExitPlanMode`): the mode an approval goes on in, or what a denial asks to change. */
   plan?: { readonly mode?: PermissionMode; readonly feedback?: string },
 ): Promise<void> => {
-  const r = await call((c) =>
-    c.RespondToApproval({
-      threadId,
-      requestId,
-      decision,
-      ...(answers === undefined ? {} : { answers }),
-      ...(plan?.mode === undefined ? {} : { mode: plan.mode }),
-      ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
-    }),
-  );
+  const payload = {
+    threadId,
+    requestId,
+    decision,
+    ...(answers === undefined ? {} : { answers }),
+    ...(plan?.mode === undefined ? {} : { mode: plan.mode }),
+    ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
+  };
+  // It asks on another machine: the answer goes there. Its card stays until it arrived (what was typed is kept when it did not).
+  if (getThreadMeta(threadId)?.move?.state === "moved") {
+    const there = await call((c) => c.AnswerMovedThread(payload));
+    if (there.ok) set({ answeredThere: [...state.answeredThere, requestId] });
+    else pushNoticeToast(refusalOf(there.error));
+    return;
+  }
+  const r = await call((c) => c.RespondToApproval(payload));
   if (!r.ok && tagOf(r.error) !== "ApprovalNotPending") fail("Could not respond", r.error);
 };
 

@@ -25,6 +25,12 @@ export const stateTone = (state: MachineState): StatusTone => {
 /** The route chip: the route in use, else "Not connected". */
 export const routeText = (m: Machine): string => (m.route === null ? MACHINES_COPY.noRoute : MACHINES_COPY.routes[m.route]);
 
+/**
+ * A cloud host its control plane says is running, with no link to it now. This Mac lets go of one it
+ * does not use (a held link would keep it awake, and its hours running), so this is its usual state.
+ */
+const runsUnwatched = (m: Machine): boolean => m.cloud?.state === "running" && m.state === "unknown" && m.problem === null;
+
 /** The second line under a machine's name: its kind, then why it needs the owner or when it was seen. */
 export const machineSubtitle = (m: Machine, now: number = Date.now()): string => {
   const kind = MACHINES_COPY.kinds[m.kind];
@@ -36,7 +42,7 @@ export const machineSubtitle = (m: Machine, now: number = Date.now()): string =>
   if (!m.connected) return `${kind} · ${MACHINES_COPY.notConnectedYet}`;
   if (m.problem !== null) return `${kind} · ${MACHINES_COPY.problems[m.problem]}`;
   if (m.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
-  if (m.route !== null) return kind;
+  if (m.route !== null || m.connecting === true || runsUnwatched(m)) return kind;
   // Not reached now: when it was, which says more than what kind it is.
   return m.lastSeenAt === null ? `${kind} · ${MACHINES_COPY.never}` : MACHINES_COPY.lastSeen.replace("{date}", ago(m.lastSeenAt, now));
 };
@@ -80,6 +86,8 @@ export const TONE_TEXT: Readonly<Record<StateBadge["tone"], string>> = {
   waiting: "text-status-waiting",
 };
 
+export const CONNECTING: StateBadge = { text: MACHINES_COPY.connecting, tone: "info", icon: "spinner", motion: "spin" };
+
 export const stateBadge = (m: Machine): StateBadge => {
   const c = m.cloud;
   const words = MACHINES_COPY.cloud.states;
@@ -97,6 +105,8 @@ export const stateBadge = (m: Machine): StateBadge => {
   if (c?.held === "hours") return { text: words.hours, tone: "warning", icon: "hoursOut" };
   if (c?.held === "package") return { text: words.package, tone: "warning", icon: "hoursOut" };
   if (c?.limitsReached.some((l) => l.accountId === null)) return { text: words.paused, tone: "warning", icon: "runsPaused" };
+  if (m.connecting === true) return CONNECTING;
+  if (runsUnwatched(m)) return { text: words.running, tone: "success", icon: "success" };
   return { text: MACHINES_COPY.states[m.state], tone: stateTone(m.state), icon: STATE_ICON[m.state], ...(m.state === "working" ? { motion: "spin" as const } : {}) };
 };
 

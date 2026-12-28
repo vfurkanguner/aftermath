@@ -264,7 +264,7 @@ const awayView = (r: MoveRow): Pick<ThreadMoveView, "away" | "home"> => {
   const away = r.direction === "out" ? awayOf(r) : null;
   // It was sent working: that is what it does until the first look there.
   const first = away === null && r.follow && r.direction === "out" && (r.state === "committed" || r.state === "done");
-  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line } }), ...(r.home ? { home: true } : {}) };
+  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line, ...(away.asks === undefined ? {} : { asks: away.asks }) } }), ...(r.home ? { home: true } : {}) };
 };
 const messageOf = (r: MoveRow): Pick<ThreadMoveView, "message"> => {
   const text = r.direction === "out" && r.state === "moving" ? startOf(r)?.first?.text : undefined;
@@ -292,7 +292,8 @@ const viewState = (r: MoveRow): MoveViewState => {
   if (r.direction === "out") {
     const start = r.state === "moving" ? startOf(r) : null;
     if (start?.running === true && start.stopped === undefined) return "finishing";
-    if (r.state === "moving") return r.bytesDone > 0 ? "transferring" : "preparing";
+    // Sent whole: the other machine sets it up, which takes minutes for a big repository.
+    if (r.state === "moving") return r.bytesTotal > 0 && r.bytesDone >= r.bytesTotal ? "importing" : r.bytesDone > 0 ? "transferring" : "preparing";
     if (r.state === "aborted") return r.error === null ? "cancelled" : "failed";
     return "done";
   }

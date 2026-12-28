@@ -1,5 +1,5 @@
 import { MOVE_COPY, NIGHT_COPY, type MoveRefusal, type Thread, type ThreadMoveView } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Progress } from "@/components/ui/progress";
@@ -15,8 +15,10 @@ import { useDiffSummary } from "@/data/diff";
 import { useThreadSelector } from "@/data/use-thread";
 import { backLine } from "@/night/night";
 import { connectAgentsOn } from "@/machines/cloud-setup";
-import { useAgents } from "@/data/store";
+import { useAgents, useAnsweredThere } from "@/data/store";
+import { approvalPart } from "@/data/thread-view";
 import { Message, MessageContent } from "@/components/ai-elements/message";
+import { ApprovalStack } from "./pending-approvals";
 import { ThreadEmpty } from "./thread-empty";
 
 /*
@@ -108,6 +110,8 @@ export interface There {
   readonly name: string;
   readonly cloud: boolean;
   readonly working: boolean;
+  readonly bringing: boolean;
+  readonly onBringBack: () => void;
 }
 
 /** A thread with no turn here yet: its first message while it waits for the machine it starts on. */
@@ -137,6 +141,10 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
   const { mine, back } = movesOf(moves, thread.id);
   const away = remote || move?.state !== "moved" ? undefined : mine?.away;
   const machines = useMachines(away !== undefined);
+  const answered = useAnsweredThere();
+  const awayAsks = away?.state === "asking" ? away.asks : undefined;
+  // The same parts until another look brings other questions: a card half filled in keeps its answers.
+  const asks = useMemo(() => awayAsks?.filter((a) => !answered.includes(a.requestId)).map(approvalPart) ?? null, [awayAsks, answered]);
   const [paired, setPaired] = useState(false);
   const [bringing, setBringing] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -152,6 +160,12 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
       alive = false;
     };
   }, [move?.state, hostId]);
+
+  const dismiss = (moveId: string) => {
+    const next = [...readDismissed(), moveId];
+    writeDismissed(next);
+    setDismissed(next);
+  };
 
   // Seen coming back: the tab goes on with the thread that is here again.
   const cameBack = useRef(false);
@@ -189,11 +203,7 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
           variant="chip"
           size="sm"
           data-testid="thread-move-dismiss"
-          onClick={() => {
-            const next = [...dismissed, mine.moveId];
-            writeDismissed(next);
-            setDismissed(next);
-          }}
+          onClick={() => dismiss(mine.moveId)}
         >
           {MOVE_COPY.dismiss}
         </Button>
@@ -248,38 +258,51 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
     });
   };
   if (away !== undefined && composer !== undefined) {
-    const cloud = machines?.find((m) => m.id === hostId)?.kind !== "server" && machines?.find((m) => m.id === hostId)?.kind !== "mac";
+    const kind = machines?.find((m) => m.id === hostId)?.kind;
+    const cloud = kind !== "server" && kind !== "mac";
     const words = MOVE_COPY.there;
-    const state = away.state;
-    const title =
-      state === "asking"
-        ? fill(words.asking, { agent: agentLabel })
-        : state === "failed"
-          ? words.failed
-          : state === "done"
-            ? fill(cloud ? words.doneCloud : words.doneOther, { name })
-            : fill(cloud ? words.cloud : words.other, { name });
+    const { state } = away;
+    // Its questions are answered here, on the same cards as a thread of this Mac.
     const openThere = window.aftermathShell?.openRemoteWindow;
+    const failedBack = back?.state === "failed" && !dismissed.includes(back.moveId) ? back : null;
+    const problem = refusal ?? (failedBack === null ? null : errorText(failedBack.error));
+    // At work or done, the thread says so itself: a box only for what needs the person.
     return (
       <>
-        <Banner
-          state={`there-${state}`}
-          icon={state === "asking" ? "ask" : state === "failed" ? "warning" : state === "done" ? "check" : cloud ? "cloud" : "server"}
-          tone={state === "failed" ? "text-status-danger" : state === "done" ? "text-status-success" : "text-text"}
-          title={title}
-          text={refusal ?? (back?.state === "failed" ? errorText(back.error) : state === "working" ? words.note : (away.line ?? words.note))}
-          error={refusal !== null || back?.state === "failed"}
-        >
-          <Button type="button" variant="chip" size="sm" data-testid="thread-move-bring-back" disabled={bringing} onClick={bringBack}>
-            {MOVE_COPY.bringBack}
-          </Button>
-          {state === "asking" && hostId !== null && openThere !== undefined ? (
-            <Button type="button" size="sm" data-testid="thread-move-answer" onClick={() => void openThere(hostId)}>
-              {words.answer}
+        {problem !== null ? (
+          <Banner state="there-stays" icon="warning" tone="text-status-danger" title={MOVE_COPY.failedTitle} text={problem} error>
+            <Button
+              type="button"
+              variant="chip"
+              size="sm"
+              data-testid="thread-move-dismiss"
+              onClick={() => {
+                setRefusal(null);
+                if (failedBack !== null) dismiss(failedBack.moveId);
+              }}
+            >
+              {MOVE_COPY.dismiss}
             </Button>
-          ) : null}
-        </Banner>
-        {composer({ name: cloud ? MOVE_COPY.picker.cloud : name, cloud, working: state === "working" || state === "asking" })}
+          </Banner>
+        ) : null}
+        {asks !== null ? (
+          <ApprovalStack threadId={thread.id} agentLabel={agentLabel} pending={asks} />
+        ) : state === "asking" || (state === "failed" && problem === null) ? (
+          <Banner
+            state={`there-${state}`}
+            icon={state === "asking" ? "ask" : "warning"}
+            tone={state === "failed" ? "text-status-danger" : "text-text"}
+            title={state === "asking" ? fill(words.asking, { agent: agentLabel }) : words.failed}
+            text={away.line ?? ""}
+          >
+            {state === "asking" && hostId !== null && openThere !== undefined ? (
+              <Button type="button" size="sm" data-testid="thread-move-answer" onClick={() => void openThere(hostId)}>
+                {words.answer}
+              </Button>
+            ) : null}
+          </Banner>
+        ) : null}
+        {composer({ name: cloud ? MOVE_COPY.picker.cloud : name, cloud, working: state === "working" || state === "asking", bringing, onBringBack: bringBack })}
       </>
     );
   }

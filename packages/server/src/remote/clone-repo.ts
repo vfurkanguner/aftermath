@@ -3,6 +3,7 @@ import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CloneFailed, type FoundRepo, normalizeGitRemote } from "@aftermath/contracts";
+import { resolveGh } from "../git/gh.js";
 
 /*
  * Onboarding's Projects step, "Clone from GitHub" (UI v2, V2OnbProjects): a GitHub repository
@@ -14,8 +15,8 @@ import { CloneFailed, type FoundRepo, normalizeGitRemote } from "@aftermath/cont
 const CLONE_FOLDERS = ["Developer", "Development", "Projects", "Code", "code", "src", "dev", "repos"];
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/;
+const NAME = /^[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}$/;
 
 /** `owner/repo` from `owner/repo`, `https://github.com/owner/repo(.git)` or `git@github.com:owner/repo.git`; null otherwise. */
 export const parseGithubRepo = (input: string): { readonly owner: string; readonly name: string } | null => {
@@ -43,7 +44,7 @@ export const cloneFolder = async (home: string): Promise<string> => {
 };
 
 /** Clones `repo` into the code folder; fails with why. `git` is the binary (tests pass their own). */
-export const cloneRepo = async (repo: string, options: { readonly home?: string; readonly git?: string } = {}): Promise<FoundRepo> => {
+export const cloneRepo = async (repo: string, options: { readonly home?: string; readonly git?: string; /** `gh`, for its sign-in; null: none. */ readonly gh?: string | null } = {}): Promise<FoundRepo> => {
   const parsed = parseGithubRepo(repo);
   if (parsed === null) throw new CloneFailed({ reason: "invalid" });
   const folder = await cloneFolder(options.home ?? homedir());
@@ -58,20 +59,30 @@ export const cloneRepo = async (repo: string, options: { readonly home?: string;
     throw new CloneFailed({ reason: "failed" });
   }
   const url = `https://github.com/${parsed.owner}/${parsed.name}.git`;
-  await new Promise<void>((resolve, reject) => {
-    execFile(
-      options.git ?? "git",
-      ["clone", "--quiet", "--", url, dest],
-      // No prompt: a private repository without credentials fails instead of hanging.
-      { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
-      (error) => (error === null ? resolve() : reject(new CloneFailed({ reason: "failed" }))),
-    );
-  }).catch(async (error: unknown) => {
+  const run = (config: readonly string[]) =>
+    new Promise<"done" | "failed" | "timeout">((resolve) => {
+      execFile(
+        options.git ?? "git",
+        [...config, "clone", "--quiet", "--", url, dest],
+        // No prompt: a private repository without credentials fails instead of hanging.
+        { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+        (error) => resolve(error === null ? "done" : error.killed === true ? "timeout" : "failed"),
+      );
+    });
+  let result = await run([]);
+  if (result === "failed") {
+    // Git's own sign-in has no access (none, or another account's): the GitHub CLI's, for this clone
+    // alone. The empty helper drops git's own ones first: git would hand them gh's token to keep.
+    const gh = options.gh === undefined ? await resolveGh() : options.gh;
+    const helper = "credential.https://github.com.helper=";
+    if (gh !== null) result = await run(["-c", helper, "-c", `${helper}!'${gh.replaceAll("'", "'\\''")}' auth git-credential`]);
+  }
+  if (result !== "done") {
     // A killed or failed clone can leave a half-made folder: `dest` was claimed above, so it is
     // this clone's; left behind, every retry would fail as `exists`.
     await rm(dest, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  });
+    throw new CloneFailed({ reason: "failed" });
+  }
   const path = await realpath(dest);
   return { name: parsed.name, path, remote: normalizeGitRemote(url), changedAt: Date.now() };
 };

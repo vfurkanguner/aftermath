@@ -163,6 +163,8 @@ export const Machine = Schema.Struct({
    * host or server signed in to the same account): "Connect" admits this Mac by its account.
    */
   connected: Schema.Boolean,
+  /** Its link is being made: dialed, or up with nothing seen over it yet. Absent: not now. */
+  connecting: Schema.optionalKey(Schema.Boolean),
   /** A cloud host: its lifecycle from the control plane (null for other machines, or when unknown). */
   cloud: Schema.optional(Schema.NullOr(CloudHostStatus)),
   /** AFT-627: what it last said it can run (kept while it is offline); absent: never said. */

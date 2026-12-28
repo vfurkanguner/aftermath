@@ -165,8 +165,8 @@ test("cloud6-waiting-for-a-place-comes-back-at-once", async () => {
     expect(await waits.count()).toBeGreaterThan(0);
   }).toPass({ timeout: HOST_MS });
   await shot(page, "1-waits");
-  const back = page.getByTestId("thread-move-bring-back").filter({ visible: true });
-  await back.click();
+  await page.getByTestId("thread-runs-there").filter({ visible: true }).click();
+  await page.getByTestId("thread-move-bring-back").click();
   // Here again, and at work, while the other one still works there.
   const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
   await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: 40_000 });

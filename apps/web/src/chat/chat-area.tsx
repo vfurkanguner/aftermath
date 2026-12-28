@@ -157,11 +157,11 @@ export function ChatArea({
           {thread === undefined ? null : (
             <MoveBanner
               thread={thread}
-              composer={({ name, cloud, working }) => (
+              composer={({ working, ...there }) => (
                 <Composer
                   agents={agents}
                   fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-                  target={{ kind: "thread", threadId: thread.id, agent: thread.agent, model: thread.model, effort: thread.effort, mode, running: working, accountId: thread.accountId, there: { name, cloud } }}
+                  target={{ kind: "thread", threadId: thread.id, agent: thread.agent, model: thread.model, effort: thread.effort, mode, running: working, accountId: thread.accountId, there }}
                 />
               )}
             />

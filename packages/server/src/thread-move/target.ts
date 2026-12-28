@@ -103,15 +103,15 @@ export const findProject = (repo: ThreadBundleV1["repo"]) =>
 
 /**
  * AFT-644: whether this machine can run a chat of `agent`: the CLI of the account its import would
- * pick (`name`: the source's name for it, null its default) is not known to be signed out (a check
- * that cannot tell, or an agent without accounts, does not refuse).
+ * pick (`name`: the source's name for it, null its default) is there and not known to be signed out
+ * (a check that cannot tell, or an agent without accounts, does not refuse).
  */
-export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "list" | "checkLogin">, agent: string, name: string | null) =>
+export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "list" | "checkLogin" | "cliMissing">, agent: string, name: string | null) =>
   Effect.gen(function* () {
     if (!(ACCOUNT_KINDS as ReadonlyArray<string>).includes(agent)) return true;
     const account = yield* accountNamed(accounts, agent, name);
     const checked = yield* accounts.checkLogin(account.id).pipe(Effect.orElseSucceed(() => account));
-    return checked.status !== "needs-login";
+    return checked.status !== "needs-login" && !accounts.cliMissing(account.id);
   });
 
 /** Replaces every JSON string equal to an old attachment id by its new id. */
