@@ -41,7 +41,7 @@ import { abortOut, accountRef, buildOut, claimOut, commitOut, keepUnsent, projec
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
 import { AUTH_STATUS_TIMEOUT_MS } from "../accounts/account-cli.js";
 import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
-import { accountNamed, hasOwnConfig } from "../accounts/named-account.js";
+import { accountNamed, hasOwnConfig, loginInConfigDir } from "../accounts/named-account.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, importBundle, remapIds, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -1434,7 +1434,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         const account = of?.agent === agent ? of.account : null;
         const s = yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(account === null ? {} : { account }) });
         // Not reached, so it could not say: a named account most likely has a folder of its own there.
-        return s.failure === "offline" && account !== null ? { ...s, ownConfig: true } : s;
+        return s.failure === "offline" && account !== null && loginInConfigDir(agent) ? { ...s, ownConfig: true } : s;
       });
     const getSignIn: ThreadMoveShape["getSignIn"] = (hostId, signInId) =>
       MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "GET", `${AGENT_SIGN_IN_PATH}/${signInId}`) : Effect.succeed(failedSignIn("claude", "gone", signInId));

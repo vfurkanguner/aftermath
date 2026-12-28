@@ -644,6 +644,16 @@ test("a sign-in started from A runs on B: its link and code, then done", async (
   ]);
 });
 
+test("a machine not reached for a sign-in: a named account counts as having its own folder, except where the login is in the keyring", async () => {
+  for (const agent of ["claude", "antigravity"] as const) {
+    const id = `offline-${agent}`;
+    await run(A, Threads.insert({ id, projectId: A.projectId, title: id, agent, model: "m", permissionMode: "auto", accountId: "acc-work" }));
+    const s = await Effect.runPromise(A.moves.startSignIn("host-none", agent, id));
+    expect(s.failure).toBe("offline");
+    expect(s.ownConfig).toBe(agent === "claude" ? true : undefined);
+  }
+});
+
 /** An Aftermath Cloud host that has no project yet. */
 let hosts = 0;
 const cloudHost = async () => {

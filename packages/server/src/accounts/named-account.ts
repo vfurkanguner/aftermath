@@ -1,4 +1,4 @@
-import { ACCOUNT_KINDS, type AccountKind } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, ACCOUNT_KINDS, type AccountKind } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { AccountServiceShape } from "./account-service.js";
 
@@ -19,6 +19,9 @@ export const accountNamed = (accounts: Pick<AccountServiceShape, "defaultFor" | 
     return all.find((a) => a.kind === kind && a.name === name) ?? fallback;
   });
 
+/** Whether an agent keeps its login in the account's config folder (Antigravity and Muse: the OS keyring, one for every account). */
+export const loginInConfigDir = (agent: string): boolean => ACCOUNT_KIND_INFO[accountKindOf(agent)].configDirEnv !== "";
+
 /** Whether that account's login lives in a config folder of its own, so the CLI's plain login does not reach it. */
 export const hasOwnConfig = (accounts: Pick<AccountServiceShape, "defaultFor" | "list">, agent: string, name: string | null) =>
-  accountNamed(accounts, agent, name).pipe(Effect.map((a) => a.configDir !== null));
+  accountNamed(accounts, agent, name).pipe(Effect.map((a) => loginInConfigDir(agent) && a.configDir !== null));
