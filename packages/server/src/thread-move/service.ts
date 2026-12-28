@@ -41,7 +41,7 @@ import { abortOut, accountRef, buildOut, claimOut, commitOut, keepUnsent, projec
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
 import { AUTH_STATUS_TIMEOUT_MS } from "../accounts/account-cli.js";
 import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
-import { accountNamed } from "../accounts/named-account.js";
+import { accountNamed, hasOwnConfig } from "../accounts/named-account.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, importBundle, remapIds, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -205,6 +205,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       spawnLogin: config.spawnLogin ?? ptyLogin(config.accounts, config.managed),
       // Re-read the account, so the move's readiness check sees the new login.
       afterDone: (agent, account) => accountNamed(config.accounts, agent, account).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
+      ownConfig: (agent, account) => hasOwnConfig(config.accounts, agent, account),
     });
     const runners = yield* FiberMap.make<string>();
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
@@ -1431,7 +1432,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       Effect.gen(function* () {
         const of = threadId === undefined ? null : yield* agentOf(threadId);
         const account = of?.agent === agent ? of.account : null;
-        return yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(account === null ? {} : { account }) });
+        const s = yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(account === null ? {} : { account }) });
+        // Not reached, so it could not say: a named account most likely has a folder of its own there.
+        return s.failure === "offline" && account !== null ? { ...s, ownConfig: true } : s;
       });
     const getSignIn: ThreadMoveShape["getSignIn"] = (hostId, signInId) =>
       MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "GET", `${AGENT_SIGN_IN_PATH}/${signInId}`) : Effect.succeed(failedSignIn("claude", "gone", signInId));

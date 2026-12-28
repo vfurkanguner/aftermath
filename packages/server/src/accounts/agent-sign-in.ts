@@ -96,6 +96,7 @@ interface Session {
   output: string;
   /** What it printed after the last pasted code; null: none pasted yet. */
   sincePaste: string | null;
+  readonly ownConfig: boolean;
   proc: LoginProcess | null;
   endedAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -106,6 +107,8 @@ export interface AgentSignInConfig {
   readonly spawnLogin: SpawnLogin;
   /** After a login ends well: re-read the agent's account so a move's readiness check sees it. */
   readonly afterDone?: (agent: SignInAgent, account: string | null) => Effect.Effect<void>;
+  /** Whether the account's login lives in a config folder of its own (`RemoteSignIn.ownConfig`). */
+  readonly ownConfig?: (agent: SignInAgent, account: string | null) => Effect.Effect<boolean>;
   readonly timeoutMs?: number;
   readonly firstLinkWaitMs?: number;
   readonly now?: () => number;
@@ -127,6 +130,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
       deviceCode: read.deviceCode,
       failure: s.failure,
       detail: s.state === "failed" && s.failure === "exited" ? lastLine(s.output) : null,
+      ...(s.ownConfig ? { ownConfig: true } : {}),
     };
   };
   const notify = (s: Session) => {
@@ -148,6 +152,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
 
   const start: AgentSignInShape["start"] = (agent, account = null) =>
     Effect.gen(function* () {
+      const ownConfig = config.ownConfig === undefined ? false : yield* config.ownConfig(agent, account);
       prune();
       // One sign-in per agent at a time: a new start replaces the last one still running.
       for (const s of sessions.values()) {
@@ -156,7 +161,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
           s.proc?.kill();
         }
       }
-      const s: Session = { id: randomUUID(), agent, state: "started", failure: null, output: "", sincePaste: null, proc: null, endedAt: null, timer: null, waiters: new Set() };
+      const s: Session = { id: randomUUID(), agent, state: "started", failure: null, output: "", sincePaste: null, ownConfig, proc: null, endedAt: null, timer: null, waiters: new Set() };
       sessions.set(s.id, s);
       s.timer = setTimeout(() => {
         end(s, "failed", "timed-out");

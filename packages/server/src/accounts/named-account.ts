@@ -18,3 +18,7 @@ export const accountNamed = (accounts: Pick<AccountServiceShape, "defaultFor" | 
     const all = yield* accounts.list();
     return all.find((a) => a.kind === kind && a.name === name) ?? fallback;
   });
+
+/** Whether that account's login lives in a config folder of its own, so the CLI's plain login does not reach it. */
+export const hasOwnConfig = (accounts: Pick<AccountServiceShape, "defaultFor" | "list">, agent: string, name: string | null) =>
+  accountNamed(accounts, agent, name).pipe(Effect.map((a) => a.configDir !== null));

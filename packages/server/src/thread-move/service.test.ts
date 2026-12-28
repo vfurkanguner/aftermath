@@ -593,7 +593,8 @@ test("the readiness check and the sign-in are about the account the thread arriv
     signedOutDirs.add(B.configDir);
     expect((await ready("Work")).body).toEqual({ signedIn: true });
     expect((await ready("No such account")).body).toEqual({ signedIn: false });
-    await Effect.runPromise(A.moves.startSignIn("host-B", "claude", threadId));
+    // It says the account has a config folder of its own: the plain login in a terminal is no way out.
+    expect(await Effect.runPromise(A.moves.startSignIn("host-B", "claude", threadId))).toMatchObject({ ownConfig: true });
     expect(loginAccounts.at(-1)).toBe("Work");
     await Effect.runPromise(A.moves.startSignIn("host-B", "claude"));
     expect(loginAccounts.at(-1)).toBeNull();

@@ -480,6 +480,12 @@ export const RemoteSignIn = Schema.Struct({
   failure: Schema.NullOr(Schema.Literals(REMOTE_SIGN_IN_FAILURES)),
   /** The login's last words when it failed (never a secret: what it printed). */
   detail: Schema.NullOr(Schema.String),
+  /**
+   * The account signed in keeps its login in a config folder of its own: the CLI's plain login in a
+   * terminal there would sign in another one. Absent: it does not (or an older Aftermath, which
+   * signs in its default account only).
+   */
+  ownConfig: Schema.optionalKey(Schema.Boolean),
 });
 export type RemoteSignIn = typeof RemoteSignIn.Type;
 
