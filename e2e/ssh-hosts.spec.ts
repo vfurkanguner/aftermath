@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -554,25 +555,27 @@ test("machine-picker-ssh-pick-connects-and-moves-in-one-step", async () => {
   api = await startFakeAnthropic(REMOTE_API_KEY);
   mkdirSync(join(root, "remote", "box", ".claude"), { recursive: true });
   writeFileSync(join(root, "remote", "box", ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `printf ${REMOTE_API_KEY}`, env: { ANTHROPIC_BASE_URL: api.url } }));
-  // The remote is signed in and has the project from an earlier connection; then it is forgotten here.
-  const { row, machine, hostId } = await connectSignedIn(env);
-  const i = inst!;
+  // The remote is ready before the pick: a connect while signed out here leaves the server running
+  // there, unpaired; it gets the project (its row: nothing here can open that server yet).
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  const i = inst;
+  const panel = await openSettings(i.page, "machines");
+  const row = panel.locator('[data-testid="ssh-host-row"][data-alias="box"]');
+  await row.getByTestId("ssh-host-connect").click();
+  await expect(row).toHaveAttribute("data-failure", "not-signed-in", { timeout: INSTALL_MS });
   const remoteRepo = join(root, "remote", "box", "repo");
   expect(spawnSync("git", ["clone", "-q", i.repo, remoteRepo]).status).toBe(0);
-  const remoteWindow = await openRemoteWindow(i, hostId);
-  const s = await proxySession(remoteWindow, hostId);
+  const remoteDb = new DatabaseSync(join(root, "remote", "box", ".aftermath", "data", "aftermath.db"));
   try {
-    expect((await s.call("AddProject", { path: remoteRepo })).ok).toBe(true);
+    remoteDb.exec("PRAGMA busy_timeout = 5000");
+    remoteDb.prepare("INSERT INTO projects (id, name, path, created_at) VALUES (?, 'repo', ?, ?)").run(randomUUID(), realpathSync(remoteRepo), new Date().toISOString());
   } finally {
-    s.close();
+    remoteDb.close();
   }
-  await remoteWindow.close();
-  await openSettings(i.page, "machines");
-  await row.getByTestId("ssh-host-remove").click();
-  await i.page.getByTestId("ssh-host-remove-keep").click();
-  await expect(row).toHaveAttribute("data-state", "not-connected", { timeout: CONNECT_MS });
-  await expect(machine).toHaveCount(0, { timeout: CONNECT_MS });
   await closeSettings(i.page);
+  await signInAccount({ issuer, browser }, i, "owner");
 
   const made = await createWorktreeChatRpc(i.page, projectIdOf(i), "Straight over ssh");
   if (!made.ok) throw new Error(`CreateThread: ${made.tag}`);
@@ -586,7 +589,13 @@ test("machine-picker-ssh-pick-connects-and-moves-in-one-step", async () => {
   const move = i.page.getByTestId("thread-move-dialog");
   await move.getByTestId("thread-move-confirm").click();
   // No second pick: the dialog closes by itself once the move has begun, and the chat arrives there.
-  await expect(move).toHaveCount(0, { timeout: INSTALL_MS });
+  const outcome = async () => {
+    if ((await move.count()) === 0) return "closed";
+    const refusal = move.locator('[data-testid="thread-move-note"][data-tone="error"]');
+    return (await refusal.count()) === 0 ? "moving" : await refusal.textContent();
+  };
+  await expect.poll(outcome, { timeout: INSTALL_MS }).not.toBe("moving");
+  expect(await outcome()).toBe("closed");
   await expect
     .poll(() => localRow<{ s: string }>(i.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", made.id)?.s, { timeout: MOVE_MS })
     .toMatch(/^(committed|done)$/);
