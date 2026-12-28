@@ -660,7 +660,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         if (threadId === null) return;
         for (const q of yield* Queued.list(threadId)) {
           if (q.attachments.length > 0) continue;
-          const answer = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/message`, { text: q.text })).pipe(Effect.option);
+          const answer = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/message`, { text: q.text, late: true })).pipe(Effect.option);
           if (Option.isNone(answer) || answer.value.status !== 204) return;
           yield* Queued.remove(threadId, q.id);
           yield* config.chat.workspaceChanged;
@@ -1309,7 +1309,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         owner(
           caller,
           Effect.gen(function* () {
-            const { text, stop: stopping, answer: given } = (body ?? {}) as { text?: unknown; stop?: unknown; answer?: unknown };
+            const { text, stop: stopping, answer: given, late } = (body ?? {}) as { text?: unknown; stop?: unknown; answer?: unknown; late?: unknown };
             const answered = Option.getOrNull(decodeAnswer(given));
             const row = yield* Moves.get(moveId, "in").pipe(withSql);
             if (((typeof text !== "string" || text.trim() === "") && stopping !== true && answered === null) || row === null || row.state !== "committed" || row.threadId === null) return notFound;
@@ -1327,8 +1327,19 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               yield* config.chat.interruptTurn(threadId);
               return ok();
             }
-            const sent = yield* config.chat.queueMessage(threadId, text, []).pipe(Effect.result);
-            return sent._tag === "Success" ? ok() : conflict("failed");
+            // Queued on the other machine while the thread moved: it only takes its place, whatever holds the queue back.
+            if (late === true) return (yield* config.chat.queueMessage(threadId, text, []).pipe(Effect.result))._tag === "Success" ? ok() : conflict("failed");
+            // Continue pressed twice: the same words still waiting are not said again.
+            const waits = yield* Queued.list(threadId).pipe(withSql);
+            if (!waits.some((q) => q.text === text && q.attachments.length === 0)) {
+              const sent = yield* config.chat.queueMessage(threadId, text, []).pipe(Effect.result);
+              if (sent._tag === "Failure") return conflict("failed");
+            }
+            // A queue paused by a turn that failed or was stopped has nobody at that machine to lift it; one that
+            // waits for its own time keeps it.
+            const pause = yield* Queued.pauseOf(threadId).pipe(withSql);
+            if (pause !== undefined && "reason" in pause) yield* config.chat.sendQueuedNow(threadId).pipe(Effect.ignore);
+            return ok();
           }),
         ),
       inStatus: (moveId, after) =>

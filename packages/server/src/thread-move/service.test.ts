@@ -60,6 +60,8 @@ interface Machine {
   readonly away: Map<string, MoveAway>;
   /** What its threads' questions were answered (`respondToApproval`). */
   readonly answered: { threadId: string; requestId: string; decision: string }[];
+  /** Threads whose paused queue was let go (`sendQueuedNow`). */
+  readonly released: string[];
   /** Threads whose cut turn went on here again. */
   readonly continued: string[];
 }
@@ -207,6 +209,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
   const sql = Context.get(ctx, SqlClient.SqlClient);
   const project = cloud ? { id: "" } : await Effect.runPromise(Projects.insertOrGet({ name: "repo", path: repo }).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
   const sent: Machine["sent"] = [];
+  const released: string[] = [];
   const away: Machine["away"] = new Map();
   const continued: string[] = [];
   const answered: Machine["answered"] = [];
@@ -238,6 +241,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
     addProject: (path: string) => withSql(Projects.insertOrGet({ name: path.split("/").at(-1)!, path })),
     workspaceChanged: Effect.void,
     activity: Stream.fromPubSub(activity),
+    sendQueuedNow: (threadId: string) => Effect.sync(() => void released.push(threadId)),
     respondToApproval: (threadId: string, requestId: string, decision: string) =>
       requestId === "gone" ? Effect.fail({ _tag: "ApprovalNotPending" }) : Effect.sync(() => void answered.push({ threadId, requestId, decision })),
     addTurnPrompt: () => {},
@@ -261,7 +265,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
   const moves = await make();
   reopened.set(name, make);
   routesOf.set(name, moves.routes);
-  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, away, continued, answered };
+  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir, sent, released, away, continued, answered };
 };
 
 /**
@@ -732,6 +736,21 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     // A message written on the copy goes to it.
     await Effect.runPromise(A.moves.message("first", "and this"));
     expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and this" });
+    expect(C.released).toEqual([]);
+    // It never waits behind a queue that a failed turn paused there, and the same words waiting are not said twice.
+    await run(C, Queued.append({ id: "held", threadId: there, text: "go on", attachments: [], actor: undefined, actorIsOwner: true }));
+    await run(C, Queued.pause(there, { reason: "failed" }));
+    const said = C.sent.length;
+    await Effect.runPromise(A.moves.message("first", "go on"));
+    expect(C.sent).toHaveLength(said);
+    expect(C.released).toEqual([there]);
+    // One that waits for its own time keeps it.
+    await run(C, Queued.pause(there, { until: new Date(Date.now() + 3_600_000).toISOString() }));
+    await Effect.runPromise(A.moves.message("first", "and more"));
+    expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and more" });
+    expect(C.released).toEqual([there]);
+    await run(C, Queued.remove(there, "held"));
+    await run(C, Queued.unpause(there));
 
     // What it asks there comes with it, and the answer given on the copy goes back.
     const ask = { type: "approval-request" as const, requestId: "r1", toolCallId: "c1", toolName: "Bash", input: { command: "ls" }, reason: "ask-mode" as const, path: null, allowAlways: true };

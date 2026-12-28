@@ -114,12 +114,17 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("composer-send").click();
   await expect(panel.getByTestId("composer-stop")).toBeVisible({ timeout: HOST_MS });
   await shot(page, "7-working");
+  // One sent meanwhile waits there; the Stop pauses that queue, and only the next message lifts it.
+  await panel.getByTestId("composer-input").fill("echo Waited there");
+  await panel.getByTestId("composer-input").press("Enter");
+  await expect(panel.getByTestId("composer-input")).toHaveText("", { timeout: HOST_MS });
   await panel.getByTestId("composer-stop").click();
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
 
   // What the agent asks there is answered here, on the card a thread of this Mac gets.
   await panel.getByTestId("composer-input").fill("cloud-ask");
   await panel.getByTestId("composer-send").click();
+  await expect(panel).toContainText("You said: echo Waited there", { timeout: HOST_MS });
   const ask = panel.getByTestId("pending-approvals");
   await expect(ask.getByTestId("approval-approve")).toBeVisible({ timeout: HOST_MS });
   await expect(banner).toHaveCount(0);
@@ -128,6 +133,17 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await expect(ask).toHaveCount(0, { timeout: UI_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
   await expect(ask).toHaveCount(0);
+
+  // A turn that failed there goes on there from its card, not in this Mac's queue.
+  await panel.getByTestId("composer-input").fill("turn-fail-once");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel.getByTestId("turn-retry")).toBeVisible({ timeout: HOST_MS });
+  await expect(banner).toHaveCount(0);
+  await shot(page, "7-failed");
+  await panel.getByTestId("turn-retry").click();
+  await expect(panel).toContainText("Recovered: the tabs are in.", { timeout: HOST_MS });
+  await expect(panel.getByTestId("queued-messages")).toHaveCount(0);
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
 
   // Back on this Mac, with everything said there.
   await panel.getByTestId("thread-runs-there").click();
@@ -139,7 +155,7 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("composer-send").click();
   await expect(panel).toContainText("You said: echo Now here", { timeout: HOST_MS });
   // The line about the move sits in the turn before: no empty message, nothing left working.
-  await expect(panel.getByTestId("message-user")).toHaveCount(4);
+  await expect(panel.getByTestId("message-user")).toHaveCount(7);
   await shot(page, "8-back");
 });
 

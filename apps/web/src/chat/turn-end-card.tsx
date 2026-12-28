@@ -9,8 +9,13 @@ import { useMinuteNow, usePlanLimits } from "@/data/usage";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { cn } from "@/lib/utils";
 import { windowView } from "@/usage/plan-math";
+import { connectAgentsOn } from "@/machines/cloud-setup";
 import { ChoiceRow } from "./choice-row";
+import { isSignInAgent } from "./draft-machine";
+import { isOf } from "./moves";
 import { requestSandboxToggle } from "./sandbox-toggle";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { useMoves } from "./use-moves";
 import { resetTime, stepsDone, type TurnEndMarker } from "./turn-end";
 
 /*
@@ -20,6 +25,7 @@ import { resetTime, stepsDone, type TurnEndMarker } from "./turn-end";
 
 /** What Continue sends: the agent's session is resumed and still knows the work so far. */
 const CONTINUE_TEXT = "Continue where you left off.";
+const SHOWS_HERE_MS = 5000;
 const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
 const SANDBOX_SWITCH_LABEL = "Switch this thread to Unsandboxed";
 
@@ -74,12 +80,17 @@ const useSending = (): readonly [boolean, (run: () => Promise<unknown>) => void]
  */
 function WaysOn({ threadId, turn, second = false }: { threadId: string; turn: TurnView; /** Another button leads the card. */ second?: boolean }) {
   const [sending, run] = useSending();
+  // Another machine's answer takes a look or two to show here: no second press meanwhile.
+  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
+  const say = async (text: string): Promise<void> => {
+    if ((await send(threadId, text)) && elsewhere) await new Promise((done) => setTimeout(done, SHOWS_HERE_MS));
+  };
   const worked = turn.parts.length > 0;
   const withFiles = turn.userAttachments.length > 0;
   return (
     <>
       {worked ? (
-        <Button data-testid="turn-continue" variant={second ? "chip" : "primary"} size="sm" disabled={sending} onClick={() => run(() => send(threadId, CONTINUE_TEXT))}>
+        <Button data-testid="turn-continue" variant={second ? "chip" : "primary"} size="sm" disabled={sending} onClick={() => run(() => say(CONTINUE_TEXT))}>
           <Icon name="play" size="sm" />
           Continue
         </Button>
@@ -91,7 +102,7 @@ function WaysOn({ threadId, turn, second = false }: { threadId: string; turn: Tu
           size="sm"
           disabled={sending}
           title={withFiles ? RETRY_WITHOUT_FILES_HINT : undefined}
-          onClick={() => run(() => send(threadId, turn.userText))}
+          onClick={() => run(() => say(turn.userText))}
         >
           {`${worked ? "Start over" : "Try again"}${withFiles ? " without attachments" : ""}`}
         </Button>
@@ -126,7 +137,7 @@ const useOtherAccounts = (threadId: string, usedId: string | null): readonly Acc
   const thread = useThreadMeta(threadId);
   const used = usedId ?? thread?.accountId ?? null;
   // A card's thread stays on its card's account; a nested or moving one is not switched from here.
-  if (accounts === null || thread === undefined || thread.card !== undefined) return [];
+  if (accounts === null || thread === undefined || thread.card !== undefined || thread.move !== undefined) return [];
   return accounts
     .filter((a) => a.id !== used && a.status !== "needs-login" && agents.some((g) => g.id === a.kind))
     .sort((a, b) => Number(b.kind === thread.agent) - Number(a.kind === thread.agent));
@@ -191,6 +202,8 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
   /** Still closed: going on in place waits for the time. */
   const opensAt = at !== null && Date.parse(at) > now ? resetTime(at) : null;
   const waits = thread?.queueResumesAt !== undefined;
+  /** Only this Mac's own queue waits for a time. */
+  const elsewhere = thread?.move !== undefined;
   const offer = live && !waits && picked !== undefined;
   return (
     <EndCard
@@ -211,7 +224,7 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
           ) : null}
           {at === null || opensAt === null ? (
             <WaysOn threadId={threadId} turn={turn} second={offer} />
-          ) : (
+          ) : elsewhere ? null : (
             <Button
               data-testid="turn-continue-at"
               variant={offer ? "chip" : "primary"}
@@ -240,7 +253,9 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
   const goOn = useContinueWith(threadId);
   const picked = others.find((a) => a.id === chosen) ?? others[0];
   const agent = useAgents().find((a) => a.id === thread?.agent)?.label ?? "the agent";
-  const signedIn = accounts?.find((a) => a.id === id)?.status === "ok";
+  /** Signed out on the machine the thread works on: this Mac's own sign-in says nothing about it. */
+  const there = thread?.move?.peer?.hostId ?? null;
+  const signedIn = there !== null || accounts?.find((a) => a.id === id)?.status === "ok";
   /** Sign in was pressed here: the thread goes on by itself once the account is back. */
   const [signingIn, setSigningIn] = useState(false);
   useEffect(() => {
@@ -272,6 +287,10 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
             variant={choosing || (live && signedIn) ? "chip" : "primary"}
             size="sm"
             onClick={() => {
+              if (there !== null) {
+                connectAgentsOn(there, { project: null, text: "", start: () => undefined, ...(thread !== undefined && isSignInAgent(thread.agent) ? { agent: thread.agent } : {}) });
+                return;
+              }
               setSigningIn(!signedIn);
               openAccountTerminal(id, "login");
             }}
@@ -297,8 +316,12 @@ const ICON: Readonly<Partial<Record<TurnEndMarker["kind"], readonly [IconName, T
 };
 
 /** The end of a turn that did not reply. `live`: the thread's last turn, which offers a way on. */
-export function TurnEnd({ threadId, turn, marker, live }: { threadId: string; turn: TurnView; marker: TurnEndMarker; live: boolean }) {
+export function TurnEnd({ threadId, turn, marker, live: last }: { threadId: string; turn: TurnView; marker: TurnEndMarker; live: boolean }) {
   const details = useDetails(marker.details);
+  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
+  const followed = useMoves(last && elsewhere).some((m) => m.away !== undefined && isOf(m, threadId));
+  // On its way, or gone where this window can't write to it: there is no way on from here.
+  const live = last && (!elsewhere || (followed && !isRemoteWindow()));
   if (marker.kind === "stopped") {
     return (
       <div data-testid="turn-interrupted" data-kind="stopped" className="text-ui-base text-text-muted">
@@ -330,7 +353,7 @@ export function TurnEnd({ threadId, turn, marker, live }: { threadId: string; tu
     >
       {!live && turn.failureReason !== "sandbox-unavailable" && details.toggle === null ? null : (
         <>
-          {turn.failureReason === "sandbox-unavailable" ? (
+          {turn.failureReason === "sandbox-unavailable" && !elsewhere ? (
             <Button variant="chip" size="sm" onClick={() => requestSandboxToggle(threadId)}>
               {SANDBOX_SWITCH_LABEL}
             </Button>

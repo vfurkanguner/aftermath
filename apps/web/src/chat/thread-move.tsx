@@ -266,7 +266,7 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
     const openThere = window.aftermathShell?.openRemoteWindow;
     const failedBack = back?.state === "failed" && !dismissed.includes(back.moveId) ? back : null;
     const problem = refusal ?? (failedBack === null ? null : errorText(failedBack.error));
-    // At work or done, the thread says so itself: a box only for what needs the person.
+    // At work, done or stopped early, the thread says so itself (its last turn's end): a box only for what needs the person.
     return (
       <>
         {problem !== null ? (
@@ -287,15 +287,9 @@ export function MoveBanner({ thread, composer }: { thread: Thread; composer?: (t
         ) : null}
         {asks !== null ? (
           <ApprovalStack threadId={thread.id} agentLabel={agentLabel} pending={asks} />
-        ) : state === "asking" || (state === "failed" && problem === null) ? (
-          <Banner
-            state={`there-${state}`}
-            icon={state === "asking" ? "ask" : "warning"}
-            tone={state === "failed" ? "text-status-danger" : "text-text"}
-            title={state === "asking" ? fill(words.asking, { agent: agentLabel }) : words.failed}
-            text={away.line ?? ""}
-          >
-            {state === "asking" && hostId !== null && openThere !== undefined ? (
+        ) : state === "asking" ? (
+          <Banner state="there-asking" icon="ask" tone="text-text" title={fill(words.asking, { agent: agentLabel })} text={away.line ?? ""}>
+            {hostId !== null && openThere !== undefined ? (
               <Button type="button" size="sm" data-testid="thread-move-answer" onClick={() => void openThere(hostId)}>
                 {words.answer}
               </Button>

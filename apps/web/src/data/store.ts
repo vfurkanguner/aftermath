@@ -512,6 +512,7 @@ export const send = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
+  if (worksThere(threadId)) return sendThere(threadId, text);
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
@@ -522,6 +523,9 @@ export const send = async (
   fail("Could not send message", r.error, threadId);
   return false;
 };
+
+/** The thread works on another machine: nothing said to its copy here would ever be read. */
+const worksThere = (threadId: string): boolean => getThreadMeta(threadId)?.move?.state === "moved";
 
 /** A message for a thread that works on another machine: it goes there. True once it did. */
 export const sendThere = async (threadId: string, text: string): Promise<boolean> => {
@@ -548,6 +552,7 @@ export const queueMessage = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
+  if (worksThere(threadId)) return sendThere(threadId, text);
   const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
@@ -680,7 +685,7 @@ export const respond = async (
     ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
   };
   // It asks on another machine: the answer goes there. Its card stays until it arrived (what was typed is kept when it did not).
-  if (getThreadMeta(threadId)?.move?.state === "moved") {
+  if (worksThere(threadId)) {
     const there = await call((c) => c.AnswerMovedThread(payload));
     if (there.ok) set({ answeredThere: [...state.answeredThere, requestId] });
     else pushNoticeToast(refusalOf(there.error));

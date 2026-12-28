@@ -1726,7 +1726,7 @@ export function Composer({
                   onChange={onThreadAccountChange}
                 />
               ) : null}
-              {target.kind === "thread" ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
+              {target.kind === "thread" && target.there === undefined ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
             </div>
         </div>
         {placeable ? <DraftPlaceNote place={place} agent={values.agent} agentLabel={agent?.label ?? "Claude"} onConnect={openCloud} /> : null}

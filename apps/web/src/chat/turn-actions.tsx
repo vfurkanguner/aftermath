@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { call } from "@/data/connection";
-import { editMessage, forkThread, undoTurn, useWorkspaceSelector } from "@/data/store";
+import { editMessage, forkThread, undoTurn, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import type { ThreadView, TurnView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { openThread, openThreadReview } from "@/dock/dock-store";
@@ -84,6 +84,8 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
+  // Its files are on another machine: nothing to undo or try on this one.
+  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
@@ -97,11 +99,11 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         </span>
       ) : (
         <>
-          {last ? <TryIt threadId={threadId} /> : null}
+          {last && !elsewhere ? <TryIt threadId={threadId} /> : null}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             Review changes
           </Button>
-          {changes.undo ? (
+          {changes.undo && !elsewhere ? (
             <Button
               data-testid="turn-undo"
               variant="quiet"
