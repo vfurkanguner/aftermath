@@ -14,7 +14,7 @@ import { DbError, NotFound } from "./errors.js";
 /** Paths of the LAN app's move routes (signed, owner devices only). */
 export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
 export const THREAD_MOVE_IN_PATH = "/thread-move/in";
-/** AFT-644: `GET ?agent=claude` → `{ signedIn }`, asked before a push claims the thread. */
+/** AFT-644: `GET ?agent=claude&account=<name>` (no `account`: the default) → `{ signedIn }`, asked before a push claims the thread. */
 export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
 /** `POST {rootCommits, originUrl, name}` → `{known, make, tips}`: what the target has of the project. */
 export const THREAD_MOVE_PROJECT_PATH = "/thread-move/project";
@@ -480,6 +480,12 @@ export const RemoteSignIn = Schema.Struct({
   failure: Schema.NullOr(Schema.Literals(REMOTE_SIGN_IN_FAILURES)),
   /** The login's last words when it failed (never a secret: what it printed). */
   detail: Schema.NullOr(Schema.String),
+  /**
+   * The account signed in keeps its login in a config folder of its own: the CLI's plain login in a
+   * terminal there would sign in another one. Absent: it does not (or an older Aftermath, which
+   * signs in its default account only).
+   */
+  ownConfig: Schema.optionalKey(Schema.Boolean),
 });
 export type RemoteSignIn = typeof RemoteSignIn.Type;
 
@@ -508,6 +514,7 @@ export const SIGN_IN_COPY = {
   pasteLabel: "Code",
   submit: "Sign in",
   submitting: "Signing in…",
+  command: "Or run this in a terminal:",
   sendFailed: "The code could not be sent. Try again.",
   waiting: "Waiting for the sign-in to finish on {machine}…",
   done: "Signed in to {agent} on {machine}.",
@@ -566,7 +573,8 @@ export const ThreadMoveRpcs = RpcGroup.make(
   Rpc.make("CancelThreadMove", { payload: { moveId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
   /** AFT-645: starts `agent`'s own sign-in on a paired server; a failure to start is a `failed` state. */
   Rpc.make("StartAgentSignIn", {
-    payload: { hostId: Schema.String, agent: Schema.Literals(SIGN_IN_AGENTS) },
+    /** `threadId`: the chat to move there; its account is the one signed in (absent: the default). */
+    payload: { hostId: Schema.String, agent: Schema.Literals(SIGN_IN_AGENTS), threadId: Schema.optionalKey(Schema.String) },
     success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),

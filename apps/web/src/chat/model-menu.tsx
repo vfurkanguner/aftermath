@@ -135,8 +135,9 @@ export function ModelMenu({
       if (e.key === "ArrowRight" && rows === tabs) return go(chosen(options));
       if (e.key === "ArrowLeft" && rows === options && !searching) return go(chosen(tabs));
     } else if (e.key === "ArrowUp" && from === slider()) return;
-    // Typing anywhere goes to the search; Backspace keeps editing it.
-    if (isTypedKey(e) || (e.key === "Backspace" && query !== "")) {
+    // Typing anywhere goes to the search; Backspace and, once something is typed, Space keep editing
+    // it: hovering moves the focus to a result, and Space there would pick it (Enter does).
+    if (isTypedKey(e) || (e.key === " " && searching && from !== slider() && !e.metaKey && !e.ctrlKey && !e.altKey) || (e.key === "Backspace" && query !== "")) {
       e.preventDefault();
       setQuery((q) => (e.key === "Backspace" ? q.slice(0, -1) : q + e.key));
       search.current?.focus();

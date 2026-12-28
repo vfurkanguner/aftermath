@@ -58,7 +58,7 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
     const agent = getThreadMeta(threadId)?.agent ?? "claude";
     const viaTerminal = alias === null ? undefined : terminal(signInCommand(alias, agent), PICKER.signInThere);
     if (!(SIGN_IN_AGENTS as ReadonlyArray<string>).includes(agent)) return { text: MOVE_COPY.errors["agent-signed-out"], tone: "error", ...(viaTerminal === undefined ? {} : { action: viaTerminal }) };
-    const to: AgentSignInTarget = { hostId, machine, agent: agent as SignInAgent };
+    const to: AgentSignInTarget = { hostId, machine, agent: agent as SignInAgent, threadId };
     return {
       text: signInText(SIGN_IN_COPY.action, to),
       tone: "error",

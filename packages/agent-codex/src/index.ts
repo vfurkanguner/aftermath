@@ -30,6 +30,7 @@ import {
   type AgentInfo,
   type AgentModel,
   DEFAULT_MODEL_ID,
+  effortFor,
   type ApproveOutcome,
   isAccountStrippedEnvKey,
   isAgentChildDeniedEnvKey,
@@ -442,6 +443,9 @@ export const threadParams = (
   };
 };
 
+/** A turn waits this long at most for the model catalog its effort is checked against. */
+const CATALOG_WAIT_MS = 5_000;
+
 export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter => {
   const sessions = new Map<string, Session>();
   const spawnServer = opts.spawnServer ?? defaultSpawn;
@@ -483,7 +487,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     // The picker's catalog: read once, from the first connection that answers (never blocks).
     if (models === null) {
       models = "loading";
-      listCodexModels(client).then(
+      modelsRead = listCodexModels(client).then(
         (list) => {
           models = list;
         },
@@ -498,6 +502,28 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const versions = new WeakMap<RpcClient, ReadonlyArray<number> | null>();
   /** `model/list`'s catalog once read; null before (or after a failed read), so the next connection asks. */
   let models: ReadonlyArray<AgentModel> | "loading" | null = null;
+  /** That first read; it never rejects. */
+  let modelsRead: Promise<void> = Promise.resolve();
+  /**
+   * The turn's effort when its model takes it. Right after a restart this waits for the catalog (a
+   * failed first read is tried once more on this connection), at most `CATALOG_WAIT_MS`; without
+   * one the turn runs at the model's default, since Codex refuses a turn with a wrong effort.
+   */
+  const effortOf = async (client: RpcClient, ctx: TurnContext): Promise<string | undefined> => {
+    if (ctx.effort === undefined || ctx.model === DEFAULT_MODEL_ID) return ctx.effort;
+    const read = async (): Promise<ReadonlyArray<AgentModel>> => {
+      if (models === "loading") await modelsRead;
+      if (models === null || models === "loading") models = await listCodexModels(client);
+      return models;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<ReadonlyArray<AgentModel>>((resolve) => {
+      timer = setTimeout(() => resolve([]), CATALOG_WAIT_MS);
+    });
+    const catalog = await Promise.race([read().catch(() => []), late]);
+    clearTimeout(timer);
+    return effortFor(catalog.find((m) => m.id === ctx.model), ctx.effort);
+  };
   /** Counts the CLI's replacements: part of each session's key, so an older child is not reused. */
   let cliGeneration = 0;
   /** Checks without a turn (plan usage, the model list) running now. */
@@ -777,6 +803,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         feed.push({ type: "notice", text: s.ownServersNotice });
         s.ownServersNotice = null;
       }
+      const effort = await effortOf(s.client, ctx);
       const mapper = new TurnMapper(codexThreadId, ctx.model, limitsHosts);
       /** The agent's reply, for the suggested next message (AFT-530). */
       let reply = "";
@@ -857,7 +884,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
         ...(ctx.model === "default" ? {} : { model: ctx.model }),
-        ...(ctx.effort === undefined ? {} : { effort: ctx.effort }),
+        ...(effort === undefined ? {} : { effort }),
       };
       // AFT-587: Codex's own built-ins run as the app-server's requests for them, never as text.
       const builtin = codexBuiltinRequest(ctx.input.text, codexThreadId, ctx.input.attachments.length);
@@ -1017,6 +1044,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     },
     accountRecipe: codexAccountRecipe,
     limitsHosts: true,
+    checksEffort: true,
     planUsage,
     startTurn: (ctx) => Stream.fromAsyncIterable(runTurn(ctx), (error) =>
       error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }),

@@ -5,6 +5,7 @@ import { MOVE_COPY, type MovePeer, type MoveRefusal, type MoveStartMessage, type
 import { Cause, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
+import { accountKindOf } from "../accounts/named-account.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
 import { findSessionFiles } from "../chat/session-bundle.js";
 import * as CardActivity from "../db/card-activity.js";
@@ -90,9 +91,10 @@ const treeOf = (threadId: string) =>
     return Option.some({ root, childIds: children.map((c) => c.id) });
   }).pipe(Effect.orDie);
 
-const accountRef = (accounts: AccountServiceShape, accountId: string) =>
+/** How a bundle names the account a chat of `agent` runs on: null for the default of its kind. */
+export const accountRef = (accounts: AccountServiceShape, agent: string, accountId: string) =>
   Effect.gen(function* () {
-    const fallback = yield* accounts.defaultFor("claude");
+    const fallback = yield* accounts.defaultFor(accountKindOf(agent));
     const account = yield* accounts.get(accountId).pipe(Effect.option);
     if (Option.isNone(account) || account.value.id === fallback.id) return { accountName: null, accountIsDefault: true, configDir: Option.isNone(account) ? fallback.configDir : account.value.configDir };
     return { accountName: account.value.name, accountIsDefault: false, configDir: account.value.configDir };
@@ -231,7 +233,7 @@ export const buildOut = (deps: SourceDeps, moveId: string, target?: TargetProjec
         const messagesPart = `messages-${i}`;
         const count = yield* writeMessages(id, partPath(staging, messagesPart));
         parts.push({ name: messagesPart, path: partPath(staging, messagesPart) });
-        const account = yield* accountRef(deps.accounts, row.accountId);
+        const account = yield* accountRef(deps.accounts, row.agent, row.accountId);
         if (row.agentSessionId !== null && !sessions.some((s) => s.sessionId === row.agentSessionId)) {
           const files = yield* Effect.promise(() => findSessionFiles(account.configDir, row.agentSessionId!));
           const entry: { rel: string; part: string }[] = [];
@@ -331,7 +333,7 @@ export const buildOut = (deps: SourceDeps, moveId: string, target?: TargetProjec
       let cardEntry: ThreadBundleV1["card"] = null;
       if (Option.isSome(card)) {
         const c = card.value;
-        const account = yield* accountRef(deps.accounts, c.accountId);
+        const account = yield* accountRef(deps.accounts, c.agent, c.accountId);
         const activity = yield* CardActivity.list(c.id, CARD_ACTIVITY_MAX);
         const runs = yield* CardRuns.listForCard(c.id, CARD_RUNS_MAX);
         const deps_ = c.dependsOn ?? [];

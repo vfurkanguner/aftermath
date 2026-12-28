@@ -96,7 +96,10 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     if (side === "sign-in" && id !== undefined && rest === undefined && method === "GET") return r.signInGet(caller, id);
     if (side === "sign-in" && id !== undefined && rest === "code" && method === "POST") return r.signInCode(caller, id, body);
     if (side === "project" && method === "POST") return oldHosts.has(to) ? Effect.succeed<MoveRouteAnswer>({ status: 404 }) : r.project(caller, body);
-    if (side === "ready" && method === "GET") return r.ready(caller, new URL(path, "http://x").searchParams.get("agent") ?? "");
+    if (side === "ready" && method === "GET") {
+      const query = new URL(path, "http://x").searchParams;
+      return r.ready(caller, query.get("agent") ?? "", query.get("account"));
+    }
     if (side === "out" && id === undefined) return r.outBegin(caller, body);
     if (side === "out" && rest === undefined && method === "GET") return r.outStatus(id!);
     if (side === "out" && rest === "commit") return r.outCommit(caller, id!, body);
@@ -144,6 +147,8 @@ const peerHttp = (from: string, to: string): PeerHttp => {
 };
 
 /** AFT-645: every machine's login stand-in prints a link and a device code, then waits; `endLogin` ends the last. */
+/** The account each login was started for (null: the default). */
+const loginAccounts: (string | null)[] = [];
 let endLogin: (code: number) => void = () => undefined;
 const fakeLoginProcess = (): LoginProcess => {
   let exit: (c: number) => void = () => undefined;
@@ -237,7 +242,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
       cardBusy: () => false,
       boardChanged: () => Effect.void,
       ...(cloud ? { managed: true, projectsFolder: async () => repo } : {}),
-      spawnLogin: () => Effect.succeed(fakeLoginProcess()),
+      spawnLogin: (_agent, account) => Effect.sync(() => (loginAccounts.push(account), fakeLoginProcess())),
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
   );
   const moves = await make();
@@ -552,7 +557,8 @@ moveTest("a download answered 200 with no bytes backs off instead of looping", a
 // AFT-644: credentials are never copied, so a target whose agent CLI is signed out refuses up front.
 test("push to a target whose agent CLI is signed out is refused before anything moves", async () => {
   const { threadId } = await worktreeChat("signed-out-a");
-  signedOutDirs.add(B.configDir);
+  // The account the thread arrives on: "Work", by its name.
+  signedOutDirs.add(join(B.dir, "claude-work"));
   try {
     const exit = await Effect.runPromiseExit(A.moves.moveTo(threadId, "host-B"));
     const error = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined;
@@ -563,6 +569,37 @@ test("push to a target whose agent CLI is signed out is refused before anything 
     expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
     expect(A.holds.has(threadId)).toBe(false);
   } finally {
+    signedOutDirs.delete(join(B.dir, "claude-work"));
+  }
+});
+
+// AFT-661: the account the thread would arrive on is asked about, not the target's default one.
+test("the readiness check and the sign-in are about the account the thread arrives on", async () => {
+  const { threadId } = await worktreeChat("work-account");
+  const refusal = async () => {
+    const exit = await Effect.runPromiseExit(A.moves.moveTo(threadId, "host-B"));
+    const error = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined;
+    return (error as { error?: ThreadMoveRefused } | undefined)?.error?.reason;
+  };
+  const work = join(B.dir, "claude-work");
+  signedOutDirs.add(work);
+  try {
+    expect(await refusal()).toBe("agent-signed-out");
+    const ready = (account: string | null) => Effect.runPromise(B.moves.routes.ready(callerFrom("A"), "claude", account));
+    expect((await ready("Work")).body).toEqual({ signedIn: false });
+    expect((await ready(null)).body).toEqual({ signedIn: true });
+    // Signed out on the default only: the thread's own account can run there.
+    signedOutDirs.delete(work);
+    signedOutDirs.add(B.configDir);
+    expect((await ready("Work")).body).toEqual({ signedIn: true });
+    expect((await ready("No such account")).body).toEqual({ signedIn: false });
+    // It says the account has a config folder of its own: the plain login in a terminal is no way out.
+    expect(await Effect.runPromise(A.moves.startSignIn("host-B", "claude", threadId))).toMatchObject({ ownConfig: true });
+    expect(loginAccounts.at(-1)).toBe("Work");
+    await Effect.runPromise(A.moves.startSignIn("host-B", "claude"));
+    expect(loginAccounts.at(-1)).toBeNull();
+  } finally {
+    signedOutDirs.delete(work);
     signedOutDirs.delete(B.configDir);
   }
 });
@@ -605,6 +642,16 @@ test("a sign-in started from A runs on B: its link and code, then done", async (
     { agent: "codex", signedIn: true },
     { agent: "antigravity", signedIn: true },
   ]);
+});
+
+test("a machine not reached for a sign-in: a named account counts as having its own folder, except where the login is in the keyring", async () => {
+  for (const agent of ["claude", "antigravity"] as const) {
+    const id = `offline-${agent}`;
+    await run(A, Threads.insert({ id, projectId: A.projectId, title: id, agent, model: "m", permissionMode: "auto", accountId: "acc-work" }));
+    const s = await Effect.runPromise(A.moves.startSignIn("host-none", agent, id));
+    expect(s.failure).toBe("offline");
+    expect(s.ownConfig).toBe(agent === "claude" ? true : undefined);
+  }
 });
 
 /** An Aftermath Cloud host that has no project yet. */
