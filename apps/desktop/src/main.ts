@@ -528,6 +528,7 @@ if (!app.requestSingleInstanceLock()) {
       if (server !== undefined && bootWindow?.win.isDestroyed() !== false) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
+      background.startFailed();
       window = bootWindow === undefined || bootWindow.win.isDestroyed()
         ? await openWindow({ error: message })
         : await bootWindow.load({ error: message });

@@ -17,6 +17,7 @@ import { Combobox, type ComboboxAction, type ComboboxOption } from "@/components
 import { Icon, type IconName } from "@/components/ui/icon";
 import { blockedBy, groupMachines, wakeable } from "@/chat/machine-groups";
 import { useSshHosts } from "@/chat/move-targets";
+import { fill } from "@/chat/moves";
 import {
   rememberMachines,
   setColumnPlacement,
@@ -25,10 +26,12 @@ import {
 } from "@/data/board-placement";
 import { call, onConnected } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { sshCallFailureText } from "@/machines/ssh-host-words";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
 import { requestBoardDialog } from "./board-dialog-request";
 import { candidateOf } from "./settings/placement-view";
+import { pushNoticeToast } from "./toast-store";
 
 /*
  * Per-column machine picker for the Kanban board (header) and Workflow › Column settings.
@@ -88,6 +91,8 @@ export function ColumnMachinePicker({
   const remote = isRemoteWindow();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The SSH host being connected (an install there can take minutes): the picker says so meanwhile. */
+  const [connecting, setConnecting] = useState<string | null>(null);
   const projectPlacement = useProjectPlacement(projectId);
   const machines = useLazyMachines(open && !remote && placementStage !== null);
   // AFT-644: the SSH hosts not connected yet, as in the chat's picker.
@@ -108,7 +113,13 @@ export function ColumnMachinePicker({
   const isDefault =
     !ownOverride && effective.scope === "this-mac" && effective.os.length === 0 && effective.needs.length === 0;
 
+  /** The header chip hides until the column is hovered: not while it says a host is being connected. */
+  const quiet = isDefault && connecting === null;
+
   const summary = (() => {
+    if (connecting !== null) {
+      return { label: fill(MOVE_COPY.picker.sshInstalling, { alias: connecting }), icon: "server" as IconName };
+    }
     if (effective.scope === "this-mac") {
       return { label: "This Mac", icon: "computer" as IconName };
     }
@@ -215,7 +226,7 @@ export function ColumnMachinePicker({
       actionsMap.set(m.id, () => apply(keepNeeds("chosen", [m.id])));
     }
     // Picking one connects it (installs the server there), then the column runs on the machine it
-    // became; a failure is told on its row in Settings › Machines, which opens.
+    // became; a failure says why, and Settings › Machines opens on its row.
     for (const h of ssh) {
       const value = `${SSH_PREFIX}${h.alias}`;
       options.push({
@@ -229,10 +240,13 @@ export function ColumnMachinePicker({
       });
       actionsMap.set(value, () => {
         setBusy(true);
+        setConnecting(h.alias);
         void call((c) => c.ConnectSshHost({ alias: h.alias })).then((r) => {
           setBusy(false);
-          if (r.ok) apply(keepNeeds("chosen", [r.value.machineId]));
-          else openSettingsTab("machines");
+          setConnecting(null);
+          if (r.ok) return apply(keepNeeds("chosen", [r.value.machineId]));
+          pushNoticeToast(sshCallFailureText(h.alias, r.error));
+          openSettingsTab("machines");
         });
       });
     }
@@ -289,7 +303,7 @@ export function ColumnMachinePicker({
   const title = `Runner machine: ${summary.label}${hasRequirements ? " (with requirements)" : ""}`;
 
   if (variant === "setting") {
-    const settingLabel = isCustomColumn && !ownOverride ? `Follow ${stageLabel} (${summary.label})` : summary.label;
+    const settingLabel = connecting === null && isCustomColumn && !ownOverride ? `Follow ${stageLabel} (${summary.label})` : summary.label;
     return (
       <Combobox
         aria-label={`Machine for ${stageLabel}`}
@@ -341,13 +355,13 @@ export function ColumnMachinePicker({
           title={title}
           className={cn(
             "ml-auto h-6 max-w-32 shrink-0 gap-1 rounded-md px-1.5 text-ui-xs font-normal text-text-muted transition-opacity hover:bg-s3-fill hover:text-text",
-            isDefault
+            quiet
               ? "opacity-0 group-hover/col:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
               : "bg-s3-fill/70 text-text opacity-100",
           )}
         >
           <Icon name={summary.icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
-          {!isDefault ? <span className="truncate">{summary.label}</span> : null}
+          {!quiet ? <span className="truncate">{summary.label}</span> : null}
         </Button>
       }
     />

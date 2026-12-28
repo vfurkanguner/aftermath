@@ -8,7 +8,8 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import { appendAt, verifyPart } from "./staging.js";
-import { mapAccount, remapIds } from "./target.js";
+import { accountNamed } from "../accounts/named-account.js";
+import { remapIds } from "./target.js";
 
 /*
  * Thread move, the pieces that guard an untrusted bundle and a resumable transfer: the manifest's
@@ -123,8 +124,8 @@ test("the account: the same name here, else the default", async () => {
   const make = (id: string, name: string, kind = "claude") => ({ id, kind, name, configDir: null }) as unknown as Account;
   const all = [make("claude-default", "Claude (default)"), make("acc-w", "Work"), make("acc-x", "Other", "codex")];
   const accounts = { list: () => Effect.succeed(all), defaultFor: () => Effect.succeed(all[0]!) } as unknown as AccountServiceShape;
-  expect((await Effect.runPromise(mapAccount(accounts, "Work", false))).id).toBe("acc-w");
-  expect((await Effect.runPromise(mapAccount(accounts, "Missing", false))).id).toBe("claude-default");
-  expect((await Effect.runPromise(mapAccount(accounts, "Other", false))).id).toBe("claude-default");
-  expect((await Effect.runPromise(mapAccount(accounts, "Work", true))).id).toBe("claude-default");
+  expect((await Effect.runPromise(accountNamed(accounts, "claude", "Work"))).id).toBe("acc-w");
+  expect((await Effect.runPromise(accountNamed(accounts, "claude", "Missing"))).id).toBe("claude-default");
+  expect((await Effect.runPromise(accountNamed(accounts, "claude", "Other"))).id).toBe("claude-default");
+  expect((await Effect.runPromise(accountNamed(accounts, "claude", null))).id).toBe("claude-default");
 });

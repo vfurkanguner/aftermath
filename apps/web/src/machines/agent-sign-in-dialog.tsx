@@ -37,6 +37,7 @@ export function AgentSignInDialog({
   onClose,
   onDone,
   terminal,
+  command,
 }: {
   readonly target: AgentSignInTarget | null;
   readonly onClose: () => void;
@@ -44,6 +45,8 @@ export function AgentSignInDialog({
   readonly onDone?: () => void;
   /** The fallback when the link sign-in cannot run: a terminal with the login typed. */
   readonly terminal?: () => void;
+  /** Where no terminal can open (Settings): the login's command, to copy into one. */
+  readonly command?: string;
 }) {
   const { state, sending, sendFailed, send: sendCode, retry } = useAgentSignIn(target, onDone);
   const [code, setCode] = useState("");
@@ -125,6 +128,17 @@ export function AgentSignInDialog({
                   : signInText(SIGN_IN_COPY.waiting, t)}
           </p>
         )}
+        {state?.state === "failed" && terminal === undefined && command !== undefined ? (
+          <div data-testid="agent-sign-in-command" className="flex flex-col gap-2 text-ui-base text-text">
+            {SIGN_IN_COPY.command}
+            <span className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 rounded-lg bg-surface-2 px-3 py-1.5 font-mono text-ui-sm break-all">{command}</code>
+              <Button type="button" variant="quiet" size="sm" data-testid="agent-sign-in-command-copy" onClick={() => copyCode(command)}>
+                {copied ? SIGN_IN_COPY.copied : SIGN_IN_COPY.copy}
+              </Button>
+            </span>
+          </div>
+        ) : null}
         {sendFailed ? (
           <p role="alert" data-testid="agent-sign-in-send-error" className="text-ui-sm text-status-danger">
             {SIGN_IN_COPY.sendFailed}

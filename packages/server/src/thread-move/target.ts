@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   ACCOUNT_KINDS,
-  type AccountKind,
   Actor,
   EventBody,
   MEDIA_TYPES,
@@ -21,6 +20,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
+import { accountNamed } from "../accounts/named-account.js";
 import { writeSessionFiles } from "../chat/session-bundle.js";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
@@ -101,23 +101,15 @@ export const findProject = (repo: ThreadBundleV1["repo"]) =>
     return matches[0] === undefined ? Option.none() : Option.some({ id: matches[0].id, path: matches[0].path });
   });
 
-/** The account of the same name here (a live Claude account), else the default. */
-export const mapAccount = (accounts: AccountServiceShape, name: string | null, isDefault: boolean) =>
-  Effect.gen(function* () {
-    const fallback = yield* accounts.defaultFor("claude");
-    if (isDefault || name === null) return fallback;
-    const all = yield* accounts.list();
-    return all.find((a) => a.kind === "claude" && a.name === name) ?? fallback;
-  });
-
 /**
- * AFT-644: whether this machine can run a chat of `agent`: its default account's CLI is not known
- * to be signed out (a check that cannot tell, or an agent without accounts, does not refuse).
+ * AFT-644: whether this machine can run a chat of `agent`: the CLI of the account its import would
+ * pick (`name`: the source's name for it, null its default) is not known to be signed out (a check
+ * that cannot tell, or an agent without accounts, does not refuse).
  */
-export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "checkLogin">, agent: string) =>
+export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "list" | "checkLogin">, agent: string, name: string | null) =>
   Effect.gen(function* () {
     if (!(ACCOUNT_KINDS as ReadonlyArray<string>).includes(agent)) return true;
-    const account = yield* accounts.defaultFor(agent as AccountKind);
+    const account = yield* accountNamed(accounts, agent, name);
     const checked = yield* accounts.checkLogin(account.id).pipe(Effect.orElseSucceed(() => account));
     return checked.status !== "needs-login";
   });
@@ -313,7 +305,7 @@ export const importBundle = (
       // Accounts and sessions.
       const accountOf = new Map<string, string>();
       for (const t of manifest.threads) {
-        const account = yield* mapAccount(deps.accounts, t.accountName, t.accountIsDefault);
+        const account = yield* accountNamed(deps.accounts, t.agent, t.accountIsDefault ? null : t.accountName);
         accountOf.set(t.id, account.id);
         const session = t.sessionId === null ? undefined : manifest.sessions.find((s) => s.sessionId === t.sessionId);
         if (session !== undefined) {
@@ -385,7 +377,7 @@ export const importBundle = (
                 VALUES (${a.id}, ${a.threadId}, ${a.threadId === null ? null : a.turnId}, ${a.name}, ${a.mime}, ${a.kind}, ${a.size}, ${a.fileName}, ${a.createdAt}, NULL)`;
             }
             if (cardEntry !== null && cardId !== null) {
-              const account = yield* mapAccount(deps.accounts, cardEntry.accountName, cardEntry.accountIsDefault);
+              const account = yield* accountNamed(deps.accounts, cardEntry.agent, cardEntry.accountIsDefault ? null : cardEntry.accountName);
               const ranks = yield* Cards.neighbours(projectId, cardEntry.column);
               yield* Cards.insert({
                 id: cardId,

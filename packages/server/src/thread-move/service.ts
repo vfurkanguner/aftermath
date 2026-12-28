@@ -37,9 +37,11 @@ import { repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import type { PeerHttp } from "./client.js";
-import { abortOut, buildOut, claimOut, commitOut, keepUnsent, projectOut, resumedOut, type SourceDeps, type TargetProject } from "./source.js";
+import { abortOut, accountRef, buildOut, claimOut, commitOut, keepUnsent, projectOut, resumedOut, type SourceDeps, type TargetProject } from "./source.js";
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
+import { AUTH_STATUS_TIMEOUT_MS } from "../accounts/account-cli.js";
 import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
+import { accountNamed } from "../accounts/named-account.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, importBundle, remapIds, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -117,8 +119,8 @@ export interface MoveRoutes {
   readonly project: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   /** A message for a thread that came here, written where it came from. */
   readonly inMessage: (caller: RemoteCaller, moveId: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
-  /** AFT-644: whether a chat of `agent` can run here (`{ signedIn }`), asked before a push claims anything. */
-  readonly ready: (caller: RemoteCaller, agent: string) => Effect.Effect<MoveRouteAnswer>;
+  /** AFT-644: whether a chat of `agent` can run here, on the account the source calls `account` (null: the default) (`{ signedIn }`), asked before a push claims anything. */
+  readonly ready: (caller: RemoteCaller, agent: string, account?: string | null) => Effect.Effect<MoveRouteAnswer>;
   /** AFT-645: the agent's own sign-in here, started by the owner from another machine. */
   readonly signInStart: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   readonly signInGet: (caller: RemoteCaller, id: string) => Effect.Effect<MoveRouteAnswer>;
@@ -151,8 +153,8 @@ export interface ThreadMoveShape {
   readonly routes: MoveRoutes;
   /** A thread is on its way in: a cloud host counts as in use until it is here. */
   readonly receiving: Effect.Effect<boolean>;
-  /** AFT-645: a paired host's agent sign-in, from here (a failure to reach it is a `failed` state). */
-  readonly startSignIn: (hostId: string, agent: SignInAgent) => Effect.Effect<RemoteSignIn, NotFound>;
+  /** AFT-645: a paired host's agent sign-in, from here (a failure to reach it is a `failed` state). `threadId`: the account this chat would arrive on, not the default one. */
+  readonly startSignIn: (hostId: string, agent: SignInAgent, threadId?: string) => Effect.Effect<RemoteSignIn, NotFound>;
   readonly getSignIn: (hostId: string, signInId: string) => Effect.Effect<RemoteSignIn, NotFound>;
   readonly sendSignInCode: (hostId: string, signInId: string, code: string) => Effect.Effect<RemoteSignIn, NotFound>;
   readonly agentSignIns: (hostId: string) => Effect.Effect<ReadonlyArray<HostAgentSignIn>, NotFound>;
@@ -190,6 +192,8 @@ const reasonOf = (body: unknown): MoveRefusal => {
   const r = typeof body === "object" && body !== null ? (body as { reason?: unknown }).reason : undefined;
   return isRefusal(r) ? r : "refused";
 };
+/** How long a move waits to hear whether the agent is signed in there: a little over the CLI check's own limit. */
+const READY_WAIT = `${AUTH_STATUS_TIMEOUT_MS + 2_000} millis` as const;
 const sleep = (ms: number) => Effect.sleep(`${ms} millis`);
 
 export const makeThreadMove = (config: ThreadMoveConfig) =>
@@ -199,8 +203,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const now = config.now ?? Date.now;
     const signIn = makeAgentSignIn({
       spawnLogin: config.spawnLogin ?? ptyLogin(config.accounts, config.managed),
-      // Re-read the agent's default account, so the move's readiness check sees the new login.
-      afterDone: (agent) => config.accounts.defaultFor(agent).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
+      // Re-read the account, so the move's readiness check sees the new login.
+      afterDone: (agent, account) => accountNamed(config.accounts, agent, account).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
     });
     const runners = yield* FiberMap.make<string>();
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
@@ -593,8 +597,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       Effect.gen(function* () {
         if (threadId === null) return yield* Effect.fail(refused("failed"));
         if (working) {
-          const agent = (yield* sql<{ agent: string }>`SELECT agent FROM threads WHERE id = ${threadId}`.pipe(Effect.orDie))[0]?.agent ?? "";
-          if (yield* signedOutThere(peer, agent)) return yield* Effect.fail(refused("agent-signed-out"));
+          if (yield* signedOutThere(peer, threadId)) return yield* Effect.fail(refused("agent-signed-out"));
         }
         const repo = yield* projectOut(sourceDeps, threadId);
         const answer = yield* withBackoff<{ readonly status: number; readonly body: unknown }>(
@@ -617,13 +620,23 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         return target;
       });
 
-    /** Whether the machine says the thread's agent is signed out there. */
-    const signedOutThere = (peer: PeerHttp, agent: string) =>
-      tryPromise(() => peer.json("GET", `${THREAD_MOVE_READY_PATH}?agent=${encodeURIComponent(agent)}`)).pipe(
-        Effect.timeout("30 seconds"),
-        Effect.option,
-        Effect.map((a) => Option.isSome(a) && a.value.status === 200 && (a.value.body as { signedIn?: unknown } | null)?.signedIn === false),
-      );
+    /** The thread's agent, and its account as another machine knows it (null: the default one). */
+    const agentOf = (threadId: string) =>
+      Effect.gen(function* () {
+        const row = (yield* sql<{ agent: string; accountId: string | null }>`SELECT agent, account_id AS accountId FROM threads WHERE id = ${threadId}`.pipe(Effect.orDie))[0];
+        if (row === undefined) return null;
+        return { agent: row.agent, account: (yield* accountRef(config.accounts, row.agent, row.accountId ?? "")).accountName };
+      });
+
+    /** Whether the machine says the thread's agent is signed out there, on the account it would arrive on. */
+    const signedOutThere = (peer: PeerHttp, threadId: string) =>
+      Effect.gen(function* () {
+        const of = yield* agentOf(threadId);
+        if (of === null) return false;
+        const query = new URLSearchParams({ agent: of.agent, ...(of.account === null ? {} : { account: of.account }) });
+        const a = yield* tryPromise(() => peer.json("GET", `${THREAD_MOVE_READY_PATH}?${query}`)).pipe(Effect.timeout(READY_WAIT), Effect.option);
+        return Option.isSome(a) && a.value.status === 200 && (a.value.body as { signedIn?: unknown } | null)?.signedIn === false;
+      });
 
     /** Messages queued here after the bundle was made go after it. One with attachments can't: it stays in the queue. */
     const sendLeft = (moveId: string, peer: PeerHttp) =>
@@ -718,11 +731,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const hostReady = (moveId: string, hostId: string, threadId: string | null): Effect.Effect<PeerHttp, never, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.gen(function* () {
-          const agent = (yield* sql<{ agent: string }>`SELECT agent FROM threads WHERE id = ${threadId ?? ""}`.pipe(Effect.orDie))[0]?.agent ?? "";
           for (;;) {
             // Not paired yet: a cloud host just made is, as soon as it answers.
             const p = yield* config.peer(hostId).pipe(Effect.orElseSucceed(() => null));
-            const waits = p === null ? "host" : (yield* signedOutThere(p, agent)) ? "agent" : null;
+            const waits = p === null ? "host" : threadId !== null && (yield* signedOutThere(p, threadId)) ? "agent" : null;
             if (p !== null && waits === null) {
               waiting.delete(moveId);
               yield* publish;
@@ -891,8 +903,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           }
           // AFT-644: refused before anything moves when the target's CLI for this chat's agent is
           // signed out (credentials are never copied). A host too old to answer is not refused.
-          const agent = (yield* sql<{ agent: string }>`SELECT agent FROM threads WHERE id = ${threadId}`.pipe(Effect.orDie))[0]?.agent;
-          if (agent !== undefined && p !== null && options.start === undefined && (yield* signedOutThere(p, agent))) return yield* Effect.fail(refused("agent-signed-out"));
+          if (p !== null && options.start === undefined && (yield* signedOutThere(p, threadId))) return yield* Effect.fail(refused("agent-signed-out"));
           const name = p?.name ?? known ?? (yield* sql<{ name: string }>`SELECT name FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))[0]?.name ?? "";
           const moveId = randomUUID();
           // Only the claim here (quick); the runner builds the bundle, then uploads it.
@@ -1100,7 +1111,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           Effect.gen(function* () {
             const agent = typeof body === "object" && body !== null ? (body as { agent?: unknown }).agent : undefined;
             if (!isSignInAgent(agent)) return { status: 400 };
-            return ok(yield* signIn.start(agent));
+            const account = (body as { account?: unknown }).account;
+            return ok(yield* signIn.start(agent, typeof account === "string" ? account : null));
           }),
         ),
       signInGet: (caller, id) => owner(caller, signIn.get(id).pipe(Effect.map((v) => (v === null ? notFound : ok(v))))),
@@ -1114,10 +1126,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             return v === null ? notFound : ok(v);
           }),
         ),
-      ready: (caller, agent) =>
+      ready: (caller, agent, account = null) =>
         owner(
           caller,
-          agentSignedIn(config.accounts, agent).pipe(Effect.map((signedIn) => ok({ signedIn }))),
+          agentSignedIn(config.accounts, agent, account).pipe(Effect.map((signedIn) => ok({ signedIn }))),
         ),
       inBegin: (caller, body) =>
         owner(
@@ -1415,7 +1427,12 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         const decoded = Schema.decodeUnknownOption(RemoteSignIn)(got);
         return status === 200 && Option.isSome(decoded) ? decoded.value : failedSignIn(agent, "unsupported", id);
       });
-    const startSignIn: ThreadMoveShape["startSignIn"] = (hostId, agent) => askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent });
+    const startSignIn: ThreadMoveShape["startSignIn"] = (hostId, agent, threadId) =>
+      Effect.gen(function* () {
+        const of = threadId === undefined ? null : yield* agentOf(threadId);
+        const account = of?.agent === agent ? of.account : null;
+        return yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(account === null ? {} : { account }) });
+      });
     const getSignIn: ThreadMoveShape["getSignIn"] = (hostId, signInId) =>
       MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "GET", `${AGENT_SIGN_IN_PATH}/${signInId}`) : Effect.succeed(failedSignIn("claude", "gone", signInId));
     const sendSignInCode: ThreadMoveShape["sendSignInCode"] = (hostId, signInId, code) =>

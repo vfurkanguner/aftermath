@@ -210,14 +210,17 @@ export const turnStartedBody = (
  * AFT-642: the effort a turn hands its agent: the thread's when the agent offers it for the
  * thread's model, else none (the model's default). A board column's effort (low…max for any
  * provider) or a `SetThreadEffort` value the model does not take is dropped here, never sent: a
- * Codex model rejects an effort it does not list, and the turn would fail.
+ * Codex model rejects an effort it does not list, and the turn would fail. `adapterChecks`
+ * (`AgentAdapter.checksEffort`): a model not listed yet leaves that to the adapter.
  */
 export const turnEffort = (
   models: ReadonlyArray<AgentModel>,
   model: string,
   effort: string | undefined,
+  adapterChecks = false,
 ): { readonly effort?: string } => {
-  const offered = effortFor(models.find((m) => m.id === model), effort);
+  const listed = models.find((m) => m.id === model);
+  const offered = listed === undefined && adapterChecks ? effort : effortFor(listed, effort);
   return offered === undefined ? {} : { effort: offered };
 };
 
@@ -2186,7 +2189,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               cwd,
               model: thread.model,
               // AFT-642: only an effort the thread's model offers (a board column's or an RPC's may not).
-              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort),
+              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort, registry.get(thread.agent).checksEffort),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
               ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,

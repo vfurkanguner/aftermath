@@ -6,6 +6,7 @@ import type { RemoteSignInFailure, RemoteSignIn, SignInAgent } from "@aftermath/
 import { Effect } from "effect";
 import { spawn as ptySpawn } from "node-pty";
 import type { AccountServiceShape } from "./account-service.js";
+import { accountNamed } from "./named-account.js";
 
 /*
  * AFT-645: the agent's own sign-in on this machine, started by the owner from another of their
@@ -27,11 +28,12 @@ export interface LoginProcess {
   readonly kill: () => void;
 }
 
-/** Starts `agent`'s login; `null` when its CLI cannot run here (not installed). */
-export type SpawnLogin = (agent: SignInAgent) => Effect.Effect<LoginProcess | null>;
+/** Starts `agent`'s login on the account of that name (`accountNamed`; null: the default); `null` when its CLI cannot run here (not installed). */
+export type SpawnLogin = (agent: SignInAgent, account: string | null) => Effect.Effect<LoginProcess | null>;
 
 export interface AgentSignInShape {
-  readonly start: (agent: SignInAgent) => Effect.Effect<RemoteSignIn>;
+  /** `account`: the name of the account to sign in (null: the agent's default one). */
+  readonly start: (agent: SignInAgent, account?: string | null) => Effect.Effect<RemoteSignIn>;
   /** `null`: no such sign-in (it ended long ago, or never was). */
   readonly get: (id: string) => Effect.Effect<RemoteSignIn | null>;
   readonly sendCode: (id: string, code: string) => Effect.Effect<RemoteSignIn | null>;
@@ -66,6 +68,16 @@ export const readLoginOutput = (agent: SignInAgent, raw: string): { url: string 
   return { url, deviceCode, asksForCode: url !== null && pastes };
 };
 
+/**
+ * Whether a login asks for a code again, from what it printed after the last one was pasted: only
+ * a prompt still open at the end of it counts. The paste's own echo, or the prompt drawn again with
+ * the code in it, does not. Exported for tests.
+ */
+export const asksAgain = (agent: SignInAgent, sincePaste: string): boolean => {
+  const last = lastLine(sincePaste);
+  return last !== null && /[>:]$/.test(last) && (agent === "antigravity" || (agent === "claude" && PASTE_RE.test(last)));
+};
+
 const lastLine = (raw: string): string | null => {
   const lines = raw
     .replace(ANSI, "")
@@ -82,6 +94,8 @@ interface Session {
   state: RemoteSignIn["state"];
   failure: RemoteSignInFailure | null;
   output: string;
+  /** What it printed after the last pasted code; null: none pasted yet. */
+  sincePaste: string | null;
   proc: LoginProcess | null;
   endedAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -91,7 +105,7 @@ interface Session {
 export interface AgentSignInConfig {
   readonly spawnLogin: SpawnLogin;
   /** After a login ends well: re-read the agent's account so a move's readiness check sees it. */
-  readonly afterDone?: (agent: SignInAgent) => Effect.Effect<void>;
+  readonly afterDone?: (agent: SignInAgent, account: string | null) => Effect.Effect<void>;
   readonly timeoutMs?: number;
   readonly firstLinkWaitMs?: number;
   readonly now?: () => number;
@@ -132,7 +146,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
     for (const [id, s] of sessions) if (s.endedAt !== null && now() - s.endedAt > KEEP_ENDED_MS) sessions.delete(id);
   };
 
-  const start: AgentSignInShape["start"] = (agent) =>
+  const start: AgentSignInShape["start"] = (agent, account = null) =>
     Effect.gen(function* () {
       prune();
       // One sign-in per agent at a time: a new start replaces the last one still running.
@@ -142,7 +156,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
           s.proc?.kill();
         }
       }
-      const s: Session = { id: randomUUID(), agent, state: "started", failure: null, output: "", proc: null, endedAt: null, timer: null, waiters: new Set() };
+      const s: Session = { id: randomUUID(), agent, state: "started", failure: null, output: "", sincePaste: null, proc: null, endedAt: null, timer: null, waiters: new Set() };
       sessions.set(s.id, s);
       s.timer = setTimeout(() => {
         end(s, "failed", "timed-out");
@@ -157,18 +171,20 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
         proc.onData((chunk) => {
           if (s.endedAt !== null) return;
           s.output = (s.output + chunk).slice(-OUTPUT_MAX);
-          if (s.state === "started" && readLoginOutput(agent, s.output).asksForCode) s.state = "waiting-for-code";
+          if (s.sincePaste !== null) s.sincePaste = (s.sincePaste + chunk).slice(-OUTPUT_MAX);
+          const asks = s.sincePaste === null ? readLoginOutput(agent, s.output).asksForCode : asksAgain(agent, s.sincePaste);
+          if (s.state === "started" && asks) s.state = "waiting-for-code";
           notify(s);
         });
         proc.onExit((code) => {
           if (s.endedAt !== null) return;
           if (code !== 0) return end(s, "failed", "exited");
-          const after = config.afterDone?.(agent) ?? Effect.void;
+          const after = config.afterDone?.(agent, account) ?? Effect.void;
           Effect.runFork(after.pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => end(s, "done", null)))));
         });
       };
       // Not awaited: installing a missing CLI first takes longer than the asking machine waits.
-      Effect.runFork(config.spawnLogin(agent).pipe(Effect.orElseSucceed(() => null), Effect.map(attach)));
+      Effect.runFork(config.spawnLogin(agent, account).pipe(Effect.orElseSucceed(() => null), Effect.map(attach)));
       // Answer once the link is known (or the login already ended), at most a few seconds.
       yield* Effect.callback<void>((resume) => {
         const check = () => {
@@ -191,8 +207,9 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
       if (s === undefined) return null;
       const clean = code.replace(/[\r\n]+/g, "").trim();
       if (s.endedAt === null && s.proc !== null && clean !== "") {
-        s.proc.write(`${clean}\r`);
         s.state = "started";
+        s.sincePaste = "";
+        s.proc.write(`${clean}\r`);
         // The code is the login's input, never kept in what is read back.
         s.output += "\n";
       }
@@ -240,17 +257,17 @@ const runInstall = (install: { readonly file: string; readonly args: ReadonlyArr
 const LOGIN_COLS = 4_000;
 
 /**
- * The real login: the default account's `login` command (the same file, args and env as Settings ›
+ * The real login: the account's `login` command (the same file, args and env as Settings ›
  * Accounts' login terminal), in the form that needs no browser on this machine: Codex with
  * `--device-auth`, Antigravity with its pasted code. `installMissing` (an Aftermath Cloud host, whose
  * image ships neither Codex nor Antigravity): a CLI that is not there is installed first, with the
  * vendor's own installer, into `~/.local`. On the owner's own machine nothing is installed unasked.
  */
 export const ptyLogin =
-  (accounts: Pick<AccountServiceShape, "defaultFor" | "terminalCommand">, installMissing = false): SpawnLogin =>
-  (agent) =>
+  (accounts: Pick<AccountServiceShape, "defaultFor" | "list" | "terminalCommand">, installMissing = false): SpawnLogin =>
+  (agent, name) =>
     Effect.gen(function* () {
-      const account = yield* accounts.defaultFor(agent);
+      const account = yield* accountNamed(accounts, agent, name);
       const { command } = yield* accounts.terminalCommand(account.id, agent === "antigravity" ? "login-code" : "login").pipe(Effect.orElseSucceed(() => ({ command: null })));
       if (command === null) return null;
       const find = () => findOnPath(command.file, command.env.PATH);

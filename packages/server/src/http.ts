@@ -1860,6 +1860,8 @@ export const startServer = (
         const hub = Context.get(engine, ThreadHub);
         const settings = Context.get(engine, SettingsService);
         const cardsChanged = yield* PubSub.sliding<void>(1);
+        // Before the tracker runs: what its first pass finds is never lost.
+        const cardChanges = yield* PubSub.subscribe(cardsChanged).pipe(Scope.provide(scope));
         const tracker = new NeedsYouTracker(() => void PubSub.publishUnsafe(cardsChanged, undefined));
         const activeThread = ({ threadId, status }: ReturnType<typeof hub.activeThreads>[number]) =>
           Effect.gen(function* () {
@@ -1893,7 +1895,7 @@ export const startServer = (
             [
               hub.watchWorkspace(Effect.void),
               settings.changes,
-              Stream.fromPubSub(cardsChanged),
+              Stream.fromSubscription(cardChanges),
               Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
             ],
             { concurrency: "unbounded" },

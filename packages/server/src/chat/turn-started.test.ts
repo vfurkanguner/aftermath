@@ -42,6 +42,11 @@ test("AFT-642: a turn hands the agent only an effort the thread's model offers",
   expect(turnEffort(codex, "default", "low")).toEqual({});
   expect(turnEffort(CLAUDE_MODELS, "claude-haiku-5-5", "max")).toEqual({});
   expect(turnEffort(CLAUDE_MODELS, "claude-opus-5-5", "max")).toEqual({ effort: "max" });
+  // A catalog not read yet (AFT-661): an adapter that checks the effort itself gets it as stored.
+  expect(turnEffort([codex[0]!], "gpt-5.5", "high")).toEqual({});
+  expect(turnEffort([codex[0]!], "gpt-5.5", "high", true)).toEqual({ effort: "high" });
+  expect(turnEffort(codex, "gpt-5.5", "max", true)).toEqual({});
+  expect(turnEffort(codex, "default", "low", true)).toEqual({});
   // An id the agent no longer lists, or no effort at all: none.
   expect(turnEffort(CLAUDE_MODELS, "claude-old-1", "high")).toEqual({});
   expect(turnEffort(CLAUDE_MODELS, "claude-opus-5-5", undefined)).toEqual({});

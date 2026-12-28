@@ -14,7 +14,7 @@ import { disposeInstances, type Instance, launchInstance } from "./helpers/phase
 import { accountEnv, openRemoteWindow, proxySession, signInAccount } from "./helpers/phase14-pairing";
 import { panelOf } from "./helpers/dock";
 import { openThreadPanel, threadOf } from "./helpers/phase10";
-import { rpcValue } from "./helpers/phase9";
+import { closeSettings, rpcValue } from "./helpers/phase9";
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { openSettings } from "./helpers/phase9";
 import { repoRoot } from "./helpers/target";
@@ -545,6 +545,52 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   inst = undefined;
   await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
+});
+
+// AFT-661: the whole way in one confirm: connect, then the move to the machine the host became.
+test("machine-picker-ssh-pick-connects-and-moves-in-one-step", async () => {
+  test.setTimeout(420_000);
+  const env = sshRig();
+  api = await startFakeAnthropic(REMOTE_API_KEY);
+  mkdirSync(join(root, "remote", "box", ".claude"), { recursive: true });
+  writeFileSync(join(root, "remote", "box", ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `printf ${REMOTE_API_KEY}`, env: { ANTHROPIC_BASE_URL: api.url } }));
+  // The remote is signed in and has the project from an earlier connection; then it is forgotten here.
+  const { row, machine, hostId } = await connectSignedIn(env);
+  const i = inst!;
+  const remoteRepo = join(root, "remote", "box", "repo");
+  expect(spawnSync("git", ["clone", "-q", i.repo, remoteRepo]).status).toBe(0);
+  const remoteWindow = await openRemoteWindow(i, hostId);
+  const s = await proxySession(remoteWindow, hostId);
+  try {
+    expect((await s.call("AddProject", { path: remoteRepo })).ok).toBe(true);
+  } finally {
+    s.close();
+  }
+  await remoteWindow.close();
+  await openSettings(i.page, "machines");
+  await row.getByTestId("ssh-host-remove").click();
+  await i.page.getByTestId("ssh-host-remove-keep").click();
+  await expect(row).toHaveAttribute("data-state", "not-connected", { timeout: CONNECT_MS });
+  await expect(machine).toHaveCount(0, { timeout: CONNECT_MS });
+  await closeSettings(i.page);
+
+  const made = await createWorktreeChatRpc(i.page, projectIdOf(i), "Straight over ssh");
+  if (!made.ok) throw new Error(`CreateThread: ${made.tag}`);
+  await rpcValue(i.page, "SendMessage", { threadId: made.id, text: "echo before the move" });
+  await expect
+    .poll(() => localRow<{ n: number }>(i.dataDir, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'", made.id)?.n, { timeout: UI_MS * 2 })
+    .toBe(1);
+  await i.page.locator(`[data-testid="thread-row"][data-thread-id="${made.id}"]`).click();
+  await panelOf(i.page, made.id).getByTestId("machine-picker").click();
+  await i.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
+  const move = i.page.getByTestId("thread-move-dialog");
+  await move.getByTestId("thread-move-confirm").click();
+  // No second pick: the dialog closes by itself once the move has begun, and the chat arrives there.
+  await expect(move).toHaveCount(0, { timeout: INSTALL_MS });
+  await expect
+    .poll(() => localRow<{ s: string }>(i.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", made.id)?.s, { timeout: MOVE_MS })
+    .toMatch(/^(committed|done)$/);
+  expect(localRow<{ n: number }>(i.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(1);
 });
 
 // ---------------------------------------------------------------- AFT-645: sign the agent in there with a link
