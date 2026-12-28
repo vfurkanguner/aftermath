@@ -18,6 +18,34 @@ const NAVIGATION = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" 
 const linkToken = (w: World, index = -1): string => /token=([A-Za-z0-9_-]+)/.exec(w.mail.at(index)!.text)![1]!;
 
 describe("email links", () => {
+  it("on a test deployment, a tester taken off the list is out at once", async () => {
+    const w = await setup({ TESTERS_ONLY: "1", TESTERS: "ada@example.com" });
+    const tokens = await w.tokensFor({ sub: "g-ada", email: "ada@example.com", email_verified: true });
+    const billing = async () => (await w.call("/cloud/billing", { headers: { authorization: `Bearer ${tokens.access_token}` } })).status;
+    const before = await billing();
+    expect(before).not.toBe(401);
+    w.env.TESTERS = "bob@example.com";
+    expect(await billing()).toBe(401);
+    const refreshed = await w.form("/token", { grant_type: "refresh_token", client_id: "aftermath-desktop", refresh_token: tokens.refresh_token });
+    expect(refreshed.status).toBe(400);
+  });
+
+  it("on a test deployment go to its testers only; with none named, to nobody", async () => {
+    for (const [testers, sent] of [["bob@example.com, Ada@Example.com", 1], ["bob@example.com", 0], ["", 0], [undefined, 0]] as const) {
+      const w = await setup({ TESTERS_ONLY: "1", TESTERS: testers });
+      const { challenge } = await pkce();
+      const answer = await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" });
+      expect(w.mail).toHaveLength(sent);
+      if (sent === 0) expect(await answer.text()).toContain("Only its testers can sign in.");
+      // The address the app already knows gets its link without the form.
+      if (sent === 0) await w.call(w.authorizeQuery({ client_id: "aftermath-desktop", redirect_uri: DESKTOP_REDIRECT, response_type: "code", scope: "openid email", state: "st", code_challenge: challenge, code_challenge_method: "S256", provider: "email", login_hint: "ada@example.com" }), { headers: NAVIGATION });
+      expect(w.mail).toHaveLength(sent);
+      // No other way in either.
+      if (sent === 0) expect((await w.webSignIn("google").catch(() => ({ code: null }))).code).toBeNull();
+      expect(w.sqlite.prepare("SELECT COUNT(*) AS n FROM accounts").get()).toEqual({ n: 0 });
+    }
+  });
+
   it("are not offered, and their routes refuse, unless EMAIL_ENABLED=1", async () => {
     for (const off of [{ EMAIL_ENABLED: "0" }, { EMAIL_ENABLED: undefined }, { EMAIL_FROM: "" }, { EMAIL: undefined }]) {
       const w = await setup(off);

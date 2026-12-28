@@ -96,6 +96,10 @@ export interface Env {
   APPLE_PRIVATE_KEY?: string;
   /** The iOS app's bundle id: the audience of a native Sign in with Apple ID token. */
   APPLE_BUNDLE_ID?: string;
+  /** "1": only `TESTERS` may sign in (a test deployment, where a test card would buy anyone a real host). */
+  TESTERS_ONLY?: string;
+  /** Their emails, comma-separated (secret). None set: nobody signs in. */
+  TESTERS?: string;
   /** "1" turns email links on (needs Workers Paid and a verified sender domain). */
   EMAIL_ENABLED?: string;
   /** `signin@example.com` or `Aftermath <signin@example.com>`. */

@@ -1,3 +1,4 @@
+import { mayStay } from "../accounts.js";
 import type { Ctx } from "../context.js";
 import type { Env } from "../env.js";
 import { json } from "../http.js";
@@ -277,6 +278,8 @@ const storePackage = async (c: Call, sub: Json): Promise<PackageRow | null> => {
   const cancels = sub.cancel_at_period_end === true || typeof sub.cancel_at === "number" ? 1 : 0;
   const before = await byId(env, id);
   if (before === null && status !== "active" && status !== "trialing") return null;
+  // Stripe's test mode is shared with the tests: what they buy gets no real host on the test deployment.
+  if (before === null && !(await mayStay(env, account))) return null;
   // An hour begun in the month that ended is that month's.
   if (before?.host_id != null) await countHours(env, before.host_id, nowS, false);
   const db = env.DB;

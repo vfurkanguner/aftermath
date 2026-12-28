@@ -109,6 +109,18 @@ const world = async (env: Partial<Env> = {}) => {
 };
 
 describe("buying a package", () => {
+  it("on a test deployment, a package bought elsewhere in the same Stripe sandbox gets no host", async () => {
+    const t = await world({ TESTERS_ONLY: "1", TESTERS: "ada@example.com" });
+    const theirs = await t.page();
+    t.stripe.subscribe("sub_elsewhere", { ...theirs.done.metadata, owner_id: "someone", account_id: "someone" }, 2000);
+    expect((await t.event("checkout.session.completed", { ...theirs.done, subscription: "sub_elsewhere" })).status).toBe(200);
+    expect(t.w.sqlite.prepare("SELECT COUNT(*) AS n FROM cloud_hosts").get()).toEqual({ n: 0 });
+    expect(t.w.sqlite.prepare("SELECT COUNT(*) AS n FROM cloud_packages").get()).toEqual({ n: 0 });
+    // A tester's own does.
+    await t.event("checkout.session.completed", theirs.done);
+    expect(t.w.sqlite.prepare("SELECT COUNT(*) AS n FROM cloud_hosts").get()).toEqual({ n: 1 });
+  });
+
   it("opens a payment page; opening or finishing the page starts nothing by itself", async () => {
     const t = await world({ STRIPE_TAX: "managed", STRIPE_TAX_CODE: "txcd_1" });
     const { form } = await t.page();

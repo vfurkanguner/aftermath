@@ -1,0 +1,32 @@
+// The test deployment of the auth Worker: its own database, Stripe's test mode and its own Hetzner
+// project, for trying Aftermath Cloud before it is sold. By hand only; no workflow deploys it:
+//   npx wrangler deploy -c wrangler.staging.jsonc
+// Secrets: `sh scripts/set-staging-secrets.sh`. Only the people named there can sign in.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aftermath-auth-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "auth.staging.getaftermath.co", "custom_domain": true }],
+  "observability": { "enabled": false },
+  "d1_databases": [{ "binding": "DB", "database_name": "aftermath-auth-staging", "database_id": "57a486b2-40dc-4450-a876-0582404385d3", "migrations_dir": "migrations" }],
+  "send_email": [{ "name": "EMAIL" }],
+  "ratelimits": [
+    { "name": "EMAIL_IP_LIMITER", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } },
+    { "name": "TOKEN_LIMITER", "namespace_id": "4202", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RELAY_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "durable_objects": { "bindings": [{ "name": "RELAY", "class_name": "RelayObject" }] },
+  "migrations": [{ "tag": "relay-v1", "new_sqlite_classes": ["RelayObject"] }],
+  "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
+  "vars": {
+    "AUTH_URL": "https://auth.staging.getaftermath.co",
+    "TESTERS_ONLY": "1",
+    "EMAIL_ENABLED": "1",
+    "EMAIL_FROM": "Aftermath test <noreply@getaftermath.co>",
+    "CLOUD_DEPLOYMENT": "staging",
+    "CLOUD_PACKAGES": "standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500"
+  }
+}

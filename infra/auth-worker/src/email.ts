@@ -1,4 +1,4 @@
-import { normalizeEmail, resolveAccount } from "./accounts.js";
+import { mayEnter, normalizeEmail, resolveAccount } from "./accounts.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered } from "./env.js";
 import { emailHtml, emailParagraph } from "./brand.js";
@@ -135,6 +135,7 @@ export const emailStart = async (ctx: Ctx): Promise<Response> => {
 
 /** Sends a sign-in link for `request` to `email` (rate limited per address and per client IP). */
 const sendLink = async (ctx: Ctx, request: AuthRequest, sealed: string, email: string): Promise<Response> => {
+  if (!mayEnter(ctx.env, email)) return formPage(sealed, "This is a test server. Only its testers can sign in.");
   const tooMany = (): Response =>
     page(429, {
       title: "Too many links",
@@ -216,6 +217,6 @@ export const emailVerify = async (ctx: Ctx): Promise<Response> => {
     .first<{ email: string; request_json: string }>();
   const request = row === null ? null : parseRequestJson(ctx, row.request_json);
   if (row === null || request === null) return usedOrExpired();
-  const account = await resolveAccount(ctx.env.DB, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
+  const account = await resolveAccount(ctx.env, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
   return finishSignIn(ctx, request, account, "email");
 };
