@@ -80,7 +80,7 @@ const setup = async () => {
     },
   });
   const machine = async () => (await Effect.runPromise(service.snapshot)).find((m) => m.id === HOST_ID)!;
-  return { host, control, gate, service, machine, advance: (ms: number) => (clock += ms) };
+  return { host, control, gate, service, sql, machine, advance: (ms: number) => (clock += ms) };
 };
 
 describe("Cloud 3: a sleeping cloud host is never dialed", () => {
@@ -120,6 +120,19 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
     t.control.state = row("running");
     await Effect.runPromise(Effect.exit(t.service.connect(HOST_ID)));
     expect(t.host.connections()).toBeGreaterThan(0);
+  });
+
+  test("resting (woken without a try to reach it): only a paired cloud host that is not running", async () => {
+    const t = await setup();
+    const resting = (id: string) => Effect.runPromise(t.service.resting(id));
+    // Not paired: a try to reach it says so at once, and it must not be woken for nothing.
+    expect(await resting(HOST_ID)).toBe(false);
+    for (const id of [HOST_ID, "some-mac-host"]) await Effect.runPromise(t.sql`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, paired_as, paired_at) VALUES (${id}, 'Host', 'pub', 'd', 'k', 'owner', '2026-12-01T00:00:00.000Z')`);
+    expect(await resting(HOST_ID)).toBe(true);
+    expect(await resting("some-mac-host")).toBe(false);
+    t.control.state = row("running");
+    t.advance(CLOUD_EVERY_MS);
+    expect(await resting(HOST_ID)).toBe(false);
   });
 
   test("the dial gate: no for a cloud host not running, yes for others; reads the control plane at most every 15 s", async () => {

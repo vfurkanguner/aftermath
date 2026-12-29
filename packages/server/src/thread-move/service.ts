@@ -233,6 +233,8 @@ export interface ThreadMoveConfig {
   readonly projectsFolder?: () => Promise<string>;
   /** Wakes a cloud host that sleeps; whether it did. */
   readonly wake?: (hostId: string) => Effect.Effect<boolean>;
+  /** Whether a cloud host is known not to run: it is woken at once, without trying to reach it first. */
+  readonly resting?: (hostId: string) => Effect.Effect<boolean>;
   /** Whether a cloud host that was woken did not start: waiting for it is over. */
   readonly wakeFailed?: (hostId: string) => Effect.Effect<boolean>;
   /** Tests: how often it is asked. */
@@ -376,6 +378,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         // Else a wait with a limit would never end.
         { interruptible: true },
       );
+
+    /** The peer's HTTP if it answers now; null at once for a cloud host known to be asleep. */
+    const peerNow = (hostId: string) =>
+      Effect.flatMap(config.resting?.(hostId) ?? Effect.succeed(false), (resting) => (resting ? Effect.succeed(null) : config.peer(hostId)));
 
     const tryPromise = <A>(f: () => Promise<A>): Effect.Effect<A, "transport"> => Effect.tryPromise({ try: f, catch: () => "transport" as const });
 
@@ -1132,7 +1138,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         Effect.gen(function* () {
           const listed = yield* (config.hostName ?? (() => Effect.succeed(null)))(hostId);
           const known = options.start === undefined ? null : listed;
-          const p = yield* known === null ? config.peer(hostId) : config.peer(hostId).pipe(Effect.orElseSucceed(() => null));
+          const p = yield* known === null ? peerNow(hostId) : peerNow(hostId).pipe(Effect.orElseSucceed(() => null));
           const start: Moves.MoveStart | undefined = options.start !== undefined ? { first: options.start } : options.running === true ? { running: true } : undefined;
           if (p !== null) yield* Effect.addFinalizer(() => Effect.sync(p.release));
           // Work for a host that is still starting waits for it; one that sleeps is woken. One that
@@ -1149,6 +1155,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const moveId = randomUUID();
           // Only the claim here (quick); the runner builds the bundle, then uploads it.
           yield* claimOut(sourceDeps, { threadId, moveId, peer: { name, hostId }, mode: "push", ...(start === undefined ? {} : { start }), home: options.home === true });
+          // Said at once, not after a first try to reach it.
+          if (p === null && options.start !== undefined) waiting.set(moveId, "host");
           yield* audit("move-begin", null, { moveId, to: name });
           yield* FiberMap.run(runners, `out:${moveId}`, runPush(moveId, hostId), { onlyIfMissing: true });
           yield* publish;
@@ -1286,7 +1294,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     /** The host's HTTP; a cloud host that sleeps is woken for it. Refused when it stays away. */
     const awakePeer = (hostId: string): Effect.Effect<PeerHttp, NotFound | ThreadMoveRefused, Scope.Scope> =>
       Effect.gen(function* () {
-        const p = yield* config.peer(hostId);
+        const p = yield* peerNow(hostId);
         if (p !== null) {
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
           return p;

@@ -232,6 +232,10 @@ const awayHosts = new Set<string>();
 const woken = new Set<string>();
 /** Hosts whose wake is taken, and then does not start them. */
 const wakeFails = new Set<string>();
+/** Cloud hosts known not to run. */
+const restingHosts = new Set<string>();
+/** Every try to reach a host, in order. */
+const dialed: string[] = [];
 const reopened = new Map<string, () => Promise<unknown>>();
 const reopen = (m: Machine) => reopened.get(m.name)!();
 
@@ -330,8 +334,9 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
       chat,
       accounts: accountsFor(configDir, join(dir, "claude-work")),
       me: (): MovePeer => ({ name, hostId: `host-${name}` }),
-      peer: (hostId) => Effect.sync(() => (awayHosts.has(hostId.replace(/^host-/, "")) ? null : peerHttp(name, hostId.replace(/^host-/, "")))),
+      peer: (hostId) => Effect.sync(() => (dialed.push(hostId), awayHosts.has(hostId.replace(/^host-/, "")) ? null : peerHttp(name, hostId.replace(/^host-/, "")))),
       wake: (hostId) => Effect.sync(() => (woken.add(hostId), wakeFails.has(hostId))),
+      resting: (hostId) => Effect.sync(() => restingHosts.has(hostId)),
       wakeFailed: (hostId) => Effect.sync(() => wakeFails.has(hostId)),
       wakeCheckMs: 50,
       cardBusy: () => false,
@@ -1056,6 +1061,28 @@ test("cloud: a host that can't be woken is refused before the thread is touched"
     A.busy.delete(threadId);
   }
 }, 20_000);
+
+test("cloud: a first message to a host known to sleep waits for it at once, without trying to reach it", async () => {
+  await rootThread("to-sleeper");
+  awayHosts.add("S");
+  // The stand-in's `wake` answers yes for these.
+  wakeFails.add("host-S");
+  restingHosts.add("host-S");
+  dialed.length = 0;
+  try {
+    const { moveId } = await Effect.runPromise(A.moves.moveTo("to-sleeper", "host-S", { start: { text: "hello", attachments: [] } }));
+    expect(woken.has("host-S")).toBe(true);
+    // At most the waiting itself has begun to try: the request did not.
+    expect(dialed.filter((h) => h === "host-S").length).toBeLessThanOrEqual(1);
+    const [views] = await Effect.runPromise(A.moves.watch.pipe(Stream.take(1), Stream.runCollect));
+    expect(views!.find((m) => m.moveId === moveId)).toMatchObject({ waits: "host", message: "hello" });
+    await Effect.runPromise(A.moves.cancel(moveId));
+  } finally {
+    awayHosts.delete("S");
+    wakeFails.delete("host-S");
+    restingHosts.delete("host-S");
+  }
+}, 10_000);
 
 test("cloud: a message for a host whose wake fails is refused at once, not after the whole wait", async () => {
   const { threadId } = await worktreeChat("wake-fails");

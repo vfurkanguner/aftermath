@@ -7,6 +7,7 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { openSettingsTab } from "@/settings/settings-store";
 import { reloadCloudBilling, useCloudBilling } from "./cloud-billing";
 import { CloudNotice } from "./cloud-notice";
 import { CloudPackages } from "./cloud-packages";
@@ -220,12 +221,12 @@ function PayStep({ billing, bought }: { readonly billing: CloudBilling | null | 
   );
 }
 
-/** One line of the start: done, under way, or next. */
-function StartLine({ state, title, note, children }: { readonly state: "done" | "now" | "next"; readonly title: string; readonly note?: string; readonly children?: ReactNode }) {
+/** One line of the start: done, under way, next, or where it stopped. */
+function StartLine({ state, title, note, children }: { readonly state: "done" | "now" | "next" | "failed"; readonly title: string; readonly note?: string; readonly children?: ReactNode }) {
   return (
     <li data-state={state} className={cn("flex items-center gap-3 px-4 py-3.25", state === "next" && "opacity-55")}>
       <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center">
-        {state === "done" ? <Icon name="success" weight="fill" size="lg" /> : state === "now" ? <span className="cloud-spin" /> : <span className="size-3.5 rounded-full shadow-check" />}
+        {state === "done" ? <Icon name="success" weight="fill" size="lg" /> : state === "failed" ? <Icon name="warning" size="lg" className="text-status-danger" /> : state === "now" ? <span className="cloud-spin" /> : <span className="size-3.5 rounded-full shadow-check" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col text-ui-base font-semibold text-text">
         {title}
@@ -251,19 +252,34 @@ function StartStep({ setup, bought, billing }: { readonly setup: CloudSetup; rea
   const offer = billing?.offers[bought.size];
   return (
     <>
-      <StepHead title={copy.title} note={copy.note} />
+      <StepHead title={failed ? copy.failed : copy.title} note={failed ? copy.failedNote : copy.note} />
       <ol className="mt-6 flex flex-col divide-y divide-sidebar-line rounded-card shadow-hairline">
         {bought.purchase === null || offer === undefined ? null : <StartLine state="done" title={copy.package.replace("{size}", COPY.pick.sizes[bought.size])} note={copy.paid.replace("{price}", money(offer.monthCents))} />}
-        <StartLine state="now" title={copy.host}>
-          {failed ? null : <Progress value={share} tone="neutral" aria-label={copy.host} className="mt-2 h-0.75" />}
-        </StartLine>
+        {failed ? (
+          <StartLine state="failed" title={COPY.hostName} note={COPY.live.failed.cloud} />
+        ) : (
+          <StartLine state="now" title={copy.host}>
+            <Progress value={share} tone="neutral" aria-label={copy.host} className="mt-2 h-0.75" />
+          </StartLine>
+        )}
         <StartLine state="next" title={copy.agents} note={copy.agentsNote} />
       </ol>
-      {failed ? <CloudNotice tone="danger" data-testid="cloud-start-failed" className="mt-4" title={copy.failed} note={copy.failedNote} /> : null}
-      <StepButton variant="outline" className="mt-auto" data-testid="cloud-keep-working" onClick={closeCloudWindow}>
+      {failed ? (
+        <StepButton
+          className="mt-auto"
+          data-testid="cloud-open-machines"
+          onClick={() => {
+            closeCloudWindow();
+            openSettingsTab("machines");
+          }}
+        >
+          {copy.machines}
+        </StepButton>
+      ) : null}
+      <StepButton variant={failed ? "quiet" : "outline"} className={failed ? "mt-2.5" : "mt-auto"} data-testid="cloud-keep-working" onClick={closeCloudWindow}>
         {copy.keep}
       </StepButton>
-      <Fine>{copy.tell}</Fine>
+      {failed ? null : <Fine>{copy.tell}</Fine>}
     </>
   );
 }

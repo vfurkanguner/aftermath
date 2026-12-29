@@ -299,3 +299,21 @@ test("cloud5-composer-cancel-while-it-starts", async () => {
   await expect(panel.getByTestId("composer-send")).toBeEnabled({ timeout: UI_MS });
   await shot(page, "6-cancelled");
 });
+
+test("cloud5-composer-host-that-does-not-start", async () => {
+  test.setTimeout(120_000);
+  const { page, issuer, draft } = await open();
+  await draft.getByTestId("composer-input").fill("echo Never there");
+  const { cloud, host } = await buy(page, issuer);
+  issuer.setCloudHost("owner", { ...host, state: "wake_failed", stateDetail: "It did not start within 10 minutes." });
+  await look(page);
+  await expect(cloud).toHaveAttribute("data-step", "failed", { timeout: HOST_MS });
+  // It says so everywhere, and nothing goes on as if it still started.
+  await expect(cloud).toContainText("Your cloud host didn’t start");
+  await expect(cloud).not.toContainText(/is starting|We tell you when/);
+  await shot(page, "4-failed");
+  await cloud.getByTestId("cloud-open-machines").click();
+  await expect(cloud).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.locator(`[data-testid="machine-row"][data-cloud-state="wake_failed"]`)).toBeVisible({ timeout: UI_MS });
+  await shot(page, "5-machines");
+});

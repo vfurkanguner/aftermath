@@ -499,8 +499,9 @@ export const MACHINES_COPY = {
       agentsNote: "With the accounts you already have",
       keep: "Keep working on this Mac",
       tell: "We tell you when it’s ready",
-      failed: "Your cloud host didn’t start.",
+      failed: "Your cloud host didn’t start",
       failedNote: "You can try again in Machines.",
+      machines: "Open Machines",
       ready: "Your cloud host is ready. Connect your agents to start.",
     },
     agents: {

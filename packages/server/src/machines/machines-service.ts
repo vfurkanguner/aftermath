@@ -470,6 +470,13 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       deps.cloud.gate.update(woken);
     });
 
+  /** Whether that is a paired cloud host last seen not running: a link to it would only be waited for. */
+  const resting = (machineId: string) =>
+    Effect.gen(function* () {
+      if (((yield* readCloud(false)).get(machineId)?.state ?? "running") === "running") return false;
+      return (yield* readPaired).some((r) => r.hostId === machineId);
+    });
+
   /** Whether the control plane says that host did not start. */
   const wakeFailed = (machineId: string) => Effect.map(readCloud(true), (hosts) => hosts.get(machineId)?.state === "wake_failed");
 
@@ -815,7 +822,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, nameNow, connect, wake, wakeFailed, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, nameNow, connect, wake, resting, wakeFailed, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;
