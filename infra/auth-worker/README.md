@@ -189,7 +189,8 @@ Email Sending is not on the Workers Free plan; Google and Apple work without it.
 4. Set `"EMAIL_ENABLED": "1"` in `wrangler.jsonc` `vars`, and deploy.
 
 A link works once, for 10 minutes, and only its hash is stored. Opening it shows a "Continue"
-button; only that press uses the link (mail scanners that fetch links do not burn it).
+button; only that press uses the link (mail scanners that fetch links do not burn it). In the browser
+that asked for the link (a `__Host-` cookie holds its hash) it signs in at once, without the button.
 
 ## Rate limits
 

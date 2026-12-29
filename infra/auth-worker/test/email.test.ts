@@ -82,6 +82,35 @@ describe("email links", () => {
     expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com", email_verified: true });
   });
 
+  it("opened in the browser that asked for it, the link signs in at once; elsewhere, or loaded ahead, it does not", async () => {
+    const w = await setup();
+    const { verifier, challenge } = await pkce();
+    const sent = await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" });
+    const cookie = sent.headers.get("set-cookie")!;
+    expect(cookie).toMatch(/^__Host-aftermath-email=[\w-]{43}; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/);
+    const token = linkToken(w);
+    expect(cookie).not.toContain(token);
+    const mine = cookie.split(";")[0]!;
+    const open = (headers: Record<string, string>, method = "GET") => w.call(`/email/verify?token=${token}`, { method, headers });
+    for (const [headers, method] of [
+      [NAVIGATION],
+      [{ cookie: mine }],
+      [{ ...NAVIGATION, cookie: `${mine.slice(0, -1)}${mine.endsWith("A") ? "B" : "A"}` }],
+      [{ ...NAVIGATION, cookie: mine, "sec-purpose": "prefetch;prerender" }],
+      [{ ...NAVIGATION, cookie: mine }, "HEAD"],
+    ] as const) {
+      expect((await open(headers, method)).status).toBe(200);
+      expect(w.sqlite.prepare("SELECT used_at FROM email_links").get()!.used_at).toBeNull();
+    }
+    const used = await open({ ...NAVIGATION, cookie: mine });
+    expect(used.status).toBe(303);
+    expect(used.headers.get("set-cookie")).toContain("Max-Age=0");
+    const tokens = (await (await w.exchange(new URL(used.headers.get("location")!).searchParams.get("code")!, verifier)).json()) as { id_token: string };
+    expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com" });
+    // Once.
+    expect((await open({ ...NAVIGATION, cookie: mine })).status).toBe(400);
+  });
+
   it("with the app's login_hint, the link goes out at once; a malformed hint only fills the form", async () => {
     const w = await setup();
     const { verifier, challenge } = await pkce();
