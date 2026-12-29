@@ -824,6 +824,11 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     const before = Date.now();
     await Effect.runPromise(A.moves.message("first", "and this"));
     expect(remotePresence().lastCallAt).toBeGreaterThanOrEqual(before);
+    // One refused is said again by the source itself: no sign of a person.
+    const used = remotePresence().lastCallAt;
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await Effect.runPromise(C.moves.routes.inMessage(callerFrom("A"), crypto.randomUUID(), { text: "hi" }))).status).toBe(404);
+    expect(remotePresence().lastCallAt).toBe(used);
     expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and this" });
     expect(C.released).toEqual([]);
     // It never waits behind a queue that a failed turn paused there, and the same words waiting are not said twice.

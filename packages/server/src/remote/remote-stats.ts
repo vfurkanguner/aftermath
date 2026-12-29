@@ -43,6 +43,10 @@ export const remoteCallClosed = (now: number = Date.now()): void => {
 export const BACKGROUND_CALL: ReadonlyArray<readonly [string, string]> = [["aftermath-background", "1"]];
 export const isBackgroundCall = (headers: Readonly<Record<string, string | undefined>>): boolean => headers[BACKGROUND_CALL[0]![0]] !== undefined;
 
+/** A person did something here that was no call of a window (a message over the thread-move routes). */
+export const remoteUsed = (now: number = Date.now()): void => {
+  lastCallAt = now;
+};
 /** Remote calls live now, and when one last started or ended (ms; 0: never). */
 export const remotePresence = (): { readonly liveCalls: number; readonly lastCallAt: number } => ({ liveCalls, lastCallAt });
 

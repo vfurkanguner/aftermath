@@ -44,7 +44,7 @@ import * as Threads from "../db/threads.js";
 import { repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
 import type { Elsewhere } from "../remote/access-guard.js";
-import { remoteCallClosed, remoteCallOpened } from "../remote/remote-stats.js";
+import { remoteUsed } from "../remote/remote-stats.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { type ArtifactCopies, decodePost, encodeCopy, marksOf, syncArtifacts } from "./artifact-sync.js";
 import type { PeerHttp } from "./client.js";
@@ -1332,9 +1332,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const notFound: MoveRouteAnswer = { status: 404 };
     const conflict = (reason: MoveRefusal, extra: Record<string, unknown> = {}): MoveRouteAnswer => ({ status: 409, body: { reason, ...extra } });
     const owner = (caller: RemoteCaller, run: Effect.Effect<MoveRouteAnswer>) => (caller.isOwner ? run : Effect.succeed(notFound));
-    /** What a person did over there (a message, an answer, a sign-in): it keeps a cloud host awake a while. */
+    /** What a person did over there (a message, an answer, a sign-in): it keeps a cloud host awake a while. Not one refused: the source says those again by itself. */
     const byPerson = (caller: RemoteCaller, run: Effect.Effect<MoveRouteAnswer>) =>
-      owner(caller, Effect.acquireUseRelease(Effect.sync(() => remoteCallOpened()), () => run, () => Effect.sync(() => remoteCallClosed())));
+      owner(caller, Effect.tap(run, (a) => Effect.sync(() => (a.status < 300 ? remoteUsed() : undefined))));
     const touch = (moveId: string, direction: Moves.MoveDirection) => Moves.update(moveId, direction, {}, now()).pipe(withSql);
     const peerFromBody = (body: unknown, fallback: string): MovePeer => {
       const target = typeof body === "object" && body !== null ? (body as { target?: unknown }).target : undefined;

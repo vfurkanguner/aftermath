@@ -41,7 +41,7 @@
     // Here only: the owner tries their own Claude login on their own test host. Never on the live Worker without
     // Anthropic's written confirmation (infra/cloud-host/README.md, "Agent credentials").
     "CLOUD_SUBSCRIPTION_SIGNIN": "on",
-    "CLOUD_IMAGE": "ghcr.io/vfurkanguner/aftermath-host:2026.12.7",
+    "CLOUD_IMAGE": "ghcr.io/vfurkanguner/aftermath-host:2026.12.8",
     "CLOUD_PACKAGES": "standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500"
   }
 }
