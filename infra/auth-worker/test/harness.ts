@@ -107,7 +107,6 @@ export const setup = async (overrides: Partial<Env> = {}) => {
   /** Other outbound endpoints a test fakes (APNs, Stripe). */
   const fakes = {
     apns: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined,
-    cloudflare: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined,
     stripe: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined,
   };
 
@@ -140,7 +139,6 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     }
     if (url === APPLE_KEYS) return Response.json(appleJwks);
     if (fakes.apns !== undefined && url.startsWith("https://api.push.apple.com/")) return fakes.apns(url, init ?? {});
-    if (fakes.cloudflare !== undefined && url.startsWith("https://api.cloudflare.com/")) return fakes.cloudflare(url, init ?? {});
     if (fakes.stripe !== undefined && url.startsWith("https://api.stripe.com/")) return fakes.stripe(url, init ?? {});
     return new Response("unexpected fetch", { status: 599 });
   };

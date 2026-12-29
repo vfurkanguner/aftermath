@@ -1,7 +1,7 @@
 import type { Ctx } from "../context.js";
 import type { BackupBucket, Env } from "../env.js";
 import { json } from "../http.js";
-import { b64url, sha256b64url } from "../jose.js";
+import { b64url, sha256b64url, sha256Hex } from "../jose.js";
 import { unauthorized } from "../oidc.js";
 import { RESTORE_TIMEOUT_S, type HostRow } from "./hosts.js";
 
@@ -26,14 +26,14 @@ interface BackupSettings {
   bucketName: string;
   account: string;
   parentKeyId: string;
-  apiToken: string;
+  secretKey: string;
   passwordKey: string;
 }
 
 const settings = (env: Env): BackupSettings | null => {
-  const [bucketName, account, parentKeyId, apiToken, passwordKey] = [env.BACKUP_BUCKET, env.BACKUP_ACCOUNT_ID, env.BACKUP_PARENT_KEY_ID, env.BACKUP_API_TOKEN, env.BACKUP_PASSWORD_KEY].map((v) => v?.trim() ?? "");
-  if (env.BACKUPS === undefined || !bucketName || !account || !parentKeyId || !apiToken || !passwordKey) return null;
-  return { bucket: env.BACKUPS, bucketName, account, parentKeyId, apiToken, passwordKey };
+  const [bucketName, account, parentKeyId, secretKey, passwordKey] = [env.BACKUP_BUCKET, env.BACKUP_ACCOUNT_ID, env.BACKUP_PARENT_KEY_ID, env.BACKUP_SECRET_KEY, env.BACKUP_PASSWORD_KEY].map((v) => v?.trim() ?? "");
+  if (env.BACKUPS === undefined || !bucketName || !account || !parentKeyId || !secretKey || !passwordKey) return null;
+  return { bucket: env.BACKUPS, bucketName, account, parentKeyId, secretKey, passwordKey };
 };
 
 export const backupsOn = (env: Env): boolean => settings(env) !== null;
@@ -52,7 +52,27 @@ const hostOf = async (ctx: Ctx): Promise<HostRow | null> => {
   return ctx.env.DB.prepare("SELECT * FROM cloud_hosts WHERE control_hash = ? AND state != 'removing'").bind(await sha256b64url(match[1]!)).first<HostRow>();
 };
 
-const refused = () => json(502, { error: "backup_keys", error_description: "The backup keys could not be made." });
+/**
+ * Keys for one folder of the bucket, signed here with the parent token's secret (R2's "local
+ * signing"): no call to Cloudflare, and a token of this one bucket is enough.
+ */
+const keysFor = async (s: BackupSettings, prefix: string, nowS: number) => {
+  const part = (value: unknown): string => b64url(new TextEncoder().encode(JSON.stringify(value)));
+  const claims = {
+    bucket: s.bucketName,
+    scope: "object-read-write",
+    paths: { prefixPaths: [prefix] },
+    sub: s.account,
+    iss: s.parentKeyId,
+    aud: `${s.account}.r2.cloudflarestorage.com`,
+    iat: nowS,
+    exp: nowS + KEYS_TTL_S,
+  };
+  const signed = `${part({ alg: "HS256", typ: "JWT" })}.${part(claims)}`;
+  const hmac = await crypto.subtle.importKey("raw", new TextEncoder().encode(s.secretKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const jwt = `${signed}.${b64url(await crypto.subtle.sign("HMAC", hmac, new TextEncoder().encode(signed)))}`;
+  return { id: s.parentKeyId, secret: await sha256Hex(jwt), session: btoa(`jwt/${jwt}`) };
+};
 
 /**
  * `POST /cloud/host/backup` (the host, with its control token): what restic needs, one `NAME=value`
@@ -63,29 +83,16 @@ export const backupKeys = async (ctx: Ctx): Promise<Response> => {
   if (row === null) return unauthorized();
   const s = settings(ctx.env);
   if (s === null) return json(503, { error: "not_set_up" });
-  let made: { result?: { accessKeyId?: unknown; secretAccessKey?: unknown; sessionToken?: unknown } } | null;
-  try {
-    const response = await ctx.fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(s.account)}/r2/temp-access-credentials`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${s.apiToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ bucket: s.bucketName, parentAccessKeyId: s.parentKeyId, permission: "object-read-write", ttlSeconds: KEYS_TTL_S, prefixes: [folder(row.id)] }),
-    });
-    if (!response.ok) return refused();
-    made = (await response.json()) as typeof made;
-  } catch {
-    return refused();
-  }
+  const keys = await keysFor(s, folder(row.id), ctx.nowS);
   const values = {
-    AWS_ACCESS_KEY_ID: made?.result?.accessKeyId,
-    AWS_SECRET_ACCESS_KEY: made?.result?.secretAccessKey,
-    AWS_SESSION_TOKEN: made?.result?.sessionToken,
+    AWS_ACCESS_KEY_ID: keys.id,
+    AWS_SECRET_ACCESS_KEY: keys.secret,
+    AWS_SESSION_TOKEN: keys.session,
     AWS_DEFAULT_REGION: "auto",
     RESTIC_REPOSITORY: `s3:https://${s.account}.r2.cloudflarestorage.com/${s.bucketName}/${folder(row.id).slice(0, -1)}`,
     RESTIC_PASSWORD: await passwordOf(s.passwordKey, row.id),
   };
-  // Anything but one printable word would become another line, or another variable.
-  if (!Object.values(values).every((v) => typeof v === "string" && /^[!-~]+$/.test(v))) return refused();
-  const lines = Object.entries(values).map(([k, v]) => `${k}=${String(v)}\n`);
+  const lines = Object.entries(values).map(([k, v]) => `${k}=${v}\n`);
   return new Response(lines.join(""), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 };
 

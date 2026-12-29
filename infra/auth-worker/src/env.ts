@@ -126,8 +126,8 @@ export interface Env {
   BACKUP_ACCOUNT_ID?: string;
   /** The access key id of an R2 token with Object Read & Write on that bucket only: hosts' short-lived keys are derived from it. */
   BACKUP_PARENT_KEY_ID?: string;
-  /** The Cloudflare API token that may make those keys (secret). */
-  BACKUP_API_TOKEN?: string;
+  /** That token's secret access key (secret), which signs those keys. */
+  BACKUP_SECRET_KEY?: string;
   /** Backups' passwords are derived from it (secret). Lost or changed, no earlier backup can be read. */
   BACKUP_PASSWORD_KEY?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */

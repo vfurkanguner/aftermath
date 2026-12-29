@@ -359,8 +359,8 @@ volume snapshots, so each host backs its disk up itself, with restic, into one R
 Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
 bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not
 there yet, since a deploy fails while the bucket does not exist). Vars: `BACKUP_BUCKET`,
-`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_API_TOKEN`
-(the token's value) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
+`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_SECRET_KEY`
+(its secret access key) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
 can be read). Until all are set, hosts run without backups. Tried on a virtual machine against a stand-in
 for S3; not yet against R2 itself.
 
