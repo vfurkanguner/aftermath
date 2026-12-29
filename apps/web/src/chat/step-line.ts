@@ -1,3 +1,4 @@
+import { ADD_REPO_TOOL, addRepoAsk } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon-names";
 import type { PartView } from "@/data/thread-view";
 import { isConsultTool } from "./consult";
@@ -159,6 +160,8 @@ export const stepLine = (part: ToolPart, state: StepState = stepState(part)): St
       // Only words: the agent's title never decides what the call may do (`agent-acp/map.ts`).
       if (description === undefined) return { icon, label: pick(state, "Using a tool", "Used a tool", "A tool failed") };
       return description.startsWith("mcp__") && description.split("__").length > 2 ? { icon: "mcp", ...mcpLine(description, subjectOf(part)) } : { icon, label: description };
+    case ADD_REPO_TOOL:
+      return { icon: "folder", label: pick(state, "Adding", "Added", "Did not add"), detail: addRepoAsk(part.input).repo };
     default:
       return part.name.startsWith("mcp__") ? { icon, ...mcpLine(part.name, subjectOf(part)) } : { icon, label: stepText(part, state) };
   }

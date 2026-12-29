@@ -73,6 +73,7 @@ import * as Cards from "./db/cards.js";
 import * as Events from "./db/events.js";
 import * as Projects from "./db/projects.js";
 import * as Threads from "./db/threads.js";
+import * as Worktrees from "./db/worktrees.js";
 import { readHost } from "./db/remote.js";
 import { pushHandlersLayer } from "./handlers/push.js";
 import { captureTransport, http2Transport } from "./push/apns.js";
@@ -203,13 +204,14 @@ import { makeArtifactShares } from "./artifacts/shares.js";
 import { makeDesignStickies } from "./artifacts/stickies.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
 import { commentToolServer } from "./chat/comment-tools.js";
+import { repoToolsProvider } from "./chat/repo-tools.js";
 import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { generalDirFor, setGeneralDir } from "./general-dir.js";
 import { loginPathReady } from "./login-path.js";
 import { UsageService, usageServiceLayer } from "./usage/usage-service.js";
-import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
+import { WorktreeChatService, worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
 const HTTP_UNAUTHORIZED = 401;
 /** E2E with the fake tailnet interface: the tailnet poll runs this often, so a test sees a change quickly. */
@@ -891,6 +893,17 @@ export const startServer = (
     chatService.addTurnTools(panelToolsProvider({ sql: sqlClient, artifacts }));
     // The owner's comments on changed lines, answered under those lines (a card's agent too).
     chatService.addTurnTools(() => [commentToolServer()]);
+    chatService.addTurnTools(
+      repoToolsProvider({
+        add: (threadId, repoId) =>
+          Context.get(worktreeChats, WorktreeChatService)
+            .addRepo(threadId, repoId)
+            .pipe(
+              Effect.andThen(Worktrees.reposOfThread(threadId).pipe(Effect.provideContext(db))),
+              Effect.flatMap((rows) => Effect.fromNullishOr(rows.find((w) => w.projectId === repoId))),
+            ),
+      }),
+    );
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),

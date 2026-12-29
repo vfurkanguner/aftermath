@@ -322,3 +322,40 @@ test("only-one-pull-request-could-merge", async () => {
   await page.getByTestId("thread-pulls-merge").click({ timeout: UI_TIMEOUT_MS });
   await expect(row("shop-web")).toHaveAttribute("data-state", "merged", { timeout: UI_TIMEOUT_MS });
 });
+
+test("the-agent-asks-to-change-one-more-repo", async () => {
+  const { page } = launched!;
+  const name = "the-agent-asks-to-change-one-more-repo";
+  await makeProject(page);
+  await page.getByTestId("composer-project").click();
+  await page.getByTestId("draft-repo").nth(1).click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("composer-worktree-toggle").click();
+  await send(page, "Profile photos");
+  await expect(page.getByText("You said: Profile photos")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const before = git(join(shop, "shop-api"), "worktree", "list");
+
+  const ask = { type: "turnTool", server: "aftermath-repos", tool: "add_repo", input: { repo: "shop-api", why: "The photo is kept there" } };
+  script("Let", ask, { type: "text", text: "Then I leave it." });
+  await send(page, "Let people add a photo.");
+  const card = page.getByTestId("approval-card");
+  await expect(card.getByTestId("approval-title")).toContainText("Change shop-api too?", { timeout: UI_TIMEOUT_MS });
+  await expect(card.getByTestId("approval-line")).toHaveText("The photo is kept there. It is not part of this thread yet.");
+  await card.getByTestId("approval-title").hover();
+  await screenshot(page, name, "ask");
+  await card.getByTestId("approval-deny").click();
+  await expect(page.getByText("Then I leave it.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  expect(git(join(shop, "shop-api"), "worktree", "list")).toBe(before);
+
+  // Allowed: the same turn works there, and its changes count.
+  const inApi = `d=$(git -C '${join(shop, "shop-api")}' worktree list --porcelain | sed -n 's/^worktree //p' | tail -1); echo 'export const avatar = 1;' > "$d/src/avatar.ts"`;
+  script("Do", ask, { type: "exec", command: "/bin/sh", args: ["-c", inApi] }, { type: "text", text: "Kept there now." });
+  await send(page, "Do it.");
+  await card.getByTestId("approval-approve").click({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByText("Kept there now.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-undo").last()).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-open-pulls")).toBeVisible();
+  expect(worktree("shop-api").branch).toBe(worktree("shop-web").branch);
+  await page.getByText("Kept there now.").hover();
+  await screenshot(page, name, "allowed");
+});

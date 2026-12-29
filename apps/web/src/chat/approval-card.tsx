@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { actorLine, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { actorLine, ADD_REPO_TOOL, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond, useThreadMeta } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
@@ -14,6 +14,7 @@ import { QuestionCard, QuestionDecided } from "./question-card";
 import { ToolDetails } from "./tool-details";
 import { toolSummary } from "./tool-summary";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { AddRepoCard, AddRepoDecided } from "@/repos/add-repo-card";
 import { AskedFromOutside } from "@/outside/outside-marks";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -108,6 +109,9 @@ export function ApprovalCard({
     ) : (
       <ComputerAccessDecided part={part} decision={decision} />
     );
+  }
+  if (part.toolName === ADD_REPO_TOOL) {
+    return decision === null ? <AddRepoCard threadId={threadId} part={part} agentLabel={agentLabel} /> : <AddRepoDecided part={part} decision={decision} />;
   }
   const reason = reasonLine(part);
   const summary = toolSummary(part.toolName, part.input, false);

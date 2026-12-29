@@ -12,6 +12,22 @@ import { ScmRefused } from "./scm.js";
  * project id. A thread that may change more than one works in a worktree of each, under one branch name.
  */
 
+/** `add_repo`: the agent asks to change one more of them. The owner is asked every time. */
+export const REPOS_SERVER_NAME = "aftermath-repos";
+export const ADD_REPO_TOOL_NAME = "add_repo";
+export const ADD_REPO_TOOL = `mcp__${REPOS_SERVER_NAME}__${ADD_REPO_TOOL_NAME}`;
+const ASK_REPO_MAX = 80;
+const ASK_WHY_MAX = 200;
+/** What it asks, for the owner to read: one line each, the reason closed as a sentence. */
+export const addRepoAsk = (input: unknown): { readonly repo: string; readonly why: string } => {
+  const said = (key: string, max: number): string => {
+    const value = typeof input === "object" && input !== null ? (input as Record<string, unknown>)[key] : undefined;
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+  };
+  const why = said("why", ASK_WHY_MAX);
+  return { repo: said("repo", ASK_REPO_MAX) || "another repository", why: why === "" || /[.!?]$/.test(why) ? why : `${why}.` };
+};
+
 /** The most repositories one project holds. */
 export const PROJECT_REPOS_MAX = 12;
 export const ProjectRepoDetails = Schema.Struct({

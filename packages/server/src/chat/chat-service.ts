@@ -481,6 +481,8 @@ interface RunningTurn {
    * no user message, and the adapter streams the agent's own work (`TurnContext.unprompted`).
    */
   readonly unprompted: boolean;
+  /** Takes in a repository the thread joined while it runs; unset until it is in its folder. */
+  joinRepos?: Effect.Effect<void>;
 }
 
 
@@ -658,6 +660,8 @@ export type TurnToolsProvider = (turn: {
   readonly unattended: boolean;
   /** Who started the turn: the owner's own message, a board run, or the agent unprompted. */
   readonly origin: TurnOrigin;
+  /** The project's repositories the thread is not in and could join (it has a worktree of its own). */
+  readonly moreRepos?: ReadonlyArray<{ readonly id: string; readonly name: string }> | undefined;
 }) => ReadonlyArray<TurnToolServer>;
 
 /** Kanban agent pipeline: what a turn adds to its agent's options (see `addTurnPrompt`). */
@@ -1020,6 +1024,8 @@ export interface ChatServiceShape {
   readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
   readonly workspaceChanged: Effect.Effect<void>;
+  /** The thread joined another repository: its running turn, if any, may work there from now on. */
+  readonly reposJoined: (threadId: string) => Effect.Effect<void>;
   /** The thread as clients see it now. */
   readonly threadView: (threadId: string) => Effect.Effect<Thread, NotFound>;
   /**
@@ -1601,6 +1607,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let turnCwd: string | null = null;
       /** The thread's worktrees in the project's other repositories. */
       let further: ReadonlyArray<RepoFolder> = [];
+      let moreRepos: ReadonlyArray<{ readonly id: string; readonly name: string }> = [];
       /** The files its calls named: whose changes they are when another turn shared the folder. */
       const editedPaths = new Set<string>();
       let terminalWritten = false;
@@ -2010,10 +2017,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const others = yield* repoFolders(threadId);
         for (const f of others) if (!f.active || !(yield* folderExists(f.cwd))) return failed(repoMissingMessage(f.name));
         yield* checkpoints.begin({ threadId, turnId, folder: { root: project.path, cwd }, keep: turn.origin !== "board" });
-        for (const f of others) {
-          yield* checkpoints.begin({ threadId, turnId: repoCheckpointId(turnId, f.id), folder: { root: f.root, cwd: f.cwd }, keep: turn.origin !== "board" });
-        }
+        const beginIn = (f: RepoFolder) =>
+          checkpoints.begin({ threadId, turnId: repoCheckpointId(turnId, f.id), folder: { root: f.root, cwd: f.cwd }, keep: turn.origin !== "board" });
+        yield* Effect.forEach(others, beginIn, { discard: true });
         further = others;
+        const workRow = yield* Worktrees.byThread(threadId).pipe(withDb);
+        moreRepos =
+          Option.isSome(workRow) && workRow.value.origin === "chat"
+            ? (project.repos ?? []).filter((r) => r.id !== project.id && !others.some((f) => f.id === r.id)).map(({ id, name }) => ({ id, name }))
+            : [];
         turnCwd = cwd;
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
@@ -2021,7 +2033,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
         for (const f of further) toolRoots.push(f.cwd, f.root, ...(yield* Worktrees.heldPaths(f.id).pipe(withDb)));
         configRoots = toolRoots;
-        deniedDirs = [project.path, ...further.map((f) => f.root)].map((root) => join(root, AFTERMATH_DIR));
+        const deniedIn = () => [project.path, ...further.map((f) => f.root)].map((root) => join(root, AFTERMATH_DIR));
+        deniedDirs = deniedIn();
+        turn.joinRepos = Effect.gen(function* () {
+          for (const f of yield* repoFolders(threadId)) {
+            if (turn.ending || !f.active || further.some((had) => had.id === f.id)) continue;
+            yield* beginIn(f);
+            further = [...further, f];
+            toolRoots.push(f.cwd, f.root);
+            deniedDirs = deniedIn();
+          }
+        });
         // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
         // An extra path into project Claude config (saved before that was refused) is skipped.
         writableRoots = nonOwnerTurn
@@ -2177,6 +2199,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               cardTurn: cardThread,
               unattended: unattendedChat,
               origin: turn.origin,
+              moreRepos,
             });
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
@@ -3931,6 +3954,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       deleteThread: (threadId) => deleteThread(threadId).pipe(Effect.tap(() => checkpoints.forget(threadId))),
       undoTurn,
       threadView,
+      reposJoined: (threadId) => Effect.suspend(() => turns.get(threadId)?.joinRepos ?? Effect.void),
       editMessage,
       forkThread,
       sumUpThread,

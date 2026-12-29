@@ -58,6 +58,7 @@ const chats = (over: { readonly refuse?: () => boolean } = {}) =>
     const chat = {
       getAgents: () => [AGENT],
       workspaceChanged: Effect.void,
+      reposJoined: () => Effect.void,
       threadView: (id: string) => Threads.get(id).pipe(Effect.flatMap(Effect.fromOption), Effect.provideContext(db)),
       createThreadInternal: (t: Parameters<typeof Threads.insert>[0]) =>
         over.refuse?.() === true ? Effect.die("no") : Threads.insert({ ...t, id: "th" }).pipe(Effect.provideContext(db)),

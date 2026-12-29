@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
+  ADD_REPO_TOOL,
   ApprovalNotPending,
   ApprovalOwnerOnly,
   COMPUTER_ACCESS_TOOL,
@@ -464,7 +465,7 @@ export const isOutsideCwd = (
   // Task 5b fix round 2: forces the CLI's `canUseTool` (the gate) for a sandboxed install, past any allow rule.
   if (sandboxed && toolName === DEVICE_INSTALL_TOOL) return true;
   // Computer use: the access request always reaches the gate, past any allow rule.
-  if (toolName === COMPUTER_ACCESS_TOOL) return true;
+  if (toolName === COMPUTER_ACCESS_TOOL || toolName === ADD_REPO_TOOL) return true;
   if (!WRITE_TOOLS.includes(toolName)) return false;
   try {
     const { cls } = classifyTarget(
@@ -689,6 +690,11 @@ export const decide = (d: DecideInput): Decision => {
     return d.cardTurn === true || d.forceAsk === true || d.sandboxed === true
       ? { kind: "deny" }
       : { kind: "ask", reason: "ask-mode", allowAlways: false };
+  }
+  // One more repository for the thread is the owner's to give, each time. Turns that may not ask never
+  // get the tool; if one calls it anyway, it is refused.
+  if (d.toolName === ADD_REPO_TOOL) {
+    return d.cardTurn === true || d.forceAsk === true ? { kind: "deny" } : { kind: "ask", reason: "ask-mode", allowAlways: false };
   }
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {

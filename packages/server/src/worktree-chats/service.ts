@@ -261,6 +261,7 @@ export const worktreeChatServiceLayer = Layer.effect(
               if (!(yield* Worktrees.bindRepoThread(w.id, threadId).pipe(withDb))) yield* rollback(repo.path, w);
             }),
           );
+          yield* chat.reposJoined(threadId);
           yield* chat.workspaceChanged;
         }
         return yield* chat.threadView(threadId);
