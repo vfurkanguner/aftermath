@@ -38,6 +38,10 @@ public enum RpcTag {
     public static let setThreadEffort = "SetThreadEffort"
     public static let renameThread = "RenameThread"
     public static let undoTurn = "UndoTurn"
+
+    /// What the app asks every host by itself while it is open (`BACKGROUND_CALL` on the host): no
+    /// sign that someone uses that one, so a cloud host still goes to sleep. An open chat is one.
+    static let ambient: Set<String> = [getHostInfo, getHostRoutes, watchWorkspace, watchBoard, watchSettings, registerPush, getPushPrefs, getNewChatOptions]
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.

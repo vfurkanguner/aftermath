@@ -147,6 +147,16 @@ public extension RpcClient {
     }
 }
 
+/// Why something a person did failed, in words.
+public enum SteerWords {
+    public static func of(_ error: Error) -> String {
+        if let f = error as? RpcFailure { return f == .disconnected ? "Not connected to the Mac." : f.message }
+        if let h = error as? HostError { return h.message }
+        if let w = error as? WakeFailure { return w.message }
+        return error.localizedDescription
+    }
+}
+
 // MARK: composer
 
 /// What the composer's Send did.

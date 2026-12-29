@@ -99,7 +99,7 @@ struct NewChatSheet: View {
             try? await Task.sleep(for: .milliseconds(300))
             if sheet == nil { focused = true }
         }
-        .interactiveDismissDisabled(model.sending)
+        .interactiveDismissDisabled(model.sending && !model.waking)
     }
 
     /// Nothing picked yet (a first chat, or the last project is gone): the Mac's first, or no
@@ -112,11 +112,11 @@ struct NewChatSheet: View {
     private var header: some View {
         HStack(spacing: Theme.Space.s2) {
             CircleButton(.close, label: "Close") { dismiss() }
-                .disabled(model.sending)
+                .disabled(model.sending && !model.waking)
                 .accessibilityIdentifier("new-chat-cancel")
             Spacer(minLength: 0)
             let others = hosts.filter(\.offersNewChat)
-            HeaderPicker(model.host.name, choosable: others.count > 1, identifier: "new-chat-host") {
+            HeaderPicker(model.host.name, choosable: others.count > 1 && !model.sending, identifier: "new-chat-host") {
                 Picker("Mac", selection: Binding(get: { model.host.id }, set: { id in
                     if let h = hosts.first(where: { $0.id == id }) { model.switchHost(h) }
                 })) {
@@ -151,6 +151,9 @@ struct NewChatSheet: View {
                     model.clearError()
                     dictationError = nil
                 }
+            } else if let cloud = model.host.cloud {
+                CloudNotice(host: model.host, cloud: cloud)
+                    .padding(.horizontal, Theme.Space.s2)
             } else if let error = model.options.error {
                 InlineError(text: error, dismiss: nil)
             } else if !model.host.isConnected {
@@ -218,7 +221,7 @@ struct NewChatSheet: View {
                             effort: ThreadAgent.effortShown(option: option, chosen: choice.effort).map(ThreadAgent.effortLabel),
                             identifier: "choice-model"
                         ) { sheet = .model }
-                    } else if model.options.error == nil {
+                    } else if model.options.error == nil, model.host.cloud == nil {
                         Spinner()
                     }
                     if VoiceSupport.available {

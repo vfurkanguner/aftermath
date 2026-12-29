@@ -94,6 +94,9 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
 
     public var id: String { hostId }
 
+    /// A cloud host: reached at its own address, never through a relay room.
+    public var isCloud: Bool { routes.contains(where: CloudRoute.isCloud) }
+
     /// Whether the account admitted this host (no signing key known: Noise only).
     public var viaAccount: Bool { account != nil }
 

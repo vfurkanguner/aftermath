@@ -7,7 +7,7 @@ public struct DirectoryMac: Codable, Equatable, Sendable, Identifiable {
     public let name: String
     /// The Mac's Noise static, base64url X25519.
     public let noisePub: String
-    /// `address:port`, as the Mac wrote them (LAN, then tailnet).
+    /// `address:port`, as the Mac wrote them (LAN, then tailnet); a cloud host's as `CloudRoute` has it.
     public let routes: [String]
     /// When the Mac last refreshed its row (seconds since 1970).
     public let updatedAt: Int
@@ -39,7 +39,7 @@ public enum MacDirectory {
             else { return nil }
             let name = (r["name"] as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Mac"
             var routes: [String] = []
-            for route in (r["routes"] as? [Any] ?? []).compactMap({ $0 as? String }) where isRoute(route) && !routes.contains(route) {
+            for route in (r["routes"] as? [Any] ?? []).compactMap({ $0 as? String }).map({ CloudRoute.parse($0) ?? $0 }) where isRoute(route) && !routes.contains(route) {
                 routes.append(route)
             }
             guard allowEmptyRoutes || !routes.isEmpty else { return nil }

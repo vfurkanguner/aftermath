@@ -213,13 +213,13 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
     private let closeLock = NSLock()
     private var closed = false
 
-    init(inbox: RelayInbox, sendData: @escaping @Sendable (Data) -> Void, cancel: @escaping @Sendable () -> Void) {
+    init(inbox: RelayInbox, delay: TimeInterval = RelayCoalescer.delay, sendData: @escaping @Sendable (Data) -> Void, cancel: @escaping @Sendable () -> Void) {
         self.inbox = inbox
         self.cancel = cancel
-        coalescer = RelayCoalescer(send: sendData)
+        coalescer = RelayCoalescer(delay: delay, send: sendData)
     }
 
-    convenience init(task: URLSessionWebSocketTask, inbox: RelayInbox) {
+    convenience init(task: URLSessionWebSocketTask, inbox: RelayInbox, delay: TimeInterval = RelayCoalescer.delay) {
         // AFT-554: wait for in-flight flushed sends to finish (bounded) before cancelling the task
         // so final Noise frames are not dropped on close.
         final class CancelOnce: @unchecked Sendable {
@@ -240,6 +240,7 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         }
         self.init(
             inbox: inbox,
+            delay: delay,
             sendData: { batch in
                 inflight.enter()
                 task.send(.data(batch)) { _ in inflight.leave() }

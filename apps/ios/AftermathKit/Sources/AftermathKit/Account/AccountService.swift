@@ -93,6 +93,36 @@ public actor AccountService {
         }
     }
 
+    /// What admits this iPhone to the cloud host `hostId` (`AccountClient.hostToken`); a refused access token is refreshed once.
+    public func hostToken(hostId: String, nonce: String) async throws -> String {
+        do {
+            return try await client.hostToken(accessToken: try await accessToken(), hostId: hostId, nonce: nonce)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            return try await client.hostToken(accessToken: next.accessToken, hostId: hostId, nonce: nonce)
+        }
+    }
+
+    /// The account's cloud hosts; a refused access token is refreshed once.
+    public func cloudHosts() async throws -> [CloudHost] {
+        do {
+            return try await client.cloudHosts(accessToken: try await accessToken())
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            return try await client.cloudHosts(accessToken: next.accessToken)
+        }
+    }
+
+    /// Wakes a cloud host (`AccountClient.wakeCloudHost`); a refused access token is refreshed once.
+    public func wakeCloudHost(_ hostId: String) async throws -> CloudHost {
+        do {
+            return try await client.wakeCloudHost(accessToken: try await accessToken(), hostId: hostId)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            return try await client.wakeCloudHost(accessToken: next.accessToken, hostId: hostId)
+        }
+    }
+
     /// Registers this iPhone's APNs token with the Worker (AFT-552); a refused access token is refreshed once.
     public func registerPush(token: Data, hostIds: [String]) async throws {
         do {

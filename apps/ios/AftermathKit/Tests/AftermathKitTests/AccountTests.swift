@@ -332,6 +332,21 @@ final class AccountServiceTests: XCTestCase {
         XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/push/devices", "/token", "/push/devices"])
     }
 
+    func testAHostTokenIsAskedForOneHostAndKeyAndRetriedOnceWithAFreshToken() async throws {
+        let clock = Clock()
+        let worker = FakeWorker { request in
+            if request.url?.path == "/token" { return (200, tokenBody(refresh: "rt-1", id: idClaims(exp: clock.now.addingTimeInterval(600)))) }
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer at-rt-0" { return (401, Data(#"{"error":"invalid_token"}"#.utf8)) }
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
+            XCTAssertEqual(body, ["hostId": "host-aaaa", "nonce": "n"])
+            return (200, Data(#"{"token":"a.b.c"}"#.utf8))
+        }
+        let (service, _) = try make(worker, clock: clock, stored: session(now: clock.now))
+        let token = try await service.hostToken(hostId: "host-aaaa", nonce: "n")
+        XCTAssertEqual(token, "a.b.c")
+        XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/host-token", "/token", "/host-token"])
+    }
+
     func testPushConfirmationPostsTheSilentPushCodeAndRetriesOnceWithAFreshToken() async throws {
         let clock = Clock()
         let worker = FakeWorker { request in
@@ -554,6 +569,26 @@ final class AdmissionTests: XCTestCase {
         // Both sides hold the same push key.
         let hostKey = try PairingCrypto.pushKey(own: mac.hostKex, peerPub: seen["pushKexPub"] as! String, hostNonce: mac.hostNonce, clientNonce: seen["clientNonce"] as! String, hostId: mac.hostId, deviceId: "dev-9")
         XCTAssertEqual(admitted.pushKey.map { $0.withUnsafeBytes { Data($0) } }, hostKey.withUnsafeBytes { Data($0) })
+    }
+
+    func testACloudHostGetsATokenMadeForItAndNeverTheAccounts() async throws {
+        let mac = AdmittingMac()
+        mac.reachable = ["1-2-3-4.sslip.io:443"]
+        let statics = HostStore(store: MemoryStore())
+        let row = DirectoryMac(hostId: mac.hostId, name: "Trial", noisePub: mac.noisePub, routes: ["h.example.com:443", "1-2-3-4.sslip.io:443"], updatedAt: 1)
+        let admission = AccountAdmission(dialer: mac, statics: statics, deviceKey: SoftDeviceKey(), deviceName: "iPhone", hostTokens: { "for.\($0).\($1)" })
+        let admitted = try await admission.admit(row, idToken: "id.jwt.x", account: "acct-1")
+        let nonce = Base64URL.encode(Data(SHA256.hash(data: try XCTUnwrap(mac.phoneStatic))))
+        XCTAssertEqual(mac.seen.first?["idToken"] as? String, "for.\(mac.hostId).\(nonce)")
+        XCTAssertTrue(admitted.host.isCloud)
+
+        // No way to get one: the account's own token is not shown instead.
+        let without = AccountAdmission(dialer: mac, statics: statics, deviceKey: SoftDeviceKey(), deviceName: "iPhone")
+        do {
+            _ = try await without.admit(row, idToken: "id.jwt.x", account: "acct-1")
+            XCTFail("admitted")
+        } catch { XCTAssertEqual(error as? AdmissionError, .badRow) }
+        XCTAssertEqual(mac.seen.count, 1)
     }
 
     func testAFreshStaticEachTime() async throws {

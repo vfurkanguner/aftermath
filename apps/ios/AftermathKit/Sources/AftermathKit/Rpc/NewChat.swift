@@ -474,6 +474,7 @@ public enum NewChat {
     /// The sheet's inline error (spec §12: offline host, no grant, account invalid, …).
     public static func words(_ error: Error, hostName: String) -> String {
         if let h = error as? HostError { return h.message }
+        if let w = error as? WakeFailure { return w.message }
         guard let f = error as? RpcFailure else { return error.localizedDescription }
         switch f {
         case .disconnected:

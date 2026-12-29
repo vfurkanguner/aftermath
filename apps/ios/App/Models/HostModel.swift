@@ -28,6 +28,10 @@ final class HostModel: Identifiable {
     let connection: HostConnection
     /// Messages written while the Mac was away.
     let outbox: Outbox
+    /// Wakes this host when it is a cloud host.
+    @ObservationIgnored private let waker: CloudWaker?
+    /// A cloud host without a connection: asleep, waking, or why it can't be woken.
+    private var presence: CloudPresence?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pushTask: Task<Void, Never>?
 
@@ -35,8 +39,9 @@ final class HostModel: Identifiable {
     private nonisolated let connectionId: String
 
     /// `noise`: every connection to the host is a Noise session once this pairing registered (Noise spec).
-    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup, onChange: @escaping @Sendable (PairedHost) -> Void) {
+    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup, waker: CloudWaker? = nil, onChange: @escaping @Sendable (PairedHost) -> Void) {
         self.paired = paired
+        self.waker = waker
         connectionId = paired.hostId
         outbox = Outbox(hostId: paired.hostId)
         connection = HostConnection(host: paired, key: key, transport: transport, noise: noise)
@@ -67,12 +72,18 @@ final class HostModel: Identifiable {
             for await s in conn.states() {
                 self?.state = s
                 self?.watchReach()
+                await self?.watchCloud(s)
                 // The pairing ended on the Mac: its threads leave this iPhone.
                 if case .connected = s { self?.outbox.flush(on: conn) }
                 if s == .unpaired { self?.outbox.clear() }
                 if s == .unpaired { await ThreadCache.app.remove(host: hostId) }
             }
         })
+        if let waker {
+            tasks.append(Task { [weak self] in
+                for await p in waker.presences(of: hostId) { self?.presence = p }
+            })
+        }
         tasks.append(Task { [weak self] in
             await ThreadCache.app.allow(host: hostId)
             guard let saved = await ThreadCache.app.savedWorkspace(host: hostId), let self, self.workspace == nil else { return }
@@ -129,8 +140,11 @@ final class HostModel: Identifiable {
         reachTask = nil
         for t in tasks { t.cancel() }
         tasks = []
-        let conn = connection
-        Task { await conn.stop() }
+        let (conn, waker, id) = (connection, self.waker, self.id)
+        Task {
+            await conn.stop()
+            await waker?.back(id, conn)
+        }
     }
 
     func check(networkChanged: Bool, cellular: Bool) {
@@ -142,6 +156,36 @@ final class HostModel: Identifiable {
         let conn = connection
         Task { await conn.network(cellular: cellular) }
     }
+
+    /// What to say instead of "connecting" or "offline" while a cloud host sleeps or wakes.
+    var cloud: CloudPresence? {
+        switch state {
+        case .connecting, .unreachable: return presence
+        default: return nil
+        }
+    }
+
+    /// An answer given now goes out: at once, or once the host is awake.
+    var takesAnswers: Bool { isConnected || cloud?.answersLater == true }
+
+    private func watchCloud(_ s: ConnectionState) async {
+        guard let waker, paired.isCloud else { return }
+        switch s {
+        case .connecting, .unreachable: await waker.away(id, connection)
+        case .connected, .updateNeeded, .unpaired, .stopped: await waker.back(id, connection)
+        }
+    }
+
+    /// Wakes a cloud host: for "Wake" and what the person sends, never by itself (its time awake is
+    /// billed). What went wrong shows as `cloud`.
+    func wake() {
+        guard let waker, paired.isCloud, !isConnected else { return }
+        let (conn, id) = (connection, self.id)
+        Task { try? await waker.wake(id, on: conn) }
+    }
+
+    /// The connection for something the person did, after waking the host when it sleeps.
+    func readyClient() async throws -> RpcClient { try await connection.client(waking: waker) }
 
     /// How reachable the Mac is, as the screens say it: a short drop says nothing, a longer one shows
     /// "Connecting", and one that lasts offers something to do.
@@ -189,6 +233,7 @@ final class HostModel: Identifiable {
 
     /// The words under the host's name (spec §7.3).
     var stateText: String {
+        if let cloud { return cloud.label }
         switch state {
         case .connecting: return "Connecting…"
         case let .connected(route): return "Connected · \(route)"
@@ -283,6 +328,7 @@ final class HostModel: Identifiable {
     /// "Unpair this iPhone": the signed `POST /unpair`; throws when the host can't be reached.
     func unpair() async throws {
         try await connection.unpair()
+        await waker?.back(id, connection)
         for t in tasks { t.cancel() }
         tasks = []
         state = .unpaired
