@@ -281,7 +281,8 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   // Its last stretch up, if a cut-off run left it uncounted: before `state_at` moves.
   await countHours(ctx.env, row.id, row.state_at, true);
   await countAsleep(db, row, ctx.nowS);
-  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, server_started_at = ?, server_size = size, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS, ctx.nowS]);
+  // The image now, not once the server is made: that write is lost when the runtime cuts the wake off.
+  await setState(db, row.id, "waking", null, ctx.nowS, ", image = ?, last_active_at = ?, server_started_at = ?, server_size = size, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [img, ctx.nowS, ctx.nowS]);
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 
@@ -317,8 +318,8 @@ const startOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provid
       return restoreOn(ctx, row, ref, img, provider);
     }) : await restoreOn(ctx, row, ref, img, provider);
     await db
-      .prepare("UPDATE cloud_hosts SET machine_id = ?, volume_id = COALESCE(?, volume_id), public_host = ?, image = ? WHERE id = ?")
-      .bind(woken.machineId, woken.volumeId ?? null, woken.publicHost, img, row.id)
+      .prepare("UPDATE cloud_hosts SET machine_id = ?, volume_id = COALESCE(?, volume_id), public_host = ? WHERE id = ?")
+      .bind(woken.machineId, woken.volumeId ?? null, woken.publicHost, row.id)
       .run();
   } catch (error) {
     await setState(db, row.id, "wake_failed", providerMessage(error), ctx.nowS);

@@ -286,6 +286,19 @@ describe("cloud hosts: lifecycle", () => {
     expect(t.fake.calls.at(-1)).toEqual({ op: "update", id: "m-4", image: "registry.example.test/aftermath-host:2026.12.2" });
   });
 
+  it("a wake cut off by the runtime still says which image the host is on", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    t.w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.2";
+    t.w.deferred.cutOff = true;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    t.w.deferred.cutOff = false;
+    await t.beat(t.controlToken(), { active: false });
+    expect(await t.host(host.hostId)).toMatchObject({ state: "running", image: "registry.example.test/aftermath-host:2026.12.2", updateAvailable: false });
+  });
+
   it("snapshots its disk and removes it with its volume; a removed host's control token stops working", async () => {
     const t = await world();
     const { host } = await t.create();
