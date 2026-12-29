@@ -445,7 +445,7 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(row).toHaveAttribute("data-cloud-state", "asleep", { timeout: 30_000 });
   await expect(row).toHaveAttribute("data-state", "asleep");
   await expect(row.getByTestId("machine-state")).toHaveText("Runs paused");
-  await expect(row.getByTestId("machine-subtitle")).toHaveText("Cloud host · Opens in about a minute");
+  await expect(row.getByTestId("machine-subtitle")).toHaveText("Cloud host · Opens in a few minutes");
   await expect(row.getByTestId("machine-wake")).toHaveText("Wake");
   await expect(row.getByTestId("machine-open")).toHaveCount(0);
   // Two places now: the thread's row says it runs on this Mac.
@@ -515,11 +515,11 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(cloud).toHaveAttribute("data-step", "start", { timeout: UI_MS });
   await cloud.getByTestId("cloud-keep-working").click();
   await expect(cloud).toHaveCount(0, { timeout: UI_MS });
-  const made = issuer.cloudHosts().find((h) => h.name === "My cloud host");
+  const made = issuer.cloudHosts().find((h) => h.name === "Aftermath Cloud");
   expect(made?.state).toBe("waking");
   const newRow = section.locator(`[data-testid="machine-row"][data-machine-id="${made!.hostId}"]`);
   await expect(newRow).toHaveAttribute("data-cloud-state", "waking", { timeout: UI_MS });
-  await expect(newRow.getByTestId("machine-name")).toHaveText("My cloud host");
+  await expect(newRow.getByTestId("machine-name")).toHaveText("Aftermath Cloud");
   await expect(newRow.getByTestId("machine-state")).toHaveText("Starting");
 
   // Sleep is offered once it runs, asks first, and puts it to sleep; Wake is offered again.
@@ -532,7 +532,7 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await newRow.getByTestId("machine-more").click();
   await a.page.getByTestId("machine-sleep-cloud").click();
   const sleep = a.page.getByTestId("machine-leave-dialog");
-  await expect(sleep).toContainText("Put My cloud host to sleep?", { timeout: UI_MS });
+  await expect(sleep).toContainText("Put Aftermath Cloud to sleep?", { timeout: UI_MS });
   await a.page.screenshot({ path: test.info().outputPath("cloud-sleep.png") });
   await sleep.getByTestId("machine-leave-confirm").click();
   await expect(sleep).toHaveCount(0, { timeout: UI_MS });
@@ -593,7 +593,7 @@ test("cloud3-app-package-buy-hours-change-cancel", async () => {
   // Paid in the browser; the window waits, and goes on by itself.
   await expect(cloud).toHaveAttribute("data-step", "pay", { timeout: UI_MS });
   await expect.poll(opened, { timeout: UI_MS }).toEqual(["https://checkout.stripe.test/pay/1"]);
-  expect(issuer.cloudBillingCalls()).toEqual([{ path: "buy", body: { size: "standard", autoAdd: true, name: "My cloud host" } }]);
+  expect(issuer.cloudBillingCalls()).toEqual([{ path: "buy", body: { size: "standard", autoAdd: true, name: "Aftermath Cloud" } }]);
   await expect(cloud.getByTestId("cloud-pay-total")).toHaveText("$20");
   await shot("window-pay");
   const host = issuer.payCloud();

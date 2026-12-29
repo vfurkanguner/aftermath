@@ -47,7 +47,7 @@ const COPY_SIGNED_IN_AS = (email: string) => `Signed in as ${email}`;
 const COPY_MANAGE = "Manage it in Settings › Machines";
 const COPY_CLOUD = "Aftermath Cloud";
 const COPY_CLOUD_READY = "Works when your Macs are asleep or busy";
-const COPY_CLOUD_STARTING = "Ready in about a minute. You can continue.";
+const COPY_CLOUD_STARTING = "Ready in a few minutes. You can continue.";
 const COPY_CLOUD_PAY = "Finish paying in your browser";
 const COPY_CLOUD_CONTINUE = "Continue";
 const COPY_AGENTS = "Connect your agents on your cloud host";

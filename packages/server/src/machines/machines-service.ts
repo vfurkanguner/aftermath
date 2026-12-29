@@ -470,6 +470,9 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       deps.cloud.gate.update(woken);
     });
 
+  /** Whether the control plane says that host did not start. */
+  const wakeFailed = (machineId: string) => Effect.map(readCloud(true), (hosts) => hosts.get(machineId)?.state === "wake_failed");
+
   /** Cloud 3: one click: a new cloud host for this Mac's account. */
   const createCloud = (name: string, size?: CloudSize) =>
     Effect.gen(function* () {
@@ -812,7 +815,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, nameNow, connect, wake, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, nameNow, connect, wake, wakeFailed, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

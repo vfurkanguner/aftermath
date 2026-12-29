@@ -103,7 +103,7 @@ import { secretWarning, TRAY_FULL_ERROR, useAttachmentTray, type RestoredAttachm
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
 import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
-import { ComposerTray, type TrayTone } from "./composer-tray";
+import { COMPOSER_COLUMN, ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
 import { readPromptHistory, recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { MentionMenu, type MentionItem, mentionOptionId, MentionSearch, NO_HITS } from "./mention-menu";
@@ -492,8 +492,10 @@ export function Composer({
   const placeable = target.kind === "draft" && target.projectId !== null && !isGeneralProjectId(target.projectId) && !isRemoteWindow();
   const place = useDraftPlace(placeable, values.agent);
   const draftProject = useProject(target.kind === "draft" ? target.projectId : null);
-  // The picked machine cannot take it now: the note under the composer says why.
-  const noProject = place.send === "away";
+  // The picked machine cannot take it now: the note under the composer says why. Or the thread has not
+  // begun there yet (its first message says so): what is typed waits here.
+  const waitsThere = target.kind === "thread" && target.there?.waiting === true;
+  const noProject = place.send === "away" || waitsThere;
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
   const leaving = useLeaving(target.kind === "thread" ? target.threadId : null);
@@ -1086,7 +1088,8 @@ export function Composer({
     if (target.kind !== "draft") return;
     const ask: CloudAsk = {
       project: draftProject?.name ?? null,
-      text: text.trim(),
+      text: book.expand(text).trim(),
+      ...(isSignInAgent(target.draft.agent) ? { wants: target.draft.agent } : {}),
       start: (hostId, signedIn) => void submitNow.current({ hostId, signedIn }),
     };
     const agentId = target.draft.agent;
@@ -1171,7 +1174,7 @@ export function Composer({
   const toggleMode = useCallback(() => {
     const cur = targetRef.current;
     if (cur.kind === "draft") cur.onDraft({ ...cur.draft, mode: nextMode(cur.draft.mode) });
-    else void setMode(cur.threadId, nextMode(cur.mode));
+    else if (cur.there?.waiting !== true) void setMode(cur.threadId, nextMode(cur.mode));
   }, []);
   const onDraftAccountChange = useCallback((accountId: string) => {
     const cur = targetRef.current;
@@ -1279,10 +1282,10 @@ export function Composer({
           }}
         />
       ) : there === undefined ? null : (
-        <ThereChip name={there.name} cloud={there.cloud} bringing={there.bringing} onBringBack={() => bringBackRef.current?.()} />
+        <ThereChip name={there.name} cloud={there.cloud} bringing={there.bringing} waiting={there.waiting} onBringBack={() => bringBackRef.current?.()} />
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `there` by its parts
-    [placeable, place, starting, there?.name, there?.cloud, there?.bringing],
+    [placeable, place, starting, there?.name, there?.cloud, there?.bringing, there?.waiting],
   );
 
   // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.
@@ -1321,7 +1324,8 @@ export function Composer({
   return (
     <div
       className={cn(
-        "relative w-full max-w-190 px-6 @max-[480px]/panel:px-3",
+        "relative",
+        COMPOSER_COLUMN,
         // Folded, only the queue and pending approvals (if any) stay in the column.
         hidden ? "pb-3" : "pb-2",
         className,
@@ -1640,8 +1644,8 @@ export function Composer({
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
                 handsOverFrom={target.kind === "draft" ? undefined : target.agent}
                 // AFT-651: a thread's pick applies from its next turn.
-                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount ? undefined : onThreadModelChange}
-                onEffortChange={onEffortChange}
+                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || waitsThere ? undefined : onThreadModelChange}
+                {...(waitsThere ? {} : { onEffortChange })}
               />
             </div>
             <div data-fold-part="" className="flex shrink-0 items-center gap-1">
@@ -1692,7 +1696,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
+                {target.kind === "thread" && !waitsThere && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1743,6 +1747,7 @@ export function Composer({
                 draftWorktree={target.kind === "draft" && target.worktree}
                 draftHasSideTerminal={draftHasSideTerminal}
                 starting={starting}
+                modeLocked={waitsThere}
                 threadId={target.kind === "thread" ? target.threadId : null}
                 running={running}
                 movable={target.kind === "thread" && target.movable === true}

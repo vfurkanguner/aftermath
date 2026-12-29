@@ -21,7 +21,7 @@ export interface ConnectingAgents {
   readonly page: string | null;
 }
 
-export function useConnectAgents(hostId: string | null, machine: string, agents: readonly HostAgentSignIn[] | null, refresh: () => void): ConnectingAgents {
+export function useConnectAgents(hostId: string | null, machine: string, agents: readonly HostAgentSignIn[] | null, refresh: () => void, /** Whose sign-in is the one thing to do; null: none is. */ main: SignInAgent | null): ConnectingAgents {
   const [agent, setAgent] = useState<SignInAgent | null>(null);
   const target = useMemo(() => (hostId === null || agent === null ? null : { hostId, machine, agent }), [hostId, machine, agent]);
   const flow = useAgentSignIn(target, () => {
@@ -37,8 +37,6 @@ export function useConnectAgents(hostId: string | null, machine: string, agents:
     window.open(url, "_blank", "noopener,noreferrer");
   }, [url]);
   const signedIn = (a: SignInAgent) => agents?.find((r) => r.agent === a)?.signedIn === true;
-  const first = SIGN_IN_AGENTS.find((a) => !signedIn(a));
-  const none = !SIGN_IN_AGENTS.some(signedIn);
   const rows = (
     <ul data-testid="cloud-agents" className="flex flex-col divide-y divide-sidebar-line rounded-card shadow-hairline">
       {SIGN_IN_AGENTS.map((a) => (
@@ -48,7 +46,7 @@ export function useConnectAgents(hostId: string | null, machine: string, agents:
           machine={machine}
           connected={signedIn(a)}
           flow={agent === a ? flow : null}
-          main={none && agent === null && a === first}
+          main={agent === null && a === main}
           onSignIn={() => setAgent(a)}
         />
       ))}
@@ -78,7 +76,9 @@ function AgentRow({
   const busy = flow !== null && s?.state !== "failed";
   const failed = s?.state === "failed" ? signInFailureText(s, machine) : flow?.sendFailed === true ? MACHINES_COPY.package.failed : null;
   const pastes = s?.state === "waiting-for-code";
-  const line = !busy ? COPY.with[agent] : pastes ? COPY.paste : s?.deviceCode != null ? COPY.device : s?.url != null ? COPY.finishing : COPY.starting;
+  const url = busy ? (s?.url ?? null) : null;
+  const line = !busy ? COPY.with[agent] : pastes ? COPY.paste : s?.deviceCode != null ? COPY.device : url !== null ? COPY.finishing : COPY.starting;
+  const [before, after] = line.split("{page}");
   return (
     <li data-testid="cloud-agent" data-agent={agent} data-state={connected ? "connected" : (s?.state ?? (busy ? "starting" : "signed-out"))} className="flex flex-col gap-2.5 px-4 py-3.25">
       <span className="flex items-center gap-3">
@@ -88,7 +88,20 @@ function AgentRow({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-ui-base font-semibold text-text">{COPY.labels[agent]}</span>
           <span role={busy ? "status" : undefined} className="truncate text-ui-sm text-text-muted">
-            {line}
+            {before}
+            {after === undefined ? null : url === null ? (
+              COPY.page
+            ) : (
+              <button
+                type="button"
+                data-testid="cloud-agent-page"
+                className="rounded-xs text-text underline decoration-text/30 underline-offset-3 outline-none hover:decoration-text focus-visible:ring-1 focus-visible:ring-ring"
+                onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+              >
+                {COPY.page}
+              </button>
+            )}
+            {after}
           </span>
         </span>
         {busy ? (

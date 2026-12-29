@@ -219,7 +219,7 @@ export const buy = async (ctx: Ctx): Promise<Response> => {
     size,
     purchase,
     auto_add: body.autoAdd === false || !chargesCard(env) ? "0" : "1",
-    ...(host === null ? { host_name: typeof body.name === "string" ? body.name.trim() : "My cloud host" } : { host_id: host.id }),
+    ...(host === null ? { host_name: typeof body.name === "string" ? body.name.trim() : "Aftermath Cloud" } : { host_id: host.id }),
   };
   const page = await openPage(ctx, {
     mode: "subscription",

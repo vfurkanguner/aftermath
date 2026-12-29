@@ -48,7 +48,7 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
  * Esc does the same). While it waits for the owner (`waiting`) it says for what, in amber, and the logo is still.
  * Testids `turn-running` / `turn-activity` are the ones e2e reads.
  */
-export function TurnRunning({ turnId, agent, startedAt, label, detail, waiting, onStop }: { turnId: string; agent: AgentId; startedAt?: number; label: string; detail?: string | undefined; waiting?: string; onStop?: () => void }) {
+export function TurnRunning({ turnId, agent, startedAt, label, detail, waiting, onStop, onCancel }: { turnId: string; agent: AgentId; startedAt?: number; label: string; detail?: string | undefined; waiting?: string; onStop?: () => void; /** In place of Stop, for what has not begun. */ onCancel?: (() => void) | undefined }) {
   const elapsed = useElapsed(turnId, startedAt);
   return (
     <div data-testid="turn-running" className="flex h-7 min-w-0 items-center gap-2.5 text-ui-md text-text">
@@ -64,23 +64,24 @@ export function TurnRunning({ turnId, agent, startedAt, label, detail, waiting, 
         <Elapsed ms={elapsed} />
       </span>
       {onStop === undefined ? null : <StopTurn onStop={onStop} />}
+      {onCancel === undefined ? null : <StopTurn onStop={onCancel} label="Cancel" testId="thread-move-cancel" />}
     </div>
   );
 }
 
 /** The way to stop the turn (Esc does the same). */
-export function StopTurn({ onStop }: { onStop: () => void }) {
+export function StopTurn({ onStop, label = "Stop", testId = "turn-stop" }: { onStop: () => void; label?: string; testId?: string }) {
   return (
     <button
       type="button"
-      data-testid="turn-stop"
+      data-testid={testId}
       className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
       onClick={onStop}
     >
       <Kbd aria-hidden="true" className="h-4 border-0 bg-s3-fill px-1.25 text-inherit">
         esc
       </Kbd>
-      Stop
+      {label}
     </button>
   );
 }

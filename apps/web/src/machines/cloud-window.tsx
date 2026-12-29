@@ -1,4 +1,4 @@
-import { type CloudBilling, type CloudSize, MACHINES_COPY } from "@aftermath/contracts";
+import { type CloudBilling, type CloudSize, MACHINES_COPY, SIGN_IN_AGENTS, type SignInAgent } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 import { reloadCloudBilling, useCloudBilling } from "./cloud-billing";
 import { CloudNotice } from "./cloud-notice";
 import { CloudPackages } from "./cloud-packages";
-import { CloudScene } from "./cloud-scene";
-import { type CloudBought, type CloudSetup, closeCloudWindow, setCloudBought, useCloudFollow, useCloudWindow } from "./cloud-setup";
+import { CloudScene, CloudSceneNow } from "./cloud-scene";
+import { type CloudAsk, type CloudBought, type CloudSetup, closeCloudWindow, setCloudBought, useCloudFollow, useCloudWindow } from "./cloud-setup";
 import { useConnectAgents } from "./connect-agents";
 import { autoAddLine, cloudFailureText, money } from "./machine-words";
 
@@ -39,9 +39,16 @@ function CloudWindow({ setup }: { readonly setup: CloudSetup }) {
   const billing = useCloudBilling(bought?.teamId ?? forHost?.teamId);
   const agents = billing?.offers[size]?.agents ?? (size === "large" ? 8 : 4);
   const { stage } = setup;
+  // A host that was there before: its own package says its size, when this account can see it.
+  const had = bought !== null && bought.purchase === null ? billing?.packages.find((p) => p.hostId === bought.hostId) : undefined;
+  const places = bought === null || bought.purchase !== null ? agents : had === undefined ? null : (billing?.offers[had.size]?.agents ?? null);
   return (
     <DialogContent data-testid="cloud-window" data-step={stage} className="cloud-window gap-0 rounded-bubble border-sidebar-line bg-bg p-0 sm:max-w-230">
-      <CloudScene agents={agents} project={ask?.project ?? undefined} />
+      {stage === "pick" ? (
+        <CloudScene agents={agents} project={ask?.project ?? undefined} />
+      ) : (
+        <CloudSceneNow stage={stage === "ready" && !answers(ask, setup) ? "agents" : stage} agents={places} project={ask?.project ?? null} text={ask?.text ?? ""} agent={answererOf(ask, setup)} />
+      )}
       <div className="flex min-w-0 flex-col px-9 pt-9 pb-7">
         <span className="text-ui-base font-semibold text-text-muted">{COPY.eyebrow}</span>
         {stage === "pick" ? (
@@ -57,6 +64,17 @@ function CloudWindow({ setup }: { readonly setup: CloudSetup }) {
     </DialogContent>
   );
 }
+
+/** Whether an agent that may take the waiting message is connected there. */
+const signedInOn = (setup: CloudSetup): readonly SignInAgent[] => (setup.agents ?? []).filter((a) => a.signedIn === true).map((a) => a.agent);
+const answers = (ask: CloudAsk | null, setup: CloudSetup): boolean => setup.stage === "ready" && (ask?.agent === undefined || signedInOn(setup).includes(ask.agent));
+
+/** Who the waiting message is for: the agent it was written to, or once another one can start it, that one. */
+const answererOf = (ask: CloudAsk | null, setup: CloudSetup): SignInAgent | undefined => {
+  const wanted = ask?.agent ?? ask?.wants;
+  const signedIn = signedInOn(setup);
+  return wanted !== undefined && answers(ask, setup) && !signedIn.includes(wanted) ? SIGN_IN_AGENTS.find((a) => signedIn.includes(a)) : wanted;
+};
 
 function StepHead({ title, note }: { readonly title: ReactNode; readonly note?: string }) {
   return (
@@ -203,7 +221,7 @@ function PayStep({ billing, bought }: { readonly billing: CloudBilling | null | 
 }
 
 /** One line of the start: done, under way, or next. */
-function StartLine({ state, title, note, children }: { readonly state: "done" | "now" | "next"; readonly title: string; readonly note: string; readonly children?: ReactNode }) {
+function StartLine({ state, title, note, children }: { readonly state: "done" | "now" | "next"; readonly title: string; readonly note?: string; readonly children?: ReactNode }) {
   return (
     <li data-state={state} className={cn("flex items-center gap-3 px-4 py-3.25", state === "next" && "opacity-55")}>
       <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center">
@@ -211,7 +229,7 @@ function StartLine({ state, title, note, children }: { readonly state: "done" | 
       </span>
       <span className="flex min-w-0 flex-1 flex-col text-ui-base font-semibold text-text">
         {title}
-        <span className="text-ui-sm font-normal text-text-muted">{note}</span>
+        {note === undefined ? null : <span className="text-ui-sm font-normal text-text-muted">{note}</span>}
         {children}
       </span>
     </li>
@@ -236,7 +254,7 @@ function StartStep({ setup, bought, billing }: { readonly setup: CloudSetup; rea
       <StepHead title={copy.title} note={copy.note} />
       <ol className="mt-6 flex flex-col divide-y divide-sidebar-line rounded-card shadow-hairline">
         {bought.purchase === null || offer === undefined ? null : <StartLine state="done" title={copy.package.replace("{size}", COPY.pick.sizes[bought.size])} note={copy.paid.replace("{price}", money(offer.monthCents))} />}
-        <StartLine state="now" title={copy.host} note={copy.hostNote}>
+        <StartLine state="now" title={copy.host}>
           {failed ? null : <Progress value={share} tone="neutral" aria-label={copy.host} className="mt-2 h-0.75" />}
         </StartLine>
         <StartLine state="next" title={copy.agents} note={copy.agentsNote} />
@@ -253,9 +271,10 @@ function StartStep({ setup, bought, billing }: { readonly setup: CloudSetup; rea
 function AgentsStep({ setup }: { readonly setup: CloudSetup }) {
   const { ask } = useCloudWindow();
   const copy = COPY.agents;
-  const { rows, page } = useConnectAgents(setup.host?.id ?? null, setup.host?.name ?? COPY.hostName, setup.agents, setup.refreshAgents);
-  const signedIn = (setup.agents ?? []).filter((a) => a.signedIn === true).map((a) => a.agent);
-  const ready = setup.stage === "ready" && (ask?.agent === undefined || signedIn.includes(ask.agent));
+  const signedIn = signedInOn(setup);
+  const ready = answers(ask, setup);
+  const wanted = ask?.agent ?? ask?.wants;
+  const { rows, page } = useConnectAgents(setup.host?.id ?? null, setup.host?.name ?? COPY.hostName, setup.agents, setup.refreshAgents, ready ? null : (wanted ?? SIGN_IN_AGENTS[0]));
   const text = ask?.text ?? "";
   const settled = ready && page === null;
   const finish = () => {
@@ -266,15 +285,18 @@ function AgentsStep({ setup }: { readonly setup: CloudSetup }) {
   };
   return (
     <>
-      <StepHead title={settled ? COPY.ready.title : copy.title} note={settled ? COPY.ready.note : copy.note} />
+      <StepHead
+        title={settled ? COPY.ready.title : wanted === undefined ? copy.title : copy.one.replace("{agent}", copy.labels[wanted])}
+        note={settled ? COPY.ready.note : wanted === undefined ? copy.note : copy.oneNote}
+      />
       <div className="mt-6 mb-4">{rows}</div>
-      {page !== null && !ready ? (
-        <StepButton variant="outline" className="mt-auto" data-testid="cloud-agent-page" onClick={() => window.open(page, "_blank", "noopener,noreferrer")}>
-          {copy.again}
+      {ready ? (
+        <StepButton className="mt-auto" data-testid="cloud-first-thread" onClick={finish}>
+          {text === "" ? copy.done : copy.first}
         </StepButton>
       ) : (
-        <StepButton className="mt-auto" data-testid="cloud-first-thread" disabled={!ready} onClick={finish}>
-          {text === "" ? copy.done : copy.first}
+        <StepButton variant="quiet" className="mt-auto" data-testid="cloud-agents-later" onClick={closeCloudWindow}>
+          {copy.later}
         </StepButton>
       )}
       <Fine>{settled && text !== "" ? `“${text.length > 80 ? `${text.slice(0, 79)}…` : text}”` : copy.safe}</Fine>

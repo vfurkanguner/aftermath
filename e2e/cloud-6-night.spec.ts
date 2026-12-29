@@ -111,7 +111,7 @@ test("cloud6-night-first-time-move-morning-and-back", async () => {
   await expect(night).toHaveAttribute("data-step", "moving", { timeout: UI_MS });
   await shot(page, "3-moving");
   await expect(night).toHaveAttribute("data-step", "done", { timeout: HOST_MS });
-  await expect(night).toContainText("All 2 threads are working in the cloud.");
+  await expect(night).toContainText("2 threads are working in the cloud.");
   await shot(page, "4-done");
   await night.getByTestId("night-done").click();
   await expect(card).toHaveCount(0);

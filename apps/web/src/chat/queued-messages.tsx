@@ -14,9 +14,12 @@ import { Icon } from "@/components/ui/icon";
 const PAUSED_COPY: Readonly<Record<QueuePauseReason, string>> = {
   failed: "Queue paused: the last turn failed.",
   interrupted: "Queue paused: the last turn was stopped.",
-  // Its attachments never expire while queued, but one can be removed elsewhere (another window).
-  unsent: "Queue paused: the next message couldn't be sent (an attachment may be gone). Edit or remove it.",
+  // It could not be, or its start on another machine was cancelled.
+  unsent: "Queue paused: the next message wasn't sent.",
 };
+/** Its attachments never expire while queued, but one can be removed elsewhere (another window). */
+const UNSENT_FILES_COPY = "Queue paused: the next message wasn't sent. If an attachment is gone, edit or remove it.";
+const pausedText = (reason: QueuePauseReason, files: boolean): string => (reason === "unsent" && files ? UNSENT_FILES_COPY : PAUSED_COPY[reason]);
 const SEND_NOW_LABEL = "Send now";
 const EMPTY_TEXT = "No text";
 const attachmentCount = (n: number): string => `${n} attachment${n === 1 ? "" : "s"}`;
@@ -74,6 +77,7 @@ export function QueuedMessages({
   const arrived = arrivedOf(leaving, [], queue);
   const coming = leaving.filter((m) => m.queued && !arrived.some((a) => a.id === m.id));
   if (queue.length === 0 && coming.length === 0) return null;
+  const why = paused === undefined ? "" : pausedText(paused, (queue[0]?.attachments ?? []).length > 0);
   return (
     <section
       data-testid="queued-messages"
@@ -94,8 +98,8 @@ export function QueuedMessages({
         ) : (
           <div data-testid="queue-paused" data-reason={paused} role="status" className="flex min-w-0 flex-1 items-center gap-2 text-warn">
             <Icon name="pause" size="sm" aria-hidden="true" className="shrink-0" />
-            <span title={PAUSED_COPY[paused]} className="min-w-0 flex-1 truncate">
-              {PAUSED_COPY[paused]}
+            <span title={why} className="min-w-0 flex-1 truncate">
+              {why}
             </span>
             <Button type="button" variant="ghost" size="compact" data-testid="queue-send-now" className="shrink-0 text-text" onClick={() => void sendQueuedNow(threadId)}>
               {SEND_NOW_LABEL}

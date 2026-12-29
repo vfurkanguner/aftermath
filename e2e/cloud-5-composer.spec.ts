@@ -92,7 +92,11 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   // The host reports in: the window goes on to the agents by itself.
   box = await startCloudBox(issuer, host.hostId);
   await expect(cloud).toHaveAttribute("data-step", "agents", { timeout: HOST_MS });
-  await expect(cloud.getByTestId("cloud-first-thread")).toBeDisabled();
+  // One thing to do: connect the agent it was written to. Nothing is offered that can't be done yet.
+  await expect(cloud).toContainText("Connect Claude");
+  await expect(cloud.getByTestId("cloud-first-thread")).toHaveCount(0);
+  await expect(cloud.getByTestId("cloud-agents-later")).toBeVisible();
+  await expect(cloud.getByTestId("cloud-scene-now")).toHaveAttribute("aria-label", /Waits for Claude/);
   await shot(page, "4-agents");
   await signIn(page);
   await expect(cloud.getByTestId("cloud-first-thread")).toBeEnabled({ timeout: UI_MS });
@@ -224,6 +228,12 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await expect(panel.getByTestId("thread-first-message")).toContainText("echo Sent early", { timeout: UI_MS });
   const banner = panel.getByTestId("thread-move-banner");
   await expect(banner).toHaveAttribute("data-state", "waits-host", { timeout: UI_MS });
+  // The composer stays: typing goes on, sending waits.
+  const input = panel.getByTestId("composer-input");
+  await input.fill("typed meanwhile");
+  await expect(panel.getByTestId("composer-send")).toBeDisabled();
+  await input.press("Enter");
+  await expect(input).toHaveValue("typed meanwhile");
   await shot(page, "5-waits-host");
 
   // It is up, with no agent connected: the thread asks for that, and goes on by itself after.
@@ -234,8 +244,9 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await signIn(page);
   await page.getByTestId("cloud-window").getByTestId("cloud-first-thread").click();
   await expect(panel).toContainText("You said: echo Sent early", { timeout: HOST_MS });
-  await expect(panel.getByTestId("thread-runs-there")).toBeVisible({ timeout: HOST_MS });
+  await expect(panel.getByTestId("thread-runs-there")).toBeEnabled({ timeout: HOST_MS });
   await expect(banner).toHaveCount(0);
+  await expect(input).toHaveValue("typed meanwhile");
   await expect(panel.getByRole("log").getByText("echo Sent early", { exact: true })).toHaveCount(1);
   await shot(page, "7-answered");
 
@@ -266,4 +277,25 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await failed.getByTestId("message-not-sent-edit").click();
   await expect(leaving).toHaveCount(0);
   await expect(panel.getByTestId("composer-input")).toHaveValue("echo Into the void\n\ntyped since");
+});
+
+test("cloud5-composer-cancel-while-it-starts", async () => {
+  test.setTimeout(120_000);
+  const { page, issuer, draft } = await open();
+  await draft.getByTestId("composer-input").fill("echo Changed my mind");
+  const { cloud } = await buy(page, issuer);
+  await cloud.getByTestId("cloud-keep-working").click();
+  await draft.getByTestId("composer-send").click();
+  const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
+  await expect(panel.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "waits-host", { timeout: UI_MS });
+  const input = panel.getByTestId("composer-input");
+  await input.fill("typed meanwhile");
+  await panel.getByTestId("thread-move-cancel").click();
+
+  // It rests on this Mac: the message waits to be sent, and what was typed is still there.
+  await expect(panel.getByTestId("thread-move-banner")).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.getByTestId("queued-messages")).toContainText("echo Changed my mind", { timeout: UI_MS });
+  await expect(input).toHaveValue("typed meanwhile");
+  await expect(panel.getByTestId("composer-send")).toBeEnabled({ timeout: UI_MS });
+  await shot(page, "6-cancelled");
 });

@@ -230,6 +230,8 @@ const noCli = new Set<string>();
 /** Machines nobody reaches, and those asked to wake. */
 const awayHosts = new Set<string>();
 const woken = new Set<string>();
+/** Hosts whose wake is taken, and then does not start them. */
+const wakeFails = new Set<string>();
 const reopened = new Map<string, () => Promise<unknown>>();
 const reopen = (m: Machine) => reopened.get(m.name)!();
 
@@ -329,7 +331,9 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
       accounts: accountsFor(configDir, join(dir, "claude-work")),
       me: (): MovePeer => ({ name, hostId: `host-${name}` }),
       peer: (hostId) => Effect.sync(() => (awayHosts.has(hostId.replace(/^host-/, "")) ? null : peerHttp(name, hostId.replace(/^host-/, "")))),
-      wake: (hostId) => Effect.sync(() => (woken.add(hostId), false)),
+      wake: (hostId) => Effect.sync(() => (woken.add(hostId), wakeFails.has(hostId))),
+      wakeFailed: (hostId) => Effect.sync(() => wakeFails.has(hostId)),
+      wakeCheckMs: 50,
       cardBusy: () => false,
       boardChanged: () => Effect.void,
       artifacts,
@@ -1052,6 +1056,20 @@ test("cloud: a host that can't be woken is refused before the thread is touched"
     A.busy.delete(threadId);
   }
 }, 20_000);
+
+test("cloud: a message for a host whose wake fails is refused at once, not after the whole wait", async () => {
+  const { threadId } = await worktreeChat("wake-fails");
+  const moveId = "5a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
+  awayHosts.add("W");
+  wakeFails.add("host-W");
+  await run(A, Moves.insert({ moveId, direction: "out", mode: "push", threadId, sourceThreadId: threadId, threadIds: [threadId], title: "t", peer: { name: "W", hostId: "host-W" }, state: "moving", bytesTotal: 0, manifest: null, start: "{}", follow: true, home: false, now: Date.now() }));
+  await run(A, Moves.update(moveId, "out", { state: "done" }, Date.now()));
+  const error = await Effect.runPromise(Effect.flip(A.moves.message(threadId, "hello", {})));
+  expect(error).toMatchObject({ _tag: "ThreadMoveRefused", reason: "no-wake" });
+  await run(A, Moves.update(moveId, "out", { follow: false }, Date.now()));
+  awayHosts.delete("W");
+  wakeFails.delete("host-W");
+}, 10_000);
 
 test("cloud: after a restart a followed thread whose host sleeps is woken for, not waited for", async () => {
   const { threadId } = await worktreeChat("asleep");

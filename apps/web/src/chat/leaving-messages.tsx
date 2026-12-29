@@ -8,13 +8,14 @@ import { fileIconOf } from "./attachment-kind";
 import { StoredThumb } from "./attachment-thumb";
 import { arrivedOf, type Leaving, settleLeaving, useLeaving } from "./leaving";
 import { LeavingFailed } from "./leaving-failed";
+import { useMachines } from "./move-targets";
+import { reachingWords } from "./moves";
 import { splitQuote } from "./quote";
 import { TurnRunning } from "./turn-chrome";
 
 const THINKING = "Thinking";
 /** Past this the machine is not simply answering: it is waking, or hard to reach. */
 const SLOW_MS = 10_000;
-const REACHING = "Reaching the machine";
 const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 
 /** Messages on their way to the thread's machine, under its last turn; those for the queue show there. */
@@ -42,19 +43,20 @@ function OnTheirWay({ threadId, messages }: { threadId: string; messages: Readon
       {shown.map((m) => (
         <LeavingMessage key={m.id} threadId={threadId} message={m} />
       ))}
-      {last === undefined || meta === undefined || view.turns.at(-1)?.state === "running" ? null : <Thinking key={last.id} id={last.id} agent={meta.agent} />}
+      {last === undefined || meta === undefined || view.turns.at(-1)?.state === "running" ? null : <Thinking key={last.id} id={last.id} agent={meta.agent} hostId={meta.move?.peer?.hostId ?? null} />}
     </>
   );
 }
 
 /** The agent's live line, as its turn shows it once the message is there. */
-function Thinking({ id, agent }: { id: string; agent: AgentId }) {
+function Thinking({ id, agent, hostId }: { id: string; agent: AgentId; hostId: string | null }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), SLOW_MS);
     return () => clearTimeout(timer);
   }, []);
-  return <TurnRunning turnId={id} agent={agent} label={slow ? REACHING : THINKING} />;
+  const machine = useMachines(slow)?.find((m) => m.id === hostId);
+  return <TurnRunning turnId={id} agent={agent} label={slow ? reachingWords(machine) : THINKING} />;
 }
 
 function LeavingMessage({ threadId, message }: { threadId: string; message: Leaving }) {

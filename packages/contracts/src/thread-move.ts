@@ -362,6 +362,8 @@ export const MOVE_REFUSALS = [
   "failed",
   "agent-signed-out",
   "host-old",
+  /** The cloud host was woken for it and did not start. */
+  "no-wake",
   "no-agent",
 ] as const;
 export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
@@ -411,7 +413,7 @@ export const MOVE_COPY = {
     title: "Move to {name}?",
     body: "The thread continues there, right where it is now.",
     hereBody: "The thread continues here, right where it is now.",
-    asleepBody: "{name} is asleep. It wakes first, which takes about a minute, and the thread then continues there.",
+    asleepBody: "{name} is asleep. It wakes first, which can take a few minutes, and the thread then continues there.",
     sshBody: "Aftermath is set up on {name} first, over SSH. The thread then continues there.",
     conversation: "Conversation",
     turn: "1 turn",
@@ -440,13 +442,14 @@ export const MOVE_COPY = {
   start: {
     label: "Runs on: {name}",
     menu: "Where it runs",
-    cloudHint: "Works with your Mac closed",
-    starting: { title: "Starting your cloud host", note: "About a minute. Send now and it begins when the host is up." },
-    connect: { title: "Connect {agent} to start on {name}", yours: "your cloud host", note: "With your {agent} account. It takes a minute.", action: "Connect" },
+    cloudHint: "Works while you sleep",
+    starting: { title: "Starting your cloud host", note: "It can take a few minutes. Send now and it begins when the host is up." },
+    connect: { title: "Connect {agent} to start on {name}", here: "Connect {agent} to start", yours: "your cloud host", note: "With your {agent} account. It takes a minute.", action: "Connect" },
     away: { title: "{name} can’t start a thread right now", action: "Open Machines" },
     failed: "The thread didn’t start on {name}. {why}",
     /** In the thread, while its first message waits. */
-    waitsHost: "It begins when the host is up. You can close this thread.",
+    waking: "Starting {name}",
+    waitsHost: "It can take a few minutes. You can close this thread.",
     on: "Starting on {name}",
   },
   /** A thread that was sent to work elsewhere, on its copy here. */
@@ -455,6 +458,10 @@ export const MOVE_COPY = {
     asking: "{agent} needs your answer",
     failed: "It stopped before it was done",
     answer: "Answer",
+    /** Under a message on its way, once it takes long. */
+    waking: "Waking {name}. This can take a few minutes",
+    reaching: "Reaching the machine",
+    reachingName: "Reaching {name}",
   },
   /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
   picker: {
@@ -470,7 +477,7 @@ export const MOVE_COPY = {
     /** The menu's first moment, before the machine list arrives. */
     loading: "Looking for your machines…",
     /** A cloud host asleep: picking it wakes it; picked again once awake, it takes the chat. */
-    wake: "Asleep. It wakes first, in about a minute",
+    wake: "Asleep. It wakes first",
     /** AFT-644: an SSH host from ~/.ssh/config never connected: picking it connects, then moves the chat. */
     sshNotConnected: "SSH · not connected yet",
     sshInstalling: "Installing Aftermath on {alias}…",
@@ -490,18 +497,19 @@ export const MOVE_COPY = {
     "slug-taken": "The machine you are moving to already has a worktree with this name. Nothing was moved.",
     "unsupported-repo": "The worktree uses submodules or is not on its own branch.",
     "shallow-repo": "This project has only part of its git history. Run git fetch --unshallow in it, then move again. Nothing was moved.",
-    offline: "The other machine is not reachable.",
+    offline: "The machine can’t be reached right now. Try again in a moment.",
     refused: "The other machine refused the move.",
     failed: "The move failed. Nothing changed on the source.",
     "agent-signed-out": "The thread's agent isn't signed in on the other machine. Sign in to its CLI there, then move again. Nothing was moved.",
     "host-old": "Aftermath on the other machine is too old for this. Update it, then try again.",
+    "no-wake": "Aftermath Cloud didn’t start. Open Machines to see why, then try again.",
     "no-agent": "That agent or model isn't available on the other machine. Pick another one.",
   } satisfies Record<MoveRefusal, string>,
   /** Sent to a thread that was working when it moved. */
   resume: "Continue where you left off.",
   arrivedActivity: "Moved from {name}, paused until you resume it",
-  arrivedNotice: "Moved from {name}. The working directory is now {cwd}.",
-  rootChatNotice: "Moved from {name}. This thread now works in this machine's own checkout of the project.",
+  arrivedNotice: "Moved from {name}.",
+  rootChatNotice: "Moved from {name}. It now works in this machine’s copy of the project.",
   dependsDropped: "Its dependencies stayed on {name}: {titles}",
   runLine: "Run on {name}: {kind}, {state}",
 } as const;

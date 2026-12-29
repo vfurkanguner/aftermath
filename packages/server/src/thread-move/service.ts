@@ -108,8 +108,12 @@ const FOLLOW_IDLE_MS = 30_000;
 const FOLLOW_PAGE = 500;
 /** A machine whose link is only being made again answers within this. */
 const LINK_WAIT = "10 seconds";
-/** How long a move that may wait for its host does so (a cloud host starts in about a minute). */
+/** How long a move that may wait for its host does so (a cloud host starts in one to three minutes). */
 const HOST_WAIT = "15 minutes";
+/** How long a message waits for a sleeping cloud host it woke: one was measured at almost three minutes. */
+const WAKE_WAIT = "6 minutes";
+/** How often such a wait asks whether the wake failed. */
+const WAKE_CHECK_MS = 10_000;
 /** A first message waits longer: for its host to be made, and its agent to be signed in there. */
 const START_WAIT = "24 hours";
 const START_POLL_MS = 5_000;
@@ -229,6 +233,10 @@ export interface ThreadMoveConfig {
   readonly projectsFolder?: () => Promise<string>;
   /** Wakes a cloud host that sleeps; whether it did. */
   readonly wake?: (hostId: string) => Effect.Effect<boolean>;
+  /** Whether a cloud host that was woken did not start: waiting for it is over. */
+  readonly wakeFailed?: (hostId: string) => Effect.Effect<boolean>;
+  /** Tests: how often it is asked. */
+  readonly wakeCheckMs?: number;
   /** A machine's name, one this one is not connected to yet too (a cloud host that is starting); null: not one of the person's. */
   readonly hostName?: (hostId: string) => Effect.Effect<string | null>;
   /** The artifacts store, kept level with the machine a thread works on. */
@@ -933,7 +941,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               continue;
             }
             const why = back.failure instanceof ThreadMoveRefused ? back.failure.reason : "failed";
-            if (why !== "offline" && why !== "busy") yield* Moves.update(moveId, "out", { home: false }, now()).pipe(withSql, Effect.andThen(publish));
+            if (why !== "offline" && why !== "no-wake" && why !== "busy") yield* Moves.update(moveId, "out", { home: false }, now()).pipe(withSql, Effect.andThen(publish));
           }
           if (away === null && row.home && Moves.awayOf(row)?.state !== "asking" && now() - (wokenAt.get(hostId) ?? row.createdAt) > (wokenAt.has(hostId) ? WAKE_EVERY_MS : HOST_SETTLE_MS)) {
             // It went to sleep with work that is done: woken once, so the work can come back.
@@ -1283,7 +1291,17 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
           return p;
         }
-        const woken = (yield* wake(hostId)) ? yield* peerOf(hostId).pipe(Effect.timeoutOption("3 minutes")) : Option.none<PeerHttp>();
+        if (!(yield* wake(hostId))) return yield* Effect.fail(refused("offline"));
+        const { wakeFailed } = config;
+        const gaveUp: Effect.Effect<never, ThreadMoveRefused> =
+          wakeFailed === undefined
+            ? Effect.never
+            : Effect.gen(function* () {
+                do yield* sleep(config.wakeCheckMs ?? WAKE_CHECK_MS);
+                while (!(yield* wakeFailed(hostId)));
+                return yield* Effect.fail(refused("no-wake"));
+              });
+        const woken = yield* peerOf(hostId).pipe(Effect.raceFirst(gaveUp), Effect.timeoutOption(WAKE_WAIT));
         return Option.isNone(woken) ? yield* Effect.fail(refused("offline")) : woken.value;
       });
 

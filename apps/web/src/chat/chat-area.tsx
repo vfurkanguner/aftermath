@@ -20,7 +20,7 @@ import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
 import { QuoteMenu } from "./quote-menu";
 import { ThreadFind } from "./thread-find";
-import { BackBanner, MoveBanner, ThreadStart } from "./thread-move";
+import { MoveComposer, ThreadStart, useCancelStart } from "./thread-move";
 import { ThreadReturn, ThreadSummaryCard } from "./thread-return";
 import { LeavingMessages } from "./leaving-messages";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
@@ -100,15 +100,18 @@ export function ChatArea({
     accountId: null,
   };
 
-  /** Esc stops the running turn, unless something in the panel (a menu, a field's own Esc) took the key. */
+  const cancelStart = useCancelStart(thread);
+
+  /** Esc stops the running turn (or a start still on its way), unless something in the panel (a menu, a field's own Esc) took the key. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     const there = thread?.move?.state === "moved";
-    if (e.key !== "Escape" || (!running && !there) || threadId === null) return;
+    if (e.key !== "Escape" || (!running && !there && cancelStart === null) || threadId === null) return;
     if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     // A menu or a dialog opened from here sits in a portal: its keys bubble up in React only.
     if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
     e.preventDefault();
-    void (there ? stopThere(threadId) : interrupt(threadId));
+    if (cancelStart !== null) cancelStart();
+    else void (there ? stopThere(threadId) : interrupt(threadId));
   };
 
   return (
@@ -155,44 +158,38 @@ export function ChatArea({
             empty={thread?.lastSeq !== 0 ? null : thread.move === undefined ? <ThreadEmpty branch={thread.worktree?.branch ?? null} /> : <ThreadStart thread={thread} />}
             composerHidden={composerHidden}
           />
-          {thread === undefined ? null : (
-            <MoveBanner
-              thread={thread}
-              composer={({ working, ...there }) => (
-                <Composer
-                  agents={agents}
-                  fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-                  target={{ kind: "thread", threadId: thread.id, agent: thread.agent, model: thread.model, effort: thread.effort, mode, running: working, accountId: thread.accountId, there }}
-                />
-              )}
-            />
-          )}
-          {thread === undefined || thread.move !== undefined ? null : <BackBanner thread={thread} />}
-          {thread?.move !== undefined ? null : (
-            <ThreadComposer
-              threadId={threadId}
-              suggestNext={suggestNext}
-              agents={agents}
-              fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-              above={
-                <>
-                  <ThreadReturn threadId={threadId} />
-                  <PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />
-                </>
-              }
-              target={{
-                kind: "thread",
-                threadId,
-                agent: thread?.agent ?? fallbackDraft.agent,
-                model: modelId,
-                effort: thread?.effort,
-                mode,
-                running,
-                accountId: thread?.accountId,
-                movable: thread !== undefined && thread.parentThreadId === null,
-              }}
-            />
-          )}
+          <MoveComposer
+            threadId={threadId}
+            thread={thread}
+            composer={(there) => (
+              <ThreadComposer
+                threadId={threadId}
+                suggestNext={suggestNext && there === null}
+                agents={agents}
+                fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
+                above={
+                  there !== null ? undefined : (
+                    <>
+                      <ThreadReturn threadId={threadId} />
+                      <PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />
+                    </>
+                  )
+                }
+                target={{
+                  kind: "thread",
+                  threadId,
+                  agent: thread?.agent ?? fallbackDraft.agent,
+                  model: modelId,
+                  effort: thread?.effort,
+                  mode,
+                  running: there === null ? running : there.working,
+                  accountId: thread?.accountId,
+                  movable: there === null && thread !== undefined && thread.parentThreadId === null,
+                  there: there ?? undefined,
+                }}
+              />
+            )}
+          />
         </div>
       )}
     </div>

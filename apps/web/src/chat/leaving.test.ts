@@ -1,5 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { addLeaving, arrivedOf, type Leaving, leavingOf, markLeaving, removeLeaving, settleLeaving } from "./leaving";
+import { reachingWords } from "./moves";
 
 const message = (id: string, text: string, more: Partial<Leaving> = {}): Leaving => ({ id, text, attachments: [], queued: false, turnsBefore: 1, queueBefore: [], sameBefore: 0, ...more });
 const ids = (arrivals: ReturnType<typeof arrivedOf>): string[] => arrivals.map((a) => a.id);
@@ -74,4 +75,13 @@ test("one that did not get there keeps its place when the same words sent after 
   // Taken back once, whoever asks.
   const three = addLeaving("f", fields);
   expect([removeLeaving("f", [three]), removeLeaving("f", [three])]).toEqual([true, false]);
+});
+
+test("a message that takes long says what it waits for", () => {
+  const cloud = (state: "asleep" | "waking" | "running") => ({ kind: "cloud" as const, name: "Trial", cloud: { state, detail: null, limitsReached: [] } });
+  expect(reachingWords(cloud("asleep"))).toBe("Waking Aftermath Cloud. This can take a few minutes");
+  expect(reachingWords(cloud("waking"))).toBe("Waking Aftermath Cloud. This can take a few minutes");
+  expect(reachingWords(cloud("running"))).toBe("Reaching Aftermath Cloud");
+  expect(reachingWords({ kind: "mac", name: "Studio" })).toBe("Reaching Studio");
+  expect(reachingWords(undefined)).toBe("Reaching the machine");
 });

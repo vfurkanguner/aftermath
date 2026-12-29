@@ -38,7 +38,7 @@ describe("machine words", () => {
     expect(machineSubtitle(base, NOW)).toBe("Own server · Never reached from here");
     expect(machineSubtitle({ ...base, lastSeenAt: "2026-12-12T09:00:00Z" }, NOW)).toBe("Last seen 3 hours ago");
     expect(machineSubtitle({ ...base, problem: "identity-changed" }, NOW)).toBe("Own server · Its identity changed");
-    expect(machineSubtitle({ ...base, kind: "mac", state: "asleep" }, NOW)).toBe("Mac · Asleep to save cost. Opening it wakes it (about a minute).");
+    expect(machineSubtitle({ ...base, kind: "mac", state: "asleep" }, NOW)).toBe("Mac · Asleep to save cost. Opening it wakes it (a few minutes).");
     expect(machineSubtitle({ ...base, connected: false }, NOW)).toContain("not connected from this Mac yet");
     expect(machineSubtitle({ ...base, route: "lan", kind: "mac" }, NOW)).toBe("Mac");
   });
@@ -98,8 +98,8 @@ describe("machine words", () => {
       expect(stateBadge(cloud("running"))).toEqual({ text: "Online", tone: "success", icon: "success" });
       expect(stateBadge({ ...cloud("asleep"), cloud: { state: "asleep", detail: null, limitsReached: [], held: "hours" } })).toEqual({ text: "No hours left", tone: "warning", icon: "hoursOut" });
       expect(machineSubtitle(cloud("wake_failed", "start refused by the provider."), NOW)).toBe("Cloud host");
-      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Opens in about a minute");
-      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Ready in about a minute");
+      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Opens in a few minutes");
+      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Ready in a few minutes");
     });
 
     it("a reached spend limit pauses the runs: the page says how much and until when, a member's its card", () => {

@@ -3328,6 +3328,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }
         if (batches.length === 0) return yield* within;
         for (const [i, b] of batches.entries()) yield* hub.appendAll(threadId, b.turnId, b.bodies, undefined, i === batches.length - 1 ? within : Effect.void);
+        // Its row says when it last did something, there as here.
+        if (!events.some((e) => e.body.type === "user-message" || e.body.type === "turn-completed" || e.body.type === "turn-failed" || e.body.type === "turn-interrupted")) return;
+        yield* Threads.touch(threadId).pipe(withDb, Effect.andThen(hub.workspaceChanged), Effect.catchCause(() => log(`thread ${threadId} touch failed (database)`)));
       });
     const awayStateOf: ChatServiceShape["awayState"] = (threadId) =>
       Effect.gen(function* () {

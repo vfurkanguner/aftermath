@@ -317,7 +317,7 @@ export const importBundle = (
       }
 
       const peer = manifest.source;
-      const movedNote = fill(applied === null ? MOVE_COPY.rootChatNotice : MOVE_COPY.arrivedNotice, { name: peer.name, cwd });
+      const movedNote = fill(applied === null ? MOVE_COPY.rootChatNotice : MOVE_COPY.arrivedNotice, { name: peer.name });
       const agentNote = (handoff: string) =>
         JSON.stringify({
           note: `This conversation was moved from ${peer.name} to ${deps.me().name}. The working directory is now ${cwd}.`,
