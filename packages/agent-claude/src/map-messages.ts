@@ -71,6 +71,8 @@ export interface MapState {
    * (the CLI's own error result and retries repeat the same failure).
    */
   failedWith: TurnFailureReason | null;
+  /** How often the credential was refused since the model last answered. */
+  loginRefusals: number;
   /** The subagent tasks seen so far (a long-lived session keeps them across turns). */
   readonly tasks: TaskTracker;
   /** AFT-571: the session's background shells (they keep its child alive between turns). */
@@ -102,6 +104,7 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   context: null,
   conversationReset: false,
   failedWith: null,
+  loginRefusals: 0,
   tasks: makeTaskTracker(),
   shells: makeShellTracker(),
   routed: new WeakMap(),
@@ -144,7 +147,8 @@ export const LOGIN_ERRORS: ReadonlySet<SDKAssistantMessageError> = new Set<SDKAs
 /** A failed result's text that means the account must log in (the CLI's own wording). */
 export const LOGIN_TEXT = /Not logged in|Please run \/login|Invalid API key/;
 
-/** Ruling R9-2: an `api_retry` for this error or HTTP status is a login failure, never retried. */
+/** Ruling R9-2: an `api_retry` for this error or HTTP status is a login failure, from this many on. */
+const LOGIN_REFUSALS = 2;
 const RETRY_LOGIN_ERROR: SDKAssistantMessageError = "authentication_failed";
 const HTTP_UNAUTHORIZED = 401;
 
@@ -487,6 +491,8 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
     return events;
   }
 
+  if (msg.type === "stream_event" || msg.type === "assistant") state.loginRefusals = 0;
+
   // Held-back text is released before the next content message, keeping order.
   if (msg.type === "stream_event" || msg.type === "assistant" || msg.type === "user") {
     events.push(...state.pendingText);
@@ -637,8 +643,12 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
         if (Array.isArray(list)) events.push(commandsFromSdk(list, state.skills, state.isProjectCommand));
       } else if (msg.subtype === "api_retry") {
         // Task 0's S3: a rejected credential is retried for minutes with no other frame; the
-        // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.
-        if (msg.error === RETRY_LOGIN_ERROR || msg.error_status === HTTP_UNAUTHORIZED) {
+        // second such retry ends the turn (ruling R9-2). Not the first: an access token that ran out
+        // is refused once too, and the CLI renews it before it asks again (a cloud host after a
+        // night's sleep). Other retries (rate limit, overload) wait.
+        // Counted here, not by `attempt`: that one counts network errors and overloads too.
+        if (msg.error === RETRY_LOGIN_ERROR || msg.error_status === HTTP_UNAUTHORIZED) state.loginRefusals += 1;
+        if (state.loginRefusals >= LOGIN_REFUSALS) {
           events.push(...reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
         } else {
           // C1 §4: a backoff wait is the agent's activity (the board's watchdog), never stored.
