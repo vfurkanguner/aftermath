@@ -205,6 +205,11 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
             control.set(host.hostId, host);
             return { ok: true as const, host };
           }),
+        sleep: (hostId) =>
+          Effect.sync(() => {
+            asked.push(`sleep ${hostId}`);
+            return refuse === undefined ? { ok: true as const } : { ok: false as const, ...refuse };
+          }),
         remove: (hostId) =>
           Effect.sync(() => {
             asked.push(`remove ${hostId}`);
@@ -255,6 +260,17 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     t.setRefuse({ status: 502, message: "The payment page did not open. You haven't paid anything. Try again in a minute." });
     expect(await Effect.runPromise(Effect.flip(t.service.buyCloudPackage({ size: "standard", autoAdd: true })))).toMatchObject({ reason: "provider", message: expect.stringContaining("You haven't paid anything") });
     expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "no-hours" });
+  });
+
+  test("Sleep asks the control plane for a host it lists; a refusal says why, and the host stays in the list", async () => {
+    const t = await make();
+    await Effect.runPromise(t.service.createCloud("Team box"));
+    expect(await Effect.runPromise(Effect.flip(t.service.sleepCloud("c-not-mine00")))).toMatchObject({ _tag: "NotFound" });
+    await Effect.runPromise(t.service.sleepCloud("c-new0000001"));
+    t.setRefuse({ status: 403, message: "You may not use this host." });
+    expect(await Effect.runPromise(Effect.flip(t.service.sleepCloud("c-new0000001")))).toMatchObject({ _tag: "CloudHostFailed", message: "You may not use this host." });
+    expect(t.asked).toEqual(["create Team box", "sleep c-new0000001", "sleep c-new0000001"]);
+    expect((await Effect.runPromise(t.service.snapshot)).some((m) => m.id === "c-new0000001")).toBe(true);
   });
 
   test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {

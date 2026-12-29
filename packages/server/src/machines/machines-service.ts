@@ -122,6 +122,7 @@ export interface MachinesDeps {
         readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | "no-hours" | "no-package" | undefined>;
         /** Undefined: this Mac is not signed in. */
         readonly create?: (name: string, size?: CloudSize) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
+        readonly sleep?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
         readonly billing?: (teamId?: string) => Effect.Effect<unknown>;
@@ -484,18 +485,28 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId: result.host.hostId };
     });
 
-  /** Cloud 3: removes a cloud host and its disk (the control plane checks the caller may). */
-  const removeCloud = (machineId: string) =>
+  /** Asks the control plane something about a cloud host it lists (it checks the caller may). */
+  const askCloud = (machineId: string, ask: ((hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>) | undefined) =>
     Effect.gen(function* () {
-      const remove = deps.cloud?.remove;
-      if (remove === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      if (ask === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
       if (!(yield* readCloud(true)).has(machineId)) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
-      const result = yield* remove(machineId);
+      const result = yield* ask(machineId);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       yield* readCloud(true);
-      directory = undefined;
     });
+
+  const sleepCloud = (machineId: string) => askCloud(machineId, deps.cloud?.sleep);
+
+  /** Cloud 3: removes a cloud host and its disk. */
+  const removeCloud = (machineId: string) =>
+    askCloud(machineId, deps.cloud?.remove).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          directory = undefined;
+        }),
+      ),
+    );
 
   /**
    * Takes another Mac or an own server off the account and this Mac. The account's row first: when
@@ -801,7 +812,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, nameNow, connect, wake, createCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, nameNow, connect, wake, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

@@ -522,6 +522,23 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(newRow.getByTestId("machine-name")).toHaveText("My cloud host");
   await expect(newRow.getByTestId("machine-state")).toHaveText("Starting");
 
+  // Sleep is offered once it runs, asks first, and puts it to sleep; Wake is offered again.
+  await newRow.getByTestId("machine-more").click();
+  await expect(a.page.getByTestId("machine-remove-cloud")).toBeVisible();
+  await expect(a.page.getByTestId("machine-sleep-cloud")).toHaveCount(0);
+  await a.page.keyboard.press("Escape");
+  issuer.setCloudHost("owner", { ...made!, state: "running" });
+  await expect(newRow).toHaveAttribute("data-cloud-state", "running", { timeout: 40_000 });
+  await newRow.getByTestId("machine-more").click();
+  await a.page.getByTestId("machine-sleep-cloud").click();
+  const sleep = a.page.getByTestId("machine-leave-dialog");
+  await expect(sleep).toContainText("Put My cloud host to sleep?", { timeout: UI_MS });
+  await a.page.screenshot({ path: test.info().outputPath("cloud-sleep.png") });
+  await sleep.getByTestId("machine-leave-confirm").click();
+  await expect(sleep).toHaveCount(0, { timeout: UI_MS });
+  await expect(newRow).toHaveAttribute("data-cloud-state", "asleep", { timeout: UI_MS });
+  await expect(newRow.getByTestId("machine-wake")).toHaveText("Wake");
+
   // Remove asks first (what is lost), then it leaves the list and the control plane.
   await newRow.getByTestId("machine-more").click();
   await a.page.getByTestId("machine-remove-cloud").click();

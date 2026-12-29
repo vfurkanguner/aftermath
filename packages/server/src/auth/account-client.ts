@@ -179,6 +179,8 @@ export interface AccountClient {
    * not signed in; `message`: the control plane's words).
    */
   readonly createCloudHost: (name: string, size?: CloudSize) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Asks the control plane to put a running cloud host to sleep (it does so after its answer). */
+  readonly sleepCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
@@ -367,6 +369,17 @@ export const makeAccountClient = (opts: {
     return undefined;
   };
 
+  /** One request about a cloud host: that it was accepted, or why not. */
+  const cloudHostCall = async (method: "POST" | "DELETE", hostId: string, verb = "") => {
+    const response = await withAccess((token) =>
+      call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}${verb}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+    );
+    if (response?.ok === true) return { ok: true as const };
+    const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
+    const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
+    return { ok: false as const, status: response?.status ?? 0, message };
+  };
+
   return {
     shareRequest: async (method, id, body) => {
       const response = await withAccess((token) => sendShare(doFetch, opts.authUrl, token, method, id, body));
@@ -466,15 +479,8 @@ export const makeAccountClient = (opts: {
       if (host !== undefined) return { ok: true as const, host };
       return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
     },
-    removeCloudHost: async (hostId) => {
-      const response = await withAccess((token) =>
-        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}`, { method: "DELETE", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
-      );
-      if (response?.ok === true) return { ok: true as const };
-      const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
-      const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
-      return { ok: false as const, status: response?.status ?? 0, message };
-    },
+    sleepCloudHost: (hostId) => cloudHostCall("POST", hostId, "/sleep"),
+    removeCloudHost: (hostId) => cloudHostCall("DELETE", hostId),
     teamsRequest: async (method, path, body) => {
       if (!TEAMS_PATH.test(path)) return undefined;
       // 2026-12-23: "Aftermath's server could not be reached" (Create an organization) said nothing

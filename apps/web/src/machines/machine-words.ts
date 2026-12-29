@@ -162,6 +162,9 @@ export const canRemove = (m: Machine): boolean => m.kind !== "this-mac" && m.clo
 /** Cloud hosts can be removed from their row (the control plane checks who may). */
 export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
 
+/** A cloud host that is up can be put to sleep, so its hours stop. */
+export const canSleepCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud?.state === "running";
+
 /** A typed limit: a positive amount, empty for none (`null`), or `undefined` when it is not a number. */
 export const parseLimit = (text: string): number | null | undefined => {
   const t = text.trim().replace(/^\$/, "");

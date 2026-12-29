@@ -519,9 +519,13 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       const found = boards.filter((b) => b.sub === sub && b.remote === remote).map(({ sub: _member, remote: _remote, ...board }) => board);
       return json(res, 200, { boards: found });
     }
-    const match = /^\/cloud\/hosts\/([^/]+)(\/wake)?$/.exec(path);
+    const match = /^\/cloud\/hosts\/([^/]+)(\/wake|\/sleep)?$/.exec(path);
     const host = match === null ? undefined : cloud.get(decodeURIComponent(match[1]!));
     if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
+    if (req.method === "POST" && match![2] === "/sleep") {
+      host.state = "asleep";
+      return json(res, 202, { host });
+    }
     if (req.method === "POST" && match![2] === "/wake") {
       wakes.push(host.hostId);
       if (host.held !== undefined) return json(res, 402, { error: host.held === "hours" ? "hours_empty" : "package_needed" });

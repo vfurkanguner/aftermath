@@ -1065,6 +1065,29 @@ test("cloud: after a restart a followed thread whose host sleeps is woken for, n
   awayHosts.delete("Z");
 });
 
+test("cloud: a host a person put to sleep is not woken to bring its threads back, nor after a restart", async () => {
+  const { threadId } = await worktreeChat("slept");
+  awayHosts.add("Y");
+  const gone = async (moveId: string, host: string) => {
+    await run(A, Moves.insert({ moveId, direction: "out", mode: "push", threadId, sourceThreadId: threadId, threadIds: [threadId], title: "t", peer: { name: host, hostId: `host-${host}` }, state: "moving", bytesTotal: 0, manifest: null, start: "{}", follow: true, home: true, now: Date.now() - 3_600_000 }));
+    await run(A, Moves.update(moveId, "out", { state: "done" }, Date.now()));
+  };
+  const slept = "3a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
+  const other = "4a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
+  await gone(slept, "Y");
+  await gone(other, "X");
+  awayHosts.add("X");
+  await Effect.runPromise(A.moves.stayOn("host-Y"));
+  await reopen(A);
+  // The other host's wake says the restart looked at both.
+  await until("the other host's wake", async () => woken.has("host-X"));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(woken.has("host-Y")).toBe(false);
+  for (const id of [slept, other]) await run(A, Moves.update(id, "out", { follow: false }, Date.now()));
+  awayHosts.delete("X");
+  awayHosts.delete("Y");
+});
+
 moveTest("cloud: a host too old for it keeps the message here, unsent", async () => {
   oldHosts.add("B");
   try {

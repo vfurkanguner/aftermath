@@ -1032,6 +1032,7 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    let threadsStay = (_hostId: string): Effect.Effect<void> => Effect.void;
     let receivingThread: Effect.Effect<boolean> = Effect.succeed(false);
     /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
     let runnerHost: RunnerHost | undefined;
@@ -1274,6 +1275,10 @@ export const startServer = (
         gate: cloudGate,
         wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
         create: (name, size) => Context.get(auth, AuthService).createCloudHost(name, size),
+        sleep: (hostId) =>
+          Context.get(auth, AuthService)
+            .sleepCloudHost(hostId)
+            .pipe(Effect.tap((r) => (r?.ok === true ? threadsStay(hostId) : Effect.void))),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
         billing: (teamId) => Context.get(auth, AuthService).cloudBilling(teamId),
@@ -1395,6 +1400,7 @@ export const startServer = (
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
     elsewhere = Context.get(threadMove, ThreadMoveService).elsewhere;
     receivingThread = Context.get(threadMove, ThreadMoveService).receiving;
+    threadsStay = Context.get(threadMove, ThreadMoveService).stayOn;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
     const runnerRouter = makeRunnerRouter({

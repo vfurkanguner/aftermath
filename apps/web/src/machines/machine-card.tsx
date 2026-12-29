@@ -11,7 +11,7 @@ import { agentAuthLine } from "@/settings/agent-account-section";
 import { packageOf, useCloudBilling } from "./cloud-billing";
 import { CloudNotice } from "./cloud-notice";
 import { AddHoursDialog } from "./cloud-package";
-import { autoAddLine, canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, TONE_TEXT, dayOf } from "./machine-words";
+import { autoAddLine, canRemove, canRemoveCloud, canSleepCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, TONE_TEXT, dayOf } from "./machine-words";
 
 /*
  * One machine in Settings › Machines: what it is, its state in words, what to do with it, and under
@@ -26,6 +26,7 @@ export interface MachineActions {
   readonly refresh: () => void;
   readonly forget: () => void;
   readonly remove: () => void;
+  readonly sleepCloud: () => void;
   readonly removeCloud: () => void;
   /** Buys a package for a cloud host whose package ended. */
   readonly buy: () => void;
@@ -159,6 +160,11 @@ export function MachineCard({
             {mine || m.connected ? (
               <DropdownMenuItem data-testid="machine-refresh-capabilities" icon="refresh" onSelect={on.refresh}>
                 {MACHINES_COPY.refreshCapabilities}
+              </DropdownMenuItem>
+            ) : null}
+            {canSleepCloud(m) ? (
+              <DropdownMenuItem data-testid="machine-sleep-cloud" icon="asleep" onSelect={on.sleepCloud}>
+                {MACHINES_COPY.sleepCloud}
               </DropdownMenuItem>
             ) : null}
             {canRemove(m) ? (

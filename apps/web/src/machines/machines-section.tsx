@@ -140,6 +140,7 @@ export function MachinesSection() {
                   refresh: () => run(m, call((c) => c.RefreshMachineCapabilities({ machineId: m.id })), MACHINES_COPY.refreshed.replace("{name}", m.name)),
                   forget: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "forget" }) : setRemovingSsh(sshAliases[m.id]!)),
                   remove: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "remove" }) : setRemovingSsh(sshAliases[m.id]!)),
+                  sleepCloud: () => setLeaving({ machine: m, how: "sleep-cloud" }),
                   removeCloud: () => setLeaving({ machine: m, how: "remove-cloud" }),
                   buy: () => openCloudWindow({ forHost: { id: m.id, teamId: m.cloud?.teamId ?? undefined } }),
                   signIn: (agent) => setSigningIn({ hostId: m.id, machine: m.name, agent }),

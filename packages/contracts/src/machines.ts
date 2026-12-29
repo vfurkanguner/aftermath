@@ -569,6 +569,15 @@ export const MACHINES_COPY = {
     done: "{name} is being removed.",
   },
   removeCloudFailed: "It wasn't removed. {message}",
+  sleepCloud: "Sleep",
+  sleepCloudDialog: {
+    title: "Put {name} to sleep?",
+    body: "Agents working on it stop. Its files and threads are kept. An automation due there still wakes it.",
+    action: "Sleep",
+    busy: "Asking…",
+    done: "{name} is going to sleep. It can take a few minutes.",
+  },
+  sleepCloudFailed: "It wasn't put to sleep. {message}",
   /** What agents that use an API key spent on models, and its limits. */
   spend: {
     month: "Model spend this month: {spent}",
@@ -725,6 +734,8 @@ export const MachineRpcs = RpcGroup.make(
    * person opening it is the only thing that wakes a host; nothing in the background does.
    */
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /** Puts a running cloud host to sleep now, whatever runs on it; answered before it is asleep. */
+  Rpc.make("SleepCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
   Rpc.make("CreateCloudHost", { payload: { name: Schema.String, size: Schema.optional(CloudSize) }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** The cloud packages (a team's, with `teamId`) and what is sold; null when not available. */

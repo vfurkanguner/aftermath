@@ -221,6 +221,10 @@ export const update = (
     return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/** The threads on `hostId` no longer come back by themselves. */
+export const stayOn = (hostId: string, now: number) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE thread_moves SET home = 0, updated_at = ${now} WHERE direction = 'out' AND peer_host_id = ${hostId} AND home = 1`).pipe(Effect.asVoid, Effect.orDie);
+
 /** Sets a thread's move state and peer (null state clears both). */
 export const setThreadMove = (threadId: string, state: ThreadMoveState | null, peer: MovePeer | null) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>

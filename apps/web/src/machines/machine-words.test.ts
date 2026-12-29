@@ -1,6 +1,6 @@
 import type { CloudBilling, CloudPackage, Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, parseLimit, autoAddLine, cloudFailureText, daysFor, hoursADay, hoursLeftText, money, packageLine, reachedLimit, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
+import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, canSleepCloud, parseLimit, autoAddLine, cloudFailureText, daysFor, hoursADay, hoursLeftText, money, packageLine, reachedLimit, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -129,6 +129,9 @@ describe("machine words", () => {
     expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "asleep", detail: null, limitsReached: [] } })).toBe(true);
     expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "removing", detail: null, limitsReached: [] } })).toBe(false);
     expect(canRemoveCloud(base)).toBe(false);
+    expect(canSleepCloud({ ...base, kind: "cloud", cloud: { state: "running", detail: null, limitsReached: [] } })).toBe(true);
+    expect(canSleepCloud({ ...base, kind: "cloud", cloud: { state: "waking", detail: null, limitsReached: [] } })).toBe(false);
+    expect(canSleepCloud(base)).toBe(false);
   });
 
   it("a package reads as its price and what comes next", () => {
