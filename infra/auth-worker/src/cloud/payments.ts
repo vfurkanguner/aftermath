@@ -161,6 +161,8 @@ const pageFailed = () => json(502, { error: "payment_page_failed", error_descrip
 /** Opens one of Stripe's payment pages; null when it could not. */
 const openPage = async (ctx: Pick<Ctx, "env" | "fetch" | "issuer">, form: Record<string, string>): Promise<{ id: string; url: string } | null> => {
   const all = new URLSearchParams({ success_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=${form.mode === "setup" ? "card" : "paid"}`, cancel_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=cancelled`, ...form });
+  // Everyone pays the price the app shows, in dollars: Stripe would turn it into the buyer's currency.
+  if (form.mode !== "setup") all.set("adaptive_pricing[enabled]", "false");
   const answer = await stripeCall(ctx.env, ctx.fetch, "POST", "/checkout/sessions", all).catch(() => null);
   const url = answer?.ok === true ? text(answer.body.url) : null;
   const id = answer?.ok === true ? text(answer.body.id) : null;

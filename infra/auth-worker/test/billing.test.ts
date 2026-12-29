@@ -129,6 +129,7 @@ describe("buying a package", () => {
       mode: "subscription",
       "line_items[0][price_data][unit_amount]": "2000",
       "line_items[0][price_data][recurring][interval]": "month",
+      "adaptive_pricing[enabled]": "false",
       "line_items[0][price_data][tax_behavior]": "exclusive",
       "line_items[0][price_data][product_data][tax_code]": "txcd_1",
       "managed_payments[enabled]": "true",
