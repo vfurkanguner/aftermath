@@ -14,6 +14,7 @@ import { QuestionCard, QuestionDecided } from "./question-card";
 import { ToolDetails } from "./tool-details";
 import { toolSummary } from "./tool-summary";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { AskedFromOutside } from "@/outside/outside-marks";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -158,6 +159,7 @@ function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { thre
               {ask.note}
             </div>
           )}
+          <AskedFromOutside threadId={threadId} />
           {/* The exact call, for screen readers and for the guards that approve only that exact text. */}
           <span data-testid="approval-summary" className="sr-only">
             {summary}

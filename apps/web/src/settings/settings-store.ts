@@ -17,6 +17,7 @@ export const SETTINGS_TABS = [
   "agent",
   "machines",
   "remote",
+  "outside",
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];
 

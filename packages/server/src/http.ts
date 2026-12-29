@@ -130,6 +130,9 @@ import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeMainE2e } from "./scheduled/main-e2e.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
+import { OUTSIDE_PORT } from "./outside-agents/endpoint.js";
+import { makeOutsideAgents, OutsideAgents } from "./outside-agents/service.js";
+import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
@@ -1528,6 +1531,18 @@ export const startServer = (
         },
       });
     })();
+    // Outside agents (Claude Code in a terminal, Cursor, the `aftermath` command): their own listener, off until the owner turns it on.
+    const outsideAgents = yield* makeOutsideAgents({
+      db,
+      dataDir: opts.dataDir,
+      version: opts.version,
+      // An e2e app takes any port: several run at once.
+      port: process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? RANDOM_PORT : OUTSIDE_PORT,
+      settings: settingsService.changes,
+      chat: chatService,
+      board: Context.get(kanban, BoardService),
+      accounts: accountService,
+    }).pipe(Scope.provide(scope));
     // AFT-586: a loop's run gets the loop tools (`board_loop_next`, `board_loop_stop`) and is told about them.
     chatService.addTurnTools(({ threadId }) => scheduler.loopTools(threadId));
     chatService.addTurnPrompt(({ threadId }) =>
@@ -1615,6 +1630,7 @@ export const startServer = (
       // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
       // and the dry run's checks take the harness sandbox from it.
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
+      outsideAgentHandlersLayer.pipe(Layer.provide(Layer.succeed(OutsideAgents, outsideAgents))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),

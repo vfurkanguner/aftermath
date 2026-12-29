@@ -752,6 +752,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorInspectPaths: OWNER_REMOTE,
   EditorOpenPath: OWNER_REMOTE,
   EditorKnownCommands: OWNER_REMOTE,
+  // Outside agents: this Mac's own window lets them in and says how far they go.
+  WatchOutsideAgents: HOST_ONLY,
+  AnswerOutsideRequest: HOST_ONLY,
+  UpdateOutsideAgent: HOST_ONLY,
+  DisconnectOutsideAgent: HOST_ONLY,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,

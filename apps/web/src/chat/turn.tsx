@@ -58,6 +58,7 @@ import { Fold, StepsCard } from "./turn-steps";
 import { WorkCounts } from "./work-counts";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
+import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
 import { NextSteps } from "./next-steps";
@@ -800,6 +801,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         <UserActions threadId={threadId} turn={turn} />
       </Message>
       <FromParent threadId={threadId} turnId={turn.turnId} />
+      <FromOutside turnId={turn.turnId} />
       </div>
       <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
       <SourceNumbersContext.Provider value={sourceNumbers}>
@@ -826,6 +828,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               />
             ) : null}
             {picked === null ? null : <PickChanges turnId={turn.turnId} text={turn.userText} running={running} agent={agentLabel} />}
+            {running ? null : <OutsideHasAnswer turnId={turn.turnId} />}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
             {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}

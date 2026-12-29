@@ -18,6 +18,7 @@ import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { McpServersSection } from "./mcp-servers-section";
 import { NotificationsSection } from "./notifications-section";
+import { OutsideSection } from "./outside-section";
 import { PowerSection } from "./power-section";
 import { AttachmentsSection } from "./attachments-section";
 import { RemoteAccessSection } from "./remote-access-section";
@@ -61,6 +62,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   // Cloud 2: every machine this Mac can use (its own list and connections).
   machines: { label: "Machines", icon: "computer", localOnly: true },
   remote: { label: "Remote access", icon: "remote", localOnly: true },
+  // Agents that do not run in the app, on this Mac: its own window lets them in.
+  outside: { label: "Outside agents", icon: "agent", localOnly: true },
 };
 
 const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
@@ -146,6 +149,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         <PairedHostsSection />
       </>
     ),
+    outside: () => (settings === null ? loading : <OutsideSection prefs={settings.outside} />),
   };
 
   const { label: title } = TAB_META[tab];

@@ -19,6 +19,7 @@ import { MotionRoot } from "@/motion/motion-root";
 import { preloadSpotlightDialog, SpotlightHost } from "@/spotlight/spotlight-host";
 import { preloadRichMarkdown } from "@/markdown/rich-markdown";
 import { OnboardingHost } from "@/onboarding/onboarding-host";
+import { OutsidePrompt } from "@/outside/outside-prompt";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { ChromeImportHost } from "@/side/browser/chrome-import-host";
 import { SettingsDialog } from "@/settings/settings-dialog-host";
@@ -153,6 +154,7 @@ export function App() {
           <AgentCliNews />
           <SpotlightHost />
           <PairingPrompt />
+          <OutsidePrompt />
           <AddMacHost />
           {/* Aftermath Cloud: follows a purchase, and its one window over whatever asked for it. */}
           <CloudWindowHost />

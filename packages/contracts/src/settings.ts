@@ -4,6 +4,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
 import { BACKGROUND_DEFAULTS, BackgroundPrefs } from "./background.js";
+import { OUTSIDE_DEFAULTS, OutsidePrefs } from "./outside-agents.js";
 import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
@@ -439,6 +440,8 @@ export const AppSettings = Schema.Struct({
   sessionSearch: SessionSearchPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS))),
   /** Settings › Chat (AFT-530); absent from an older host: the defaults. */
   chat: ChatPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ChatPrefs>(CHAT_DEFAULTS))),
+  /** Outside agents using the app; absent from an older host: off. */
+  outside: OutsidePrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<OutsidePrefs>(OUTSIDE_DEFAULTS))),
   /** The agent CLIs' updates; absent from an older host: the defaults. */
   agentCli: AgentCliPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AgentCliPrefs>(AGENT_CLI_DEFAULTS))),
   /** The agent CLIs as last checked (absent: not a packaged app, or an older host). Not stored. */
@@ -498,6 +501,7 @@ export const SettingsRpcs = RpcGroup.make(
       sessionSearch: Schema.optionalKey(SessionSearchPrefs),
       chat: Schema.optionalKey(ChatPrefs),
       agentCli: Schema.optionalKey(AgentCliPrefs),
+      outside: Schema.optionalKey(OutsidePrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),
