@@ -25,6 +25,7 @@ import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
 import { automationEventsMigration } from "./automation-events-schema.js";
 import { projectReposMigration } from "./project-repos-schema.js";
+import { threadPullsMigration } from "./thread-pulls-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
@@ -1872,4 +1873,5 @@ export const migrations = {
   "0108_design_stickies": designStickiesMigration,
   "0109_automation_events": automationEventsMigration,
   "0110_project_repos": projectReposMigration,
+  "0111_thread_pulls": threadPullsMigration,
 };

@@ -133,6 +133,7 @@ import { makeScheduler, Scheduler, SCHEDULER_TICK_MS, type SchedulerShape } from
 import { OUTSIDE_PORT } from "./outside-agents/endpoint.js";
 import { makeOutsideAgents, OutsideAgents } from "./outside-agents/service.js";
 import { Automations, makeAutomations } from "./automations/service.js";
+import { makeThreadPulls } from "./thread-pulls/service.js";
 import { repoHandlersLayer } from "./handlers/repos.js";
 import { automationHandlersLayer } from "./handlers/automations.js";
 import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
@@ -1480,6 +1481,15 @@ export const startServer = (
       changed: (projectId) => Effect.suspend(() => scheduler.changed(projectId)),
       log: (line) => Effect.logInfo(line),
     });
+    const threadPulls = makeThreadPulls({
+      db,
+      now: remoteWallClock(opts.testSchedulerClockFile),
+      everyMs: opts.testSchedulerTickMs,
+      chat: chatService,
+      withGit: Context.get(kanban, KanbanEngine).withGit,
+      testAllowFileProtocol: opts.testGitFileRemote === true,
+      log: (line) => Effect.logInfo(line),
+    });
     const scheduler: SchedulerShape = yield* (() => {
       const board = Context.get(kanban, KanbanEngine);
       const boardService = Context.get(kanban, BoardService);
@@ -1644,7 +1654,7 @@ export const startServer = (
       // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
       // and the dry run's checks take the harness sandbox from it.
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
-      repoHandlersLayer.pipe(
+      repoHandlersLayer(threadPulls).pipe(
         Layer.provide(Layer.succeedContext(worktreeChats)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
@@ -2011,6 +2021,7 @@ export const startServer = (
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
       yield* automations.start.pipe(Scope.provide(scope));
+      yield* threadPulls.start.pipe(Scope.provide(scope));
       let lastWakeUpdateCheck = Date.now();
       const triggerReleaseCheck = (minGapMs: number): Effect.Effect<void> =>
         releaseUpdater === undefined

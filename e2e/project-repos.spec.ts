@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { openBoardSettings } from "./helpers/board-settings";
 import { launchApp, type Launched } from "./helpers/launch";
+import { FAILED, fakeGithub, PASSED, RUNNING } from "./helpers/fake-github";
 import { FIXTURES_DIR, openBoardIn, realPath, send, stubFolderDialog } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { openSpotlight, typeQuery } from "./helpers/spotlight";
@@ -22,10 +23,16 @@ let launched: Launched | undefined;
 let root = "";
 let shop = "";
 let agent = "";
+let github: ReturnType<typeof fakeGithub>;
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.name=Aftermath E2E", "-c", "user.email=e2e@aftermath.invalid", ...args], { cwd, encoding: "utf8" });
 
+/** The list of a folder's repositories is sorted by it. */
+const lastChanged = (dir: string, ageS: number): void => {
+  const at = Date.now() / 1000 - ageS;
+  utimesSync(join(dir, ".git"), at, at);
+};
 const makeRepo = (name: string, files: Record<string, string>, ageS = 0): string => {
   const dir = join(shop, name);
   for (const [path, text] of Object.entries(files)) {
@@ -35,8 +42,7 @@ const makeRepo = (name: string, files: Record<string, string>, ageS = 0): string
   git(dir, "init", "-q", "-b", "main");
   git(dir, "add", ".");
   git(dir, "commit", "-q", "-m", "init");
-  const at = Date.now() / 1000 - ageS;
-  utimesSync(join(dir, ".git"), at, at);
+  lastChanged(dir, ageS);
   return dir;
 };
 
@@ -49,7 +55,13 @@ test.beforeEach(async () => {
   makeRepo("old-shop", { "index.php": "<?php\n" }, 2.2 * YEAR_S);
   agent = join(root, "agent");
   cpSync(join(FIXTURES_DIR, "echo.json"), join(agent, "echo.json"));
-  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: agent });
+  github = fakeGithub(root, {
+    "shop-web": { path: join(shop, "shop-web"), next: 212, checks: ["build", "types", "photo"].map(PASSED).concat(["e2e", "size"].map(RUNNING)) },
+    "shop-api": { path: join(shop, "shop-api"), next: 84, checks: [PASSED("test")] },
+  });
+  lastChanged(join(shop, "shop-web"), 0);
+  lastChanged(join(shop, "shop-api"), 60);
+  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: agent, AFTERMATH_TEST_SCHEDULER_TICK_MS: "500", ...github.env });
   await stubFolderDialog(launched.app, shop);
 });
 
@@ -123,32 +135,41 @@ test("a-folder-of-repos-becomes-a-project", async () => {
   await expect(page.getByTestId("composer-project")).toContainText("legacy", { timeout: UI_TIMEOUT_MS });
 });
 
-test("a-thread-changes-two-repos", async () => {
-  const { page } = launched!;
+/** The thread's folder in a repository: the newest worktree there. */
+const worktree = (name: string): { path: string; branch: string } => {
+  const last = git(join(shop, name), "worktree", "list", "--porcelain").trim().split("\n\n").at(-1)!.split("\n");
+  return { path: last[0]!.slice("worktree ".length), branch: last.find((l) => l.startsWith("branch "))!.slice("branch refs/heads/".length) };
+};
+const write = (path: string, text: string) => ({ type: "tool", name: "Write", input: { file_path: path }, output: "ok", apply: [{ op: "write", path, text }] });
+const script = (word: string, ...steps: unknown[]) => writeFileSync(join(agent, `${word}.json`), JSON.stringify({ steps }));
+const calls = 'export const api = {\n  async uploadPhoto(photo: File) {\n    return post("/avatar", { photo });\n  },\n};\n';
+
+/** A thread that changed one file in shop-api and two in shop-web. */
+async function changeBoth(page: Page) {
   await makeProject(page);
   await send(page, "Profile photos");
   await expect(page.getByText("You said: Profile photos")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-
-  // A worktree in each, on a branch of the same name.
-  const worktree = (name: string): { path: string; branch: string } => {
-    const last = git(join(shop, name), "worktree", "list", "--porcelain").trim().split("\n\n").at(-1)!.split("\n");
-    return { path: last[0]!.slice("worktree ".length), branch: last.find((l) => l.startsWith("branch "))!.slice("branch refs/heads/".length) };
-  };
-  const web = worktree("shop-web");
-  const api = worktree("shop-api");
-  expect(web.path).not.toBe(join(shop, "shop-web"));
-  expect(api.path).not.toBe(join(shop, "shop-api"));
-  expect(api.branch).toBe(web.branch);
-
+  const [web, api] = [worktree("shop-web"), worktree("shop-api")];
   const avatar = 'app.post("/avatar", signedIn, async (c) => {\n  const photo = await c.file("photo");\n  const url = await store(photo);\n  return c.json({ url });\n});\n';
-  const calls = 'export const api = {\n  async uploadPhoto(photo: File) {\n    return post("/avatar", { photo });\n  },\n};\n';
-  const write = (path: string, text: string) => ({ type: "tool", name: "Write", input: { file_path: path }, output: "ok", apply: [{ op: "write", path, text }] });
-  writeFileSync(
-    join(agent, "Let.json"),
-    JSON.stringify({ steps: [write(join(api.path, "src/routes/avatar.ts"), avatar), write(join(web.path, "src/api.ts"), calls), write(join(web.path, "src/pages/profile.tsx"), "export const Profile = () => <Photo />;\n"), { type: "text", text: "People can now add a photo to their profile." }] }),
+  script(
+    "Let",
+    write(join(api.path, "src/routes/avatar.ts"), avatar),
+    write(join(web.path, "src/api.ts"), calls),
+    write(join(web.path, "src/pages/profile.tsx"), "export const Profile = () => <Photo />;\n"),
+    { type: "text", text: "People can now add a photo to their profile." },
   );
   await send(page, "Let people add a profile photo.");
   await expect(page.getByTestId("turn-undo")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  return { web, api };
+}
+
+test("a-thread-changes-two-repos", async () => {
+  const { page } = launched!;
+  const { web, api } = await changeBoth(page);
+  // A worktree in each, on a branch of the same name.
+  expect(web.path).not.toBe(join(shop, "shop-web"));
+  expect(api.path).not.toBe(join(shop, "shop-api"));
+  expect(api.branch).toBe(web.branch);
   // The project's own checkouts stay as they were.
   expect(git(join(shop, "shop-api"), "status", "--porcelain")).toBe("");
   expect(git(join(shop, "shop-web"), "status", "--porcelain")).toBe("");
@@ -220,4 +241,84 @@ test("the-repos-of-a-project", async () => {
   await page.getByTestId("repos-remove-confirm-confirm").click();
   await expect(rows).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
   expect(existsSync(join(shop, "old-shop", "index.php"))).toBe(true);
+});
+
+test("the-pull-requests-of-a-thread-merge-together", async () => {
+  const { page } = launched!;
+  const name = "the-pull-requests-of-a-thread-merge-together";
+  const { web } = await changeBoth(page);
+  const card = page.getByTestId("thread-pulls");
+  const row = (repo: string) => card.locator(`[data-repo="${repo}"]`);
+
+  await page.getByTestId("turn-open-pulls").click();
+  const dialog = page.getByTestId("open-pulls");
+  await expect(dialog).toContainText("They merge together once both pass.", { timeout: UI_TIMEOUT_MS });
+  await expect(dialog.getByTestId("open-pulls-repo")).toHaveCount(2);
+  await page.getByTestId("open-pulls-title").fill("Add profile photos");
+  await page.getByTestId("open-pulls-title").hover();
+  await screenshot(page, name, "open");
+  await page.getByTestId("open-pulls-confirm").click();
+
+  await expect(page.getByTestId("thread-pulls-headline")).toHaveText("Both are open. They merge together when the checks pass.", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-open-pulls")).toHaveCount(0);
+  await expect(row("shop-web")).toContainText("3 of 5 checks passed", { timeout: UI_TIMEOUT_MS });
+  await expect(row("shop-api")).toContainText("Passed, waits for shop-web");
+  expect(github.pulls("shop-web").map((p) => [p.title, p.head])).toEqual([["Add profile photos", web.branch]]);
+  await screenshot(page, name, "waiting");
+
+  // One fails: the agent repairs it, and what it changed is pushed by itself.
+  github.change("shop-web", 212, { checks: [PASSED("build"), FAILED("the photo does not show")] });
+  await expect(row("shop-web")).toContainText("Check failed: the photo does not show", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, name, "failed");
+  script("The", write(join(web.path, "src/pages/profile.tsx"), "export const Profile = () => <Photo shown />;\n"), { type: "text", text: "The photo shows now." });
+  await row("shop-web").getByTestId("thread-pulls-fix").click();
+  await expect(page.getByText("The photo shows now.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("message-user-text").last()).toHaveText("Fix the check that failed on shop-web #212: the photo does not show");
+  await expect.poll(() => git(join(root, "shop-web.git"), "show", `${web.branch}:src/pages/profile.tsx`), { timeout: UI_TIMEOUT_MS }).toContain("shown");
+  expect(github.pulls("shop-api")[0]!.state).toBe("OPEN");
+
+  github.change("shop-web", 212, { checks: [PASSED("build")] });
+  await expect(page.getByTestId("thread-pulls-headline")).toHaveText("Both are merged.", { timeout: UI_TIMEOUT_MS });
+  const [api, site] = [github.pulls("shop-api")[0]!, github.pulls("shop-web")[0]!];
+  expect([api.state, site.state]).toEqual(["MERGED", "MERGED"]);
+  await screenshot(page, name, "merged");
+  await page.getByTestId("thread-pulls-archive").click();
+  await expect(page.getByTestId("thread-pulls-archive")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+});
+
+test("only-one-pull-request-could-merge", async () => {
+  const { page } = launched!;
+  const name = "only-one-pull-request-could-merge";
+  const { web } = await changeBoth(page);
+  const card = page.getByTestId("thread-pulls");
+  const row = (repo: string) => card.locator(`[data-repo="${repo}"]`);
+  await page.getByTestId("turn-open-pulls").click();
+  await expect(page.getByTestId("open-pulls-confirm")).toHaveText("Open both", { timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("open-pulls-confirm").click();
+  await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
+
+  // shop-api was merged by hand, and someone else changed the same lines of shop-web.
+  const site = join(shop, "shop-web");
+  writeFileSync(join(site, "src/api.ts"), "export const api = { base: 1 };\n");
+  git(site, "commit", "-qam", "theirs");
+  git(site, "push", "-q", "origin", "main");
+  github.change("shop-api", 84, { state: "MERGED", mergedAt: new Date().toISOString() });
+  github.change("shop-web", 212, { mergeable: "CONFLICTING" });
+  await expect(page.getByTestId("thread-pulls-headline")).toContainText("shop-api is merged, but shop-web no longer fits.", { timeout: UI_TIMEOUT_MS });
+  await expect(row("shop-web")).toContainText("Conflict in src/api.ts", { timeout: UI_TIMEOUT_MS });
+  await row("shop-web").hover();
+  await screenshot(page, name, "half-merged");
+
+  await page.getByTestId("thread-pulls-back").click();
+  await expect(row("shop-api")).toContainText("Taken back with #85", { timeout: UI_TIMEOUT_MS });
+
+  // The merge is begun in the thread's folder; the agent resolves it and the app finishes and pushes it.
+  script("shop-web", write(join(web.path, "src/api.ts"), calls.replace("{\n", "{\n  base: 1,\n")), { type: "text", text: "Both changes are in." });
+  await row("shop-web").getByTestId("thread-pulls-fix").click();
+  await expect(page.getByText("Both changes are in.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => git(join(root, "shop-web.git"), "show", `${web.branch}:src/api.ts`), { timeout: UI_TIMEOUT_MS }).toContain("base: 1");
+  github.change("shop-web", 212, { mergeable: "MERGEABLE", checks: [PASSED("build")] });
+  // It was to go with the one that was taken back: the owner says when it merges.
+  await page.getByTestId("thread-pulls-merge").click({ timeout: UI_TIMEOUT_MS });
+  await expect(row("shop-web")).toHaveAttribute("data-state", "merged", { timeout: UI_TIMEOUT_MS });
 });

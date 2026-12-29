@@ -559,6 +559,7 @@ export const toThread = (
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
   ...(row.repos === undefined ? {} : { repos: row.repos }),
+  ...(row.pulls === undefined ? {} : { pulls: row.pulls }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),

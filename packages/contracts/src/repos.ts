@@ -4,6 +4,7 @@ import { WorktreeError } from "./board.js";
 import { FoundRepo } from "./access.js";
 import { NonNegativeInt, Project, Thread } from "./domain.js";
 import { DbError, NotFound, NotGitRepo } from "./errors.js";
+import { ScmRefused } from "./scm.js";
 
 /*
  * Several repositories in one project. The project's own folder is its first repository and keeps
@@ -39,6 +40,7 @@ export class RepoRefused extends Schema.TaggedError<RepoRefused>()("RepoRefused"
 }) {}
 
 const Errors = Schema.Union([NotFound, NotGitRepo, RepoRefused, DbError]);
+const PullErrors = Schema.Union([NotFound, ScmRefused, DbError]);
 
 export const RepoRpcs = RpcGroup.make(
   /** The repositories in a folder: itself, or those up to two levels below it, last changed first. */
@@ -70,6 +72,22 @@ export const RepoRpcs = RpcGroup.make(
     success: Thread,
     error: Schema.Union([NotFound, RepoRefused, WorktreeError, DbError]),
   }),
+  /** What "Open pull requests" would open: the repositories the thread changed, in merge order. */
+  Rpc.make("PlanThreadPulls", {
+    payload: { threadId: Schema.String },
+    success: Schema.Struct({ title: Schema.String, together: Schema.Boolean, repos: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })) }),
+    error: PullErrors,
+  }),
+  /** Commits what is uncommitted, pushes each branch and opens its pull request. Safe to ask again after a failure. */
+  Rpc.make("OpenThreadPulls", { payload: { threadId: Schema.String, title: Schema.String }, success: Thread, error: PullErrors }),
+  /** "Merge both", "Try again": the owner says that they merge once nothing failed. */
+  Rpc.make("MergeThreadPulls", { payload: { threadId: Schema.String }, success: Thread, error: PullErrors }),
+  /** The agent repairs a failed check or a conflict; its changes are pushed when the turn ends. */
+  Rpc.make("FixThreadPull", { payload: { threadId: Schema.String, repoId: Schema.String }, success: Thread, error: PullErrors }),
+  /** What the thread changed since goes into the pull request. */
+  Rpc.make("PushThreadPull", { payload: { threadId: Schema.String, repoId: Schema.String }, success: Thread, error: PullErrors }),
+  /** Undoes a merge with a pull request of its own. */
+  Rpc.make("TakeBackThreadPull", { payload: { threadId: Schema.String, repoId: Schema.String }, success: Thread, error: PullErrors }),
 );
 
 /** How many files a repository's part of something holds. */

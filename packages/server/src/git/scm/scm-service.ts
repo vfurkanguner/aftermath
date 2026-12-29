@@ -791,6 +791,27 @@ export const push = (repo: ScmRepo, target: { readonly branch: string; readonly 
     return { message: publish ? `Published ${target.branch} to ${remote}` : `Pushed ${target.branch} to ${remote}` };
   });
 
+/** Another branch of the remote `branch` is pushed to, as it is there now: its commit. */
+export const fetchBase = (repo: ScmRepo, branch: string, base: string) =>
+  Effect.gen(function* () {
+    if (!isPlainBranchName(base)) return yield* Effect.fail(refused("not-allowed", "That is not a valid branch name"));
+    const { remote, sshCommand } = yield* pushRemote(repo, branch);
+    const ref = `refs/remotes/${remote}/${base}`;
+    yield* runRemoteGit(repo.dir, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "-q", remote, `+refs/heads/${base}:${ref}`], networkEnv(sshCommand), {
+      mode: "network",
+      timeoutMs: PUSH_TIMEOUT_MS,
+      testAllowFileProtocol: repo.testAllowFileProtocol === true,
+    }).pipe(Effect.mapError(toRefused(repo, "git fetch failed")));
+    return yield* readValue(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+  });
+
+/** The files that would conflict if `sha` was merged into HEAD; nothing is written to the tree. */
+export const conflictsWith = (repo: ScmRepo, sha: string) =>
+  read(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", sha], { acceptExit: [EXIT_NONE] }).pipe(
+    Effect.map((out) => [...new Set(out.split("\0").slice(1).filter((p) => p !== ""))]),
+    Effect.mapError(toRefused(repo, "git could not compare the branches")),
+  );
+
 const fromRemoteError = (e: RemoteError): ScmRefused =>
   e.reason === "no-upstream" || e.reason === "detached"
     ? refused("no-upstream", e.message)

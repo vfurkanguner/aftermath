@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, ThreadTriage, WORKTREE_ORIGINS } from "@aftermath/contracts";
+import { readPulls, shownPulls } from "./thread-pulls.js";
 import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
@@ -42,6 +43,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   (SELECT json_group_array(json_object('id', r.id, 'path', r.path)) FROM (SELECT rp.id, rp.path FROM worktrees rw JOIN projects rp ON rp.id = rw.project_id
     WHERE rw.repo_thread_id = threads.id ORDER BY rw.created_at, rw.rowid) r) AS furtherRepos,
   (SELECT path FROM projects WHERE id = threads.project_id) AS projectPath,
+  (SELECT tp.body FROM thread_pulls tp WHERE tp.thread_id = threads.id) AS pullsBody,
   threads.triage AS triage, threads.shared_at AS sharedAt, starter.id AS starterId, starter.name AS starterName`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
@@ -73,6 +75,7 @@ const {
   startedBy: _startedBy,
   effort: _effort,
   repos: _repos,
+  pulls: _pulls,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -123,6 +126,8 @@ const StoredRow = Schema.Struct({
   starterId: Schema.NullOr(Schema.String),
   starterName: Schema.NullOr(Schema.String),
   /** 0110: the other repositories it works in, as JSON (`[]`: none). */
+  /** 0111: the pull requests opened from it (`StoredPulls` as JSON). */
+  pullsBody: Schema.NullOr(Schema.String),
   furtherRepos: Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String }))),
   projectPath: Schema.String,
 });
@@ -192,19 +197,22 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     starterName,
     furtherRepos,
     projectPath,
+    pullsBody,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
   // An archived chat is out of the sidebar like a hidden one (every sidebar list reads `hidden`).
   const hidden = hiddenAt !== null || archivedAt !== null;
   const pins = pinnedFilesOf(pinnedFiles);
+  const pulls = pullsBody === null ? null : readPulls(pullsBody);
   // Read leniently: a mark this version cannot read is no mark.
   const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
-  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy" | "repos"> = {
+  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy" | "repos" | "pulls"> = {
     ...fields,
     ...(triage === undefined ? {} : { triage }),
     ...(position === null ? {} : { position }),
     ...(furtherRepos.length === 0 ? {} : { repos: [{ id: fields.projectId, path: projectPath }, ...furtherRepos].map((r) => ({ id: r.id, name: basename(r.path) })) }),
+    ...(pulls === null ? {} : { pulls: shownPulls(pulls) }),
     ...(sharedAt === null ? { private: true as const } : {}),
     ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),
     ...(effort === null || effort === "" ? {} : { effort }),

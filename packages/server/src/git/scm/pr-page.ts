@@ -349,6 +349,59 @@ export const prCreate = (
     return url === null ? yield* Effect.fail(unreadable()) : { number: Number(url[1]), url: url[0] };
   });
 
+/** Where a pull request stands, in one cheap call (it is asked again and again). */
+export const prStanding = (repo: ScmRepo, number: number) =>
+  Effect.gen(function* () {
+    const text = yield* answered(yield* runGh(repo.dir, ["pr", "view", String(number), "--json", "number,state,headRefOid,mergeable,mergeStateStatus,mergedAt,statusCheckRollup"]));
+    const p = yield* Effect.try({ try: () => obj(JSON.parse(text) as unknown), catch: unreadable });
+    if (num(p.number) !== number) return yield* Effect.fail(unreadable());
+    const mergedAt = Date.parse(str(p.mergedAt));
+    return {
+      state: str(p.state),
+      headSha: str(p.headRefOid),
+      mergeable: str(p.mergeable),
+      blocked: str(p.mergeStateStatus) === "BLOCKED",
+      mergedAt: Number.isFinite(mergedAt) ? mergedAt : null,
+      checks: checksOf(p.statusCheckRollup),
+    };
+  });
+
+export const mergeMethods = (repo: ScmRepo) =>
+  runGh(repo.dir, ["repo", "view", "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"]).pipe(
+    Effect.flatMap(answered),
+    Effect.flatMap((text) => Effect.try({ try: () => methodsOf(JSON.parse(text)), catch: unreadable })),
+  );
+
+/** The branch pull requests go into when nothing else says it. */
+export const defaultBranch = (repo: ScmRepo) =>
+  runGh(repo.dir, ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]).pipe(Effect.flatMap(answered), Effect.map((out) => out.trim() || "main"));
+
+/** The open pull request of a branch of this repository; null when there is none. */
+export const openPrOf = (repo: ScmRepo, head: string) =>
+  runGh(repo.dir, ["pr", "list", "--head", head, "--state", "open", "--limit", "1", "--json", "number,url,isCrossRepository"]).pipe(
+    Effect.flatMap(answered),
+    Effect.flatMap((text) => Effect.try({ try: () => list(JSON.parse(text)), catch: unreadable })),
+    Effect.map((found) => {
+      const pr = found.find((p) => p.isCrossRepository !== true);
+      return pr === undefined || num(pr.number) === 0 ? null : { number: num(pr.number), url: str(pr.url) };
+    }),
+  );
+
+/** GitHub's own "Revert" of a merged pull request: a new one that undoes it. */
+export const prRevert = (repo: ScmRepo, number: number) =>
+  Effect.gen(function* () {
+    const id = (yield* answered(yield* runGh(repo.dir, ["pr", "view", String(number), "--json", "id", "--jq", ".id"]))).trim();
+    const made = yield* answered(
+      yield* runGh(
+        repo.dir,
+        ["api", "graphql", "-f", "query=mutation($id: ID!) { revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number url } } }", "-f", `id=${id}`, "--jq", ".data.revertPullRequest.revertPullRequest"],
+        { timeoutMs: MERGE_TIMEOUT_MS },
+      ),
+    );
+    const pr = yield* Effect.try({ try: () => obj(JSON.parse(made) as unknown), catch: unreadable });
+    return num(pr.number) === 0 ? yield* Effect.fail(unreadable()) : { number: num(pr.number), url: str(pr.url) };
+  });
+
 export const checkNewPr = (opts: { readonly title: string; readonly reviewers: readonly string[] }) =>
   opts.title.trim() === ""
     ? Effect.fail(refused("not-allowed", "Give the pull request a title first"))

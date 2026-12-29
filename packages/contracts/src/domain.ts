@@ -311,6 +311,41 @@ export const ThreadWaiting = Schema.Struct({
 });
 export type ThreadWaiting = typeof ThreadWaiting.Type;
 
+/**
+ * How a pull request stands. `review`: its checks passed and GitHub still wants a review; `queued`:
+ * in the repository's own merge queue; `stuck`: GitHub refused the merge (`note` says why).
+ */
+export const PULL_STATES = ["checking", "passed", "failed", "conflict", "review", "queued", "stuck", "merged", "closed"] as const;
+export const ThreadPull = Schema.Struct({
+  repoId: Schema.String,
+  name: Schema.String,
+  number: NonNegativeInt,
+  url: Schema.String,
+  state: Schema.Literals(PULL_STATES),
+  /** Its checks; `total` 0: the repository has none (while `checking`: none have shown up yet). */
+  passed: NonNegativeInt,
+  total: NonNegativeInt,
+  /** The check that failed, the file in conflict, or why it is stuck; "" when there is nothing to say. */
+  note: Schema.String,
+  /** The agent works on it; what it changes is pushed when its turn ends. */
+  fixing: Schema.Boolean,
+  /** The thread changed this repository after the last push. */
+  unpushed: Schema.Boolean,
+  /** Epoch ms. */
+  mergedAt: Schema.NullOr(Schema.Number),
+  /** "Take it back": the pull request that undoes the merge. */
+  back: Schema.NullOr(Schema.Struct({ number: NonNegativeInt, url: Schema.String, merged: Schema.Boolean })),
+});
+export type ThreadPull = typeof ThreadPull.Type;
+export const ThreadPulls = Schema.Struct({
+  /** Nothing merges until every one passes; then all do, in this order. */
+  together: Schema.Boolean,
+  /** Only the owner can say that they merge now (a repository without checks, one closed on GitHub). */
+  asks: Schema.Boolean,
+  pulls: Schema.Array(ThreadPull),
+});
+export type ThreadPulls = typeof ThreadPulls.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -357,6 +392,8 @@ export const Thread = Schema.Struct({
   ),
   /** The repositories it may change, the project's own first; absent when that is the only one. */
   repos: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }))),
+  /** The pull requests opened from it, one in each repository; absent when none are. */
+  pulls: Schema.optionalKey(ThreadPulls),
   /** Messages waiting for the running turn to end, oldest first; absent when none wait. */
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */

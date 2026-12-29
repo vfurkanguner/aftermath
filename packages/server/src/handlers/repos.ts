@@ -7,11 +7,13 @@ import { ChatService } from "../chat/chat-service.js";
 import * as Repos from "../project-repos/service.js";
 import { currentRemote } from "../remote/caller.js";
 import { reposUnder } from "../remote/find-repos.js";
+import type { ThreadPullsShape } from "../thread-pulls/service.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 import { dbBoundary } from "./chat.js";
 
 /** Several repositories in one project: the owner's, on this Mac or a remote one. */
-export const repoHandlersLayer = RepoRpcs.toLayer(
+export const repoHandlersLayer = (pulls: ThreadPullsShape) =>
+  RepoRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const chat = yield* ChatService;
@@ -45,6 +47,12 @@ export const repoHandlersLayer = RepoRpcs.toLayer(
         absolute(path).pipe(Effect.andThen(changing(projectId, Repos.move(projectId, repoId, path))), dbBoundary("MoveProjectRepo")),
       SetRepoMerging: ({ projectId, ...change }) => changing(projectId, Repos.setMerging(projectId, change)).pipe(dbBoundary("SetRepoMerging")),
       AddThreadRepo: ({ threadId, repoId }) => worktreeChats.addRepo(threadId, repoId).pipe(dbBoundary("AddThreadRepo")),
+      PlanThreadPulls: ({ threadId }) => pulls.plan(threadId).pipe(dbBoundary("PlanThreadPulls")),
+      OpenThreadPulls: ({ threadId, title }) => pulls.open(threadId, title).pipe(dbBoundary("OpenThreadPulls")),
+      MergeThreadPulls: ({ threadId }) => pulls.merge(threadId).pipe(dbBoundary("MergeThreadPulls")),
+      FixThreadPull: ({ threadId, repoId }) => pulls.fix(threadId, repoId).pipe(dbBoundary("FixThreadPull")),
+      PushThreadPull: ({ threadId, repoId }) => pulls.push(threadId, repoId).pipe(dbBoundary("PushThreadPull")),
+      TakeBackThreadPull: ({ threadId, repoId }) => pulls.takeBack(threadId, repoId).pipe(dbBoundary("TakeBackThreadPull")),
     };
   }),
 );

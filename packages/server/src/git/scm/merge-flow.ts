@@ -193,6 +193,14 @@ export const rebaseOnUpstream = (repo: Scm.ScmRepo): Effect.Effect<FlowOutcome, 
     return yield* settle(repo, failed, `Pulled ${plural(Number(behind), "commit")}`, true);
   });
 
+/** Merges `sha` into the branch, whose changes are all committed. Stops at conflicts and leaves them in the files. */
+export const mergeIn = (repo: Scm.ScmRepo, sha: string): Effect.Effect<FlowOutcome, ScmRefused> =>
+  Effect.gen(function* () {
+    if (!FULL_SHA.test(sha)) return yield* Effect.fail(refused("changed", "There is nothing to merge"));
+    const failed = yield* ran(committing(repo, ["-c", "merge.conflictStyle=merge", "merge", "--no-ff", "--no-edit", "--no-stat", "-q", sha]));
+    return yield* settle(repo, failed, "Merged", false);
+  });
+
 /** "Finish merge": marks the files whose conflicts were edited out as resolved, then commits (or goes on with a rebase). */
 export const finish = (repo: Scm.ScmRepo, entries: ReadonlyArray<ScmEntry>): Effect.Effect<FlowOutcome, ScmRefused> =>
   Effect.gen(function* () {

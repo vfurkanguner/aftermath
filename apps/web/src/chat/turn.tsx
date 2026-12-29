@@ -5,7 +5,7 @@ import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-eleme
 import { PickChanges, SentPicks } from "@/picks/picks-view";
 import { SentLineComments } from "@/comments/composer-comments";
 import { commentsProgress } from "@/comments/sent-comments";
-import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, pagePicksOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, pagePicksOf, parseCommand, PLAN_TOOL, pullFixWord, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -63,6 +63,7 @@ import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
 import { NextSteps } from "./next-steps";
+import { LastTurnPulls } from "@/repos/thread-pulls";
 import { MessageActions, TurnActions, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
 import { useAfterEdit, useEdit } from "./turn-editing";
@@ -734,7 +735,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const pictures = useMemo(() => new Set(picked?.picks.map((p) => (p.image ?? 0) - 1)), [picked]);
   // Comments on changed lines, over what the owner said with them.
   const commented = useMemo(() => lineCommentsOf(turn.userText), [turn.userText]);
-  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? commented?.text ?? picked?.text ?? turn.userText), [build, note, commented, picked, turn.userText]);
+  /** "Fix it" on a pull request: the message itself is for the agent. */
+  const fix = useMemo(() => pullFixWord(turn.userText), [turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(fix ?? build?.note ?? note?.text ?? commented?.text ?? picked?.text ?? turn.userText), [fix, build, note, commented, picked, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -834,6 +837,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             {running ? null : <OutsideHasAnswer turnId={turn.turnId} />}
             {running ? null : <AnsweredInSlack source={source} />}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
+            <LastTurnPulls threadId={threadId} turnId={turn.turnId} startedAt={turn.startedAt} />
             {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>

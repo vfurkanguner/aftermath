@@ -44,6 +44,7 @@ export * from "./design-stickies.js";
 export * from "./line-comments.js";
 export * from "./design-target.js";
 export * from "./page-picks.js";
+export * from "./pull-fix.js";
 export * from "./panel-tools.js";
 export * from "./guest.js";
 export * from "./device.js";

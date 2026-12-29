@@ -1,4 +1,4 @@
-import { isGeneralProject, lineCommentsOf, pagePicksOf } from "@aftermath/contracts";
+import { isGeneralProject, lineCommentsOf, pagePicksOf, pullFixWord } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -9,6 +9,9 @@ import { useThreadSelector } from "@/data/use-thread";
 import { openThread, openThreadReview } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
+import { OpenPulls } from "@/repos/open-pulls";
+import { isOver } from "@/repos/pulls-words";
+import { useThreadPulls } from "@/repos/thread-pulls";
 import { changedRepos, UndoTurnDialog } from "@/repos/undo-turn";
 import { useThreadRepos } from "@/repos/repos-store";
 import { openInBrowser } from "@/side/browser/browser-store";
@@ -87,7 +90,12 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
   const [choosing, setChoosing] = useState(false);
-  const repos = changedRepos(turn.changes?.files ?? [], useThreadRepos(threadId));
+  const several = useThreadRepos(threadId);
+  const repos = changedRepos(turn.changes?.files ?? [], several);
+  const pulls = useThreadPulls(threadId);
+  // What a thread changed in several repositories goes out as pull requests of one set; once that is through, the next.
+  const mergedAt = Math.max(0, ...(pulls?.pulls.map((p) => p.mergedAt ?? 0) ?? []));
+  const openable = several.length > 1 && isOver(pulls) && (turn.endedAt ?? 0) > mergedAt;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
@@ -107,6 +115,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
       ) : (
         <>
           {last ? <TryIt threadId={threadId} /> : null}
+          {last && !busy && openable ? <OpenPulls threadId={threadId} count={repos.length} /> : null}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             Review changes
           </Button>
@@ -208,7 +217,7 @@ export function UserActions({ threadId, turn }: { threadId: string; turn: TurnVi
   return (
     <div className="absolute top-2 right-full mr-1 flex gap-0.5">
       {/* Comments are changed where they were written: under their lines; what was selected, on its page. */}
-      {rewritable && lineCommentsOf(turn.userText) === null && pagePicksOf(turn.userText) === null ? (
+      {rewritable && lineCommentsOf(turn.userText) === null && pagePicksOf(turn.userText) === null && pullFixWord(turn.userText) === null ? (
         <IconAction icon="edit" label="Edit message" testId="message-user-edit" className={ON_HOVER} onClick={() => startEdit(threadId, turn.turnId, turn.userText)} />
       ) : null}
       <CopyAction text={turn.userText} label="Copy message" testId="message-user-copy" className={ON_HOVER} />
