@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { type LsofListen, parseLsofCwd, parseLsofListen } from "./lsof.js";
+import { readProcPorts } from "./proc-ports.js";
 
 /*
  * The status bar's Ports (2026-12-15): `lsof` run without a shell, its fields parsed (`lsof.ts`).
@@ -31,6 +32,7 @@ const runLsof = (args: ReadonlyArray<string>): Promise<string> =>
   });
 
 export const readLsof = async (): Promise<LsofSnapshot> => {
+  if (process.platform === "linux") return readProcPorts();
   if (!existsSync(LSOF)) return { listens: [], cwds: new Map() };
   const listens = parseLsofListen(await runLsof(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]));
   const pids = [...new Set(listens.map((l) => l.pid))];

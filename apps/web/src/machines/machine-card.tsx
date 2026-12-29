@@ -1,5 +1,6 @@
 import "./cloud-window.css";
-import { type Diagnosis, type HostAgentSignIn, type HostHealth, type Machine, MACHINES_COPY, SIGN_IN_COPY } from "@aftermath/contracts";
+import { type HostGithubState, useHostGithub } from "./use-host-github";
+import { HOST_GITHUB_COPY, type Diagnosis, type HostAgentSignIn, type HostHealth, type Machine, MACHINES_COPY, SIGN_IN_COPY } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -362,6 +363,7 @@ function MachineAgentSignIns({ machine, refreshKey, onSignIn }: { readonly machi
       alive = false;
     };
   }, [machine.id, refreshKey]);
+  const github = useHostGithub(machine.kind === "cloud" ? machine.id : null);
   if (rows === null) return null;
   return (
     <span data-testid="machine-agent-sign-ins" className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -375,6 +377,27 @@ function MachineAgentSignIns({ machine, refreshKey, onSignIn }: { readonly machi
           ) : null}
         </span>
       ))}
+      <MachineGithub github={github} />
+    </span>
+  );
+}
+
+/** GitHub on the owner's own cloud host, beside its agents. */
+function MachineGithub({ github }: { readonly github: HostGithubState }) {
+  const { now, busy } = github;
+  if (now === null || now.state === "unavailable") return null;
+  const connected = now.state === "connected";
+  return (
+    <span data-testid="machine-github" data-state={busy ? "busy" : now.state} className="flex items-center gap-1">
+      {HOST_GITHUB_COPY.label}: {connected ? SIGN_IN_COPY.signedIn : SIGN_IN_COPY.signedOut}
+      <Button data-testid="machine-github-change" variant="link" size="sm" className="h-auto p-0 text-ui-xs" disabled={busy} onClick={connected ? github.disconnect : github.connect}>
+        {connected ? HOST_GITHUB_COPY.disconnect : HOST_GITHUB_COPY.connect}
+      </Button>
+      {now.failure === undefined || busy ? null : (
+        <span role="alert" className="text-status-danger">
+          {HOST_GITHUB_COPY.failures[now.failure]}
+        </span>
+      )}
     </span>
   );
 }

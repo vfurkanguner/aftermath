@@ -43,7 +43,7 @@ export function AgentSignInDialog({
   readonly target: AgentSignInTarget | null;
   readonly onClose: () => void;
   /** Called once when the sign-in is done there (the picker then moves the chat). */
-  readonly onDone?: () => void;
+  readonly onDone?: (done: RemoteSignIn) => void;
   /** The fallback when the link sign-in cannot run: a terminal with the login typed. */
   readonly terminal?: () => void;
   /** Where no terminal can open (Settings): the login's command, to copy into one. */

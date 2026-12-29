@@ -1,7 +1,8 @@
-import { OwnerOnlySetting, TerminalRpcs } from "@aftermath/contracts";
+import { NotFound, OwnerOnlySetting, type TerminalEvent, type TerminalHoldEvent, TerminalRpcs } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { currentActor } from "../remote/caller.js";
 import { TerminalService } from "../terminal/terminal-service.js";
+import type { ThreadMoveShape } from "../thread-move/service.js";
 import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
 
 /**
@@ -9,7 +10,14 @@ import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
  * database (`workdirFor`); it and the attach stream get the `DbError` boundary, so a defect ends
  * them with a typed error. The other RPCs never touch the database.
  */
-export const terminalHandlersLayer = TerminalRpcs.toLayer(
+export interface TerminalsAway {
+  /** A thread's own project, for a call that names only the thread. */
+  readonly projectOf: (threadId: string) => Effect.Effect<string, NotFound>;
+  /** A terminal of another machine (`ThreadMoveShape.terminalThere`); null: one of this machine's. */
+  readonly there: ThreadMoveShape["terminalThere"];
+}
+
+export const makeTerminalHandlers = (away: TerminalsAway) => TerminalRpcs.toLayer(
   Effect.gen(function* () {
     const terminals = yield* TerminalService;
     /** Fails for a remote non-owner: every terminal is the owner's shell. */
@@ -25,16 +33,17 @@ export const terminalHandlersLayer = TerminalRpcs.toLayer(
       OpenTerminal: ({ projectId, threadId, cols, rows }) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(
           Effect.flatMap(([actor, nonOwner]) =>
-            (nonOwner ? Effect.fail(new OwnerOnlySetting({ projectId })) : Effect.void).pipe(
-              Effect.andThen(terminals.open({ projectId, threadId, cols, rows, actor })),
+            (nonOwner ? Effect.fail(new OwnerOnlySetting(projectId === undefined ? {} : { projectId })) : Effect.void).pipe(
+              Effect.andThen(projectId === undefined ? (threadId === undefined ? Effect.fail(new NotFound({ what: "project", id: "" })) : away.projectOf(threadId)) : Effect.succeed(projectId)),
+              Effect.flatMap((of) => terminals.open({ projectId: of, threadId, cols, rows, actor })),
             ),
           ),
           dbBoundary("OpenTerminal"),
         ),
       AttachTerminal: ({ terminalId }) =>
-        Stream.unwrap(Effect.as(ownerOnly(terminalId), terminals.attach(terminalId))).pipe(dbBoundaryStream("AttachTerminal")),
+        Stream.unwrap(Effect.map(ownerOnly(terminalId), () => away.there<TerminalEvent>("AttachTerminal", terminalId) ?? terminals.attach(terminalId))).pipe(dbBoundaryStream("AttachTerminal")),
       HoldTerminal: ({ terminalId }) =>
-        Stream.unwrap(Effect.as(ownerOnly(terminalId), terminals.hold(terminalId))).pipe(dbBoundaryStream("HoldTerminal")),
+        Stream.unwrap(Effect.map(ownerOnly(terminalId), () => away.there<TerminalHoldEvent>("HoldTerminal", terminalId) ?? terminals.hold(terminalId))).pipe(dbBoundaryStream("HoldTerminal")),
       WriteTerminal: ({ terminalId, data, seq }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.write(terminalId, data, seq))),
       ResizeTerminal: ({ terminalId, cols, rows }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.resize(terminalId, cols, rows))),
       CloseTerminal: ({ terminalId }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.close(terminalId))),

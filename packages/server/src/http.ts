@@ -42,7 +42,7 @@ import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./clou
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
 import { hostActive, makeAsks } from "./cloud-host/activity.js";
-import { cloneFolder } from "./remote/clone-repo.js";
+import { cloneFolder, cloneRepo } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
@@ -72,6 +72,7 @@ import { RemoteAccessRegistry } from "./remote/registry.js";
 import { isHiddenFrom } from "./db/remote-grants.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
+import { workdirFor } from "./workdir.js";
 import * as Events from "./db/events.js";
 import * as Projects from "./db/projects.js";
 import * as Threads from "./db/threads.js";
@@ -145,7 +146,8 @@ import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
 import { makePortsHandlers } from "./handlers/ports.js";
 import { resourceHandlersLayer } from "./handlers/resources.js";
-import { terminalHandlersLayer } from "./handlers/terminal.js";
+import { reserveLocalPort } from "./ports/local-connect.js";
+import { makeTerminalHandlers } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
 import { outsideSessionsLayer } from "./outside-sessions/service.js";
@@ -167,7 +169,7 @@ import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.j
 import { makeReport } from "./db/board-reports.js";
 import { stuckOf } from "./kanban/board-report.js";
 import { followUngrants, Presence, presenceLayer } from "./notify/presence.js";
-import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
+import { browserPortOf, type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
@@ -813,9 +815,14 @@ export const startServer = (
     );
     // The browser pane (spec 2026-12-07): `aftermath-browser` on an owner chat's turn while "Let
     // Claude use the browser" is on; each call reaches the calling chat's own browser in the main.
-    const shellBrowser = makeShellBrowser(opts.shellPort);
-    if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
-    chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
+    const browserPort = browserPortOf(opts.shellPort);
+    const shellBrowser = makeShellBrowser(browserPort);
+    if (browserPort.connected) yield* followShellBrowser(shellBrowser, browserPort.messages).pipe(Effect.forkIn(scope));
+    chatService.addTurnTools(browserToolsProvider({
+        browser: shellBrowser,
+        prefs: () => appSettings.get().browser,
+        folderOf: (projectId, threadId) => Effect.runPromise(workdirFor(projectId, threadId).pipe(Effect.map((w) => w.path), Effect.provide(db), Effect.catchCause(() => Effect.succeed(undefined)))),
+      }));
     // Computer use (card 2026-12-11): `aftermath-computer` on an owner chat's turn while "Let Claude
     // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
     // audited under the data dir.
@@ -859,16 +866,16 @@ export const startServer = (
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
-    const printer = makePagePrinter(opts.shellPort.post);
-    if (opts.shellPort.connected) yield* Stream.runForEach(opts.shellPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
+    const printer = makePagePrinter(browserPort.post);
+    if (browserPort.connected) yield* Stream.runForEach(browserPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
     const designLive = makeDesignLive();
     const artifacts = makeArtifacts({
       changed: designLive.changed,
       dataDir: opts.dataDir,
       sql: Context.get(db, SqlClient.SqlClient),
       renders: Context.get(renders, HtmlRenders),
-      printer: opts.shellPort.connected ? printer.run : undefined,
-      drawer: opts.shellPort.connected ? printer.draw : undefined,
+      printer: browserPort.connected ? printer.run : undefined,
+      drawer: browserPort.connected ? printer.draw : undefined,
     });
     yield* artifacts.sweep;
     const designStickies = makeDesignStickies({ sql: Context.get(db, SqlClient.SqlClient), artifacts });
@@ -1387,6 +1394,12 @@ export const startServer = (
         accounts: accountService,
         managed: controlToken() !== undefined,
         projectsFolder: () => cloneFolder(homedir()),
+        clone: (repo, timeoutMs) => cloneRepo(repo, { timeoutMs }).then((made) => made.path),
+        ownCloud: (hostId) =>
+          machines.snapshot.pipe(
+            Effect.map((all) => all.some((m) => m.id === hostId && m.kind === "cloud" && m.cloud != null && m.cloud.teamId == null)),
+            Effect.catchCause(() => Effect.succeed(false)),
+          ),
         wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
         resting: (hostId) => machines.resting(hostId).pipe(Effect.catchCause(() => Effect.succeed(false))),
         wakeFailed: (hostId) => machines.wakeFailed(hostId).pipe(Effect.catchCause(() => Effect.succeed(false))),
@@ -1592,7 +1605,10 @@ export const startServer = (
           }),
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
-      terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
+      makeTerminalHandlers({
+        projectOf: (threadId) => chatService.threadNow(threadId).pipe(Effect.map((t) => t.projectId)),
+        there: Context.get(threadMove, ThreadMoveService).terminalThere,
+      }).pipe(Layer.provide(Layer.succeedContext(terminals))),
       // The status bar's Resources: process sampling and attribution (2026-12-15).
       resourceHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
@@ -1609,11 +1625,10 @@ export const startServer = (
       ),
       // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder:
       // each `open` it would run is logged to `test-opens.log` in the data dir, for the test.
-      makeEditorHandlers(
-        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
-          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
-          : {},
-      ).pipe(
+      makeEditorHandlers({
+        watchThere: Context.get(threadMove, ThreadMoveService).watchThere,
+        ...(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) } : {}),
+      }).pipe(
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),
@@ -2040,6 +2055,8 @@ export const startServer = (
     // the same port on `::1` hands its requests to the same server.
     let localhostTaken = false;
     if (nodeServer !== null) {
+      // A tunnel to this machine's localhost never reaches the app itself.
+      reserveLocalPort(port);
       const mirror = yield* Effect.promise(() => mirrorOnIpv6Loopback(nodeServer as Server, port));
       localhostTaken = mirror.taken;
       const listening = mirror.server;

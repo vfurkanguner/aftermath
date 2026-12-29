@@ -17,6 +17,7 @@ import {
   type ThreadEvent,
   WorktreeError,
 } from "@aftermath/contracts";
+import { accountKindOf } from "../accounts/named-account.js";
 import { AccountService } from "../accounts/account-service.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { Effect, Option, Stream } from "effect";
@@ -212,6 +213,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.andThen(board.setChatAccount(threadId, accountId)),
           dbBoundary("SetThreadAccount"),
         ),
+      ListThreadAccounts: ({ threadId, agent }) =>
+        Effect.gen(function* () {
+          const now = yield* chat.threadNow(threadId);
+          const kind = accountKindOf(agent ?? now.agent);
+          const used = kind === accountKindOf(now.agent) ? now.accountId : null;
+          return { accounts: (yield* accounts.list()).filter((a) => a.kind === kind), accountId: used ?? (yield* accounts.defaultFor(kind)).id };
+        }).pipe(dbBoundary("ListThreadAccounts")),
       DeleteThread: ({ threadId }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.deleteThread(threadId)), dbBoundary("DeleteThread")),
       // Owner ruling 2026-12-01 (Task 5b fix round 3): a remote non-owner never puts a thread in a

@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { ApprovalAnswer } from "./events.js";
 import { AccessGuard, AccessRpcs } from "./access.js";
-import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
+import { Account, ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
@@ -299,6 +299,12 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, accountId: Schema.String },
     success: Thread,
     error: Schema.Union([NotFound, ThreadBusy, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /** The accounts a thread can use on the machine it works on, and the one it uses; `agent`: with that agent, which it may not have there yet. */
+  Rpc.make("ListThreadAccounts", {
+    payload: { threadId: Schema.String, agent: Schema.optionalKey(AgentId) },
+    success: Schema.Struct({ accounts: Schema.Array(Account), accountId: Schema.String }),
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a

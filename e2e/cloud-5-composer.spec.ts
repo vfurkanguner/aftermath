@@ -10,12 +10,17 @@
 // - the thread starts before its agent is connected, or never starts after;
 // - what the thread does there is not seen here, a message or Stop does not reach it;
 // - a file, the permission mode or a page made there stays on one side only;
+// - GitHub is connected without being asked, or the press does not reach the host;
+// - its terminal, files or dev server are this Mac's, or none; or looking at them wakes a sleeping host;
 // - it does not come back, or comes back without what was said there.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { type CloudBox, LOGIN_CODE, startCloudBox } from "./helpers/cloud-box";
+import { type CloudBox, fakeGh, LOGIN_CODE, startCloudBox } from "./helpers/cloud-box";
 import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { draftPanel } from "./helpers/phase10";
+import { openColumn } from "./helpers/phase11";
 import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
 import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
 
@@ -41,11 +46,18 @@ test.afterEach(async () => {
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`) });
 const look = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
+/** A tool of the thread in front, in the side panel. */
+const openTool = async (page: Page, kind: string) => {
+  await openColumn(page);
+  if ((await page.getByTestId("side-kind-card").count()) === 0) await page.getByTestId("side-new-tab").click();
+  await page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`).click();
+};
+
 /** A signed-in Mac with one git project, cloud packages on sale, and links kept instead of opened. */
-const open = async () => {
+const open = async (gh?: string) => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
-  const a = await launchInstance("A", { env: accountEnv(issuer) });
+  const a = await launchInstance("A", { env: { ...accountEnv(issuer), ...(gh === undefined ? {} : { AFTERMATH_TEST_GH_BIN: gh }) } });
   instances.push(a);
   await signInAccount({ issuer, browser }, a, "owner");
   issuer.sellCloud();
@@ -85,12 +97,13 @@ const signIn = async (page: Page) => {
 
 test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   test.setTimeout(240_000);
-  const { page, issuer, draft } = await open();
+  const gh = fakeGh();
+  const { a, page, issuer, draft } = await open(gh);
   await draft.getByTestId("composer-input").fill("echo Fix the checkout total");
   const { cloud, host } = await buy(page, issuer);
 
   // The host reports in: the window goes on to the agents by itself.
-  box = await startCloudBox(issuer, host.hostId);
+  box = await startCloudBox(issuer, host.hostId, gh);
   await expect(cloud).toHaveAttribute("data-step", "agents", { timeout: HOST_MS });
   // One thing to do: connect the agent it was written to. Nothing is offered that can't be done yet.
   await expect(cloud).toContainText("Connect Claude");
@@ -98,6 +111,18 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await expect(cloud.getByTestId("cloud-agents-later")).toBeVisible();
   await expect(cloud.getByTestId("cloud-scene-now")).toHaveAttribute("aria-label", /Waits for Claude/);
   await shot(page, "4-agents");
+  // GitHub: with no sign-in on this Mac it says what to do; with one, a press hands it to the host.
+  const github = cloud.getByTestId("cloud-github");
+  await github.getByTestId("cloud-github-connect").click({ timeout: HOST_MS });
+  await expect(github.getByTestId("cloud-github-error")).toContainText("gh auth login", { timeout: UI_MS });
+  const token = "gho_abcdefghijklmnopqrstuvwxyz";
+  writeFileSync(join(a.home, "gh-token"), token);
+  expect(existsSync(join(box.home, "gh-token"))).toBe(false);
+  await github.getByTestId("cloud-github-connect").click();
+  await expect(github).toHaveAttribute("data-state", "connected", { timeout: UI_MS });
+  await expect(github).toContainText("Signed in as ada");
+  expect(readFileSync(join(box.home, "gh-token"), "utf8").trim()).toBe(token);
+  await shot(page, "4-github");
   await signIn(page);
   await expect(cloud.getByTestId("cloud-first-thread")).toBeEnabled({ timeout: UI_MS });
   await expect(cloud).toContainText("echo Fix the checkout total");
@@ -134,7 +159,15 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await expect(ask.getByTestId("approval-approve")).toBeVisible({ timeout: HOST_MS });
   await expect(banner).toHaveCount(0);
   await shot(page, "7-asks");
-  await ask.getByTestId("approval-approve").click();
+  // The bell has it as well, with what it wants to do, and answers it there.
+  await expect(page.getByTestId("sidebar-needs-you-count")).toHaveText("1", { timeout: HOST_MS });
+  await page.getByTestId("sidebar-needs-you").click();
+  await page.getByTestId("sidebar-needs-you-item").getByTestId("sidebar-needs-you-action").click();
+  await expect(page.getByTestId("sidebar-needs-you-ask")).toBeVisible();
+  await shot(page, "7-bell");
+  await page.getByTestId("sidebar-needs-you-allow").click();
+  await expect(page.getByTestId("sidebar-needs-you-count")).toHaveCount(0, { timeout: UI_MS });
+  await page.keyboard.press("Escape");
   await expect(ask).toHaveCount(0, { timeout: UI_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
   await expect(ask).toHaveCount(0);
@@ -177,12 +210,56 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   // The mode picked here holds there: an edit in its own folder is asked for now, which Auto does not.
   await panel.getByTestId("permission-toggle").click();
   await expect(panel.getByTestId("permission-toggle")).toHaveText("Ask", { timeout: UI_MS });
-  await panel.getByTestId("composer-input").fill("edit-inside");
+  await panel.getByTestId("composer-input").fill("card-write");
   await panel.getByTestId("composer-send").click();
   await ask.getByTestId("approval-approve").click({ timeout: HOST_MS });
   await expect(ask).toHaveCount(0, { timeout: UI_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
   await expect(panel.getByTestId("permission-toggle")).toHaveText("Ask");
+
+  writeFileSync(
+    join(box.home, "site.cjs"),
+    'require("node:http").createServer((_q, s) => { s.setHeader("content-type", "text/html"); s.end("<title>Site from there</title>Hello"); }).listen(0, "127.0.0.1", () => console.log("site is up"));',
+  );
+  // A terminal there: what is typed runs on that machine, in the thread's folder.
+  await openTool(page, "terminal");
+  const terminal = page.locator(".xterm-screen").filter({ visible: true }).last();
+  await terminal.click({ timeout: HOST_MS });
+  await page.keyboard.type('echo "made by hand" > by-hand.txt; echo "home:$HOME"');
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".xterm-rows").filter({ visible: true }).last()).toContainText(`home:${box.home}`, { timeout: HOST_MS });
+  await page.keyboard.type(`"${process.execPath}" "${join(box.home, "site.cjs")}"`);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".xterm-rows").filter({ visible: true }).last()).toContainText("site is up", { timeout: HOST_MS });
+  await shot(page, "7-terminal");
+
+  // Under the turn that changed a file: its dev server opens in this Mac's browser, through the link.
+  const tryIt = panel.getByTestId("turn-try");
+  await expect(async () => {
+    await look(page);
+    await expect(tryIt).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: HOST_MS });
+  await tryIt.click();
+  await expect(page.getByTestId("browser-title")).toHaveText("Site from there", { timeout: HOST_MS });
+  await shot(page, "7-try-it");
+
+  // Its files: the one made by hand, changed and saved there.
+  await openTool(page, "editor");
+  await page.locator('[data-testid="editor-tree-row"][data-path="by-hand.txt"]').click({ timeout: HOST_MS });
+  const code = page.locator('[data-testid="editor-code"] .cm-content');
+  await expect(code).toContainText("made by hand", { timeout: HOST_MS });
+  await code.click();
+  await page.keyboard.press("Meta+End");
+  await page.keyboard.type("and here");
+  await page.keyboard.press("Meta+s");
+  await expect(page.locator('[data-testid="editor-doc-tab"][data-path="by-hand.txt"]')).toHaveAttribute("data-dirty", "false", { timeout: HOST_MS });
+  await shot(page, "7-editor");
+  await page.locator('[data-testid="side-tab"][data-kind="terminal"]').click();
+  await terminal.click();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.type("cat by-hand.txt");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".xterm-rows").filter({ visible: true }).last()).toContainText("and here", { timeout: HOST_MS });
 
   // A page made there opens here.
   await panel.getByTestId("composer-input").fill("cloud-page");
@@ -281,6 +358,13 @@ test("cloud5-composer-send-while-it-starts", async () => {
   // Asleep, with hours again: it is woken as the next message is written, before it is sent.
   issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, state: "asleep", held: undefined });
   const wakes = issuer.cloudWakes().length;
+  // Its terminal says so and wakes nothing by itself: that is a press.
+  await openTool(page, "terminal");
+  const gate = page.getByTestId("there-gate");
+  await expect(gate).toHaveAttribute("data-state", "asleep", { timeout: HOST_MS });
+  await expect(gate.getByTestId("there-gate-wake")).toBeVisible();
+  await shot(page, "10-asleep");
+  expect(issuer.cloudWakes()).toHaveLength(wakes);
   await expect(async () => {
     await panel.getByTestId("composer-input").fill("");
     await panel.getByTestId("composer-input").fill("echo Wake up while I write");

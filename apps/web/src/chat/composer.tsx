@@ -91,6 +91,7 @@ import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags"
 import { HistoryBanner } from "./history-banner";
 import { getQuote, setQuote, splitQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
+import { ThereAccountPicker } from "./there-account";
 import { ThereChip } from "./there-chip";
 import type { There } from "./thread-move";
 import { ThreadRoom } from "./thread-room";
@@ -1769,6 +1770,8 @@ export function Composer({
                   allowSwitchAgent
                   onChange={onDraftAccountChange}
                 />
+              ) : target.there !== undefined && !target.there.waiting ? (
+                <ThereAccountPicker threadId={target.threadId} agents={agents} agent={target.agent} running={target.running} />
               ) : target.accountId !== undefined && accounts !== null ? (
                 // A thread's account: switching moves the chat to it from the next turn. In a card's
                 // chat it moves the card too, with all its chats (the card's runs use its account).

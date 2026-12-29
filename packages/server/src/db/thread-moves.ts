@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { MoveArtifactMark, MoveAway, MovePeer, MoveThreadNow, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import { waitingWords } from "../chat/waiting.js";
 import type { Pause } from "./queued-messages.js";
 
 /*
@@ -268,11 +269,15 @@ export const takeAgentNote = (threadId: string) =>
     ),
   ).pipe(Effect.orDie);
 
+const asksOf = ({ asks }: AwayRow): Pick<MoveAway, "asks" | "waiting"> => {
+  const first = asks?.[0];
+  return asks === undefined ? {} : { asks, ...(first === undefined ? {} : { waiting: { requestId: first.requestId, ...waitingWords(first.toolName, first.input) } }) };
+};
 const awayView = (r: MoveRow): Pick<ThreadMoveView, "away" | "home"> => {
   const away = r.direction === "out" ? awayOf(r) : null;
   // It was sent working: that is what it does until the first look there.
   const first = away === null && r.follow && r.direction === "out" && (r.state === "committed" || r.state === "done");
-  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line, ...(away.asks === undefined ? {} : { asks: away.asks }) } }), ...(r.home ? { home: true } : {}) };
+  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line, ...asksOf(away) } }), ...(r.home ? { home: true } : {}) };
 };
 const messageOf = (r: MoveRow): Pick<ThreadMoveView, "message"> => {
   const text = r.direction === "out" && r.state === "moving" ? startOf(r)?.first?.text : undefined;

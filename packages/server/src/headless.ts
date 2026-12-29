@@ -5,6 +5,11 @@ import { bwrapWorks } from "./sandbox/suite-sandbox.js";
 import { TOKEN_ENV } from "./config.js";
 import { CONTROL_TOKEN_ENV, CONTROL_TOKEN_FILE, takeControlToken } from "./cloud-host/control-token.js";
 import { headlessLaunchOf } from "./headless/launch.js";
+import { listeningPorts } from "./headless-shell/addresses.js";
+import { findBrowser } from "./headless-shell/find-browser.js";
+import { withHeadlessShell } from "./headless-shell/port.js";
+import { makeHeadlessShell } from "./headless-shell/shell.js";
+import { connectLocalPort } from "./ports/local-connect.js";
 import { loadHeadlessSecrets, makeHeadlessShellPort, readSecret, SecretsError } from "./headless/secrets-dir.js";
 
 /*
@@ -14,6 +19,8 @@ import { loadHeadlessSecrets, makeHeadlessShellPort, readSecret, SecretsError } 
  * It runs with the packaged profile: every test switch inert, the data dir's marker checked.
  * It refuses to start (exit 1, one `failed` line) without a data dir or an access token, or with
  * a secrets folder others can read. SERVER_READY goes to stdout as one JSON line; logs to stderr.
+ * The agents' browser tools, PDFs and pictures are a headless Chromium's, when the host has one
+ * (`headless-shell/`).
  * `GET /healthz` answers `ready` once the boot is done.
  */
 
@@ -66,6 +73,13 @@ if (!launch.ok) {
           : "[server] sandbox: bubblewrap cannot run here (missing, or user namespaces refused); sandboxed card runs will fail",
       );
     }
+    const browserPath = findBrowser(process.env);
+    console.error(browserPath === undefined ? "[server] browser: none on this host; no browser tools, PDFs or pictures" : "[server] browser: Chromium found; it starts on first use");
+    const port = makeHeadlessShellPort(launch.launch.secretsDir);
+    const serverPort = launch.launch.port;
+    // Its public endpoint is this server too, whether or not it listens yet.
+    const directPort = Number(process.env.AFTERMATH_DIRECT_PORT ?? "");
+    const ownPorts = () => new Set([directPort, ...listeningPorts()]);
     runEntry(
       {
         token: secrets.token,
@@ -77,7 +91,7 @@ if (!launch.ok) {
         ...(secrets.mcpSecrets === undefined ? {} : { mcpSecrets: secrets.mcpSecrets }),
       },
       writeLine,
-      makeHeadlessShellPort(launch.launch.secretsDir),
+      browserPath === undefined ? port : withHeadlessShell(port, (answer) => makeHeadlessShell({ browserPath, serverPort, ownPorts, connectLocal: connectLocalPort, answer })),
     );
   }
 }

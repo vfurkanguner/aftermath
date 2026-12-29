@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
-const FALLBACK_SHELL = "/bin/zsh";
+const FALLBACK_SHELL = process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
 const SHELLS_FILE = "/etc/shells";
 
 let shellsCache: Promise<ReadonlySet<string>> | undefined;
@@ -29,7 +29,7 @@ const isExecutable = (file: string): Promise<boolean> =>
   );
 
 /**
- * `$SHELL` when it is absolute, executable and listed in `/etc/shells`; otherwise `/bin/zsh`.
+ * `$SHELL` when it is absolute, executable and listed in `/etc/shells`; otherwise `/bin/zsh` (`/bin/bash` on Linux).
  * Always a login shell (`-l`), as Terminal.app starts one, so `.zprofile`'s `PATH` applies.
  * Async: no `*Sync` fs call on the request path. `/etc/shells` is read once per process.
  */

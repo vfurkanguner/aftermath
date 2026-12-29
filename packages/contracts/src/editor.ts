@@ -36,14 +36,18 @@ export const EDITOR_HIDDEN_NAMES: ReadonlyArray<string> = [".git", "node_modules
 /** The editor re-reads git's status this often while visible (ms). */
 export const EDITOR_STATUS_POLL_MS = 4_000;
 
-/** The project checkout, or one of its active worktrees (a card's, or a worktree chat's). */
+/**
+ * The project checkout, one of its active worktrees (a card's, or a worktree chat's), or wherever a
+ * thread works: on the machine it runs on, which resolves it (`projectId` is not read then).
+ */
 export const EditorTarget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("project") }),
   Schema.Struct({ kind: Schema.Literal("worktree"), worktreeId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("thread"), threadId: Schema.String }),
 ]);
 export type EditorTarget = typeof EditorTarget.Type;
 
-export const editorTargetKey = (t: EditorTarget): string => (t.kind === "project" ? "project" : `worktree:${t.worktreeId}`);
+export const editorTargetKey = (t: EditorTarget): string => (t.kind === "project" ? "project" : t.kind === "thread" ? `thread:${t.threadId}` : `worktree:${t.worktreeId}`);
 
 /** One checkout the picker offers. */
 export const EditorTargetInfo = Schema.Struct({

@@ -31,6 +31,7 @@ import {
 import { type Cause, Context, Effect, Layer, Queue, Schedule, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { type IDisposable, type IPty, spawn } from "node-pty";
+import { remoteUsed } from "../remote/remote-stats.js";
 import { workdirFor } from "../workdir.js";
 import { shellEnv } from "./env.js";
 import { openPidRecord } from "./pid-record.js";
@@ -128,7 +129,12 @@ interface Entry {
   drainTimer: ReturnType<typeof setTimeout> | null;
   /** The highest applied `WriteTerminal.seq`, across all attachments; 0 = none yet. */
   lastSeq: number;
+  /** When someone last typed into it, or opened it. */
+  typedAt: number;
 }
+
+/** Output this long after the last keystroke still counts as someone using this host (a build they watch). */
+const WATCHED_MS = 3 * 60 * 60_000;
 
 /**
  * node-pty 1.1.0 queues every `write` without bound (`CustomWriteStream._writeQueue`, retried on
@@ -383,6 +389,7 @@ export const terminalServiceLayer = (
 
       const onData = (entry: Entry, data: string): void => {
         const bytes = Buffer.byteLength(data);
+        if (Date.now() - entry.typedAt < WATCHED_MS) remoteUsed();
         pushRing(entry, data, bytes);
         const attachment = entry.attachment;
         if (attachment === null) return;
@@ -444,8 +451,10 @@ export const terminalServiceLayer = (
         if (liveCount() >= TERMINAL_MAX_OPEN) {
           return yield* new TerminalUnavailable({ reason: "limit" });
         }
+        // Only node-pty's macOS build starts the shell through a helper.
         const helper = helperPath();
         const helperOk =
+          process.platform !== "darwin" ||
           helper !== null &&
           (yield* Effect.promise(() =>
             access(helper, fsConstants.X_OK).then(
@@ -525,6 +534,7 @@ export const terminalServiceLayer = (
             handedBytes: 0,
             drainTimer: null,
             lastSeq: 0,
+            typedAt: Date.now(),
           };
           entry.subscriptions = [
             pty.onData((data) => onData(entry, data)),
@@ -741,6 +751,7 @@ export const terminalServiceLayer = (
                 }),
               );
             }
+            entry.typedAt = Date.now();
             entry.input.push(data);
             entry.inputBytes += bytes;
             if (seq !== undefined) entry.lastSeq = seq;

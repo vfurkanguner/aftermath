@@ -51,6 +51,7 @@ export const DUOTONE_GLYPHS: ReadonlySet<string> = new Set([
   "GitPullRequest",
   "Kanban",
   "Laptop",
+  "MoonStars",
   "Lightning",
   "ListChecks",
   "NotePencil",

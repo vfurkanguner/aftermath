@@ -1,8 +1,10 @@
 import { createReadStream } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { AGENT_SIGN_IN_PATH, isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_PROJECT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
+import { Duplex } from "node:stream";
+import { AGENT_SIGN_IN_PATH, HOST_GITHUB_PATH, isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_PROJECT_PATH, THREAD_MOVE_READY_PATH, THREAD_PORT_PATH, THREAD_PORT_PROTOCOL } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { Socket } from "effect/socket";
 import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
 import { CurrentRemoteCaller } from "../remote/lan-listener.js";
 import type { MoveRouteAnswer, MoveRoutes } from "./service.js";
@@ -50,6 +52,28 @@ const readJson = (incoming: IncomingMessage): Promise<unknown> =>
     incoming.once("error", () => resolve(undefined));
   });
 
+/** An upgraded connection as a Node stream. */
+const duplexOf = (reader: Socket.Reader, writer: Socket.Writer): Duplex => {
+  let reading = false;
+  const duplex: Duplex = new Duplex({
+    read: () => {
+      if (reading) return;
+      reading = true;
+      Effect.runPromise(reader.pull).then(
+        (chunks) => {
+          reading = false;
+          // The last `push` may ask for more at once.
+          duplex.push(Buffer.concat(chunks.map((c) => Buffer.from(c as Uint8Array))));
+        },
+        () => duplex.destroy(),
+      );
+    },
+    write: (chunk: Buffer, _encoding, done) => void Effect.runPromise(writer.write(chunk)).then(() => done(), (e: unknown) => done(e as Error)),
+  });
+  duplex.on("error", () => undefined);
+  return duplex;
+};
+
 const offsetOf = (url: URL): number | null => {
   const raw = url.searchParams.get("offset");
   if (raw === null || !/^\d{1,15}$/.test(raw)) return null;
@@ -75,11 +99,24 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         const url = new URL(request.url, "http://lan");
         const path = url.pathname;
         const method = request.method;
+        if (path === THREAD_PORT_PATH) {
+          const serve = method === "GET" && request.headers["upgrade"] === THREAD_PORT_PROTOCOL ? r.port(caller.value) : null;
+          if (serve === null) return HttpServerResponse.empty({ status: 404 });
+          const socket = yield* Effect.orDie(request.upgrade);
+          const reader = yield* socket.reader.pipe(Effect.orDie);
+          const writer = yield* socket.writer;
+          const raw = duplexOf(reader, writer);
+          yield* Effect.addFinalizer(() => Effect.sync(() => raw.destroy()));
+          serve(raw);
+          yield* Effect.callback<void>((resume) => void raw.once("close", () => resume(Effect.void)));
+          return HttpServerResponse.empty();
+        }
         const body = () => Effect.promise(() => readJson(incoming));
         if (path === THREAD_MOVE_READY_PATH && method === "GET") return answer(yield* r.ready(caller.value, (url.searchParams.get("agent") ?? "").slice(0, 40), url.searchParams.get("account")));
         if (path === THREAD_MOVE_PROJECT_PATH && method === "POST") return answer(yield* r.project(caller.value, yield* body()));
         // AFT-645: the agent's sign-in here: POST start, GET /<id>, POST /<id>/code.
         if (path === AGENT_SIGN_IN_PATH && method === "POST") return answer(yield* r.signInStart(caller.value, yield* body()));
+        if (path === HOST_GITHUB_PATH && (method === "GET" || method === "POST" || method === "DELETE")) return answer(yield* r.github(caller.value, method, method === "POST" ? yield* body() : undefined));
         if (path.startsWith(`${AGENT_SIGN_IN_PATH}/`)) {
           const [id, verb, ...more] = path.slice(AGENT_SIGN_IN_PATH.length + 1).split("/");
           if (id === undefined || !MOVE_ID.test(id) || more.length > 0) return HttpServerResponse.empty({ status: 404 });

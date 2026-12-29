@@ -11,7 +11,8 @@ import {
   openThread,
 } from "@/dock/dock-store";
 import { renameActiveTab } from "@/dock/tab-menu";
-import { getThreadMeta, getWorkspace, setPinned } from "@/data/store";
+import { latestMoves } from "@/chat/use-moves";
+import { getAnsweredThere, getThreadMeta, getWorkspace, setPinned } from "@/data/store";
 import { modalDialogOpen } from "@/lib/modal-open";
 import { newBrowserTab } from "@/side/browser/browser-store";
 import { ensureEditorTab, setQuickOpen } from "@/side/editor/editor-store";
@@ -20,7 +21,7 @@ import { focusInSideColumn } from "@/side/side-keys";
 import { SIDE_KINDS, type SideKind } from "@/side/side-kinds";
 import { getSideLayout, toggleRight, toggleRightMaximised } from "@/side/side-layout-store";
 import { activateTab, openTabOfKind, panelTabs, showPanelTab, tabOfKind } from "@/side/side-tabs-store";
-import { needsYouItems } from "./needs-you-items";
+import { needsYouItems, withThere } from "./needs-you-items";
 import { openKeyboardShortcuts } from "./keyboard-shortcuts-open";
 
 /*
@@ -63,7 +64,7 @@ const stepThread = (step: 1 | -1): void => {
 
 /** The next thread that waits for the owner, after the one in front; with none, the bell says so. */
 const openNeedsYou = (): void => {
-  const waiting = needsYouItems(getWorkspace()?.projects ?? [], Date.now());
+  const waiting = needsYouItems(withThere(getWorkspace()?.projects ?? [], latestMoves(), getAnsweredThere()), Date.now());
   const here = waiting.findIndex((w) => w.threadId === getActiveChat()?.threadId);
   const next = waiting[(here + 1) % waiting.length];
   if (next === undefined) {

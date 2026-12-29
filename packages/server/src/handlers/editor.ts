@@ -29,6 +29,7 @@ import * as Scm from "../git/scm/scm-service.js";
 import { KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 import { AGENT_RUNNING, reviewAgainAfterOwnerEdit } from "./scm.js";
+import type { ThreadMoveShape } from "../thread-move/service.js";
 import { workdirFor } from "../workdir.js";
 
 /*
@@ -51,6 +52,8 @@ export interface EditorOptions {
   readonly noRipgrep?: boolean;
   /** How long after the last owner save in a card worktree its review runs again (ms). */
   readonly reviewQuietMs?: number;
+  /** A thread's files on the machine it works on (`ThreadMoveShape.watchThere`); null: it works here. */
+  readonly watchThere?: ThreadMoveShape["watchThere"];
 }
 
 /**
@@ -141,6 +144,12 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
 
   const place = (projectId: string, target: EditorTarget): Effect.Effect<Place, EditorRefused | NotFound> =>
     Effect.gen(function* () {
+      if (target.kind === "thread") {
+        const thread = yield* Threads.get(target.threadId).pipe(withSql);
+        if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: target.threadId }));
+        const own = yield* Worktrees.byThread(target.threadId).pipe(withSql);
+        return yield* place(thread.value.projectId, Option.isSome(own) ? { kind: "worktree", worktreeId: own.value.id } : { kind: "project" });
+      }
       const project = yield* Projects.get(projectId).pipe(withSql);
       if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
       let path: string;
@@ -171,12 +180,12 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
       const p = yield* place(projectId, target);
       if (running(p.cardId)) return yield* Effect.fail(refused("agent-running", AGENT_RUNNING));
       const result = yield* engine.withGit(
-        projectId,
+        p.projectId,
         Effect.suspend(() => (running(p.cardId) ? Effect.fail(refused("agent-running", AGENT_RUNNING)) : attempt(what, () => run(p.checkout)))),
       );
       if (p.cardId !== null) {
         const cardId = p.cardId;
-        yield* engine.changed(projectId).pipe(
+        yield* engine.changed(p.projectId).pipe(
           Effect.andThen(reviewLater(cardId)),
           Effect.catchCause(() => Effect.logWarning("editor: refresh after a write failed")),
         );
@@ -275,7 +284,7 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
       Effect.gen(function* () {
         const p = yield* place(projectId, target);
         if (!p.git) return { git: false, entries: [] };
-        const status = yield* Scm.readStatus({ projectId, dir: p.checkout.root, isProject: target.kind === "project" }).pipe(Effect.option);
+        const status = yield* Scm.readStatus({ projectId: p.projectId, dir: p.checkout.root, isProject: p.checkout.excludeAftermath === true }).pipe(Effect.option);
         if (Option.isNone(status)) return { git: false, entries: [] };
         return { git: true, entries: status.value.entries.map((e) => ({ path: e.path, mark: markOf(e) })) };
       }).pipe(dbBoundary("EditorGitStatus")),
@@ -302,7 +311,7 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
         const r = resolveIn(p.checkout, path);
         if (!r.ok) return yield* Effect.fail(refused("bad-path", r.why));
         const by = yield* editedBy(p.checkout.root, r.rel, r.abs, p.git);
-        const cards = yield* linkedCards(projectId, r.rel).pipe(withSql);
+        const cards = yield* linkedCards(p.projectId, r.rel).pipe(withSql);
         return { editedBy: by, linkedCards: cards };
       }).pipe(dbBoundary("EditorDocInfo")),
 
@@ -364,6 +373,8 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
     EditorWatch: ({ projectId, target, paths }) =>
       Stream.unwrap(
         Effect.gen(function* () {
+          const there = yield* opts.watchThere?.({ projectId, target, paths }) ?? Effect.succeed(null);
+          if (there !== null) return there;
           const p = yield* place(projectId, target);
           const files = [...new Set(paths)].slice(0, EDITOR_MAX_WATCHED).flatMap((rel) => {
             const r = resolveIn(p.checkout, rel);

@@ -43,7 +43,7 @@ import type { AccountClient, CloudHostRow } from "../auth/account-client.js";
 import type { Sealer } from "../auth/sealed.js";
 import { DialError, dialRoute, type RemoteRoute } from "../remote/dialer.js";
 import type { LinkManagerShape } from "../remote/link-manager.js";
-import { routesOf } from "../remote/link-manager.js";
+import { routesOf, sameRoute } from "../remote/link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
 import { AdmitFailed, admitToHost } from "./admit.js";
@@ -159,14 +159,14 @@ const connectErrorOf = (e: unknown): ConnectError =>
   e instanceof DialError ? (e.reason === "unresolved" ? "not-found" : e.reason === "timeout" ? "timeout" : "refused") : "other";
 
 /** A directory row's direct endpoint (`directoryRouteText`) and the kind it names, if it has one. */
-const directEntryOf = (routes: readonly string[]): { route: RemoteRoute; kind: "cloud" | "server" } | undefined => {
-  for (const text of routes) {
+const directEntriesOf = (routes: readonly string[]): { route: RemoteRoute; kind: "cloud" | "server" }[] =>
+  routes.flatMap((text) => {
     const parsed = parseDirectoryRoute(text);
-    if (parsed !== undefined) return { route: { kind: "direct", address: parsed.address, port: parsed.port }, kind: parsed.kind };
-  }
-  return undefined;
-};
-const directOf = (routes: readonly string[]): RemoteRoute | undefined => directEntryOf(routes)?.route;
+    return parsed === undefined ? [] : [{ route: { kind: "direct" as const, address: parsed.address, port: parsed.port }, kind: parsed.kind }];
+  });
+const directEntryOf = (routes: readonly string[]) => directEntriesOf(routes)[0];
+/** Its direct addresses, best first (a cloud host can have a second name). */
+const directsOf = (routes: readonly string[]): RemoteRoute[] => directEntriesOf(routes).map((e) => e.route);
 
 const withCapabilities = (c: MachineCapabilities | undefined): { capabilities?: MachineCapabilities } => (c === undefined ? {} : { capabilities: c });
 
@@ -383,7 +383,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
 
   // ---- connecting (Cloud 2: admission by account, or an own server's pair link)
 
-  const store = (o: { hostId: string; noisePub: string; route: RemoteRoute; admitted: Awaited<ReturnType<typeof admitToHost>> }) =>
+  const store = (o: { hostId: string; noisePub: string; route: RemoteRoute; others: readonly RemoteRoute[]; admitted: Awaited<ReturnType<typeof admitToHost>> }) =>
     Effect.gen(function* () {
       const sealer = deps.sealer;
       if (sealer === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "refused" }));
@@ -391,7 +391,9 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const sealed = sealer.seal(new Uint8Array(der));
       der.fill(0);
       const at = new Date(now()).toISOString();
-      const addresses = JSON.stringify([{ address: o.route.address, port: o.route.port, kind: o.route.kind }]);
+      const said = (r: RemoteRoute) => ({ address: r.address, port: r.port, kind: r.kind });
+      // Only the one it answered at is proven; the link tries the others when that one fails.
+      const addresses = JSON.stringify([said(o.route), ...o.others.map((r) => ({ ...said(r), untrusted: true }))]);
       const kind: MachineKind = o.admitted.machineKind === "cloud" ? "cloud" : o.admitted.machineKind === "mac" ? "mac" : "server";
       const stored = yield* withSql(
         Effect.gen(function* () {
@@ -421,7 +423,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return policy !== null && belowMinimumVersion(policy, deps.appVersion);
     });
 
-  const admit = (o: { hostId: string; noisePub: string; route: RemoteRoute; claim?: string }) =>
+  const admitAt = (o: { hostId: string; noisePub: string; route: RemoteRoute; others: readonly RemoteRoute[]; claim?: string }) =>
     Effect.gen(function* () {
       const self = yield* deps.self;
       const token = (nonce: string) => Effect.runPromise(deps.auth.machineHostToken(o.hostId, nonce));
@@ -438,16 +440,21 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           failed.reason !== "refused" ? Effect.fail(failed) : updateRequired(o.hostId).pipe(Effect.flatMap((update) => Effect.fail(update ? new MachineConnectFailed({ reason: "update-required" }) : failed))),
         ),
       );
-      yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, admitted });
+      yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, others: o.others, admitted });
       directory = undefined;
     });
+  /** At the first of its addresses that answers. */
+  const admit = ({ routes, ...o }: { hostId: string; noisePub: string; routes: readonly [RemoteRoute, ...RemoteRoute[]]; claim?: string }) => {
+    const at = (route: RemoteRoute) => admitAt({ ...o, route, others: routes.filter((r) => r !== route) });
+    return routes.slice(1).reduce((tried, route) => tried.pipe(Effect.catchTag("MachineConnectFailed", (e) => (e.reason === "unreachable" ? at(route) : Effect.fail(e)))), at(routes[0]));
+  };
 
   const connect = (machineId: string) =>
     Effect.gen(function* () {
       const rows = yield* readDirectory(true);
       const entry = rows.find((r) => r.hostId === machineId);
       if (entry === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
-      const route = directOf(entry.routes);
+      const [route, ...others] = directsOf(entry.routes);
       // A Mac in the directory pairs (the window's "Pair with a Mac"), it is not admitted by account.
       if (route === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "unreachable" }));
       // A cloud host that is not awake is not dialed: the person wakes it first.
@@ -455,7 +462,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (control !== undefined && control.state !== "running") return yield* Effect.fail(new MachineConnectFailed({ reason: "asleep" }));
       const pinned = (yield* readPaired).find((r) => r.hostId === machineId);
       if (pinned?.hostNoisePub != null && pinned.hostNoisePub !== entry.noisePub) return yield* Effect.fail(new MachineConnectFailed({ reason: "identity-changed" }));
-      yield* admit({ hostId: entry.hostId, noisePub: entry.noisePub, route });
+      yield* admit({ hostId: entry.hostId, noisePub: entry.noisePub, routes: [route, ...others] });
     });
 
   /** Cloud 3: a person opened (or retried) a cloud host: the control plane starts it. */
@@ -597,7 +604,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.gen(function* () {
       const link = parseServerPairLink(text);
       if (link === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "invalid-link" }));
-      yield* admit({ hostId: link.hostId, noisePub: link.noisePub, route: { kind: "direct", address: link.address, port: link.port }, claim: link.code });
+      yield* admit({ hostId: link.hostId, noisePub: link.noisePub, routes: [{ kind: "direct", address: link.address, port: link.port }], claim: link.code });
       return { machineId: link.hostId };
     });
 
@@ -625,8 +632,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           ? { saved: fingerprintOf(row.hostNoisePub), fresh: fingerprintOf(entry.noisePub) }
           : null;
       const known = row === undefined ? [] : (({ routes, learned }) => [...routes, ...learned])(routesOf(row.lastAddresses));
-      const fromDirectory = entry === undefined ? undefined : directOf(entry.routes);
-      const candidates = makeFailover(now).order(fromDirectory === undefined ? known : [fromDirectory, ...known]);
+      const fromDirectory = entry === undefined ? [] : directsOf(entry.routes);
+      const candidates = makeFailover(now).order([...fromDirectory, ...known.filter((r) => !fromDirectory.some((d) => sameRoute(d, r)))]);
       const localNetwork = yield* firstLocalNetwork;
       // Network: the first route that opens, else what the first one said. A cloud host that is not
       // awake is not dialed (the check says so and how to wake it).

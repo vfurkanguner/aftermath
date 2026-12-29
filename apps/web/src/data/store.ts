@@ -697,6 +697,7 @@ export const stopSubagent = async (threadId: string, runId: string): Promise<voi
   if (!r.ok) fail("Could not stop the subagent", r.error, threadId);
 };
 
+export const getAnsweredThere = (): ReadonlyArray<string> => state.answeredThere;
 export const useAnsweredThere = (): ReadonlyArray<string> => useSyncExternalStore(subscribe, () => state.answeredThere);
 
 export const respond = async (

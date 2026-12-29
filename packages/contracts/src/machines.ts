@@ -52,7 +52,7 @@ export const ROUTE_FAILOVER_COOLDOWN_MS = 30 * 1000;
  */
 export const DIRECT_NOISE_PATH = "/noise";
 /** New connections one IP address may open per minute (each costs a handshake). */
-export const DIRECT_CONNECTS_PER_IP_PER_MINUTE = 30;
+export const DIRECT_CONNECTS_PER_IP_PER_MINUTE = 120;
 /** Connections one IP address may hold open at once. */
 export const DIRECT_SOCKETS_PER_IP = 16;
 /** Handshakes in flight across every address. */

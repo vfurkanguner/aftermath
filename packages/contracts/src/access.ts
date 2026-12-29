@@ -316,6 +316,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetThreadTriage: project("thread"),
   SetThreadShared: project("thread"),
   SetThreadAccount: project("thread"),
+  ListThreadAccounts: OWNER_REMOTE,
   // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
   SetThreadArchived: project("thread"),
   MoveThreadToProject: project("thread"),
@@ -399,7 +400,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CloseTerminal: project("terminal"),
   ListTerminals: filtered("terminals"),
   // ports (status bar, 2026-12-15): this Mac's listening ports; a row opens localhost on the host.
-  ListPorts: HOST_ONLY,
+  ListPorts: OWNER_REMOTE,
   RevealPortFolder: HOST_ONLY,
   // the status bar's Resources: the host's own processes and folders
   SampleResources: HOST_ONLY,
@@ -802,7 +803,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   StartAgentSignIn: HOST_ONLY,
   GetAgentSignIn: HOST_ONLY,
   SendAgentSignInCode: HOST_ONLY,
+  OpenThreadPort: HOST_ONLY,
   GetHostAgentSignIns: HOST_ONLY,
+  GetHostGithub: HOST_ONLY,
+  ConnectHostGithub: HOST_ONLY,
+  DisconnectHostGithub: HOST_ONLY,
   // iPhone push (spec §6, §8): a device's own registration and switches; the APNs key is this Mac's.
   RegisterPush: OPEN,
   UnregisterPush: OPEN,

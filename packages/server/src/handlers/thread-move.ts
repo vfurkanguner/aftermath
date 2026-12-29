@@ -15,10 +15,14 @@ export const threadMoveHandlersLayer = ThreadMoveRpcs.toLayer(
       BringThreadBack: ({ threadId }) => moves.bringBack(threadId).pipe(dbBoundary("BringThreadBack")),
       WatchThreadMoves: () => moves.watch.pipe(dbBoundaryStream("WatchThreadMoves")),
       CancelThreadMove: ({ moveId }) => moves.cancel(moveId).pipe(dbBoundary("CancelThreadMove")),
-      StartAgentSignIn: ({ hostId, agent, threadId }) => moves.startSignIn(hostId, agent, threadId).pipe(dbBoundary("StartAgentSignIn")),
+      StartAgentSignIn: ({ hostId, agent, ...of }) => moves.startSignIn(hostId, agent, of).pipe(dbBoundary("StartAgentSignIn")),
       GetAgentSignIn: ({ hostId, signInId }) => moves.getSignIn(hostId, signInId).pipe(dbBoundary("GetAgentSignIn")),
       SendAgentSignInCode: ({ hostId, signInId, code }) => moves.sendSignInCode(hostId, signInId, code).pipe(dbBoundary("SendAgentSignInCode")),
+      OpenThreadPort: ({ threadId, port }) => moves.openPort(threadId, port).pipe(dbBoundary("OpenThreadPort")),
       GetHostAgentSignIns: ({ hostId }) => moves.agentSignIns(hostId).pipe(dbBoundary("GetHostAgentSignIns")),
+      GetHostGithub: ({ hostId }) => moves.github(hostId, "get").pipe(dbBoundary("GetHostGithub")),
+      ConnectHostGithub: ({ hostId }) => moves.github(hostId, "connect").pipe(dbBoundary("ConnectHostGithub")),
+      DisconnectHostGithub: ({ hostId }) => moves.github(hostId, "disconnect").pipe(dbBoundary("DisconnectHostGithub")),
     };
   }),
 );

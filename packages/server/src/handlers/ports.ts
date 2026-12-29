@@ -8,7 +8,9 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { toPorts, type WorkspaceRoot } from "../ports/lsof.js";
+import { isReservedLocalPort } from "../ports/local-connect.js";
 import { makePortsReader } from "../ports/ports-service.js";
+import { workdirFor } from "../workdir.js";
 import { dbBoundary } from "./chat.js";
 
 /*
@@ -66,10 +68,23 @@ export const makePortsHandlers = (opts: PortsOptions = {}) =>
         return out;
       });
 
+      const folderOf = (threadId: string) =>
+        Effect.gen(function* () {
+          const thread = yield* Threads.get(threadId);
+          if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+          return yield* workdirFor(thread.value.projectId, threadId);
+        }).pipe(withSql);
+
       return PortRpcs.of({
-        ListPorts: () =>
+        ListPorts: ({ threadId }) =>
           Effect.gen(function* () {
+            const folder = threadId === undefined ? null : yield* folderOf(threadId);
             const snapshot = yield* Effect.promise(() => read());
+            if (folder !== null) {
+              const of: PortWorkspace = { key: `thread:${threadId}`, projectId: folder.projectId, worktreeId: null, label: "", root: folder.path };
+              const paths = yield* Effect.promise(() => pathsOf(folder.path));
+              return { ports: toPorts(snapshot.listens, snapshot.cwds, [{ workspace: of, paths }]).filter((l) => l.workspace !== null && !isReservedLocalPort(l.port)) };
+            }
             return { ports: toPorts(snapshot.listens, snapshot.cwds, yield* roots) };
           }).pipe(dbBoundary("ListPorts")),
 

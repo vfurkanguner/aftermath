@@ -183,6 +183,8 @@ export const SERVER_TO_SHELL = Schema.Union([
     id: Schema.String,
     chatKey: Schema.String,
     projectId: Schema.String,
+    /** The chat's checkout: whose dev server a port means, where several hold it (a host's sandboxes). */
+    folder: Schema.optionalKey(Schema.String),
     op: Schema.Literals(BROWSER_OPS),
     args: Schema.Record(Schema.String, Schema.String),
     allowlist: Schema.Array(Schema.String),

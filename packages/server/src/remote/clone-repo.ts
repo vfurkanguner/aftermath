@@ -44,7 +44,7 @@ export const cloneFolder = async (home: string): Promise<string> => {
 };
 
 /** Clones `repo` into the code folder; fails with why. `git` is the binary (tests pass their own). */
-export const cloneRepo = async (repo: string, options: { readonly home?: string; readonly git?: string; /** `gh`, for its sign-in; null: none. */ readonly gh?: string | null } = {}): Promise<FoundRepo> => {
+export const cloneRepo = async (repo: string, options: { readonly home?: string; readonly git?: string; /** `gh`, for its sign-in; null: none. */ readonly gh?: string | null; readonly timeoutMs?: number } = {}): Promise<FoundRepo> => {
   const parsed = parseGithubRepo(repo);
   if (parsed === null) throw new CloneFailed({ reason: "invalid" });
   const folder = await cloneFolder(options.home ?? homedir());
@@ -65,7 +65,7 @@ export const cloneRepo = async (repo: string, options: { readonly home?: string;
         options.git ?? "git",
         [...config, "clone", "--quiet", "--", url, dest],
         // No prompt: a private repository without credentials fails instead of hanging.
-        { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+        { timeout: options.timeoutMs ?? CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
         (error) => resolve(error === null ? "done" : error.killed === true ? "timeout" : "failed"),
       );
     });

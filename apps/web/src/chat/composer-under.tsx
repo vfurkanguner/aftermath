@@ -45,6 +45,7 @@ export const AccountPicker = memo(function AccountPicker({
   disabled = false,
   disabledHint,
   onChange,
+  onAdd,
 }: {
   accounts: ReadonlyArray<Account> | null;
   agents?: ReadonlyArray<AgentInfo>;
@@ -53,8 +54,10 @@ export const AccountPicker = memo(function AccountPicker({
   allowSwitchAgent?: boolean;
   removed?: boolean;
   disabled?: boolean;
-  disabledHint?: string;
+  disabledHint?: string | undefined;
   onChange: (accountId: string) => void;
+  /** Signs one more in, for accounts of another machine (null: not now). Absent: Settings does. */
+  onAdd?: ((what: "add" | "sign-in") => void) | null;
 }) {
   const visible = allowSwitchAgent
     ? switchableAccounts(accounts, new Set<string>((agents ?? []).map((a) => a.id)), agent as AccountKind)
@@ -78,6 +81,7 @@ export const AccountPicker = memo(function AccountPicker({
         ]),
       )
     : undefined;
+  const add = onAdd ?? (() => openSettingsTab("accounts"));
   const label = current === undefined ? REMOVED_ACCOUNT_LABEL : accountLabel(current);
   // Said in its own place: the account's words turn amber until it can run a turn again.
   const signedOut = current?.status === "needs-login" && agents?.find((a) => a.id === agent)?.scripted !== true;
@@ -119,8 +123,15 @@ export const AccountPicker = memo(function AccountPicker({
       onValueChange={(v) => {
         if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
       }}
-      // Not an account: opens Settings on Accounts, where accounts are added; the choice stays as it was.
-      actions={[...(signedOut ? [{ id: "sign-in", label: `Sign in to ${label}…`, icon: "account" as const, testId: "account-picker-sign-in", onSelect: () => openSettingsTab("accounts") }] : []), { id: "add", label: "Add another account…", icon: "add", testId: "account-picker-add", onSelect: () => openSettingsTab("accounts") }]}
+      // Not an account: adds one (Settings on Accounts, unless the caller does it); the choice stays as it was.
+      actions={
+        onAdd === null
+          ? []
+          : [
+              ...(signedOut ? [{ id: "sign-in", label: `Sign in to ${label}…`, icon: "account" as const, testId: "account-picker-sign-in", onSelect: () => add("sign-in") }] : []),
+              { id: "add", label: "Add another account…", icon: "add" as const, testId: "account-picker-add", onSelect: () => add("add") },
+            ]
+      }
       trigger={
         <Button
           type="button"

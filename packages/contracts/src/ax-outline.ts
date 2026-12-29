@@ -1,4 +1,4 @@
-import type { BrowserKey } from "@aftermath/contracts";
+import type { BrowserKey } from "./browser.js";
 
 /*
  * Pure helpers of the agent's browser ops (spec 2026-12-07 §3.2): the accessibility outline

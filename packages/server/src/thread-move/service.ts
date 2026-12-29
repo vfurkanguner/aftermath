@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import type { Duplex, Readable } from "node:stream";
 import {
+  awayTerminal,
+  awayTerminalId,
   bundleProblem,
   EventBody,
   MoveNews,
@@ -17,6 +19,8 @@ import {
   ThreadBundleV1,
   THREAD_MOVE_READY_PATH,
   AGENT_SIGN_IN_PATH,
+  HOST_GITHUB_PATH,
+  HostGithub,
   type RemoteSignInFailure,
   RemoteSignIn,
   type HostAgentSignIn,
@@ -24,7 +28,19 @@ import {
   type SignInAgent,
   ThreadMoveRefused,
   type ThreadMoveView,
+  accountSignedIn,
+  AftermathRpcs,
   ApprovalAnswer,
+  type ChatPathInfo,
+  type EditorFileChange,
+  EditorRefused,
+  type EditorTarget,
+  type EditorTargets,
+  OwnerOnlySetting,
+  TERMINAL_INPUT_QUEUE_MAX_BYTES,
+  TerminalBusy,
+  type TerminalInfo,
+  TerminalNotFound,
   type AttachmentRejected,
   type MoveSettings,
   MoveSettingsPatch,
@@ -33,17 +49,24 @@ import {
   type QueuedMessage,
   type Thread,
 } from "@aftermath/contracts";
-import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schema, type Scope, Semaphore, Stream, SubscriptionRef } from "effect";
+import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema, type Scope, Semaphore, Stream, SubscriptionRef } from "effect";
+import type { Rpc } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
+import * as Cards from "../db/cards.js";
 import * as Events from "../db/events.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Moves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
-import { repoTips } from "../git/move.js";
+import { repoIdentity, repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
 import type { Elsewhere } from "../remote/access-guard.js";
+import { parseGithubRepo } from "../remote/clone-repo.js";
+import { makePortForwards, pageUse, serveTunnel } from "../ports/port-tunnel.js";
+import { connectLocalPort } from "../ports/local-connect.js";
+import { workdirFor } from "../workdir.js";
+import { githubHere, parseGithubSignIn, readGithubSignIn, signInToGithub, signOutOfGithub } from "../remote/github-sign-in.js";
 import { remoteUsed } from "../remote/remote-stats.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { type ArtifactCopies, decodePost, encodeCopy, marksOf, syncArtifacts } from "./artifact-sync.js";
@@ -52,8 +75,8 @@ import { abortOut, accountRef, buildOut, claimOut, commitOut, keepUnsent, projec
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
 import { AUTH_STATUS_TIMEOUT_MS } from "../accounts/account-cli.js";
 import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
-import { accountNamed, hasOwnConfig, loginInConfigDir } from "../accounts/named-account.js";
-import { callThere, LOOK_TAGS, sendFiles, SETTING_TAGS, settingsDiff, THERE_TAGS, withSettings } from "./there.js";
+import { accountKindOf, accountNamed, hasOwnConfig, loginInConfigDir } from "../accounts/named-account.js";
+import { callThere, LOOK_TAGS, NOW_TAGS, sendFiles, SETTING_TAGS, settingsDiff, streamThere, THERE_TAGS, withSettings } from "./there.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, importBundle, remapIds, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -82,9 +105,11 @@ const decodeAnswer = Schema.decodeUnknownOption(ApprovalAnswer);
 const decodeThread = Schema.decodeUnknownOption(MoveThreadNow);
 const decodeSettings = Schema.decodeUnknownOption(MoveSettingsPatch);
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(MoveSentFile));
-const settingsOf = (t: Thread): MoveSettings => ({ title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, ...(t.effort === undefined ? {} : { effort: t.effort }) });
+const settingsOf = (t: Thread): MoveSettings => ({ title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, sandbox: t.sandbox, ...(t.effort === undefined ? {} : { effort: t.effort }) });
 /** Answers of `LOOK_TAGS` kept for while the machine sleeps, the oldest dropped first. */
 const LOOKED_MAX = 40;
+/** How often a stream from a machine that went away is tried again. */
+const STREAM_AGAIN = "3 seconds";
 /** Keys of messages kept to tell one sent twice. */
 const SAID_MAX = 50;
 /** The same words this soon after an answer that never came are that message sent again. */
@@ -93,6 +118,13 @@ const decodeEvent = Schema.decodeUnknownOption(EventBody);
 const decodeRepo = Schema.decodeUnknownOption(ThreadBundleV1.fields.repo);
 /** A thread that just went is not looked for on a sleeping host yet. */
 const HOST_SETTLE_MS = 10 * 60_000;
+/** How long a cloud host clones a project from GitHub before it is sent from the source instead. */
+const CLONE_MS = 3 * 60_000;
+/** One GitHub did not give is not asked for again this long. */
+const CLONE_AGAIN_MS = 10 * 60_000;
+const CLONE_POLL_MS = 1_000;
+/** The source stops waiting for it (it can be tried twice, with `gh` and without). */
+const CLONE_WAIT_MS = 2 * CLONE_MS + 30_000;
 const BACKOFF_START_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 const STALE_MS = 24 * 60 * 60_000;
@@ -166,6 +198,10 @@ export interface MoveRoutes {
   readonly signInStart: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   readonly signInGet: (caller: RemoteCaller, id: string) => Effect.Effect<MoveRouteAnswer>;
   readonly signInCode: (caller: RemoteCaller, id: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  /** `THREAD_PORT_PATH`, once upgraded: serves this machine's localhost over it. */
+  readonly port: (caller: RemoteCaller) => ((raw: Duplex) => void) | null;
+  /** A cloud host's GitHub sign-in (`HOST_GITHUB_PATH`). */
+  readonly github: (caller: RemoteCaller, method: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
 }
 
 export interface MoveToOptions {
@@ -193,6 +229,12 @@ export interface ThreadMoveShape {
   readonly message: (threadId: string, text: string, with_?: MessageExtras) => Effect.Effect<void, NotFound | ThreadMoveRefused | AttachmentRejected>;
   /** Runs one of the owner's calls about such a thread there (`THERE_TAGS`, `LOOK_TAGS`), or here and then there (`SETTING_TAGS`). */
   readonly elsewhere: Elsewhere;
+  /** A terminal of another machine, read from there; null: it is one of this machine's. */
+  readonly terminalThere: <A>(tag: "AttachTerminal" | "HoldTerminal", terminalId: string) => Stream.Stream<A, TerminalNotFound | OwnerOnlySetting> | null;
+  /** The files an Editor has open, watched on the machine their thread works on; null: it works here. */
+  readonly watchThere: (payload: { readonly projectId: string; readonly target: EditorTarget; readonly paths: ReadonlyArray<string> }) => Effect.Effect<Stream.Stream<EditorFileChange> | null>;
+  /** A port of the machine a thread works on, on this one's localhost. */
+  readonly openPort: (threadId: string, port: number) => Effect.Effect<{ readonly port: number }, NotFound | ThreadMoveRefused>;
   /** Stops what it does there. */
   readonly stop: (threadId: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   /** Answers what the thread asks there. */
@@ -209,9 +251,11 @@ export interface ThreadMoveShape {
   /** A person put this host to sleep: its threads stay there, or bringing one back would wake it. */
   readonly stayOn: (hostId: string) => Effect.Effect<void>;
   /** AFT-645: a paired host's agent sign-in, from here (a failure to reach it is a `failed` state). `threadId`: the account this chat would arrive on, not the default one. */
-  readonly startSignIn: (hostId: string, agent: SignInAgent, threadId?: string) => Effect.Effect<RemoteSignIn, NotFound>;
+  readonly startSignIn: (hostId: string, agent: SignInAgent, of?: { readonly threadId?: string; readonly another?: boolean; readonly account?: string }) => Effect.Effect<RemoteSignIn, NotFound>;
   readonly getSignIn: (hostId: string, signInId: string) => Effect.Effect<RemoteSignIn, NotFound>;
   readonly sendSignInCode: (hostId: string, signInId: string, code: string) => Effect.Effect<RemoteSignIn, NotFound>;
+  /** GitHub on the owner's own cloud host: how it is, with this Mac's sign-in, or without one. */
+  readonly github: (hostId: string, what: "get" | "connect" | "disconnect") => Effect.Effect<HostGithub, NotFound>;
   readonly agentSignIns: (hostId: string) => Effect.Effect<ReadonlyArray<HostAgentSignIn>, NotFound>;
 }
 
@@ -234,6 +278,10 @@ export interface ThreadMoveConfig {
   readonly managed?: boolean;
   /** There too: where a project it does not have yet is made. */
   readonly projectsFolder?: () => Promise<string>;
+  /** A cloud host: clones a GitHub repository into that folder; its path. */
+  readonly clone?: (repo: string, timeoutMs: number) => Promise<string>;
+  /** Whether a machine is a cloud host of this account alone: only that one is given its GitHub sign-in. */
+  readonly ownCloud?: (hostId: string) => Effect.Effect<boolean>;
   /** Wakes a cloud host that sleeps; whether it did. */
   readonly wake?: (hostId: string) => Effect.Effect<boolean>;
   /** Whether a cloud host is known not to run: it is woken at once, without trying to reach it first. */
@@ -272,7 +320,20 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       afterDone: (agent, account) => accountNamed(config.accounts, agent, account).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
       ownConfig: (agent, account) => hasOwnConfig(config.accounts, agent, account),
     });
+    /** An account for one more login: one an earlier sign-in left without any, else a new one. Null: none can be made. */
+    const anotherAccount = (agent: SignInAgent) =>
+      Effect.gen(function* () {
+        const kind = accountKindOf(agent);
+        const all = (yield* config.accounts.list()).filter((a) => a.kind === kind);
+        const unused = all.find((a) => a.managed && !a.isDefault && a.apiKey !== true && !accountSignedIn(a));
+        if (unused !== undefined) return unused;
+        const taken = new Set(all.map((a) => a.name.toLowerCase()));
+        let n = 2;
+        while (taken.has(`account ${n}`)) n += 1;
+        return yield* config.accounts.create({ kind, name: `Account ${n}`, shareSetup: true }).pipe(Effect.orElseSucceed(() => null));
+      });
     const runners = yield* FiberMap.make<string>();
+    const forwards = yield* Effect.acquireRelease(Effect.sync(makePortForwards), (f) => Effect.sync(f.close));
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
     /** What a thread made to run elsewhere waits for (`ThreadMoveView.waits`). */
     const waiting = new Map<string, "host" | "agent">();
@@ -301,6 +362,37 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       boardChanged: config.boardChanged,
       ...(config.managed === true && config.projectsFolder !== undefined ? { projectsFolder: config.projectsFolder } : {}),
     };
+    /** Repositories being cloned from GitHub here, and when one it did not give was asked for. */
+    const clones = new Map<string, "running" | number>();
+    /**
+     * Whether a cloud host is getting this project from GitHub, started here when it can be. Nothing is
+     * signed in for it: one GitHub does not give, or that is not the same history, comes from the source.
+     */
+    const cloningOf = (repo: ThreadBundleV1["repo"]) =>
+      Effect.gen(function* () {
+        const { clone } = config;
+        const github = repo.originUrl === null ? null : parseGithubRepo(repo.originUrl);
+        if (targetDeps.projectsFolder === undefined || clone === undefined || github === null) return false;
+        const name = `${github.owner}/${github.name}`;
+        const key = name.toLowerCase();
+        const was = clones.get(key);
+        if (was === "running") return true;
+        if (was !== undefined && now() - was < CLONE_AGAIN_MS) return false;
+        clones.set(key, "running");
+        const get = Effect.gen(function* () {
+          const path = yield* tryPromise(() => clone(name, CLONE_MS));
+          yield* repoIdentity(path).pipe(
+            Effect.filterOrFail((id) => id.rootCommits.some((c) => repo.rootCommits.includes(c)), () => "other" as const),
+            Effect.andThen(config.chat.addProject(path)),
+            Effect.onError(() => Effect.promise(() => rm(path, { recursive: true, force: true }).catch(() => undefined))),
+          );
+        }).pipe(
+          Effect.exit,
+          Effect.flatMap((done) => Effect.sync(() => void (done._tag === "Success" ? clones.delete(key) : clones.set(key, now())))),
+        );
+        yield* FiberMap.run(runners, `clone:${key}`, get);
+        return true;
+      });
     const lookLocks = new Map<string, Semaphore.Semaphore>();
     const lookLock = (moveId: string) => {
       let lock = lookLocks.get(moveId);
@@ -311,6 +403,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const shownThere = new Map<string, string>();
     /** `LOOK_TAGS` answers, by thread and call: the event they were read at, and the answer. */
     const looked = new Map<string, { readonly seq: number; readonly value: unknown }>();
+    const forgetLooked = (moveId: string): void => {
+      for (const key of [...looked.keys()]) if (key.startsWith(`${moveId} `)) looked.delete(key);
+    };
+    const pageSeen = pageUse(() => remoteUsed());
     /** Messages queued here that the other machine won't take: not tried again until this one restarts. */
     const stuck = new Set<string>();
     /** When each host was last woken for its finished work. */
@@ -332,6 +428,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         return live === undefined ? v : { ...v, bytesDone: Math.max(v.bytesDone, live), state: v.state === "preparing" && live > 0 ? ("transferring" as const) : v.state };
       });
       yield* SubscriptionRef.set(views, list);
+      for (const threadId of forwards.threads()) if ((yield* awayNow(threadId)) === null) forwards.dropThread(threadId);
     });
     const publish = publishNow.pipe(Effect.catchCause(() => Effect.void));
     /** Progress: at most one publish per `PUBLISH_EVERY_MS`. */
@@ -712,12 +809,19 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           if (yield* signedOutThere(peer, threadId)) return yield* Effect.fail(refused("agent-signed-out"));
         }
         const repo = yield* projectOut(sourceDeps, threadId);
-        const answer = yield* withBackoff<{ readonly status: number; readonly body: unknown }>(
-          tryPromise(() => peer.json("POST", THREAD_MOVE_PROJECT_PATH, repo)).pipe(
+        const giveUpAt = now() + CLONE_WAIT_MS;
+        const ask = withBackoff<{ readonly status: number; readonly body: unknown }>(
+          // `clone`: a cloud host without the project gets it from GitHub itself when it can.
+          tryPromise(() => peer.json("POST", THREAD_MOVE_PROJECT_PATH, now() < giveUpAt ? { ...repo, clone: true } : repo)).pipe(
             Effect.map((r) => (r.status === 200 || r.status === 404 ? { done: true as const, value: r } : { done: false as const })),
             Effect.orElseSucceed(() => ({ done: false as const })),
           ),
         );
+        let answer = yield* ask;
+        while (answer.status === 200 && (answer.body as { cloning?: unknown } | null)?.cloning === true) {
+          yield* sleep(CLONE_POLL_MS);
+          answer = yield* ask;
+        }
         if (answer.status === 404) {
           if (working) return yield* Effect.fail(refused("host-old"));
           return undefined;
@@ -821,14 +925,18 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* Threads.switchAgent(threadId, { agent: next.agent, model: next.model, effort, accountId, pending: { fromAgent: now_.agent, fromModel: now_.model } });
         } else if (next.model !== now_.model || next.effort !== now_.effort) yield* Threads.setModel(threadId, next.model, effort);
         if (next.permissionMode !== now_.permissionMode) yield* Threads.setPermissionMode(threadId, next.permissionMode);
+        if (next.sandbox !== now_.sandbox) yield* Threads.setSandbox(threadId, next.sandbox);
         if (next.title !== now_.title) yield* Threads.rename(threadId, next.title);
         yield* config.chat.workspaceChanged;
       }).pipe(withSql);
 
+    const confined = (threadId: string) =>
+      Effect.flatMap(Cards.byThread(threadId), (card) => (Option.isSome(card) ? Cards.mustSandbox(card.value.id) : Effect.succeed(false))).pipe(withSql);
+
     /** The settings it left with: what was set here before the first look is told from what was not. */
     const leftWith = (row: Moves.MoveRow): MoveSettings | undefined => {
       const t = loadManifest(row)?.threads[0];
-      return t === undefined ? undefined : { title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, ...(t.effort === undefined ? {} : { effort: t.effort }) };
+      return t === undefined ? undefined : { title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, sandbox: t.sandbox, ...(t.effort === undefined ? {} : { effort: t.effort }) };
     };
     /**
      * The thread's settings on both machines: what changed there since the last look (`base`) is
@@ -845,7 +953,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         const pending = ours === null ? null : settingsDiff(there, mine);
         if (pending === null) return { thread: there };
         const answer = yield* tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/message`, { settings: pending })).pipe(Effect.timeout("60 seconds"), Effect.option);
-        if (Option.isSome(answer) && answer.value.status === 204) return { thread: withSettings(there, pending) };
+        if (Option.isSome(answer) && answer.value.status === 204) {
+          forgetLooked(moveId);
+          return { thread: withSettings(there, pending) };
+        }
         if (Option.isNone(answer) || answer.value.status !== 409) return { thread: there };
         yield* writeHere(threadId, settingsDiff(mine, there) ?? {});
         return { thread: there, refused: reasonOf(answer.value.body) };
@@ -1240,7 +1351,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           Effect.gen(function* () {
             const value = yield* callThere(yield* awakePeer(gone.peerHostId), rpc, asked);
             // Its changes are others now.
-            for (const key of [...looked.keys()]) if (key.startsWith(`${gone.moveId} `)) looked.delete(key);
+            forgetLooked(gone.moveId);
             yield* lookSoon(gone);
             return rpc._tag === "TakeQueuedMessage" ? filesHere(gone, value as QueuedMessage) : value;
           }),
@@ -1248,7 +1359,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       const key = `${gone.moveId} ${rpc._tag} ${JSON.stringify(payload)}`;
       const away = Moves.awayOf(gone);
       const kept = looked.get(key);
-      if (kept !== undefined && kept.seq === away?.seq && away.state !== "working") return Effect.succeed(kept.value);
+      // No event of the thread says that an account was signed in.
+      if (rpc._tag !== "ListThreadAccounts" && kept !== undefined && kept.seq === away?.seq && away.state !== "working") return Effect.succeed(kept.value);
       return Effect.scoped(
         Effect.gen(function* () {
           const p = yield* config.peer(gone.peerHostId);
@@ -1263,30 +1375,151 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       );
     };
 
+    /** The thread's move out, while it works on the machine it went to. */
+    const awayNow = (threadId: string) =>
+      Effect.gen(function* () {
+        if ((yield* Moves.threadMoveState(threadId)) !== "moved") return null;
+        const gone = yield* Moves.goneOutOf(threadId);
+        if (gone === null || !gone.follow || gone.peerHostId === null || gone.peerThreadId === null) return null;
+        return { ...gone, peerHostId: gone.peerHostId, peerThreadId: gone.peerThreadId };
+      }).pipe(withSql);
+
+    /** One call there now; a machine that sleeps stays asleep. */
+    const callNow = (hostId: string, rpc: Rpc.AnyWithProps, payload: unknown): Effect.Effect<unknown, unknown> =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const p = yield* peerNow(hostId);
+          if (p === null) return yield* Effect.fail(refused("offline"));
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          return yield* callThere(p, rpc, payload);
+        }),
+      );
+
+    /** A stream from there, for as long as it is read: taken up again each time the machine is back. */
+    const streamNow = (hostId: string, tag: string, payload: unknown): Stream.Stream<unknown, unknown> =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const p = yield* peerNow(hostId);
+          if (p === null) return Stream.fail(refused("offline"));
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          return streamThere(p, AftermathRpcs.requests.get(tag) as unknown as Rpc.AnyWithProps, payload);
+        }),
+      ).pipe(Stream.retry(Schedule.spaced(STREAM_AGAIN).pipe(Schedule.while(({ input }: { readonly input: unknown }) => input instanceof ThreadMoveRefused && input.reason === "offline"))));
+
+    const terminalThere: ThreadMoveShape["terminalThere"] = <A>(tag: string, terminalId: string) => {
+      const at = awayTerminal(terminalId);
+      if (at === null) return null;
+      // A machine that was forgotten has none of them any more.
+      return streamNow(at.hostId, tag, { terminalId: at.terminalId }).pipe(
+        Stream.mapError((e) => (e instanceof OwnerOnlySetting ? e : new TerminalNotFound({ terminalId }))),
+      ) as Stream.Stream<A, TerminalNotFound | OwnerOnlySetting>;
+    };
+    const watchThere: ThreadMoveShape["watchThere"] = (payload) =>
+      Effect.gen(function* () {
+        if (payload.target.kind !== "thread") return null;
+        const gone = yield* awayNow(payload.target.threadId);
+        if (gone === null) return null;
+        return streamNow(gone.peerHostId, "EditorWatch", { ...payload, target: { kind: "thread", threadId: gone.peerThreadId } }).pipe(Stream.catch(() => Stream.empty)) as Stream.Stream<EditorFileChange>;
+      });
+
+    /**
+     * The calls of the side panel's Editor and Terminal, and of what a thread's page asks of its folder,
+     * about a thread that works there; null: this one is not among them, or it works here.
+     */
+    const panelThere = (rpc: Rpc.AnyWithProps, payload: unknown): Effect.Effect<Effect.Effect<unknown, unknown> | null> => {
+      const { terminalId, threadId, target } = payload as { readonly terminalId?: string; readonly threadId?: string | null; readonly target?: EditorTarget };
+      const at = terminalId === undefined ? null : awayTerminal(terminalId);
+      if (at !== null) {
+        const asked = callNow(at.hostId, rpc, { ...(payload as object), terminalId: at.terminalId });
+        const offline = (then: Effect.Effect<unknown, unknown>) => asked.pipe(Effect.catchIf((e) => e instanceof ThreadMoveRefused, () => then));
+        switch (rpc._tag) {
+          // Said again, with the same number, until it is back.
+          case "WriteTerminal":
+            return Effect.succeed(offline(Effect.fail(new TerminalBusy({ queuedBytes: 0, max: TERMINAL_INPUT_QUEUE_MAX_BYTES }))));
+          // The next replay sends the size again; a shell nobody looks at ends by itself.
+          case "ResizeTerminal":
+          case "CloseTerminal":
+            return Effect.succeed(offline(Effect.void));
+          default:
+            return Effect.succeed(null);
+        }
+      }
+      const byThread = rpc._tag === "OpenTerminal" || rpc._tag.startsWith("Editor") || NOW_TAGS.has(rpc._tag);
+      const about = target?.kind === "thread" ? target.threadId : byThread ? threadId : null;
+      if (about == null) return Effect.succeed(null);
+      return Effect.map(awayNow(about), (gone) => {
+        if (gone === null) return null;
+        const { peerHostId, peerThreadId } = gone;
+        switch (rpc._tag) {
+          case "EditorTargets": {
+            const current: EditorTarget = { kind: "thread", threadId: about };
+            return Effect.succeed({ current, targets: [{ target: current, label: "", branch: null, cardId: null, running: false }] } satisfies EditorTargets);
+          }
+          case "EditorOpenPath":
+          case "EditorReveal":
+          case "EditorOpenExternal":
+            return Effect.fail(new EditorRefused({ reason: "bad-path", message: "It is on another machine" }));
+          case "EditorInspectPaths":
+            return callNow(peerHostId, rpc, { ...(payload as object), projectId: null, threadId: peerThreadId }).pipe(
+              // Only the Editor reaches a file there.
+              Effect.map((infos) => (infos as ReadonlyArray<ChatPathInfo>).map((i) => ({ ...i, openable: false, kind: i.editorPath === null ? null : i.kind }))),
+            );
+          case "OpenTerminal": {
+            const { cols, rows, projectId } = payload as { readonly cols: number; readonly rows: number; readonly projectId?: string };
+            return callNow(peerHostId, rpc, { threadId: peerThreadId, cols, rows }).pipe(
+              Effect.map((info) => ({ ...(info as TerminalInfo), terminalId: awayTerminalId(peerHostId, (info as TerminalInfo).terminalId), projectId: projectId ?? null, threadId: about })),
+            );
+          }
+          case "ListPorts":
+            return callNow(peerHostId, rpc, { threadId: peerThreadId });
+          default:
+            return target?.kind !== "thread" ? null : callNow(peerHostId, rpc, { ...(payload as object), target: { kind: "thread", threadId: peerThreadId } });
+        }
+      });
+    };
+
+    const openPort: ThreadMoveShape["openPort"] = (threadId, port) =>
+      Effect.gen(function* () {
+        const gone = yield* awayNow(threadId);
+        if (gone === null) return { port };
+        const { peerHostId, peerThreadId } = gone;
+        // Reached now, or said so at once.
+        const p = yield* peerNow(peerHostId);
+        if (p === null) return yield* Effect.fail(refused("offline"));
+        p.release();
+        const connect = () => Effect.runPromise(peerNow(peerHostId).pipe(Effect.orElseSucceed(() => null)));
+        return { port: yield* Effect.tryPromise({ try: () => forwards.open({ hostId: peerHostId, threadId: peerThreadId, port, shownBy: threadId, connect }), catch: () => refused("failed") }) };
+      });
+
     const elsewhere: Elsewhere = <A, E, R>(rpc: Parameters<Elsewhere>[0], payload: unknown, here: Effect.Effect<A, E, R>): Effect.Effect<A, E | NotFound | ThreadMoveRefused, R> => {
       const sets = SETTING_TAGS.has(rpc._tag);
-      if (!sets && !THERE_TAGS.has(rpc._tag) && !LOOK_TAGS.has(rpc._tag)) return here;
+      if (!sets && !THERE_TAGS.has(rpc._tag) && !LOOK_TAGS.has(rpc._tag)) {
+        // A stream: its handler takes it up there (`watchThere`).
+        if (rpc._tag === "EditorWatch") return here;
+        if (!rpc._tag.startsWith("Editor") && !rpc._tag.endsWith("Terminal") && !NOW_TAGS.has(rpc._tag)) return here;
+        return Effect.flatMap(panelThere(rpc, payload), (there) => (there === null ? here : (there as Effect.Effect<A, E | NotFound | ThreadMoveRefused>)));
+      }
       const about = payload as { readonly threadId: string };
       return Effect.gen(function* () {
-        if ((yield* Moves.threadMoveState(about.threadId).pipe(withSql)) !== "moved") return yield* here;
-        const gone = yield* Moves.goneOutOf(about.threadId).pipe(withSql);
-        if (gone === null || !gone.follow || gone.peerHostId === null || gone.peerThreadId === null) return yield* here;
+        const gone = yield* awayNow(about.threadId);
+        if (gone === null) return yield* here;
         // Still in the queue here: it did not go there yet.
         if (rpc._tag === "TakeQueuedMessage" || rpc._tag === "RemoveQueuedMessage") {
           const { id } = payload as { readonly id: string };
           if ((yield* Queued.list(about.threadId).pipe(withSql)).some((q) => q.id === id)) return yield* here;
         }
         // Its answer has the shape of this RPC's own: `callThere` decoded it with the RPC's schemas.
-        if (!sets) return (yield* runThere(rpc, about, { ...gone, peerHostId: gone.peerHostId, peerThreadId: gone.peerThreadId }) as Effect.Effect<A, E | NotFound | ThreadMoveRefused>);
+        if (!sets) return (yield* runThere(rpc, about, gone) as Effect.Effect<A, E | NotFound | ThreadMoveRefused>);
         // A switch that waits for a turn's end there is this one's to change: the copy here shows neither yet.
         if (rpc._tag === "SetThreadAgent" && Moves.awayOf(gone)?.thread?.switchesTo !== undefined) {
           const { accountId: _here, ...pick } = payload as { readonly threadId: string; readonly accountId?: string };
-          yield* runThere(rpc, pick, { ...gone, peerHostId: gone.peerHostId, peerThreadId: gone.peerThreadId }) as Effect.Effect<unknown, E | NotFound | ThreadMoveRefused>;
+          yield* runThere(rpc, pick, gone) as Effect.Effect<unknown, E | NotFound | ThreadMoveRefused>;
         }
         // One from before this would go on as it was, while the copy here says otherwise.
         const seen = Moves.awayOf(gone);
         if (seen !== null && seen.thread === undefined) return yield* Effect.fail(refused("host-old"));
         const set = yield* here;
+        forgetLooked(gone.moveId);
         yield* lookSoon(gone);
         return set;
       });
@@ -1510,7 +1743,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           Effect.gen(function* () {
             const agent = typeof body === "object" && body !== null ? (body as { agent?: unknown }).agent : undefined;
             if (!isSignInAgent(agent)) return { status: 400 };
-            const account = (body as { account?: unknown }).account;
+            const { account, another } = body as { account?: unknown; another?: unknown };
+            if (another === true) {
+              const made = yield* anotherAccount(agent);
+              return made === null ? { status: 409 } : ok({ ...(yield* signIn.start(agent, made.name)), accountId: made.id });
+            }
             return ok(yield* signIn.start(agent, typeof account === "string" ? account : null));
           }),
         ),
@@ -1525,6 +1762,36 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             return v === null ? notFound : ok(v);
           }),
         ),
+      port: (caller) =>
+        caller.isOwner
+          ? (raw) =>
+              void serveTunnel(
+                raw,
+                (threadId, port) =>
+                  Effect.runPromise(
+                    Effect.gen(function* () {
+                      const thread = yield* config.chat.threadNow(threadId);
+                      return yield* workdirFor(thread.projectId, threadId).pipe(withSql);
+                    }),
+                  ).then((folder) => connectLocalPort(port, { near: folder.path })),
+                pageSeen,
+              )
+          : null,
+      github: (caller, method, body) => {
+        if (config.managed !== true) return Effect.succeed(notFound);
+        if (method === "GET") return owner(caller, githubHere.pipe(Effect.map(ok)));
+        const given = method === "POST" ? parseGithubSignIn(body) : null;
+        if (method !== "DELETE" && given === null) return Effect.succeed({ status: 400 });
+        return byPerson(
+          caller,
+          Effect.gen(function* () {
+            const now = yield* given === null ? signOutOfGithub : signInToGithub(given);
+            // What GitHub did not give before may be asked for again.
+            for (const [key, was] of clones) if (was !== "running") clones.delete(key);
+            return ok(now);
+          }),
+        );
+      },
       ready: (caller, agent, account = null) =>
         owner(
           caller,
@@ -1679,6 +1946,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             const repo = Option.getOrNull(decodeRepo(body));
             if (repo === null) return { status: 400 };
             const found = yield* findProject(repo).pipe(withSql);
+            if (Option.isNone(found) && (body as { clone?: unknown }).clone === true && (yield* cloningOf(repo))) return ok({ known: false, make: true, tips: [], cloning: true });
             return ok({ known: Option.isSome(found), make: targetDeps.projectsFolder !== undefined, tips: Option.isSome(found) ? yield* repoTips(found.value.path) : [] });
           }),
         ),
@@ -1704,11 +1972,13 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               return said._tag === "Failure" && said.failure._tag !== "ApprovalNotPending" ? conflict("refused") : ok();
             }
             if (patch !== null) {
-              const { agent, model, effort, permissionMode, title } = patch;
+              const { agent, model, effort, permissionMode, sandbox, title } = patch;
               const set = yield* Effect.gen(function* () {
                 if (agent !== undefined && model !== undefined) yield* config.chat.setAgent(threadId, { agent, model, effort: effort ?? null, whenDone: true });
                 else if (effort !== undefined) yield* config.chat.setEffort(threadId, effort);
                 if (permissionMode !== undefined) yield* config.chat.setPermissionMode(threadId, permissionMode);
+                // A card that must stay sandboxed stays so: the next look puts that back on the copy too.
+                if (sandbox !== undefined && (sandbox === "on" || !(yield* confined(threadId)))) yield* config.chat.setSandbox(threadId, sandbox);
                 if (title !== undefined) yield* config.chat.renameThread(threadId, title);
               }).pipe(Effect.result);
               if (set._tag === "Success") return ok();
@@ -1901,11 +2171,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         const decoded = Schema.decodeUnknownOption(RemoteSignIn)(got);
         return status === 200 && Option.isSome(decoded) ? decoded.value : failedSignIn(agent, "unsupported", id);
       });
-    const startSignIn: ThreadMoveShape["startSignIn"] = (hostId, agent, threadId) =>
+    const startSignIn: ThreadMoveShape["startSignIn"] = (hostId, agent, { threadId, another, account: named } = {}) =>
       Effect.gen(function* () {
         const of = threadId === undefined ? null : yield* agentOf(threadId);
-        const account = of?.agent === agent ? of.account : null;
-        const s = yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(account === null ? {} : { account }) });
+        const account = named ?? (of?.agent === agent ? of.account : null);
+        const s = yield* askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent, ...(another === true ? { another } : account === null ? {} : { account }) });
         // Not reached, so it could not say: a named account most likely has a folder of its own there.
         return s.failure === "offline" && account !== null && loginInConfigDir(agent) ? { ...s, ownConfig: true } : s;
       });
@@ -1913,6 +2183,24 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "GET", `${AGENT_SIGN_IN_PATH}/${signInId}`) : Effect.succeed(failedSignIn("claude", "gone", signInId));
     const sendSignInCode: ThreadMoveShape["sendSignInCode"] = (hostId, signInId, code) =>
       MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "POST", `${AGENT_SIGN_IN_PATH}/${signInId}/code`, { code }) : Effect.succeed(failedSignIn("claude", "gone", signInId));
+    const github: ThreadMoveShape["github"] = (hostId, what) =>
+      Effect.gen(function* () {
+        const none: HostGithub = { state: "unavailable", account: null };
+        // A team's host runs its members' agents too: nobody's GitHub goes there.
+        if (config.ownCloud === undefined || !(yield* config.ownCloud(hostId))) return none;
+        const mine = what === "connect" ? yield* readGithubSignIn : null;
+        if (typeof mine === "string") return { state: "signed-out" as const, account: null, failure: mine };
+        const p = yield* config.peer(hostId);
+        const lost: HostGithub = what === "get" ? none : { state: what === "connect" ? "signed-out" : "connected", account: null, failure: "failed" };
+        if (p === null) return lost;
+        const answer = yield* tryPromise(() => p.json(what === "get" ? "GET" : what === "connect" ? "POST" : "DELETE", HOST_GITHUB_PATH, mine ?? undefined)).pipe(
+          Effect.timeout("60 seconds"),
+          Effect.option,
+          Effect.ensuring(Effect.sync(p.release)),
+        );
+        const now = Option.isSome(answer) && answer.value.status === 200 ? Schema.decodeUnknownOption(HostGithub)(answer.value.body) : Option.none<HostGithub>();
+        return Option.getOrElse(now, () => lost);
+      });
     const agentSignIns: ThreadMoveShape["agentSignIns"] = (hostId) =>
       Effect.gen(function* () {
         const p = yield* config.peer(hostId);
@@ -1934,6 +2222,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       bringBack,
       message,
       elsewhere,
+      terminalThere,
+      watchThere,
+      openPort,
       stop,
       answer,
       moveTo,
@@ -1942,13 +2233,14 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       routes,
       receiving: Moves.list().pipe(
         withSql,
-        Effect.map((rows) => rows.some((r) => (r.direction === "in" ? r.state === "fetching" || r.state === "imported" : r.mode === "pull" && r.state === "moving") && now() - r.updatedAt < RECEIVING_MS)),
+        Effect.map((rows) => [...clones.values()].includes("running") || rows.some((r) => (r.direction === "in" ? r.state === "fetching" || r.state === "imported" : r.mode === "pull" && r.state === "moving") && now() - r.updatedAt < RECEIVING_MS)),
         Effect.catchCause(() => Effect.succeed(false)),
       ),
       stayOn: (hostId) => Moves.stayOn(hostId, now()).pipe(withSql, Effect.andThen(publish)),
       startSignIn,
       getSignIn,
       sendSignInCode,
+      github,
       agentSignIns,
     } satisfies ThreadMoveShape;
   });

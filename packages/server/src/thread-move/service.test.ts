@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { Context, Effect, Exit, Fiber, Layer, Option, PubSub, Schema, Scope, Stream } from "effect";
 import { Rpc } from "effect/rpc";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { afterAll, beforeAll, expect, vi } from "vite-plus/test";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape, ThreadActivity } from "../chat/chat-service.js";
 import * as Cards from "../db/cards.js";
@@ -123,6 +123,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     if (side === "sign-in" && id === undefined && method === "POST") return r.signInStart(caller, body);
     if (side === "sign-in" && id !== undefined && rest === undefined && method === "GET") return r.signInGet(caller, id);
     if (side === "sign-in" && id !== undefined && rest === "code" && method === "POST") return r.signInCode(caller, id, body);
+    if (side === "github") return r.github(caller, method, body);
     if (side === "project" && method === "POST") return oldHosts.has(to) ? Effect.succeed<MoveRouteAnswer>({ status: 404 }) : r.project(caller, body);
     if (side === "ready" && method === "GET") {
       const query = new URL(path, "http://x").searchParams;
@@ -181,6 +182,8 @@ const peerHttp = (from: string, to: string): PeerHttp => {
       return { status: a.status, body: a.body ?? null };
     },
     rpc: (tag, payload) => rpcsOf.get(to)!(tag, payload as Record<string, unknown>),
+    stream: (tag, payload, on) => streamsOf.get(to)!(tag, payload as Record<string, unknown>, on),
+    tunnel: () => Promise.reject(new Error("no tunnel here")),
     release: () => {},
   };
 };
@@ -204,6 +207,8 @@ const fakeLoginProcess = (): LoginProcess => {
 
 /** Config dirs whose CLI says it is signed out (`checkLogin` → needs-login). */
 const signedOutDirs = new Set<string>();
+/** What each machine streams (a terminal's output, a file's changes). */
+const streamsOf = new Map<string, (tag: string, payload: Record<string, unknown>, on: Parameters<PeerHttp["stream"]>[2]) => () => void>();
 
 const accountsFor = (configDir: string, work: string): AccountServiceShape => {
   const make = (id: string, name: string, dir: string): Account =>
@@ -224,6 +229,15 @@ const accountsFor = (configDir: string, work: string): AccountServiceShape => {
   } as unknown as AccountServiceShape;
 };
 
+/** What a machine answers to the side panel's calls. */
+const answers: Record<string, (payload: Record<string, unknown>) => unknown> = {
+  OpenTerminal: (p) => ({ terminalId: "term-1", projectId: "p-there", threadId: p.threadId, pid: 7, shell: "bash" }),
+  ListPorts: () => ({ ports: [] }),
+  EditorInspectPaths: () => [{ path: "a.txt", kind: "file", openable: true, editorPath: "a.txt" }],
+};
+
+/** Cloud hosts of a team. */
+const teamHosts = new Set<string>();
 /** Accounts whose agent is not installed. */
 const noCli = new Set<string>();
 
@@ -239,7 +253,7 @@ const dialed: string[] = [];
 const reopened = new Map<string, () => Promise<unknown>>();
 const reopen = (m: Machine) => reopened.get(m.name)!();
 
-const machine = async (name: string, repo: string, cloud = false): Promise<Machine> => {
+const machine = async (name: string, repo: string, cloud = false, clone?: (repo: string) => Promise<string>): Promise<Machine> => {
   const dir = join(base, name);
   mkdirSync(join(dir, "attachments"), { recursive: true });
   const ctx = await Effect.runPromise(Layer.buildWithScope(dbLayer(dir), scope));
@@ -279,6 +293,7 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
       return ok({ id, kind: "file", mime: "text/plain", size: uploads.get(id)!.byteLength, name: "n" });
     }
     if (tag === "TakeQueuedMessage") return ok({ id: payload.id, text: "later", attachments: [], createdAt: "2026-12-01T00:00:00.000Z" });
+    if (answers[tag] !== undefined) return ok(answers[tag](payload));
     if (tag === "UndoTurn") return overWire(wire(Exit.fail(new TurnUndoRefused({ reason: "busy" }))));
     return ok();
   });
@@ -317,13 +332,14 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
     threadNow: (id: string) =>
       withSql(Threads.get(id)).pipe(
         Effect.map(Option.getOrThrow),
-        Effect.map((t) => ({ title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, ...(t.effort == null ? {} : { effort: t.effort }), ...(queued.has(id) ? { queue: queued.get(id) } : {}) })),
+        Effect.map((t) => ({ title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, sandbox: t.sandbox, ...(t.effort == null ? {} : { effort: t.effort }), ...(queued.has(id) ? { queue: queued.get(id) } : {}) })),
       ),
     setAwayView: (id: string, view: unknown) => Effect.sync(() => void (view === null ? shown.delete(id) : shown.set(id, view))),
     routeAway: (send: NonNullable<Machine["route"]["away"]>) => void (route.away = send),
     setAgent: (id: string, p: { model: string; effort: string | null }) => (noModels.has(p.model) ? Effect.fail({ _tag: "NotFound" }) : withSql(Threads.setModel(id, p.model, p.effort))),
     setEffort: (id: string, effort: string | null) => withSql(Threads.setEffort(id, effort)),
     setPermissionMode: (id: string, mode: "ask") => withSql(Threads.setPermissionMode(id, mode)),
+    setSandbox: (id: string, mode: "on" | "off") => withSql(Threads.setSandbox(id, mode)),
     renameThread: (id: string, title: string) => withSql(Threads.rename(id, title)),
   } as unknown as ChatServiceShape;
   const configDir = join(dir, "claude");
@@ -339,10 +355,11 @@ const machine = async (name: string, repo: string, cloud = false): Promise<Machi
       resting: (hostId) => Effect.sync(() => restingHosts.has(hostId)),
       wakeFailed: (hostId) => Effect.sync(() => wakeFails.has(hostId)),
       wakeCheckMs: 50,
+      ownCloud: (hostId) => Effect.sync(() => !teamHosts.has(hostId)),
       cardBusy: () => false,
       boardChanged: () => Effect.void,
       artifacts,
-      ...(cloud ? { managed: true, projectsFolder: async () => repo } : {}),
+      ...(cloud ? { managed: true, projectsFolder: async () => repo, ...(clone === undefined ? {} : { clone }) } : {}),
       spawnLogin: (_agent, account) => Effect.sync(() => (loginAccounts.push(account), fakeLoginProcess())),
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
   );
@@ -723,10 +740,13 @@ test("the readiness check and the sign-in are about the account the thread arriv
     expect((await ready("Work")).body).toEqual({ signedIn: true });
     expect((await ready("No such account")).body).toEqual({ signedIn: false });
     // It says the account has a config folder of its own: the plain login in a terminal is no way out.
-    expect(await Effect.runPromise(A.moves.startSignIn("host-B", "claude", threadId))).toMatchObject({ ownConfig: true });
+    expect(await Effect.runPromise(A.moves.startSignIn("host-B", "claude", { threadId }))).toMatchObject({ ownConfig: true });
     expect(loginAccounts.at(-1)).toBe("Work");
     await Effect.runPromise(A.moves.startSignIn("host-B", "claude"));
     expect(loginAccounts.at(-1)).toBeNull();
+    // An account picked there by name is the one signed in, not another one made for it.
+    await Effect.runPromise(A.moves.startSignIn("host-B", "claude", { account: "Work" }));
+    expect(loginAccounts.at(-1)).toBe("Work");
   } finally {
     signedOutDirs.delete(work);
     signedOutDirs.delete(B.configDir);
@@ -784,7 +804,7 @@ test("a machine not reached for a sign-in: a named account counts as having its 
   for (const agent of ["claude", "antigravity"] as const) {
     const id = `offline-${agent}`;
     await run(A, Threads.insert({ id, projectId: A.projectId, title: id, agent, model: "m", permissionMode: "auto", accountId: "acc-work" }));
-    const s = await Effect.runPromise(A.moves.startSignIn("host-none", agent, id));
+    const s = await Effect.runPromise(A.moves.startSignIn("host-none", agent, id === undefined ? {} : { threadId: id }));
     expect(s.failure).toBe("offline");
     expect(s.ownConfig).toBe(agent === "claude" ? true : undefined);
   }
@@ -792,11 +812,11 @@ test("a machine not reached for a sign-in: a named account counts as having its 
 
 /** An Aftermath Cloud host that has no project yet. */
 let hosts = 0;
-const cloudHost = async () => {
+const cloudHost = async (clone?: (repo: string, folder: string) => Promise<string>) => {
   const name = `C${++hosts}`;
   const folder = join(base, `${name}-code`);
   mkdirSync(folder);
-  return machine(name, folder, true);
+  return machine(name, folder, true, clone === undefined ? undefined : (repo) => clone(repo, folder));
 };
 const rootThread = (id: string) =>
   run(A, Threads.insert({ id, projectId: A.projectId, title: `Cloud ${id}`, agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" }));
@@ -861,6 +881,7 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     const awayNow = async () => (await Effect.runPromise(A.moves.watch.pipe(Stream.runHead, Effect.map(Option.getOrThrow)))).find((v) => v.threadId === "first")?.away;
     await until("its question", async () => (await awayNow())?.asks?.[0]?.requestId === "r1");
     expect((await awayNow())?.asks).toEqual([ask]);
+    expect((await awayNow())?.waiting).toEqual({ requestId: "r1", kind: "approval", text: "Wants to run a command", detail: "ls" });
     await Effect.runPromise(A.moves.answer("first", { requestId: "r1", decision: "approve" }));
     expect(C.answered).toEqual([{ threadId: there, requestId: "r1", decision: "approve" }]);
     // One this app can't show (a newer host's): its line alone, and the thread is still followed.
@@ -887,6 +908,63 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     git(A.repo, "checkout", "--", "a.txt");
   }
 }, 40_000);
+
+moveTest("cloud: a host without the project gets it from GitHub when it can, else from this Mac", async () => {
+  git(A.repo, "remote", "add", "origin", "git@github.com:acme/api.git");
+  const remote = join(base, "github-api");
+  git(base, "clone", "-q", "--bare", A.repo, remote);
+  // Only here: the bundle still brings it.
+  writeFileSync(join(A.repo, "here-only.txt"), "not pushed\n");
+  git(A.repo, "add", "here-only.txt");
+  git(A.repo, "commit", "-q", "-m", "not pushed");
+  const asked: string[] = [];
+  const start = async (C: Machine, id: string) => {
+    await rootThread(id);
+    await Effect.runPromise(A.moves.moveTo(id, `host-${C.name}`, { start: { text: id, attachments: [] } }));
+    await until("the message there", async () => C.sent.some((s) => s.text === id));
+    const there = C.sent.find((s) => s.text === id)!.threadId;
+    const [project] = await run(C, Projects.list());
+    expect(await run(C, Projects.list())).toHaveLength(1);
+    return { project: project!.path, work: Option.getOrThrow(await run(C, Worktrees.byThread(there))).path };
+  };
+  try {
+    const C: Machine = await cloudHost(async (repo, folder) => {
+      asked.push(repo);
+      // It does not go to sleep meanwhile.
+      expect(await Effect.runPromise(C.moves.receiving)).toBe(true);
+      git(folder, "clone", "-q", remote, "api");
+      return realpathSync(join(folder, "api"));
+    });
+    const got = await start(C, "from-github");
+    expect(got.project.endsWith("/api")).toBe(true);
+    expect(readFileSync(join(got.work, "here-only.txt"), "utf8")).toBe("not pushed\n");
+    // It has it now.
+    await start(C, "from-github-2");
+    expect(asked).toEqual(["acme/api"]);
+    expect(await Effect.runPromise(C.moves.receiving)).toBe(false);
+
+    // Private, or gone: from this Mac, and GitHub is not asked again for a while.
+    const D = await cloudHost(async (repo) => (asked.push(repo), Promise.reject(new Error("no access"))));
+    expect((await start(D, "no-access")).project.endsWith("/repo")).toBe(true);
+    expect(asked).toEqual(["acme/api", "acme/api"]);
+
+    // Another history under that name is not the project: its folder goes again.
+    const E = await cloudHost(async (_repo, folder) => {
+      const other = join(folder, "api");
+      mkdirSync(other);
+      git(other, "init", "-q");
+      writeFileSync(join(other, "x"), "x");
+      git(other, "add", ".");
+      git(other, "commit", "-q", "-m", "other");
+      return realpathSync(other);
+    });
+    const made = await start(E, "other-history");
+    expect(made.project.endsWith("/repo")).toBe(true);
+    expect(existsSync(join(base, `${E.name}-code`, "api"))).toBe(false);
+  } finally {
+    git(A.repo, "remote", "remove", "origin");
+  }
+}, 60_000);
 
 moveTest("cloud: a thread there is used as one here: files, settings, commands and pages", async () => {
   const C = await cloudHost();
@@ -917,6 +995,8 @@ moveTest("cloud: a thread there is used as one here: files, settings, commands a
   await run(C, Threads.rename(there, "Named there"));
   await until("the title here", async () => (await rowOf(A, "full")).title === "Named there");
   expect((await rowOf(A, "full")).permissionMode).toBe("ask");
+  await call("SetThreadSandbox", { threadId: "full", sandbox: "off" }, Effect.orDie(inDb(A, Threads.setSandbox("full", "off"))));
+  await until("the sandbox there", async () => (await rowOf(C, there)).sandbox === "off");
   // Set while it sleeps: with the next message, before it.
   awayHosts.add(C.name);
   await call("SetThreadEffort", { threadId: "full", effort: "high" }, Effect.orDie(inDb(A, Threads.setEffort("full", "high"))));
@@ -1005,6 +1085,92 @@ moveTest("cloud: a thread there is used as one here: files, settings, commands a
   // The host lets go of the link: its copy may be removed without ending it.
   expect((await run(C, C.artifacts.marks(there))).every((m) => m.share == null)).toBe(true);
 }, 60_000);
+
+moveTest("cloud: the side panel's tools of a thread there are asked there, and never wake it", async () => {
+  const C = await cloudHost();
+  await rootThread("panel");
+  const { moveId } = await Effect.runPromise(A.moves.moveTo("panel", `host-${C.name}`, { start: { text: "begin", attachments: [] } }));
+  await until("the message there", async () => C.sent.length > 0);
+  const there = (await run(C, Moves.get(moveId, "in")))!.threadId!;
+  await until("the first look", async () => Moves.awayOf((await run(A, Moves.get(moveId, "out")))!)?.thread !== undefined);
+  const call = (tag: string, payload: Record<string, unknown>, here: Effect.Effect<unknown> = Effect.die("ran here")) =>
+    Effect.runPromiseExit(A.moves.elsewhere(AftermathRpcs.requests.get(tag) as never, payload, here) as Effect.Effect<unknown, unknown>);
+  const valueOf = (exit: Exit.Exit<unknown, unknown>) => {
+    if (Exit.isFailure(exit)) throw new Error(JSON.stringify(exit.cause));
+    return exit.value;
+  };
+  const failureOf = (exit: Exit.Exit<unknown, unknown>) => (Exit.isFailure(exit) ? JSON.stringify(exit.cause) : "answered");
+  const lastAsked = () => C.asked.at(-1);
+  const mine = { kind: "thread", threadId: "panel" };
+  const theirs = { kind: "thread", threadId: there };
+
+  // Its one checkout is the thread itself; its files are asked by the thread's id there.
+  expect(valueOf(await call("EditorTargets", { projectId: A.projectId, threadId: "panel" }))).toMatchObject({ current: mine, targets: [{ target: mine }] });
+  await call("EditorReadFile", { projectId: A.projectId, target: mine, path: "a.txt" });
+  expect(lastAsked()).toMatchObject({ tag: "EditorReadFile", payload: { target: theirs, path: "a.txt" } });
+  expect(failureOf(await call("EditorReveal", { projectId: A.projectId, target: mine, path: "a.txt" }))).toContain("another machine");
+  expect(valueOf(await call("EditorInspectPaths", { projectId: A.projectId, threadId: "panel", paths: ["a.txt"] }))).toMatchObject([{ openable: false, editorPath: "a.txt" }]);
+  expect(lastAsked()).toMatchObject({ payload: { threadId: there } });
+  expect(valueOf(await call("ListPorts", { threadId: "panel" }))).toEqual({ ports: [] });
+  expect(lastAsked()).toEqual({ tag: "ListPorts", payload: { threadId: there } });
+  // This machine's own go on here.
+  expect(valueOf(await call("ListPorts", {}, Effect.succeed("here")))).toBe("here");
+  expect(valueOf(await call("EditorReadFile", { projectId: A.projectId, target: { kind: "project" }, path: "a.txt" }, Effect.succeed("here")))).toBe("here");
+  expect(valueOf(await call("WriteTerminal", { terminalId: "own", data: "x", seq: 1 }, Effect.succeed("here")))).toBe("here");
+
+  // A stream is its handler's to take up there: asked as one call, it would never end there.
+  const before = C.asked.length;
+  expect(valueOf(await call("EditorWatch", { projectId: A.projectId, target: mine, paths: ["a.txt"] }, Effect.succeed("its handler")))).toBe("its handler");
+  expect(C.asked.length).toBe(before);
+  let watched: unknown = null;
+  streamsOf.set(C.name, (_tag, payload) => ((watched = payload), () => undefined));
+  const changes = (await Effect.runPromise(A.moves.watchThere({ projectId: A.projectId, target: mine as never, paths: ["a.txt"] })))!;
+  const watching = Effect.runFork(Stream.runDrain(changes as Stream.Stream<unknown, unknown>));
+  await until("its changes", async () => watched !== null);
+  expect(watched).toMatchObject({ target: theirs, paths: ["a.txt"] });
+  await Effect.runPromise(Fiber.interrupt(watching));
+
+  // A terminal there has a name of its own here, and is typed into there.
+  const opened = valueOf(await call("OpenTerminal", { projectId: A.projectId, threadId: "panel", cols: 80, rows: 24 })) as { terminalId: string };
+  expect(lastAsked()).toEqual({ tag: "OpenTerminal", payload: { threadId: there, cols: 80, rows: 24 } });
+  expect(opened).toMatchObject({ terminalId: `away.host-${C.name}.term-1`, projectId: A.projectId, threadId: "panel" });
+  valueOf(await call("WriteTerminal", { terminalId: opened.terminalId, data: "ls", seq: 1 }));
+  expect(lastAsked()).toMatchObject({ tag: "WriteTerminal", payload: { terminalId: "term-1", data: "ls" } });
+  let read: string | null = null;
+  streamsOf.set(C.name, (_tag, payload) => ((read = String(payload.terminalId)), () => undefined));
+  const output = A.moves.terminalThere("AttachTerminal", opened.terminalId)!;
+  const reading = Effect.runFork(Stream.runDrain(output as Stream.Stream<unknown, unknown>));
+  await until("its output", async () => read === "term-1");
+  await Effect.runPromise(Fiber.interrupt(reading));
+  expect(A.moves.terminalThere("AttachTerminal", "own")).toBeNull();
+
+  // Asleep: said at once, typing waits, and nothing here wakes it.
+  awayHosts.add(C.name);
+  woken.clear();
+  expect(failureOf(await call("EditorReadFile", { projectId: A.projectId, target: mine, path: "a.txt" }))).toContain("offline");
+  expect(failureOf(await call("OpenTerminal", { projectId: A.projectId, threadId: "panel", cols: 80, rows: 24 }))).toContain("offline");
+  expect(failureOf(await call("WriteTerminal", { terminalId: opened.terminalId, data: "x", seq: 2 }))).toContain("TerminalBusy");
+  expect(Exit.isSuccess(await call("CloseTerminal", { terminalId: opened.terminalId }))).toBe(true);
+  expect(failureOf(await Effect.runPromiseExit(A.moves.openPort("panel", 5173)))).toContain("offline");
+  expect(woken.size).toBe(0);
+  awayHosts.delete(C.name);
+}, 40_000);
+
+moveTest("cloud: a card that must stay sandboxed cannot be let out from the other machine", async () => {
+  const C = await cloudHost();
+  await rootThread("confined");
+  const { moveId } = await Effect.runPromise(A.moves.moveTo("confined", `host-${C.name}`, { start: { text: "begin", attachments: [] } }));
+  await until("the message there", async () => C.sent.length > 0);
+  const there = Option.getOrThrow(await run(C, Threads.get((await run(C, Moves.get(moveId, "in")))!.threadId!)));
+  await run(C, Threads.setSandbox(there.id, "on"));
+  await run(C, Cards.insert({ id: "card-confined", projectId: there.projectId, column: "review", rank: "a0", title: "Card", description: "do it", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default", keepSandboxed: true } as never));
+  await Effect.runPromise(C.sql`UPDATE cards SET thread_id = ${there.id} WHERE id = 'card-confined'`);
+  await until("the sandbox here", async () => Option.getOrThrow(await run(A, Threads.get("confined"))).sandbox === "on");
+  await run(A, Threads.setSandbox("confined", "off"));
+  await Effect.runPromise(A.moves.message("confined", "go on"));
+  expect(Option.getOrThrow(await run(C, Threads.get(there.id))).sandbox).toBe("on");
+  await until("put back here", async () => Option.getOrThrow(await run(A, Threads.get("confined"))).sandbox === "on");
+}, 40_000);
 
 moveTest("cloud: a working thread goes on there with its queue, and comes back once done", async () => {
   const C = await cloudHost();
@@ -1150,5 +1316,36 @@ moveTest("cloud: a host too old for it keeps the message here, unsent", async ()
     A.busy.delete(threadId);
   } finally {
     oldHosts.delete("B");
+  }
+});
+
+test("GitHub: this Mac's sign-in goes to its owner's own cloud host only", async () => {
+  // `gh` with one sign-in for both sides; what it was given is kept.
+  const gh = join(base, "gh");
+  const given = join(base, "gh-given");
+  writeFileSync(gh, `#!/bin/sh\ncase "$1 $2" in "auth token") echo gho_abcdefghijklmnopqrstuvwxyz ;; "auth login") cat >> ${given} ;; "config get") echo ada ;; esac\n`, { mode: 0o755 });
+  vi.stubEnv("AFTERMATH_TEST_GH_BIN", gh);
+  vi.stubEnv("HOME", base);
+  try {
+    const C = await cloudHost();
+    const connect = (name: string) => Effect.runPromise(A.moves.github(`host-${name}`, "connect"));
+    expect(await connect(C.name)).toEqual({ state: "connected", account: "ada" });
+    expect(readFileSync(given, "utf8")).toBe("gho_abcdefghijklmnopqrstuvwxyz\n");
+    // A machine that is no managed host does not take it; a team's is not even asked.
+    expect(await connect("B")).toMatchObject({ state: "signed-out", failure: "failed" });
+    // Not reached: said so, never "not for this host".
+    awayHosts.add(C.name);
+    expect(await connect(C.name)).toMatchObject({ state: "signed-out", failure: "failed" });
+    awayHosts.delete(C.name);
+    teamHosts.add(`host-${C.name}`);
+    dialed.length = 0;
+    expect(await connect(C.name)).toEqual({ state: "unavailable", account: null });
+    expect(dialed).toEqual([]);
+    expect(readFileSync(given, "utf8")).toBe("gho_abcdefghijklmnopqrstuvwxyz\n");
+    // Someone let in who is not the owner.
+    const guest = { ...callerFrom("A"), isOwner: false } as RemoteCaller;
+    for (const method of ["GET", "POST", "DELETE"]) expect((await Effect.runPromise(C.moves.routes.github(guest, method, { token: "gho_abcdefghijklmnopqrstuvwxyz" }))).status).toBe(404);
+  } finally {
+    vi.unstubAllEnvs();
   }
 });

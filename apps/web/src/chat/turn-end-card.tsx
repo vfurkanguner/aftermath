@@ -356,7 +356,7 @@ export function TurnEnd({ threadId, turn, marker, live: last }: { threadId: stri
     >
       {!live && turn.failureReason !== "sandbox-unavailable" && details.toggle === null ? null : (
         <>
-          {turn.failureReason === "sandbox-unavailable" && !elsewhere ? (
+          {turn.failureReason === "sandbox-unavailable" && (!elsewhere || followed) ? (
             <Button variant="chip" size="sm" onClick={() => requestSandboxToggle(threadId)}>
               {SANDBOX_SWITCH_LABEL}
             </Button>

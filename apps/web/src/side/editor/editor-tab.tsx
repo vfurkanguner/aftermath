@@ -44,6 +44,7 @@ import {
   startNew,
   useEditorTab,
 } from "./editor-store";
+import { useThreadPlace } from "@/chat/thread-place";
 import { closeTabText, deleteText } from "./editor-view";
 import { FileTree } from "./file-tree";
 import { confirmCloseEditorTab, installEditorTabCleanup } from "./open-in-editor";
@@ -76,7 +77,8 @@ const nameOf = (path: string): string => path.split("/").at(-1) ?? path;
 function TargetPicker({ tabId, s, onPick }: { tabId: string; s: EditorTabState; onPick: (target: EditorTarget) => void }) {
   const project = useProject(s.projectId)?.name ?? "Project";
   const value = s.target === null ? "" : editorTargetKey(s.target);
-  const labelOf = (t: EditorTargetInfo) => (t.target.kind === "project" ? project : t.label);
+  const place = useThreadPlace(s.threadId);
+  const labelOf = (t: EditorTargetInfo) => (t.target.kind === "project" ? project : t.target.kind === "thread" ? `${project} on ${place?.name ?? "another machine"}` : t.label);
   const current = s.targets.find((t) => editorTargetKey(t.target) === value);
   return (
     <DropdownMenu
@@ -159,6 +161,7 @@ function Editor({ tabId, s }: { tabId: string; s: EditorTabState }) {
   const readOnly = running === null ? null : "An agent is running on this card — stop it to edit";
   const doc = s.docs.find((d) => d.path === s.active) ?? null;
 
+  const there = s.target?.kind === "thread";
   const beside = splitDocOf(s);
   // The Changes tab shows the thread's own checkout, so only from there.
   const showChanges = doc !== null && s.threadId !== null && isAtHome(s) && s.marks.has(doc.path) ? () => openChangesOf(s.threadId!, doc.path) : null;
@@ -267,17 +270,17 @@ function Editor({ tabId, s }: { tabId: string; s: EditorTabState }) {
       <ConfirmDialog
         open={confirm !== null}
         testId="editor-confirm"
-        title={confirm?.kind === "delete" ? `Move “${confirm.name}” to the Trash?` : "Discard unsaved changes?"}
+        title={confirm?.kind === "delete" ? (there ? `Delete “${confirm.name}”?` : `Move “${confirm.name}” to the Trash?`) : "Discard unsaved changes?"}
         description={
           confirm?.kind === "close"
             ? `${nameOf(confirm.path)} has changes that are not saved.`
             : confirm?.kind === "target"
               ? "Open files close when you switch checkouts, and their unsaved changes are lost."
               : confirm?.kind === "delete"
-                ? deleteText(dirtyUnder(s.docs, confirm.path).length)
+                ? deleteText(dirtyUnder(s.docs, confirm.path).length, there)
                 : ""
         }
-        confirmLabel={confirm?.kind === "delete" ? "Move to Trash" : "Discard"}
+        confirmLabel={confirm?.kind === "delete" ? (there ? "Delete" : "Move to Trash") : "Discard"}
         danger
         onCancel={() => setConfirm(null)}
         onConfirm={() => {

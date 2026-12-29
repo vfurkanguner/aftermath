@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { openInBrowser } from "@/side/browser/browser-store";
 import { distinctPorts, portUrl } from "@/shell/status-ports-words";
+import { useThreadPlace } from "./thread-place";
 import { announceMessageSent } from "./sent-signal";
 import { checksOf, checksText } from "./steps";
 import { CopyAction } from "./turn-chrome";
@@ -41,6 +42,44 @@ const useRootProject = (threadId: string): string | null =>
     const thread = entry?.threads.find((t) => t.id === threadId);
     return entry === undefined || thread === undefined || thread.worktree !== undefined || isGeneralProject(entry.project) ? null : entry.project.id;
   });
+
+/** "Try it" for a thread that works on another machine: its own dev server there, opened through this Mac. */
+function TryItThere({ threadId }: { threadId: string }) {
+  const projectId = useWorkspaceSelector((w) => w?.projects.find((p) => p.threads.some((t) => t.id === threadId))?.project.id ?? null);
+  const up = useThreadPlace(threadId)?.state === "up";
+  const [port, setPort] = useState<number | null>(null);
+  const [opening, setOpening] = useState(false);
+  const able = projectId !== null && window.aftermathShell?.browser !== undefined;
+  useEffect(() => {
+    if (!able || !up) return setPort(null);
+    let live = true;
+    const ask = (): void => {
+      if (document.visibilityState === "hidden") return;
+      void call((c) => c.ListPorts({ threadId })).then((r) => {
+        if (live && r.ok) setPort(distinctPorts(r.value.ports)[0]?.port ?? null);
+      });
+    };
+    ask();
+    window.addEventListener("focus", ask);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", ask);
+    };
+  }, [able, up, threadId]);
+  if (projectId === null || port === null) return null;
+  const open = async (): Promise<void> => {
+    setOpening(true);
+    const r = await call((c) => c.OpenThreadPort({ threadId, port }));
+    setOpening(false);
+    if (r.ok) openInBrowser(threadId, projectId, portUrl(r.value.port));
+    else setPort(null);
+  };
+  return (
+    <Button data-testid="turn-try" variant="primary" size="sm" disabled={opening} onClick={() => void open()}>
+      Try it
+    </Button>
+  );
+}
 
 /** "Try it": the project's own running dev server, in the browser beside the thread. */
 function TryIt({ threadId }: { threadId: string }) {
@@ -84,7 +123,6 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
-  // Its files are on another machine: nothing to try on this one.
   const elsewhere = useThreadMeta(threadId)?.move !== undefined;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
@@ -99,7 +137,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         </span>
       ) : (
         <>
-          {last && !elsewhere ? <TryIt threadId={threadId} /> : null}
+          {!last ? null : elsewhere ? <TryItThere threadId={threadId} /> : <TryIt threadId={threadId} />}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             Review changes
           </Button>

@@ -1,10 +1,12 @@
-import { type HostAgentSignIn, MACHINES_COPY, SIGN_IN_AGENTS, type SignInAgent } from "@aftermath/contracts";
+import { HOST_GITHUB_COPY, type HostAgentSignIn, MACHINES_COPY, SIGN_IN_AGENTS, type SignInAgent } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { signInFailureText } from "./agent-sign-in-dialog";
+import { type HostGithubState, useHostGithub } from "./use-host-github";
 import { type AgentSignIn, useAgentSignIn } from "./use-agent-sign-in";
 
 /*
@@ -28,6 +30,7 @@ export function useConnectAgents(hostId: string | null, machine: string, agents:
     refresh();
     setAgent(null);
   });
+  const github = useHostGithub(agents?.some((r) => r.signedIn !== null) === true ? hostId : null);
   // The page opens once by itself; the owner can open it again.
   const url = flow.state?.state === "failed" || flow.state?.state === "done" ? null : (flow.state?.url ?? null);
   const opened = useRef<string | null>(null);
@@ -50,9 +53,50 @@ export function useConnectAgents(hostId: string | null, machine: string, agents:
           onSignIn={() => setAgent(a)}
         />
       ))}
+      <GithubRow github={github} />
     </ul>
   );
   return { rows, page: url };
+}
+
+/** This Mac's GitHub sign-in, for the host's own git: one press. Not there on a host that can't have it. */
+function GithubRow({ github }: { readonly github: HostGithubState }) {
+  const copy = HOST_GITHUB_COPY;
+  const { now, busy } = github;
+  if (now === null || now.state === "unavailable") return null;
+  const connected = now.state === "connected";
+  return (
+    <li data-testid="cloud-github" data-state={busy ? "busy" : now.state} className="flex flex-col gap-2.5 px-4 py-3.25">
+      <span className="flex items-center gap-3">
+        <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-s3-fill">
+          <BrandLogo id="github" size="md" />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-ui-base font-semibold text-text">{copy.label}</span>
+          <span role={busy ? "status" : undefined} className="truncate text-ui-sm text-text-muted">
+            {busy ? copy.connecting : connected && now.account !== null ? copy.account.replace("{account}", now.account) : copy.note}
+          </span>
+        </span>
+        {busy ? (
+          <span aria-hidden="true" className="cloud-spin" />
+        ) : connected ? (
+          <span className="flex items-center gap-1.5 text-ui-sm text-status-success">
+            <Icon name="success" size="sm" />
+            {copy.connected}
+          </span>
+        ) : (
+          <Button type="button" size="compact" variant="chip" className="px-3 font-semibold" data-testid="cloud-github-connect" aria-label={`${copy.connect}: ${copy.label}`} onClick={github.connect}>
+            {copy.connect}
+          </Button>
+        )}
+      </span>
+      {now.failure === undefined || busy ? null : (
+        <span role="alert" data-testid="cloud-github-error" className="pl-11 text-ui-sm text-status-danger">
+          {copy.failures[now.failure]}
+        </span>
+      )}
+    </li>
+  );
 }
 
 function AgentRow({

@@ -267,7 +267,7 @@ export const learnedOf = (value: unknown): RemoteRoute[] =>
       })
     : [];
 
-const sameRoute = (a: RemoteRoute, b: RemoteRoute): boolean => a.address === b.address && a.port === b.port;
+export const sameRoute = (a: RemoteRoute, b: RemoteRoute): boolean => a.address === b.address && a.port === b.port;
 const routeKey = (r: RemoteRoute): string => `${r.address}|${r.port}`;
 /** Each list in turn, skipping what an earlier one already holds. */
 export const mergeRoutes = (...lists: readonly (readonly RemoteRoute[])[]): RemoteRoute[] => {
@@ -276,6 +276,12 @@ export const mergeRoutes = (...lists: readonly (readonly RemoteRoute[])[]): Remo
   return out;
 };
 const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
+
+export interface LinkStreamEvents {
+  readonly chunk: (values: ReadonlyArray<unknown>) => Promise<void>;
+  readonly exit: (exit: unknown) => void;
+  readonly fail: (e: Error) => void;
+}
 
 export interface HostLink {
   readonly hostId: string;
@@ -308,9 +314,16 @@ export interface HostLink {
   readonly activity: () => ObservedActivity | undefined;
   /**
    * One RPC on the online control socket, its payload as the wire has it: the host's exit, encoded.
-   * Rejects when the link is not online, or goes down before the answer.
+   * Rejects when the link is not online, or goes down before the answer. `background`: asked by the
+   * app itself, no sign of a person using the host.
    */
-  readonly request: (tag: string, payload: unknown) => Promise<unknown>;
+  readonly request: (tag: string, payload: unknown, background?: boolean) => Promise<unknown>;
+  /**
+   * One streaming RPC on it: each chunk is acked once `chunk` has settled, so a slow reader holds the
+   * host back. Ends with `exit` (the host's, encoded) or `fail`. The returned stop (idempotent) says
+   * nothing more. It is no sign of a person using the host.
+   */
+  readonly stream: (tag: string, payload: unknown, on: LinkStreamEvents) => () => void;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
   /** AFT-627: what the host last said it can run (kept while it is offline); undefined: never said. */
@@ -644,14 +657,27 @@ const makeLink = (
   const agent = new VerifiedAgent({ keepAlive: true, maxSockets: REMOTE_HTTP_SOCKETS_MAX });
 
   let askedId = FIRST_ASKED_ID;
-  const asked = new Map<string, { readonly answer: (exit: unknown) => void; readonly fail: (e: Error) => void }>();
-  const request: HostLink["request"] = (tag, payload) =>
+  const asked = new Map<string, { readonly answer: (exit: unknown) => void; readonly fail: (e: Error) => void; readonly chunk?: LinkStreamEvents["chunk"] }>();
+  const request: HostLink["request"] = (tag, payload, background = false) =>
     new Promise((answer, fail) => {
       if (state !== "online" || control?.readyState !== WebSocket.OPEN) return fail(new Error("offline"));
       const id = String(askedId++);
       asked.set(id, { answer, fail });
-      control.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+      control.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: background ? BACKGROUND_CALL : [] }));
     });
+  const stream: HostLink["stream"] = (tag, payload, on) => {
+    const ws = control;
+    if (state !== "online" || ws?.readyState !== WebSocket.OPEN) {
+      queueMicrotask(() => on.fail(new Error("offline")));
+      return () => undefined;
+    }
+    const id = String(askedId++);
+    asked.set(id, { answer: on.exit, fail: on.fail, chunk: on.chunk });
+    ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: BACKGROUND_CALL }));
+    return () => {
+      if (asked.delete(id) && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+    };
+  };
   const failAsked = () => {
     for (const a of asked.values()) a.fail(new Error("offline"));
     asked.clear();
@@ -757,6 +783,8 @@ const makeLink = (
       ws.on("pong", alive);
       ws.once("open", () => {
         alive();
+        // A large answer on a slow link comes as one message: its bytes are a sign of life too.
+        socket.on("data", alive);
         pinger = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.ping();
         }, LINK_PING_MS);
@@ -776,6 +804,14 @@ const makeLink = (
           if (m._tag === "Chunk" && m.requestId === WORKSPACE_REQUEST_ID) {
             ws.send(JSON.stringify({ _tag: "Ack", requestId: WORKSPACE_REQUEST_ID }));
             for (const v of m.values ?? []) seeWorkspace(v);
+            continue;
+          }
+          const reads = m._tag === "Chunk" && m.requestId !== undefined ? asked.get(m.requestId)?.chunk : undefined;
+          if (reads !== undefined) {
+            const { requestId } = m;
+            void reads(m.values ?? []).then(() => {
+              if (asked.has(requestId!) && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Ack", requestId }));
+            });
             continue;
           }
           const waits = m._tag === "Exit" && m.requestId !== undefined ? asked.get(m.requestId) : undefined;
@@ -938,6 +974,7 @@ const makeLink = (
     settled: settledState,
     verifiedSocket,
     request,
+    stream,
     signedHeaders,
     agent,
     acquire,

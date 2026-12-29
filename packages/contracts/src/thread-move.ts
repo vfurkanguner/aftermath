@@ -1,7 +1,7 @@
 import { Rpc, RpcGroup } from "effect/rpc";
 import { Schema } from "effect";
 import { BOARD_COLUMNS } from "./board.js";
-import { AgentId, EffortLevel, MovePeer, PermissionMode, SANDBOX_MODES, Thread, THREAD_ORIGINS } from "./domain.js";
+import { AgentId, EffortLevel, MovePeer, PermissionMode, SANDBOX_MODES, Thread, THREAD_ORIGINS, ThreadWaiting } from "./domain.js";
 import { ARTIFACT_MAX_FILES, Artifact, ArtifactVersion } from "./artifacts.js";
 import { DbError, NotFound } from "./errors.js";
 import { ApprovalAnswer, ApprovalRequest } from "./events.js";
@@ -16,6 +16,9 @@ import { AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
 
 /** Paths of the LAN app's move routes (signed, owner devices only). */
 export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
+export const THREAD_PORT_PATH = "/thread-move/port";
+/** That path's upgrade: HTTP/2 whose `CONNECT`s each reach one port of the host's localhost. */
+export const THREAD_PORT_PROTOCOL = "aftermath-port";
 export const THREAD_MOVE_IN_PATH = "/thread-move/in";
 /** AFT-644: `GET ?agent=claude&account=<name>` (no `account`: the default) → `{ signedIn }`, asked before a push claims the thread. */
 export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
@@ -27,6 +30,8 @@ export const THREAD_MOVE_PROJECT_PATH = "/thread-move/project";
  * Every answer is an `RemoteSignIn`. The credentials stay there, in the remote user's config.
  */
 export const AGENT_SIGN_IN_PATH = "/thread-move/sign-in";
+/** A cloud host's GitHub sign-in: GET how it is, POST this Mac's, DELETE. */
+export const HOST_GITHUB_PATH = "/thread-move/github";
 
 /** A part's name: the git bundle, an attachment (by content hash), a session file, a thread's messages. */
 export const MOVE_PART_NAME = /^(?:repo\.bundle|att-[0-9a-f]{64}|session-[0-9]{1,6}|messages-[0-9]{1,4})$/;
@@ -250,6 +255,8 @@ export const MoveAway = Schema.Struct({
   line: Schema.NullOr(Schema.String),
   /** `asking`: what waits there for an answer, oldest first. Absent from an older host, or when too big to send. */
   asks: Schema.optionalKey(Schema.Array(ApprovalRequest)),
+  /** The first of `asks` in a few words, for the "Needs you" list; said by this machine, never by the other. */
+  waiting: Schema.optionalKey(ThreadWaiting),
 });
 export type MoveAway = typeof MoveAway.Type;
 
@@ -273,6 +280,7 @@ export const MoveSettings = Schema.Struct({
   model: Thread.fields.model,
   effort: Thread.fields.effort,
   permissionMode: Thread.fields.permissionMode,
+  sandbox: Thread.fields.sandbox,
 });
 export type MoveSettings = typeof MoveSettings.Type;
 
@@ -295,6 +303,7 @@ export const MoveSettingsPatch = Schema.Struct({
   /** null: the model's default. */
   effort: Schema.optionalKey(Schema.NullOr(EffortLevel)),
   permissionMode: Schema.optionalKey(Thread.fields.permissionMode),
+  sandbox: Schema.optionalKey(Thread.fields.sandbox),
 });
 export type MoveSettingsPatch = typeof MoveSettingsPatch.Type;
 
@@ -456,12 +465,25 @@ export const MOVE_COPY = {
   there: {
     bringBack: "Bring back to this Mac",
     asking: "{agent} needs your answer",
+    /** In the "Needs you" list: a thread that starts there waits for its agent's account. */
+    signIn: "Waits for you to connect its agent on {name}",
     failed: "It stopped before it was done",
     answer: "Answer",
     /** Under a message on its way, once it takes long. */
     waking: "Waking {name}. This can take a few minutes",
     reaching: "Reaching the machine",
     reachingName: "Reaching {name}",
+  },
+  /** In a tool of the side panel, about the machine the thread works on. */
+  panel: {
+    asleep: "{name} is asleep",
+    asleepNote: "Wake it to see its files and use a terminal there.",
+    wake: "Wake",
+    waking: "Waking {name}…",
+    wakingNote: "This usually takes about a minute.",
+    reaching: "Connecting to {name}…",
+    machines: "Open Machines",
+    offline: "Its machine can't be reached right now",
   },
   /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
   picker: {
@@ -551,12 +573,41 @@ export const RemoteSignIn = Schema.Struct({
    * signs in its default account only).
    */
   ownConfig: Schema.optionalKey(Schema.Boolean),
+  /** The account made there for this sign-in (`StartAgentSignIn.another`). */
+  accountId: Schema.optionalKey(Schema.String),
 });
 export type RemoteSignIn = typeof RemoteSignIn.Type;
 
 /** One agent's sign-in on a machine: `null` when the machine could not tell (offline, too old). */
 export const HostAgentSignIn = Schema.Struct({ agent: Schema.Literals(SIGN_IN_AGENTS), signedIn: Schema.NullOr(Schema.Boolean) });
 export type HostAgentSignIn = typeof HostAgentSignIn.Type;
+
+/**
+ * GitHub on a cloud host: `gh`'s sign-in there, the one of this Mac handed over when its owner says so.
+ * `unavailable`: not a host for it (a team's, too old) or not reached.
+ */
+export const HostGithub = Schema.Struct({
+  state: Schema.Literals(["connected", "signed-out", "unavailable"]),
+  account: Schema.NullOr(Schema.String),
+  /** Why connecting did not work: `gh` is missing or signed out on this Mac, or the host did not take it. */
+  failure: Schema.optionalKey(Schema.Literals(["no-gh", "no-auth", "failed"])),
+});
+export type HostGithub = typeof HostGithub.Type;
+
+export const HOST_GITHUB_COPY = {
+  label: "GitHub",
+  note: "With this Mac’s sign-in, for your private repositories",
+  account: "Signed in as {account}",
+  connect: "Connect",
+  connecting: "Connecting",
+  connected: "Connected",
+  disconnect: "Disconnect",
+  failures: {
+    "no-gh": "Install the GitHub CLI (gh) on this Mac and sign in to it first.",
+    "no-auth": "Run `gh auth login` in a terminal on this Mac first.",
+    failed: "GitHub could not be connected. Try again.",
+  } satisfies Record<NonNullable<HostGithub["failure"]>, string>,
+} as const;
 
 export const SIGN_IN_COPY = {
   agentLabel: { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" } satisfies Record<SignInAgent, string>,
@@ -654,7 +705,15 @@ export const ThreadMoveRpcs = RpcGroup.make(
   /** AFT-645: starts `agent`'s own sign-in on a paired server; a failure to start is a `failed` state. */
   Rpc.make("StartAgentSignIn", {
     /** `threadId`: the chat to move there; its account is the one signed in (absent: the default). */
-    payload: { hostId: Schema.String, agent: Schema.Literals(SIGN_IN_AGENTS), threadId: Schema.optionalKey(Schema.String) },
+    payload: {
+      hostId: Schema.String,
+      agent: Schema.Literals(SIGN_IN_AGENTS),
+      threadId: Schema.optionalKey(Schema.String),
+      /** Not an account it has there: one more, made for this login. */
+      another: Schema.optionalKey(Schema.Boolean),
+      /** The account to sign in, by its name there. */
+      account: Schema.optionalKey(Schema.String),
+    },
     success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
@@ -668,10 +727,23 @@ export const ThreadMoveRpcs = RpcGroup.make(
     success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
+  /**
+   * A port of the machine a thread works on, opened on this Mac's localhost: the same number when it
+   * is free here, else another. A thread that works here: the port itself.
+   */
+  Rpc.make("OpenThreadPort", {
+    payload: { threadId: Schema.String, port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })) },
+    success: Schema.Struct({ port: Schema.Int }),
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
   /** Each sign-in agent's state on a paired server (Settings › Machines). */
   Rpc.make("GetHostAgentSignIns", {
     payload: { hostId: Schema.String },
     success: Schema.Array(HostAgentSignIn),
     error: Schema.Union([NotFound, DbError]),
   }),
+  Rpc.make("GetHostGithub", { payload: { hostId: Schema.String }, success: HostGithub, error: Schema.Union([NotFound, DbError]) }),
+  /** Hands this Mac's GitHub sign-in to the owner's own cloud host. */
+  Rpc.make("ConnectHostGithub", { payload: { hostId: Schema.String }, success: HostGithub, error: Schema.Union([NotFound, DbError]) }),
+  Rpc.make("DisconnectHostGithub", { payload: { hostId: Schema.String }, success: HostGithub, error: Schema.Union([NotFound, DbError]) }),
 );

@@ -33,6 +33,10 @@ export interface AgentSignInTarget {
   readonly agent: SignInAgent;
   /** The chat to move there: its account is signed in, not the default one. */
   readonly threadId?: string;
+  /** One more account there, made for this login. */
+  readonly another?: boolean;
+  /** The account there to sign in, by its name. */
+  readonly account?: string;
 }
 
 export interface AgentSignIn {
@@ -47,7 +51,7 @@ export interface AgentSignIn {
 }
 
 /** Runs while `target` is not null; `onDone` is called once when the agent is signed in there. */
-export function useAgentSignIn(target: AgentSignInTarget | null, onDone?: () => void): AgentSignIn {
+export function useAgentSignIn(target: AgentSignInTarget | null, onDone?: (done: RemoteSignIn) => void): AgentSignIn {
   const [state, setState] = useState<RemoteSignIn | null>(null);
   const [sending, setSending] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
@@ -61,13 +65,15 @@ export function useAgentSignIn(target: AgentSignInTarget | null, onDone?: () => 
     if (target === null) return;
     let alive = true;
     let latest = "";
+    /** The account made there for it: said once, when it starts. */
+    let made: string | undefined;
     /** When the machine last answered. */
     let heard = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const apply = (s: RemoteSignIn) => {
       if (!alive) return;
       setState((prev) => following(prev, s));
-      if (s.state === "done") doneRef.current?.();
+      if (s.state === "done") doneRef.current?.({ ...s, ...(made === undefined ? {} : { accountId: made }) });
       else if (s.state !== "failed") timer = setTimeout(poll, POLL_MS);
     };
     const poll = () => {
@@ -78,10 +84,11 @@ export function useAgentSignIn(target: AgentSignInTarget | null, onDone?: () => 
         } else if (alive) timer = setTimeout(poll, POLL_MS);
       });
     };
-    void call((c) => c.StartAgentSignIn({ hostId: target.hostId, agent: target.agent, ...(target.threadId === undefined ? {} : { threadId: target.threadId }) })).then((r) => {
+    void call((c) => c.StartAgentSignIn({ hostId: target.hostId, agent: target.agent, ...(target.threadId === undefined ? {} : { threadId: target.threadId }), ...(target.another === true ? { another: true } : {}), ...(target.account === undefined ? {} : { account: target.account }) })).then((r) => {
       if (!alive) return;
       if (!r.ok) return setState({ id: "", agent: target.agent, state: "failed", url: null, deviceCode: null, failure: "offline", detail: null });
       latest = r.value.id;
+      made = r.value.accountId;
       heard = Date.now();
       apply(r.value);
     });
