@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import type { MoveAway, MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import type { MoveArtifactMark, MoveAway, MovePeer, MoveThreadNow, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
 import type { Pause } from "./queued-messages.js";
 
 /*
@@ -79,6 +79,10 @@ export const startOf = (r: Pick<MoveRow, "start">): MoveStart | null => {
 /** `away` as stored: the view plus how far this machine's copy of the conversation is. */
 export interface AwayRow extends MoveAway {
   readonly seq: number;
+  /** Its settings, queue and jobs there as last seen, with what was set here and has gone there. */
+  readonly thread?: MoveThreadNow;
+  /** The artifacts both machines had after the last look. */
+  readonly artifacts?: ReadonlyArray<MoveArtifactMark>;
 }
 export const awayOf = (r: Pick<MoveRow, "away">): AwayRow | null => {
   try {

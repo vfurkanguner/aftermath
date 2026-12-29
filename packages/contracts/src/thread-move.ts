@@ -1,9 +1,11 @@
 import { Rpc, RpcGroup } from "effect/rpc";
 import { Schema } from "effect";
 import { BOARD_COLUMNS } from "./board.js";
-import { AgentId, MovePeer, PermissionMode, SANDBOX_MODES, THREAD_ORIGINS } from "./domain.js";
+import { AgentId, EffortLevel, MovePeer, PermissionMode, SANDBOX_MODES, Thread, THREAD_ORIGINS } from "./domain.js";
+import { ARTIFACT_MAX_FILES, Artifact, ArtifactVersion } from "./artifacts.js";
 import { DbError, NotFound } from "./errors.js";
 import { ApprovalAnswer, ApprovalRequest } from "./events.js";
+import { AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design.md): an idle thread (with its sub-chats, its card,
@@ -258,8 +260,62 @@ export const MoveNews = Schema.Struct({
   seq: Schema.Number,
   more: Schema.Boolean,
   events: Schema.Array(Schema.Struct({ turnId: Schema.String, body: Schema.Unknown })),
+  /** `MoveThreadNow` and `MoveArtifactMark`s, decoded apart: what an app can't read of them never stops the rest. */
+  thread: Schema.optionalKey(Schema.Unknown),
+  artifacts: Schema.optionalKey(Schema.Unknown),
 });
 export type MoveNews = typeof MoveNews.Type;
+
+/** What can be set on a thread while it works on another machine. */
+export const MoveSettings = Schema.Struct({
+  title: Thread.fields.title,
+  agent: Thread.fields.agent,
+  model: Thread.fields.model,
+  effort: Thread.fields.effort,
+  permissionMode: Thread.fields.permissionMode,
+});
+export type MoveSettings = typeof MoveSettings.Type;
+
+/** The thread as the machine it works on has it now (`MoveNews`' `thread`): its settings, its queue and its jobs. */
+export const MoveThreadNow = Schema.Struct({
+  ...MoveSettings.fields,
+  queue: Thread.fields.queue,
+  queuePaused: Thread.fields.queuePaused,
+  queueResumesAt: Thread.fields.queueResumesAt,
+  switchesTo: Thread.fields.switchesTo,
+  backgroundJobs: Thread.fields.backgroundJobs,
+});
+export type MoveThreadNow = typeof MoveThreadNow.Type;
+
+/** What was changed here on a thread that works there, sent with the next message or as soon as that machine is reached. */
+export const MoveSettingsPatch = Schema.Struct({
+  title: Schema.optionalKey(Thread.fields.title),
+  agent: Schema.optionalKey(Thread.fields.agent),
+  model: Schema.optionalKey(Thread.fields.model),
+  /** null: the model's default. */
+  effort: Schema.optionalKey(Schema.NullOr(EffortLevel)),
+  permissionMode: Schema.optionalKey(Thread.fields.permissionMode),
+});
+export type MoveSettingsPatch = typeof MoveSettingsPatch.Type;
+
+/** An artifact's link, carried along so the other machine updates it instead of making a second one. */
+export const MoveArtifactShare = Schema.Struct({ shareId: Schema.String, url: Schema.String, version: Size, updatedMs: Schema.Number, notes: Schema.NullOr(Schema.String) });
+export type MoveArtifactShare = typeof MoveArtifactShare.Type;
+
+/** The newest version of an artifact on one machine, and its link (`MoveNews`' `artifacts`). */
+export const MoveArtifactMark = Schema.Struct({ id: Schema.String, version: Size, updatedMs: Schema.Number, share: Schema.NullOr(MoveArtifactShare) });
+export type MoveArtifactMark = typeof MoveArtifactMark.Type;
+
+/** One version of an artifact on its way between a thread's two machines: it keeps its id and number. */
+export const MoveArtifact = Schema.Struct({
+  artifact: Artifact,
+  version: ArtifactVersion,
+  files: Schema.Array(Schema.Struct({ path: Schema.String, bytes: Schema.Uint8ArrayFromBase64 })).check(Schema.isMaxLength(ARTIFACT_MAX_FILES)),
+});
+export type MoveArtifact = typeof MoveArtifact.Type;
+
+/** A file of a message sent to a thread on another machine: its id there, and here. */
+export const MoveSentFile = Schema.Struct({ id: Schema.String, as: Schema.String });
 
 /** One move as this machine's UI shows it (progress, then the outcome). */
 export const ThreadMoveView = Schema.Struct({
@@ -306,6 +362,7 @@ export const MOVE_REFUSALS = [
   "failed",
   "agent-signed-out",
   "host-old",
+  "no-agent",
 ] as const;
 export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
 
@@ -438,6 +495,7 @@ export const MOVE_COPY = {
     failed: "The move failed. Nothing changed on the source.",
     "agent-signed-out": "The thread's agent isn't signed in on the other machine. Sign in to its CLI there, then move again. Nothing was moved.",
     "host-old": "Aftermath on the other machine is too old for this. Update it, then try again.",
+    "no-agent": "That agent or model isn't available on the other machine. Pick another one.",
   } satisfies Record<MoveRefusal, string>,
   /** Sent to a thread that was working when it moved. */
   resume: "Continue where you left off.",
@@ -552,9 +610,16 @@ export const ThreadMoveRpcs = RpcGroup.make(
   }),
   /** A message for a thread that works on another machine, from the copy here. */
   Rpc.make("MessageMovedThread", {
-    payload: { threadId: Schema.String, text: Schema.String.check(Schema.isMaxLength(START_TEXT_MAX)) },
+    payload: {
+      threadId: Schema.String,
+      text: Schema.String.check(Schema.isMaxLength(START_TEXT_MAX)),
+      /** Files uploaded here: they go there with it. */
+      attachmentIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_ATTACHMENTS_PER_MESSAGE))),
+      /** Held back there until then (ISO). */
+      sendAt: Schema.optionalKey(Schema.String),
+    },
     success: Schema.Void,
-    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+    error: Schema.Union([NotFound, ThreadMoveRefused, AttachmentRejected, DbError]),
   }),
   /** Stops what a thread does on another machine, from the copy here. */
   Rpc.make("StopMovedThread", {

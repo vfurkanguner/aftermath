@@ -9,6 +9,7 @@
 // - a message sent while the host starts is lost, sent twice, or runs on this Mac;
 // - the thread starts before its agent is connected, or never starts after;
 // - what the thread does there is not seen here, a message or Stop does not reach it;
+// - a file, the permission mode or a page made there stays on one side only;
 // - it does not come back, or comes back without what was said there.
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
@@ -145,6 +146,41 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await expect(panel.getByTestId("queued-messages")).toHaveCount(0);
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
 
+  // A file goes there with its message, and shows here as this Mac's own.
+  await panel.getByTestId("attach-input").setInputFiles({ name: "data.json", mimeType: "application/json", buffer: Buffer.from('{ "hello": "world" }') });
+  await expect(panel.locator('[data-testid="attachment-chip"][data-state="ready"]')).toHaveCount(1, { timeout: UI_MS });
+  await panel.getByTestId("composer-input").fill("see-attachments");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel.getByTestId("message-assistant").last()).toContainText("Received data.json application/json 20B", { timeout: HOST_MS });
+  await expect(panel.getByTestId("message-file")).toHaveCount(1);
+  await panel.getByTestId("message-file-preview").click();
+  await expect(panel.getByTestId("message-file-preview-text")).toContainText('"hello": "world"', { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await shot(page, "7-file");
+
+  // The mode picked here holds there: an edit in its own folder is asked for now, which Auto does not.
+  await panel.getByTestId("permission-toggle").click();
+  await expect(panel.getByTestId("permission-toggle")).toHaveText("Ask", { timeout: UI_MS });
+  await panel.getByTestId("composer-input").fill("edit-inside");
+  await panel.getByTestId("composer-send").click();
+  await ask.getByTestId("approval-approve").click({ timeout: HOST_MS });
+  await expect(ask).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await expect(panel.getByTestId("permission-toggle")).toHaveText("Ask");
+
+  // A page made there opens here.
+  await panel.getByTestId("composer-input").fill("cloud-page");
+  await panel.getByTestId("composer-send").click();
+  await ask.getByTestId("approval-approve").click({ timeout: HOST_MS });
+  const made = panel.getByTestId("artifact-card");
+  await expect(made).toContainText("Slow tests", { timeout: HOST_MS });
+  await expect(made).toBeEnabled();
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await made.click();
+  await expect(page.getByTestId("artifact-view")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("artifact-view").frameLocator("iframe").getByText("Version one")).toBeVisible({ timeout: UI_MS });
+  await shot(page, "7-page");
+
   // Back on this Mac, with everything said there.
   await panel.getByTestId("thread-runs-there").click();
   await page.getByTestId("thread-move-bring-back").click();
@@ -155,7 +191,7 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("composer-send").click();
   await expect(panel).toContainText("You said: echo Now here", { timeout: HOST_MS });
   // The line about the move sits in the turn before: no empty message, nothing left working.
-  await expect(panel.getByTestId("message-user")).toHaveCount(7);
+  await expect(panel.getByTestId("message-user")).toHaveCount(10);
   await shot(page, "8-back");
 });
 

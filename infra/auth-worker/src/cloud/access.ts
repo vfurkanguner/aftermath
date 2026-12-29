@@ -1,6 +1,7 @@
 import type { Ctx } from "../context.js";
 import type { D1Database } from "../env.js";
 import { json } from "../http.js";
+import { sha256b64url } from "../jose.js";
 
 import {
   decodePermissions,
@@ -86,6 +87,17 @@ export const membersOf = async (db: D1Database, owner: Owner): Promise<MemberGra
     const permissions = decodePermissions(r.permissions);
     return { accountId: r.account_id, role: roleOf(permissions), permissions };
   });
+};
+
+const CONTROL_TOKEN = /^Bearer ([A-Za-z0-9_-]{20,100})$/;
+
+/** The managed host whose control token the request carries; null: none, or one being removed. */
+export const hostByToken = async (ctx: Ctx): Promise<{ id: string; owner_kind: "account" | "team"; owner_id: string } | null> => {
+  const match = CONTROL_TOKEN.exec(ctx.request.headers.get("authorization") ?? "");
+  if (match === null) return null;
+  return ctx.env.DB.prepare("SELECT id, owner_kind, owner_id FROM cloud_hosts WHERE control_hash = ? AND state <> 'removing'")
+    .bind(await sha256b64url(match[1]!))
+    .first();
 };
 
 const BODY_MAX = 32_768;

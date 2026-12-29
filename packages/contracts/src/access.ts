@@ -3,6 +3,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 import { AccessRemoved, DbError, NotFound } from "./errors.js";
 import type { AftermathRpcs } from "./rpc.js";
 import { PROJECT_PERMISSIONS } from "./team-permissions.js";
+import { ThreadMoveRefused } from "./thread-move.js";
 
 export { AccessRemoved } from "./errors.js";
 
@@ -278,10 +279,11 @@ export const AccessRpcs = RpcGroup.make(
 /**
  * The guard on every RPC (one middleware over the served group): reads the caller (this Mac's own
  * window, or a paired device) and the tag's class. Its failures are part of every RPC's errors, so
- * a client decodes them on any tag.
+ * a client decodes them on any tag. `ThreadMoveRefused`: the thread works on another machine, which
+ * could not be reached to do it there.
  */
 export class AccessGuard extends RpcMiddleware.Service<AccessGuard>()("aftermath/AccessGuard", {
-  error: Schema.Union([NotFound, AccessRemoved]),
+  error: Schema.Union([NotFound, AccessRemoved, ThreadMoveRefused]),
 }) {}
 
 // ---------------------------------------------------------------- the table

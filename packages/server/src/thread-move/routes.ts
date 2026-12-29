@@ -110,6 +110,8 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
           if (id !== undefined && rest === undefined && method === "GET") return caller.value.isOwner ? answer(yield* r.inStatus(id, afterOf(url))) : HttpServerResponse.empty({ status: 404 });
           if (id !== undefined && rest === "import" && method === "POST") return caller.value.isOwner ? answer(yield* r.inImport(id)) : HttpServerResponse.empty({ status: 404 });
           if (id !== undefined && rest === "message" && method === "POST") return answer(yield* r.inMessage(caller.value, id, yield* body()));
+          if (id !== undefined && rest === "artifact" && method === "GET") return answer(yield* r.inArtifact(caller.value, id, (url.searchParams.get("artifact") ?? "").slice(0, 64), Number(url.searchParams.get("version"))));
+          if (id !== undefined && rest === "artifact" && method === "POST") return answer(yield* r.inArtifactPut(caller.value, id, yield* body()));
           if (id !== undefined && rest === "commit" && method === "POST") return answer(yield* r.inCommit(caller.value, id));
           if (id !== undefined && rest === "abort" && method === "POST") return answer(yield* r.inAbort(caller.value, id));
           if (id !== undefined && rest !== undefined && isMovePartName(rest) && method === "PUT") {

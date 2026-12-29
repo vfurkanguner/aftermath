@@ -7,7 +7,6 @@ import {
   ACCOUNT_KINDS,
   Actor,
   EventBody,
-  MEDIA_TYPES,
   MOVE_COPY,
   type MovePeer,
   type MoveRefusal,
@@ -28,7 +27,7 @@ import * as Moves from "../db/thread-moves.js";
 import { type Applied, applyBundle, makeRepo, MoveGitRefused, repoIdentity, rollbackApply } from "../git/move.js";
 import { rankAt } from "../kanban/ranks.js";
 import { boundFileName } from "../media/attachment-store.js";
-import { SNIFF_BYTES, sniffHead } from "../media/sniff.js";
+import { classifyHead, SNIFF_BYTES } from "../media/sniff.js";
 import { partPath, removeStaging, stagingDir } from "./staging.js";
 
 /*
@@ -82,6 +81,8 @@ export interface Imported {
   readonly startSeq?: number;
   /** Those attachments' ids here → on the source, which has them already. */
   readonly sentIds?: Readonly<Record<string, string>>;
+  /** The last messages the source sent, by its own key: one sent again after a lost answer is not said twice. */
+  readonly said?: ReadonlyArray<string>;
 }
 
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
@@ -277,12 +278,11 @@ export const importBundle = (
             await handle.close();
           }
         });
-        const sniffed = yield* Effect.promise(() => sniffHead(head));
-        if (sniffed === null) continue;
+        const sniffed = yield* Effect.promise(() => classifyHead(head, a.name, a.size > head.byteLength));
         const id = attachmentIds.get(a.id)!;
         const threadId = a.threadId === null ? null : (threadIds.get(a.threadId) ?? null);
         // A sent one goes into its thread's folder (the only part its sandboxed turns may read).
-        const flatName = `${id}.${MEDIA_TYPES[sniffed.mime]}`;
+        const flatName = `${id}.${sniffed.ext}`;
         const fileName = threadId === null ? flatName : boundFileName(threadId, flatName);
         const to = join(deps.attachmentsDir, fileName);
         yield* Effect.promise(() => mkdir(dirname(to), { recursive: true, mode: 0o700 }).then(() => copyFile(from, to)));

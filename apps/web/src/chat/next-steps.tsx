@@ -18,7 +18,9 @@ import { composerSuggestion } from "./suggestion";
  */
 export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView }) {
   const enabled = useAppSettings()?.chat.suggestNext ?? true;
-  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
+  const move = useThreadMeta(threadId)?.move;
+  // On its way: nobody to answer yet.
+  const elsewhere = move !== undefined && move.state !== "moved";
   // One string for what is shown, so the thread's other events never render this again.
   const shown = useThreadSelector(
     threadId,

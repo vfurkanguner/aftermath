@@ -259,7 +259,6 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   isDraft,
   draftProjectId,
   machine,
-  fixed,
   draftWorktree,
   draftHasSideTerminal,
   starting,
@@ -275,8 +274,6 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   draftProjectId: string | null;
   /** Where a new thread starts, or where a thread that went elsewhere runs; null: on this machine. */
   machine: ReactNode;
-  /** The thread runs elsewhere: its access stays as it is. */
-  fixed: boolean;
   draftWorktree: boolean;
   draftHasSideTerminal: boolean;
   starting: boolean;
@@ -306,7 +303,6 @@ export const ComposerModeControls = memo(function ComposerModeControls({
         title={`${MODE_HINT[mode]} ${formatShortcut("choose-access")}`}
         aria-keyshortcuts={ariaShortcut("choose-access")}
         className={cn(UNDER_CLASS, "shrink-0")}
-        disabled={fixed}
         onClick={onToggleMode}
       >
           {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}

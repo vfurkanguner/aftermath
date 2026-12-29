@@ -65,6 +65,8 @@ import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
 import { makeRemoteDialer } from "./remote/dialer.js";
 import { nodeDirectNet } from "./remote/direct/net.js";
+import { hostShareRequest } from "./auth/account-client.js";
+import type { Elsewhere } from "./remote/access-guard.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
 import { isHiddenFrom } from "./db/remote-grants.js";
@@ -870,8 +872,10 @@ export const startServer = (
     });
     yield* artifacts.sweep;
     const designStickies = makeDesignStickies({ sql: Context.get(db, SqlClient.SqlClient), artifacts });
-    // Shared by link through the signed-in account; links whose artifact went with its project are ended.
-    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, stickies: designStickies, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
+    const shareToken = controlToken();
+    const shareAsHost = shareToken === undefined || opts.authUrl === undefined ? undefined : hostShareRequest(opts.authUrl, shareToken);
+    // Shared by link through the signed-in account (a cloud host's: its owner's); links whose artifact went with its project are ended.
+    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, stickies: designStickies, request: (...args) => Context.get(auth, AuthService).shareRequest(...args).pipe(Effect.flatMap((r) => (r === undefined && shareAsHost !== undefined ? Effect.promise(() => shareAsHost(...args)) : Effect.succeed(r)))) });
     yield* artifactShares.sweep.pipe(Effect.forkIn(scope));
     // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
     const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
@@ -975,7 +979,8 @@ export const startServer = (
     const access = yield* Layer.buildWithScope(accessRegistryLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
       Effect.onError(() => close),
     );
-    const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs });
+    let elsewhere: Elsewhere | undefined;
+    const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs, elsewhere: () => elsewhere });
     // Task 12: the capability routes and the device panel ask the caller's grants here.
     const capAccess = yield* Layer.buildWithScope(
       capAccessLayer({ checkDelayMs: opts.testAccessCheckDelayMs }).pipe(Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(db))),
@@ -1381,10 +1386,13 @@ export const startServer = (
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,
         boardChanged: (projectId) => Context.get(kanban, KanbanEngine).changed(projectId),
+        artifacts,
+        turnEnded: designComments.ended,
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    elsewhere = Context.get(threadMove, ThreadMoveService).elsewhere;
     receivingThread = Context.get(threadMove, ThreadMoveService).receiving;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).

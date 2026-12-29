@@ -24,6 +24,8 @@ export interface PeerHttp {
   readonly download: (path: string, sink: (res: IncomingMessage) => Promise<void>) => Promise<number>;
   /** A PUT of `file` from `offset` to its end; the status and JSON body. Rejects on a transport failure. */
   readonly upload: (path: string, file: string, offset: number, length: number) => Promise<{ readonly status: number; readonly body: unknown }>;
+  /** One RPC there, payload and exit as the wire has them. Rejects on a transport failure. */
+  readonly rpc: HostLink["request"];
   /** Lets the link go (the move holds it while it runs). */
   readonly release: () => void;
 }
@@ -58,7 +60,7 @@ const readJson = (res: IncomingMessage): Promise<unknown> =>
     res.once("aborted", () => resolve(null));
   });
 
-export const makePeerHttp = (target: RequestTarget, who: { readonly name: string; readonly hostId: string }, release: () => void): PeerHttp => {
+export const makePeerHttp = (target: RequestTarget, who: { readonly name: string; readonly hostId: string }, release: () => void, rpc: HostLink["request"]): PeerHttp => {
   const send = (method: string, path: string, headers: Record<string, string>, onReq: (req: ReturnType<typeof httpRequest>) => void) =>
     new Promise<IncomingMessage>((resolve, reject) => {
       const req = httpRequest({ method, path, host: target.host, ...(target.port === undefined ? {} : { port: target.port }), agent: target.agent, headers: { ...target.headers(method, path), ...headers } });
@@ -98,6 +100,7 @@ export const makePeerHttp = (target: RequestTarget, who: { readonly name: string
       });
       return { status: res.statusCode ?? 0, body: await readJson(res) };
     },
+    rpc,
     release,
   };
 };
@@ -111,7 +114,7 @@ export const peerOverLink = (link: HostLink): Effect.Effect<PeerHttp | null> =>
       release();
       return null;
     }
-    return makePeerHttp({ agent: link.agent, headers: link.signedHeaders, host: "remote" }, { name: link.hostName, hostId: link.hostId }, release);
+    return makePeerHttp({ agent: link.agent, headers: link.signedHeaders, host: "remote" }, { name: link.hostName, hostId: link.hostId }, release, link.request);
   });
 
 /** Whether a link state means it will not come back without the user (never worth a retry). */

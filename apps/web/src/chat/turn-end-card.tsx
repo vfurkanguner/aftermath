@@ -202,8 +202,6 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
   /** Still closed: going on in place waits for the time. */
   const opensAt = at !== null && Date.parse(at) > now ? resetTime(at) : null;
   const waits = thread?.queueResumesAt !== undefined;
-  /** Only this Mac's own queue waits for a time. */
-  const elsewhere = thread?.move !== undefined;
   const offer = live && !waits && picked !== undefined;
   return (
     <EndCard
@@ -224,7 +222,7 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
           ) : null}
           {at === null || opensAt === null ? (
             <WaysOn threadId={threadId} turn={turn} second={offer} />
-          ) : elsewhere ? null : (
+          ) : (
             <Button
               data-testid="turn-continue-at"
               variant={offer ? "chip" : "primary"}

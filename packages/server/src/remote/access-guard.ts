@@ -8,9 +8,10 @@ import {
   OWN_UPLOAD_TAGS,
   projectPermissionFor,
   REMOTE_ACCESS,
+  type ThreadMoveRefused,
 } from "@aftermath/contracts";
 import { Deferred, Duration, Effect, Layer, Option } from "effect";
-import { RpcSchema } from "effect/rpc";
+import { type Rpc, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
@@ -75,7 +76,13 @@ export interface AccessGuardOptions {
    * its grant check, waits this long before its handler runs, so a test can ungrant meanwhile.
    */
   readonly checkDelayMs?: number | undefined;
+  /**
+   * Runs a call of the owner's about a thread that works on another machine over there instead of on
+   * the copy here (`ThreadMoveShape.elsewhere`); undefined until that service is up.
+   */
+  readonly elsewhere?: (() => Elsewhere | undefined) | undefined;
 }
+export type Elsewhere = <A, E, R>(rpc: Rpc.AnyWithProps, payload: unknown, here: Effect.Effect<A, E, R>) => Effect.Effect<A, E | NotFound | ThreadMoveRefused, R>;
 
 export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
   Layer.effect(
@@ -97,10 +104,13 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
       granted: (caller, projectId, need) => registry.isGranted(caller.accountId, caller.isOwner, projectId, need),
     };
 
-    return AccessGuard.of((effect, { rpc, payload }) =>
+    return AccessGuard.of((handler, { rpc, payload }) =>
       Effect.gen(function* () {
         const caller = yield* Effect.serviceOption(Caller);
         if (Option.isNone(caller)) return yield* Effect.die(new Error(NO_CALLER));
+        const elsewhere = options.elsewhere?.();
+        const owner = caller.value._tag === "Local" || (caller.value._tag === "Remote" && caller.value.remote.isOwner);
+        const effect = owner && elsewhere !== undefined ? elsewhere(rpc, payload, handler) : handler;
         if (caller.value._tag === "Local") return yield* effect;
         if (caller.value._tag === "Guest") return yield* guardGuest(caller.value.guest, rpc._tag, effect);
         const remote = caller.value.remote;

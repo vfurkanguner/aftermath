@@ -25,8 +25,15 @@ import {
   ThreadMoveRefused,
   type ThreadMoveView,
   ApprovalAnswer,
+  type AttachmentRejected,
+  type MoveSettings,
+  MoveSettingsPatch,
+  MoveSentFile,
+  MoveThreadNow,
+  type QueuedMessage,
+  type Thread,
 } from "@aftermath/contracts";
-import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schema, type Scope, Stream, SubscriptionRef } from "effect";
+import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schema, type Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -36,13 +43,16 @@ import * as Moves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import { repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
+import type { Elsewhere } from "../remote/access-guard.js";
 import type { RemoteCaller } from "../remote/signing.js";
+import { type ArtifactCopies, decodePost, encodeCopy, marksOf, syncArtifacts } from "./artifact-sync.js";
 import type { PeerHttp } from "./client.js";
 import { abortOut, accountRef, buildOut, claimOut, commitOut, keepUnsent, projectOut, resumedOut, type SourceDeps, type TargetProject } from "./source.js";
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
 import { AUTH_STATUS_TIMEOUT_MS } from "../accounts/account-cli.js";
 import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
 import { accountNamed, hasOwnConfig, loginInConfigDir } from "../accounts/named-account.js";
+import { callThere, LOOK_TAGS, sendFiles, SETTING_TAGS, settingsDiff, THERE_TAGS, withSettings } from "./there.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, findProject, type Imported, importBundle, remapIds, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -68,6 +78,16 @@ const decodeNews = (raw: unknown): Option.Option<MoveNews> => {
   return decodeWholeNews({ ...(raw as object), away: rest });
 };
 const decodeAnswer = Schema.decodeUnknownOption(ApprovalAnswer);
+const decodeThread = Schema.decodeUnknownOption(MoveThreadNow);
+const decodeSettings = Schema.decodeUnknownOption(MoveSettingsPatch);
+const decodeFiles = Schema.decodeUnknownOption(Schema.Array(MoveSentFile));
+const settingsOf = (t: Thread): MoveSettings => ({ title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, ...(t.effort === undefined ? {} : { effort: t.effort }) });
+/** Answers of `LOOK_TAGS` kept for while the machine sleeps, the oldest dropped first. */
+const LOOKED_MAX = 40;
+/** Keys of messages kept to tell one sent twice. */
+const SAID_MAX = 50;
+/** The same words this soon after an answer that never came are that message sent again. */
+const UNSURE_MS = 5 * 60_000;
 const decodeEvent = Schema.decodeUnknownOption(EventBody);
 const decodeRepo = Schema.decodeUnknownOption(ThreadBundleV1.fields.repo);
 /** A thread that just went is not looked for on a sleeping host yet. */
@@ -129,6 +149,9 @@ export interface MoveRoutes {
   readonly project: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   /** A message for a thread that came here, written where it came from. */
   readonly inMessage: (caller: RemoteCaller, moveId: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  /** A version of one of the thread's artifacts, and one made where it came from (`artifact-sync.ts`). */
+  readonly inArtifact: (caller: RemoteCaller, moveId: string, id: string, version: number) => Effect.Effect<MoveRouteAnswer>;
+  readonly inArtifactPut: (caller: RemoteCaller, moveId: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   /** AFT-644: whether a chat of `agent` can run here, on the account the source calls `account` (null: the default) (`{ signedIn }`), asked before a push claims anything. */
   readonly ready: (caller: RemoteCaller, agent: string, account?: string | null) => Effect.Effect<MoveRouteAnswer>;
   /** AFT-645: the agent's own sign-in here, started by the owner from another machine. */
@@ -146,12 +169,20 @@ export interface MoveToOptions {
   readonly home?: boolean;
 }
 
+export interface MessageExtras {
+  readonly attachmentIds?: ReadonlyArray<string>;
+  /** Held back in the queue there until then (ISO). */
+  readonly sendAt?: string;
+}
+
 export interface ThreadMoveShape {
   /** Pull: takes a paired host's idle thread; answers once the host froze it. */
   readonly continueHere: (hostId: string, threadId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
   /** Pull of a thread that was pushed (or pulled) from here: back from the machine it went to. */
   /** Sends a message to a thread that works on another machine. */
-  readonly message: (threadId: string, text: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
+  readonly message: (threadId: string, text: string, with_?: MessageExtras) => Effect.Effect<void, NotFound | ThreadMoveRefused | AttachmentRejected>;
+  /** Runs one of the owner's calls about such a thread there (`THERE_TAGS`, `LOOK_TAGS`), or here and then there (`SETTING_TAGS`). */
+  readonly elsewhere: Elsewhere;
   /** Stops what it does there. */
   readonly stop: (threadId: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   /** Answers what the thread asks there. */
@@ -195,6 +226,10 @@ export interface ThreadMoveConfig {
   readonly wake?: (hostId: string) => Effect.Effect<boolean>;
   /** A machine's name, one this one is not connected to yet too (a cloud host that is starting); null: not one of the person's. */
   readonly hostName?: (hostId: string) => Effect.Effect<string | null>;
+  /** The artifacts store, kept level with the machine a thread works on. */
+  readonly artifacts?: ArtifactCopies;
+  /** A turn that ended on the machine its thread works on. */
+  readonly turnEnded?: (turn: { readonly threadId: string; readonly turnId: string; readonly outcome: "completed" | "failed" | "interrupted" }) => Effect.Effect<void>;
 }
 
 const isSignInAgent = (v: unknown): v is SignInAgent => typeof v === "string" && (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(v);
@@ -248,6 +283,18 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       boardChanged: config.boardChanged,
       ...(config.managed === true && config.projectsFolder !== undefined ? { projectsFolder: config.projectsFolder } : {}),
     };
+    const lookLocks = new Map<string, Semaphore.Semaphore>();
+    const lookLock = (moveId: string) => {
+      let lock = lookLocks.get(moveId);
+      if (lock === undefined) lookLocks.set(moveId, (lock = Semaphore.makeUnsafe(1)));
+      return lock;
+    };
+    /** What each thread's row here was last told of there (`showThere`). */
+    const shownThere = new Map<string, string>();
+    /** `LOOK_TAGS` answers, by thread and call: the event they were read at, and the answer. */
+    const looked = new Map<string, { readonly seq: number; readonly value: unknown }>();
+    /** Messages queued here that the other machine won't take: not tried again until this one restarts. */
+    const stuck = new Set<string>();
     /** When each host was last woken for its finished work. */
     const wokenAt = new Map<string, number>();
     /** When a thread working elsewhere was last told something: what it does with it is looked for soon. */
@@ -507,7 +554,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* finalizeIn(targetDeps, imported);
           yield* Moves.update(moveId, "in", { state: "committed", error: null }, now()).pipe(withSql);
           yield* deliverStart(moveId);
-          yield* leaveCopy(manifest.threads[0]!.id);
+          yield* leaveCopy(manifest.threads[0]!.id, imported.rootThreadId);
           yield* audit("move-commit", null, { moveId, from: manifest.source.name });
           yield* dropStagingIn(config.dataDir, moveId);
           progress.delete(`in:${moveId}`);
@@ -517,17 +564,42 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
 
     const continueHere: ThreadMoveShape["continueHere"] = (hostId, threadId) => pullFrom(hostId, threadId, Effect.void);
 
+    /** Its links are this machine's again: the other one lets go of them, so removing its copy never ends one. */
+    const forgetShares = (moveId: string, hostId: string, threadId: string | null) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const shared = config.artifacts === undefined || threadId === null ? [] : (yield* config.artifacts.marks(threadId)).filter((m) => m.share != null);
+          const p = shared.length === 0 ? null : yield* config.peer(hostId);
+          if (p === null) return;
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          for (const { id } of shared) yield* tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/artifact`, { id, share: null })).pipe(Effect.timeout("30 seconds"), Effect.ignore);
+        }),
+      ).pipe(Effect.ignore);
+
     /**
      * A followed thread is back (`peerThreadId`: its id there): the copy that stood for it here goes
      * to the archive, so the list never shows both.
      */
-    const leaveCopy = (peerThreadId: string) =>
+    const leaveCopy = (peerThreadId: string, backAs: string) =>
       Effect.gen(function* () {
         const row = (yield* Moves.list()).find((r) => r.direction === "out" && r.follow && r.peerThreadId === peerThreadId && (r.state === "committed" || r.state === "done"));
         if (row === undefined) return;
+        // What it still made while the thread was on its way.
+        for (let tries = 0; tries < 3 && row.peerHostId !== null; tries++) {
+          if ((yield* lookAway(row.moveId, row.peerHostId)) !== null) break;
+          yield* sleep(BACKOFF_START_MS);
+        }
         yield* Moves.update(row.moveId, "out", { follow: false }, now());
-        if (row.threadId !== null) yield* Threads.setArchived(row.threadId, true);
+        yield* FiberMap.remove(runners, `follow:${row.moveId}`);
+        if (row.threadId !== null) {
+          yield* Threads.setArchived(row.threadId, true);
+          // What it made is the thread's that goes on.
+          yield* sql`UPDATE artifacts SET thread_id = ${backAs} WHERE thread_id = ${row.threadId}`;
+          yield* showThere(row.threadId, undefined);
+        }
         yield* config.chat.workspaceChanged;
+        // Only once nothing looks there any more: a look would take the links from here too.
+        if (row.peerHostId !== null) yield* forgetShares(row.moveId, row.peerHostId, backAs);
       }).pipe(withSql, Effect.ignore);
 
     /** `running`: what it is doing there is cut at its next step and goes on here. */
@@ -535,6 +607,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       Effect.gen(function* () {
         const gone = yield* Moves.goneOutOf(threadId).pipe(withSql);
         if (gone === null || gone.peerHostId === null || gone.peerThreadId === null) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        const hostId = gone.peerHostId;
+        // Awake first: its last pages and drawings, and what was set here, are level before it goes.
+        yield* Effect.scoped(awakePeer(hostId).pipe(Effect.andThen(lookAway(gone.moveId, hostId))));
         // The worktree kept here until the other machine's first turn would hold the branch's name:
         // everything in it is there, so it goes now, as it does after that turn.
         return yield* pullFrom(gone.peerHostId, gone.peerThreadId, resumedOut(sourceDeps, gone.moveId).pipe(Effect.asVoid), running);
@@ -653,16 +728,42 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         return Option.isSome(a) && a.value.status === 200 && (a.value.body as { signedIn?: unknown } | null)?.signedIn === false;
       });
 
-    /** Messages queued here after the bundle was made go after it. One with attachments can't: it stays in the queue. */
+    /** Files that went there are the thread's: not pending ones, which expire. */
+    const keepFiles = (threadId: string, ids: ReadonlyArray<string>) =>
+      ids.length === 0 ? Effect.void : sql`UPDATE attachments SET thread_id = ${threadId} WHERE thread_id IS NULL AND id IN ${sql.in([...ids])}`.pipe(Effect.orDie, Effect.asVoid);
+
+    /** Messages queued here after the bundle was made go after it. */
     const sendLeft = (moveId: string, peer: PeerHttp) =>
       Effect.gen(function* () {
-        const threadId = (yield* Moves.get(moveId, "out"))?.threadId ?? null;
-        if (threadId === null) return;
+        const row = yield* Moves.get(moveId, "out");
+        const threadId = row?.threadId ?? null;
+        if (row === null || threadId === null) return;
         for (const q of yield* Queued.list(threadId)) {
-          if (q.attachments.length > 0) continue;
-          const answer = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/message`, { text: q.text, late: true })).pipe(Effect.option);
-          if (Option.isNone(answer) || answer.value.status !== 204) return;
-          yield* Queued.remove(threadId, q.id);
+          // It would run there as the owner's: a guest's words stay in the queue here.
+          if (q.actor !== undefined && !q.actorIsOwner) stuck.add(q.id);
+          if (stuck.has(q.id)) continue;
+          const ids = q.attachments.map((a) => a.id);
+          // Not before a look tells that it takes files with a message (`thread`).
+          const seen = Moves.awayOf(row);
+          if (ids.length > 0 && seen?.thread === undefined) {
+            // Not looked yet: what follows waits behind it, in order.
+            if (seen === null) return;
+            continue;
+          }
+          const attachments = yield* sendFiles(peer, config.attachmentsDir, ids).pipe(
+            // It won't take that file: the message stays in the queue here, to be edited or removed.
+            Effect.catchTag("AttachmentRejected", () => Effect.sync(() => (stuck.add(q.id), null))),
+          );
+          if (attachments === null) continue;
+          // Taken back or removed while its files went.
+          if (!(yield* Queued.list(threadId)).some((now_) => now_.id === q.id)) continue;
+          const gone = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/message`, { text: q.text, attachments, late: true, key: q.id })).pipe(
+            Effect.timeout("60 seconds"),
+            Effect.option,
+            Effect.tap((a) => (Option.isSome(a) && a.value.status === 204 ? keepFiles(threadId, ids).pipe(Effect.andThen(Queued.remove(threadId, q.id))) : Effect.void)),
+            Effect.uninterruptible,
+          );
+          if (Option.isNone(gone) || gone.value.status !== 204) return;
           yield* config.chat.workspaceChanged;
         }
       }).pipe(withSql, Effect.catchCause(() => Effect.void));
@@ -677,16 +778,84 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         ),
       ).pipe(Effect.andThen(sendLeft(moveId, peer)), Effect.andThen(FiberMap.run(runners, `follow:${moveId}`, follow(moveId, hostId), { onlyIfMissing: true })), Effect.asVoid);
 
-    /** One look at the thread there: its news goes into the read-only copy here. Null: not reachable. */
-    const lookAway = (moveId: string, hostId: string) =>
+    /** Its row here shows what it has queued and running there. */
+    const showThere = (threadId: string, t: MoveThreadNow | undefined) =>
+      Effect.suspend(() => {
+        const key = t === undefined ? undefined : JSON.stringify([t.queue, t.queuePaused, t.queueResumesAt, t.switchesTo, t.backgroundJobs]);
+        if (shownThere.get(threadId) === key) return Effect.void;
+        if (t === undefined || key === undefined) shownThere.delete(threadId);
+        else shownThere.set(threadId, key);
+        return config.chat.setAwayView(threadId, t === undefined ? null : { queue: t.queue, queuePaused: t.queuePaused, queueResumesAt: t.queueResumesAt, switchesTo: t.switchesTo, backgroundJobs: t.backgroundJobs });
+      });
+
+    /** Writes settings into the copy here, whatever this machine makes of them. */
+    const writeHere = (threadId: string, patch: MoveSettingsPatch) =>
+      Effect.gen(function* () {
+        const now_ = settingsOf(yield* config.chat.threadNow(threadId));
+        const next = withSettings(now_, patch);
+        const effort = next.effort ?? null;
+        if (next.agent !== now_.agent) {
+          const { id: accountId } = yield* accountNamed(config.accounts, next.agent, null);
+          yield* Threads.switchAgent(threadId, { agent: next.agent, model: next.model, effort, accountId, pending: { fromAgent: now_.agent, fromModel: now_.model } });
+        } else if (next.model !== now_.model || next.effort !== now_.effort) yield* Threads.setModel(threadId, next.model, effort);
+        if (next.permissionMode !== now_.permissionMode) yield* Threads.setPermissionMode(threadId, next.permissionMode);
+        if (next.title !== now_.title) yield* Threads.rename(threadId, next.title);
+        yield* config.chat.workspaceChanged;
+      }).pipe(withSql);
+
+    /** The settings it left with: what was set here before the first look is told from what was not. */
+    const leftWith = (row: Moves.MoveRow): MoveSettings | undefined => {
+      const t = loadManifest(row)?.threads[0];
+      return t === undefined ? undefined : { title: t.title, agent: t.agent, model: t.model, permissionMode: t.permissionMode, ...(t.effort === undefined ? {} : { effort: t.effort }) };
+    };
+    /**
+     * The thread's settings on both machines: what changed there since the last look (`base`) is
+     * written here, what was changed here goes there. Refused there: it is put back here.
+     */
+    const levelSettings = (moveId: string, threadId: string, base: MoveSettings | undefined, there: MoveThreadNow, p: PeerHttp) =>
+      Effect.gen(function* () {
+        const local = settingsOf(yield* config.chat.threadNow(threadId));
+        const ours = base === undefined ? null : settingsDiff(base, local);
+        const theirs = settingsDiff(base ?? local, there);
+        const take = Object.fromEntries(Object.entries(theirs ?? {}).filter(([k]) => ours === null || !(k in ours))) as MoveSettingsPatch;
+        if (Object.keys(take).length > 0) yield* writeHere(threadId, take);
+        const mine = withSettings(local, take);
+        const pending = ours === null ? null : settingsDiff(there, mine);
+        if (pending === null) return { thread: there };
+        const answer = yield* tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/message`, { settings: pending })).pipe(Effect.timeout("60 seconds"), Effect.option);
+        if (Option.isSome(answer) && answer.value.status === 204) return { thread: withSettings(there, pending) };
+        if (Option.isNone(answer) || answer.value.status !== 409) return { thread: there };
+        yield* writeHere(threadId, settingsDiff(mine, there) ?? {});
+        return { thread: there, refused: reasonOf(answer.value.body) };
+      });
+
+    /** What was mirrored of a turn, for what waits for it here: its files' rows, a design's comment. */
+    const mirrored = (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>) =>
+      Effect.forEach(
+        events,
+        ({ turnId, body }) => {
+          // It did arrive: the same words again are meant.
+          if (body.type === "user-message" && unsure.get(threadId)?.text === body.text) unsure.delete(threadId);
+          if (body.type === "user-message" && (body.attachments?.length ?? 0) > 0)
+            return sql`UPDATE attachments SET thread_id = ${threadId}, turn_id = ${turnId} WHERE id IN ${sql.in(body.attachments!.map((a) => a.id))}`;
+          const outcome = body.type === "turn-completed" ? "completed" : body.type === "turn-failed" ? "failed" : body.type === "turn-interrupted" ? "interrupted" : null;
+          return outcome === null || config.turnEnded === undefined ? Effect.void : config.turnEnded({ threadId, turnId, outcome });
+        },
+        { discard: true },
+      ).pipe(Effect.catchCause(() => Effect.void));
+
+    /** One look at the thread there: its news goes into the read-only copy here, and both are brought level. Null: not reachable. */
+    const lookAway = (moveId: string, hostId: string): Effect.Effect<{ readonly away: MoveNews["away"]; readonly refused?: MoveRefusal } | null> =>
       Effect.scoped(
         Effect.gen(function* () {
           const p = yield* config.peer(hostId);
           if (p === null) return null;
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          let why: MoveRefusal | undefined;
           for (;;) {
             const row = yield* Moves.get(moveId, "out").pipe(withSql);
             if (row === null || row.threadId === null) return null;
+            const threadId = row.threadId;
             const seen = Moves.awayOf(row);
             const answer = yield* tryPromise(() => p.json("GET", `/thread-move/in/${moveId}?after=${seen?.seq ?? 0}`)).pipe(Effect.timeout("60 seconds"), Effect.option);
             if (Option.isNone(answer) || answer.value.status !== 200) return null;
@@ -694,24 +863,63 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             if (body?.resumed === true && !row.worktreeRemoved) yield* resumedOut(sourceDeps, moveId);
             const news = Option.getOrNull(decodeNews(body?.news));
             if (news === null) return null;
-            const next = JSON.stringify({ ...news.away, seq: news.seq });
+            const there = Option.getOrNull(decodeThread(news.thread));
+            const settled = there === null ? null : yield* levelSettings(moveId, threadId, seen?.thread ?? leftWith(row), there, p);
+            why = (settled !== null && "refused" in settled ? settled.refused : undefined) ?? why;
+            const thread = settled?.thread ?? seen?.thread;
+            const theirs = marksOf(news.artifacts);
+            // Before the turns that name them: a card in the chat opens at once.
+            const artifacts =
+              config.artifacts === undefined || theirs === null
+                ? seen?.artifacts
+                : yield* Effect.flatMap(sql<{ projectId: string }>`SELECT project_id AS "projectId" FROM threads WHERE id = ${threadId}`, ([t]) =>
+                    t === undefined ? Effect.succeed(seen?.artifacts ?? []) : syncArtifacts({ artifacts: config.artifacts!, peer: p, moveId, threadId, projectId: t.projectId, base: seen?.artifacts ?? [], theirs }),
+                  );
+            const next = JSON.stringify({ ...news.away, seq: news.seq, ...(thread === undefined ? {} : { thread }), ...(artifacts === undefined ? {} : { artifacts }) });
             if (next !== row.away) {
               const events = news.events.flatMap((e) => Option.match(decodeEvent(e.body), { onNone: () => [], onSome: (b) => [{ turnId: e.turnId, body: b }] }));
-              yield* config.chat.mirrorMoved(row.threadId, events, Moves.update(moveId, "out", { away: next }, now()).pipe(withSql));
+              // Whole: cut half way, the next look would add the same turns again.
+              yield* config.chat.mirrorMoved(threadId, events, Moves.update(moveId, "out", { away: next }, now()).pipe(withSql)).pipe(Effect.andThen(mirrored(threadId, events)), Effect.uninterruptible);
               yield* publish;
             }
-            if (!news.more) return news.away;
+            yield* showThere(threadId, thread);
+            if (!news.more) return { away: news.away, ...(why === undefined ? {} : { refused: why }) };
           }
         }),
-      ).pipe(Effect.catchCause(() => Effect.succeed(null)));
+      ).pipe(
+        Effect.catchCause(() => Effect.succeed(null)),
+        // Two at once would add the same turns twice.
+        lookLock(moveId).withPermits(1),
+      );
+
+    /** Looks again at once, and often for a while. */
+    const lookSoon = (gone: Moves.MoveRow) =>
+      Effect.gen(function* () {
+        toldAt.set(gone.moveId, now());
+        if (!gone.follow || gone.peerHostId === null) return;
+        yield* FiberMap.remove(runners, `follow:${gone.moveId}`);
+        yield* FiberMap.run(runners, `follow:${gone.moveId}`, follow(gone.moveId, gone.peerHostId));
+      });
 
     /** Follows a thread until it is back here or its copy is deleted; brings it back once done, when asked to. */
     const follow = (moveId: string, hostId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
+        // As last seen, until the first look.
+        const known = yield* Moves.get(moveId, "out").pipe(withSql);
+        if (known?.follow === true && known.threadId !== null) yield* showThere(known.threadId, Moves.awayOf(known)?.thread);
         for (;;) {
-          const away = yield* lookAway(moveId, hostId);
+          const away = (yield* lookAway(moveId, hostId))?.away ?? null;
           const row = yield* Moves.get(moveId, "out").pipe(withSql);
           if (row === null || !row.follow || row.threadId === null || (row.state !== "committed" && row.state !== "done")) return;
+          if (away !== null && (yield* Queued.list(row.threadId).pipe(withSql)).some((q) => !stuck.has(q.id)))
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const p = yield* config.peer(hostId);
+                if (p === null) return;
+                yield* Effect.addFinalizer(() => Effect.sync(p.release));
+                yield* sendLeft(moveId, p);
+              }),
+            ).pipe(Effect.ignore);
           if (row.home && away !== null && (away.state === "done" || away.state === "failed")) {
             const back = yield* bringBack(row.threadId, false).pipe(Effect.result);
             // Gone again meanwhile, or at work: asked once more later. Anything else is the person's to see.
@@ -935,27 +1143,132 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         }),
       );
 
+    /** A thread that works on another machine: its move, and who has it. */
+    const workingThere = (threadId: string) =>
+      Effect.gen(function* () {
+        const gone = yield* Moves.goneOutOf(threadId).pipe(withSql);
+        if (gone === null || gone.peerHostId === null) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        return { ...gone, peerHostId: gone.peerHostId };
+      });
+    const post = (p: PeerHttp, gone: Moves.MoveRow, body: unknown) =>
+      tryPromise(() => p.json("POST", `/thread-move/in/${gone.moveId}/message`, body)).pipe(
+        Effect.mapError(() => refused("offline")),
+        Effect.flatMap((a) => (a.status === 204 ? Effect.void : Effect.fail(refused(a.status === 404 ? "host-old" : reasonOf(a.body))))),
+      );
+
     /** Tells the machine a thread went to (`/message` there). */
-    const tellThere = (threadId: string, body: { readonly text: string } | { readonly stop: true } | { readonly answer: ApprovalAnswer }) =>
+    const tellThere = (threadId: string, body: { readonly stop: true } | { readonly answer: ApprovalAnswer }) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const gone = yield* Moves.goneOutOf(threadId).pipe(withSql);
-          if (gone === null || gone.peerHostId === null) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
-          const p = yield* awakePeer(gone.peerHostId);
-          const answer = yield* tryPromise(() => p.json("POST", `/thread-move/in/${gone.moveId}/message`, body)).pipe(Effect.mapError(() => refused("offline")));
-          if (answer.status !== 204) return yield* Effect.fail(refused(answer.status === 404 ? "host-old" : reasonOf(answer.body)));
+          const gone = yield* workingThere(threadId);
+          yield* post(yield* awakePeer(gone.peerHostId), gone, body);
           // Its copy shows it, and what follows, at once.
-          toldAt.set(gone.moveId, now());
-          if (gone.follow) {
-            yield* FiberMap.remove(runners, `follow:${gone.moveId}`);
-            yield* FiberMap.run(runners, `follow:${gone.moveId}`, follow(gone.moveId, gone.peerHostId));
-          }
+          yield* lookSoon(gone);
         }),
       );
 
-    const message: ThreadMoveShape["message"] = (threadId, text) => tellThere(threadId, { text });
+    /** The last message whose answer never came, by thread. */
+    const unsure = new Map<string, { readonly same: string; readonly text: string; readonly key: string; readonly at: number }>();
+    const message: ThreadMoveShape["message"] = (threadId, text, { attachmentIds = [], sendAt } = {}) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const gone = yield* workingThere(threadId);
+          // Read before the look below: that one may bring the message whose answer got lost.
+          const last = unsure.get(threadId);
+          const p = yield* awakePeer(gone.peerHostId);
+          // Its agent, model and access as picked here, and what was drawn here, get there first.
+          const look = yield* lookAway(gone.moveId, gone.peerHostId);
+          if (look?.refused !== undefined) return yield* Effect.fail(refused(look.refused));
+          const base = Moves.awayOf((yield* Moves.get(gone.moveId, "out").pipe(withSql)) ?? gone)?.thread;
+          // One from before files and times would send the words without them.
+          const left = leftWith(gone);
+          const local = settingsOf(yield* config.chat.threadNow(threadId));
+          const changed = left !== undefined && settingsDiff({ ...left, title: local.title }, local) !== null;
+          if (base === undefined && (attachmentIds.length > 0 || sendAt !== undefined || changed)) return yield* Effect.fail(refused(look === null ? "offline" : "host-old"));
+          const attachments = yield* sendFiles(p, config.attachmentsDir, attachmentIds).pipe(withSql);
+          if (base !== undefined && settingsDiff(base, settingsOf(yield* config.chat.threadNow(threadId))) !== null) return yield* Effect.fail(refused("offline"));
+          // Sent again after an answer that got lost: the same key, so it is said once.
+          const same = JSON.stringify([text, attachmentIds, sendAt]);
+          const key = last?.same === same && now() - last.at < UNSURE_MS ? last.key : randomUUID();
+          unsure.set(threadId, { same, text, key, at: now() });
+          yield* post(p, gone, { text, attachments, key, ...(sendAt === undefined ? {} : { sendAt }) }).pipe(
+            Effect.tapError((e) => Effect.sync(() => void (e.reason === "offline" ? undefined : unsure.delete(threadId)))),
+          );
+          unsure.delete(threadId);
+          yield* keepFiles(threadId, attachmentIds);
+          yield* lookSoon(gone);
+        }),
+      );
     const stop: ThreadMoveShape["stop"] = (threadId) => tellThere(threadId, { stop: true });
     const answer: ThreadMoveShape["answer"] = (threadId, given) => tellThere(threadId, { answer: given });
+
+    /** A queued message taken back to be edited: its files are this machine's own. */
+    const filesHere = (gone: Moves.MoveRow, taken: QueuedMessage): QueuedMessage => ({
+      ...taken,
+      attachments: (Moves.awayOf(gone)?.thread?.queue ?? []).find((q) => q.id === taken.id)?.attachments ?? [],
+    });
+
+    const runThere = (rpc: Parameters<Elsewhere>[0], payload: { readonly threadId: string }, gone: Moves.MoveRow & { peerHostId: string; peerThreadId: string }) => {
+      const asked = { ...payload, threadId: gone.peerThreadId };
+      if (!LOOK_TAGS.has(rpc._tag))
+        return Effect.scoped(
+          Effect.gen(function* () {
+            const value = yield* callThere(yield* awakePeer(gone.peerHostId), rpc, asked);
+            // Its changes are others now.
+            for (const key of [...looked.keys()]) if (key.startsWith(`${gone.moveId} `)) looked.delete(key);
+            yield* lookSoon(gone);
+            return rpc._tag === "TakeQueuedMessage" ? filesHere(gone, value as QueuedMessage) : value;
+          }),
+        );
+      const key = `${gone.moveId} ${rpc._tag} ${JSON.stringify(payload)}`;
+      const away = Moves.awayOf(gone);
+      const kept = looked.get(key);
+      if (kept !== undefined && kept.seq === away?.seq && away.state !== "working") return Effect.succeed(kept.value);
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const p = yield* config.peer(gone.peerHostId);
+          if (p === null) return kept === undefined ? yield* Effect.fail(refused("offline")) : kept.value;
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          const value = yield* callThere(p, rpc, asked);
+          looked.delete(key);
+          looked.set(key, { seq: away?.seq ?? 0, value });
+          for (const old of [...looked.keys()].slice(0, Math.max(0, looked.size - LOOKED_MAX))) looked.delete(old);
+          return value;
+        }),
+      );
+    };
+
+    const elsewhere: Elsewhere = <A, E, R>(rpc: Parameters<Elsewhere>[0], payload: unknown, here: Effect.Effect<A, E, R>): Effect.Effect<A, E | NotFound | ThreadMoveRefused, R> => {
+      const sets = SETTING_TAGS.has(rpc._tag);
+      if (!sets && !THERE_TAGS.has(rpc._tag) && !LOOK_TAGS.has(rpc._tag)) return here;
+      const about = payload as { readonly threadId: string };
+      return Effect.gen(function* () {
+        if ((yield* Moves.threadMoveState(about.threadId).pipe(withSql)) !== "moved") return yield* here;
+        const gone = yield* Moves.goneOutOf(about.threadId).pipe(withSql);
+        if (gone === null || !gone.follow || gone.peerHostId === null || gone.peerThreadId === null) return yield* here;
+        // Still in the queue here: it did not go there yet.
+        if (rpc._tag === "TakeQueuedMessage" || rpc._tag === "RemoveQueuedMessage") {
+          const { id } = payload as { readonly id: string };
+          if ((yield* Queued.list(about.threadId).pipe(withSql)).some((q) => q.id === id)) return yield* here;
+        }
+        // Its answer has the shape of this RPC's own: `callThere` decoded it with the RPC's schemas.
+        if (!sets) return (yield* runThere(rpc, about, { ...gone, peerHostId: gone.peerHostId, peerThreadId: gone.peerThreadId }) as Effect.Effect<A, E | NotFound | ThreadMoveRefused>);
+        // A switch that waits for a turn's end there is this one's to change: the copy here shows neither yet.
+        if (rpc._tag === "SetThreadAgent" && Moves.awayOf(gone)?.thread?.switchesTo !== undefined) {
+          const { accountId: _here, ...pick } = payload as { readonly threadId: string; readonly accountId?: string };
+          yield* runThere(rpc, pick, { ...gone, peerHostId: gone.peerHostId, peerThreadId: gone.peerThreadId }) as Effect.Effect<unknown, E | NotFound | ThreadMoveRefused>;
+        }
+        // One from before this would go on as it was, while the copy here says otherwise.
+        const seen = Moves.awayOf(gone);
+        if (seen !== null && seen.thread === undefined) return yield* Effect.fail(refused("host-old"));
+        const set = yield* here;
+        yield* lookSoon(gone);
+        return set;
+      });
+    };
+    config.chat.routeAway((threadId, text, attachmentIds, sendAt) =>
+      message(threadId, text, { attachmentIds, ...(sendAt === undefined ? {} : { sendAt }) }).pipe(Effect.catchTag("ThreadMoveRefused", () => Effect.fail(new NotFound({ what: "machine", id: threadId })))),
+    );
 
     /** The host's HTTP; a cloud host that sleeps is woken for it. Refused when it stays away. */
     const awakePeer = (hostId: string): Effect.Effect<PeerHttp, NotFound | ThreadMoveRefused, Scope.Scope> =>
@@ -1045,8 +1358,34 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const known = e.body.attachments.filter((a) => sent[a.id] !== undefined);
           return [{ turnId: e.turnId, body: remapIds({ ...e.body, attachments: known }, new Map(Object.entries(sent))) }];
         });
-        return { away: yield* config.chat.awayState(threadId), seq: page.at(-1)?.seq ?? from, more: page.length === FOLLOW_PAGE, events } satisfies MoveNews;
+        const thread = yield* config.chat.threadNow(threadId).pipe(
+          Effect.map((t) => ({
+            ...settingsOf(t),
+            queue: t.queue?.map((q) => ({ ...q, attachments: q.attachments.flatMap((a) => (sent[a.id] === undefined ? [] : [{ ...a, id: sent[a.id]! }])) })),
+            queuePaused: t.queuePaused,
+            queueResumesAt: t.queueResumesAt,
+            switchesTo: t.switchesTo,
+            backgroundJobs: t.backgroundJobs,
+          })),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const artifacts = config.artifacts === undefined ? undefined : yield* config.artifacts.marks(threadId).pipe(Effect.orElseSucceed(() => undefined));
+        return { away: yield* config.chat.awayState(threadId), seq: page.at(-1)?.seq ?? from, more: page.length === FOLLOW_PAGE, events, ...(thread === undefined ? {} : { thread }), ...(artifacts === undefined ? {} : { artifacts }) } satisfies MoveNews;
       });
+
+    /** The thread a move brought here, while it is still here; `leaving`: also on its way back, and after. */
+    const cameHere = (moveId: string, leaving = false) =>
+      Effect.gen(function* () {
+        const row = yield* Moves.get(moveId, "in");
+        return row === null || row.state !== "committed" || row.threadId === null || (!leaving && (yield* Moves.threadMoveState(row.threadId)) !== null) ? null : row.threadId;
+      }).pipe(withSql);
+
+    /** Remembers a message the source sent, by its key. */
+    const noteSaid = (moveId: string, key: string) =>
+      Effect.gen(function* () {
+        const imported = importedOf(yield* Moves.get(moveId, "in"));
+        if (imported !== null) yield* Moves.update(moveId, "in", { imported: JSON.stringify({ ...imported, said: [...(imported.said ?? []), key].slice(-SAID_MAX) }) }, now());
+      }).pipe(withSql);
 
     const routes: MoveRoutes = {
       outBegin: (caller, body) =>
@@ -1309,10 +1648,13 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         owner(
           caller,
           Effect.gen(function* () {
-            const { text, stop: stopping, answer: given, late } = (body ?? {}) as { text?: unknown; stop?: unknown; answer?: unknown; late?: unknown };
+            const { text, stop: stopping, answer: given, late, attachments, sendAt, settings, key } = (body ?? {}) as Record<string, unknown>;
+            const files = attachments === undefined ? [] : Option.getOrNull(decodeFiles(attachments));
+            const patch = settings === undefined ? null : Option.getOrNull(decodeSettings(settings));
             const answered = Option.getOrNull(decodeAnswer(given));
             const row = yield* Moves.get(moveId, "in").pipe(withSql);
-            if (((typeof text !== "string" || text.trim() === "") && stopping !== true && answered === null) || row === null || row.state !== "committed" || row.threadId === null) return notFound;
+            const says = typeof text === "string" && files !== null && (text.trim() !== "" || files.length > 0);
+            if ((!says && stopping !== true && answered === null && patch === null) || row === null || row.state !== "committed" || row.threadId === null) return notFound;
             const threadId = row.threadId;
             if ((yield* Moves.threadMoveState(threadId).pipe(withSql)) !== null) return conflict("moving");
             if (answered !== null) {
@@ -1323,16 +1665,37 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               // Answered already (in that machine's own window): the next look says so.
               return said._tag === "Failure" && said.failure._tag !== "ApprovalNotPending" ? conflict("refused") : ok();
             }
-            if (typeof text !== "string") {
+            if (patch !== null) {
+              const { agent, model, effort, permissionMode, title } = patch;
+              const set = yield* Effect.gen(function* () {
+                if (agent !== undefined && model !== undefined) yield* config.chat.setAgent(threadId, { agent, model, effort: effort ?? null, whenDone: true });
+                else if (effort !== undefined) yield* config.chat.setEffort(threadId, effort);
+                if (permissionMode !== undefined) yield* config.chat.setPermissionMode(threadId, permissionMode);
+                if (title !== undefined) yield* config.chat.renameThread(threadId, title);
+              }).pipe(Effect.result);
+              if (set._tag === "Success") return ok();
+              return conflict(set.failure._tag === "NotFound" ? "no-agent" : set.failure._tag === "AgentSwitchRefused" || set.failure._tag === "ThreadBusy" ? "busy" : "failed");
+            }
+            if (!says) {
               yield* config.chat.interruptTurn(threadId);
               return ok();
             }
+            const ids = files.map((f) => f.id);
+            const imported = importedOf(row);
+            const keyed = typeof key === "string" && key.length <= 100 ? key : null;
+            if (keyed !== null && imported?.said?.includes(keyed) === true) return ok();
+            const noted = Effect.suspend(() => (keyed === null ? Effect.void : noteSaid(moveId, keyed)));
+            if (files.length > 0 && imported !== null) {
+              // Told back as the files the other machine has (`newsOf`).
+              const sentIds = { ...imported.sentIds, ...Object.fromEntries(files.map((f) => [f.id, f.as])) };
+              yield* Moves.update(moveId, "in", { imported: JSON.stringify({ ...imported, sentIds }) }, now()).pipe(withSql);
+            }
             // Queued on the other machine while the thread moved: it only takes its place, whatever holds the queue back.
-            if (late === true) return (yield* config.chat.queueMessage(threadId, text, []).pipe(Effect.result))._tag === "Success" ? ok() : conflict("failed");
+            if (late === true) return (yield* config.chat.queueMessage(threadId, text, ids).pipe(Effect.tap(noted), Effect.uninterruptible, Effect.result))._tag === "Success" ? ok() : conflict("failed");
             // Continue pressed twice: the same words still waiting are not said again.
             const waits = yield* Queued.list(threadId).pipe(withSql);
-            if (!waits.some((q) => q.text === text && q.attachments.length === 0)) {
-              const sent = yield* config.chat.queueMessage(threadId, text, []).pipe(Effect.result);
+            if (ids.length > 0 || !waits.some((q) => q.text === text && q.attachments.length === 0)) {
+              const sent = yield* config.chat.queueMessage(threadId, text, ids, undefined, undefined, typeof sendAt === "string" ? sendAt : undefined).pipe(Effect.tap(noted), Effect.uninterruptible, Effect.result);
               if (sent._tag === "Failure") return conflict("failed");
             }
             // A queue paused by a turn that failed or was stopped has nobody at that machine to lift it; one that
@@ -1341,6 +1704,37 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             if (pause !== undefined && "reason" in pause) yield* config.chat.sendQueuedNow(threadId).pipe(Effect.ignore);
             return ok();
           }),
+        ),
+      inArtifact: (caller, moveId, id, version) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const store = config.artifacts;
+            const threadId = yield* cameHere(moveId, true);
+            if (store === undefined || threadId === null || !(yield* store.marks(threadId)).some((m) => m.id === id)) return notFound;
+            const copy = yield* store.copyOf(id, version);
+            return copy === null ? notFound : ok(yield* encodeCopy(copy));
+          }).pipe(Effect.orElseSucceed(() => conflict("failed"))),
+        ),
+      inArtifactPut: (caller, moveId, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const store = config.artifacts;
+            const given = Option.getOrNull(decodePost(body));
+            // A link is let go of also once the thread left.
+            const threadId = yield* cameHere(moveId, given !== null && "share" in given && given.share === null);
+            if (store === undefined || threadId === null || given === null) return notFound;
+            if ("copy" in given) {
+              const project = (yield* sql<{ id: string }>`SELECT project_id AS id FROM threads WHERE id = ${threadId}`)[0];
+              if (project === undefined) return notFound;
+              yield* store.receive(given.copy, { projectId: project.id, threadId }, false);
+              return ok();
+            }
+            if (!(yield* store.marks(threadId)).some((m) => m.id === given.id)) return notFound;
+            yield* store.setShare(given.id, given.share);
+            return ok();
+          }).pipe(Effect.orElseSucceed(() => conflict("failed"))),
         ),
       inStatus: (moveId, after) =>
         Effect.gen(function* () {
@@ -1501,6 +1895,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       continueHere,
       bringBack,
       message,
+      elsewhere,
       stop,
       answer,
       moveTo,

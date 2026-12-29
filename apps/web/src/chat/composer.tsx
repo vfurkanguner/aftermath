@@ -447,7 +447,7 @@ export function Composer({
   /** Where a file drag opens the drop overlay: the chat's panel, else the composer (set once mounted). */
   const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
   const addFiles = (files: File[]): void => {
-    if (startingRef.current || (target.kind === "thread" && target.there !== undefined)) return;
+    if (startingRef.current) return;
     const added = tray.add(files);
     if (added.length === 0) return;
     // A file dropped on a folded chat unfolds its composer: the tray is where it shows.
@@ -993,7 +993,13 @@ export function Composer({
         target.onThreadCreated(result.threadId, result.projectId);
       }
     } else if (target.there !== undefined) {
-      if (await sendThere(target.threadId, sent)) tray.release(held);
+      // The agent picked on the chip goes there first.
+      if (pending !== null && switchesTo === undefined && !(await applySwitch(pending))) {
+        putBack();
+        failed(target.threadId);
+        return;
+      }
+      if (await sendThere(target.threadId, sent, attachmentIds)) tray.release(held);
       else {
         putBack();
         failed(target.threadId);
@@ -1576,7 +1582,7 @@ export function Composer({
               data-testid="attach-button"
               data-fold-part=""
               aria-label="Attach files"
-              disabled={starting || blockedHint !== undefined || (target.kind === "thread" && target.there !== undefined)}
+              disabled={starting || blockedHint !== undefined}
               className="size-7.5 shrink-0 rounded-full bg-s3-fill text-text-muted hover:bg-s3-fill-2 hover:text-text"
               onClick={() => fileInput.current?.click()}
             >
@@ -1590,7 +1596,7 @@ export function Composer({
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
                 handsOverFrom={target.kind === "draft" ? undefined : target.agent}
                 // AFT-651: a thread's pick applies from its next turn.
-                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || target.there !== undefined ? undefined : onThreadModelChange}
+                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount ? undefined : onThreadModelChange}
                 onEffortChange={onEffortChange}
               />
             </div>
@@ -1642,7 +1648,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && target.there === undefined && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1690,7 +1696,6 @@ export function Composer({
                 isDraft={target.kind === "draft"}
                 draftProjectId={target.kind === "draft" && place.send === "here" ? target.projectId : null}
                 machine={machine}
-                fixed={there !== undefined}
                 draftWorktree={target.kind === "draft" && target.worktree}
                 draftHasSideTerminal={draftHasSideTerminal}
                 starting={starting}
@@ -1726,7 +1731,7 @@ export function Composer({
                   onChange={onThreadAccountChange}
                 />
               ) : null}
-              {target.kind === "thread" && target.there === undefined ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
+              {target.kind === "thread" ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
             </div>
         </div>
         {placeable ? <DraftPlaceNote place={place} agent={values.agent} agentLabel={agent?.label ?? "Claude"} onConnect={openCloud} /> : null}

@@ -113,6 +113,8 @@ const HOST_HEALTH_REQUEST_ID = "4";
 export const LINK_HEALTH_MS = 30 * 1000;
 /** AFT-627: what the host can run (`GetHostCapabilities`), asked when online and every `CAPABILITIES_REFRESH_MS`. */
 const HOST_CAPABILITIES_REQUEST_ID = "5";
+/** `HostLink.request`'s ids count up from here. */
+const FIRST_ASKED_ID = 1_000;
 
 /** A `GetHostCapabilities` answer, checked loosely (an older host answers an error: none). */
 export const capabilitiesOf = (value: unknown): MachineCapabilities | undefined => {
@@ -302,6 +304,11 @@ export interface HostLink {
   /** What a window shows of it now: every published value has this shape. */
   readonly view: () => RemoteLink;
   readonly activity: () => ObservedActivity | undefined;
+  /**
+   * One RPC on the online control socket, its payload as the wire has it: the host's exit, encoded.
+   * Rejects when the link is not online, or goes down before the answer.
+   */
+  readonly request: (tag: string, payload: unknown) => Promise<unknown>;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
   /** AFT-627: what the host last said it can run (kept while it is offline); undefined: never said. */
@@ -632,6 +639,20 @@ const makeLink = (
   }
   const agent = new VerifiedAgent({ keepAlive: true, maxSockets: REMOTE_HTTP_SOCKETS_MAX });
 
+  let askedId = FIRST_ASKED_ID;
+  const asked = new Map<string, { readonly answer: (exit: unknown) => void; readonly fail: (e: Error) => void }>();
+  const request: HostLink["request"] = (tag, payload) =>
+    new Promise((answer, fail) => {
+      if (state !== "online" || control?.readyState !== WebSocket.OPEN) return fail(new Error("offline"));
+      const id = String(askedId++);
+      asked.set(id, { answer, fail });
+      control.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+    });
+  const failAsked = () => {
+    for (const a of asked.values()) a.fail(new Error("offline"));
+    asked.clear();
+  };
+
   type Outcome = { readonly kind: "final"; readonly state: RemoteLinkState } | { readonly kind: "down"; readonly wasOnline: boolean; readonly skew?: true };
 
   /** One control socket: a proven connection, a signed upgrade, `GetAppInfo`, then held until it closes. */
@@ -714,6 +735,7 @@ const makeLink = (
         if (capabilitiesPoll !== undefined) clearInterval(capabilitiesPoll);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        failAsked();
         observed = undefined;
         hostHealth = undefined;
         if (online) for (const l of [...downs]) l();
@@ -750,6 +772,12 @@ const makeLink = (
           if (m._tag === "Chunk" && m.requestId === WORKSPACE_REQUEST_ID) {
             ws.send(JSON.stringify({ _tag: "Ack", requestId: WORKSPACE_REQUEST_ID }));
             for (const v of m.values ?? []) seeWorkspace(v);
+            continue;
+          }
+          const waits = m._tag === "Exit" && m.requestId !== undefined ? asked.get(m.requestId) : undefined;
+          if (waits !== undefined) {
+            asked.delete(m.requestId!);
+            waits.answer(m.exit);
             continue;
           }
           if (m._tag === "Exit" && m.requestId === HOST_HEALTH_REQUEST_ID) {
@@ -899,6 +927,7 @@ const makeLink = (
     held: () => users > 0 && !stopped,
     settled: settledState,
     verifiedSocket,
+    request,
     signedHeaders,
     agent,
     acquire,

@@ -29,7 +29,7 @@ const useRewritable = (threadId: string): boolean => {
   const idle = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state !== "running");
   const free = useWorkspaceSelector((w) => {
     const thread = w?.projects.flatMap((p) => p.threads).find((t) => t.id === threadId);
-    return thread !== undefined && thread.card === undefined && thread.move === undefined && (thread.worktree?.cardId ?? null) === null;
+    return thread !== undefined && thread.card === undefined && (thread.move === undefined || thread.move.state === "moved") && (thread.worktree?.cardId ?? null) === null;
   });
   return idle && free;
 };
@@ -84,7 +84,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
-  // Its files are on another machine: nothing to undo or try on this one.
+  // Its files are on another machine: nothing to try on this one.
   const elsewhere = useThreadMeta(threadId)?.move !== undefined;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
@@ -103,7 +103,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             Review changes
           </Button>
-          {changes.undo && !elsewhere ? (
+          {changes.undo ? (
             <Button
               data-testid="turn-undo"
               variant="quiet"

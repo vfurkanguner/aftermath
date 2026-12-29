@@ -316,7 +316,7 @@ const fail = (what: string, error: unknown, threadId?: string): void => {
     const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: AttachmentKind | null; maxBytes?: number };
     rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind, maxBytes: e.maxBytes });
   }
-  set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? tagOf(error)}` });
+  set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? (tagOf(error) === "ThreadMoveRefused" ? refusalOf(error) : tagOf(error))}` });
 };
 
 export interface SendRejection {
@@ -512,7 +512,7 @@ export const send = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  if (worksThere(threadId)) return sendThere(threadId, text);
+  if (worksThere(threadId)) return sendThere(threadId, text, attachmentIds);
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
@@ -528,10 +528,14 @@ export const send = async (
 const worksThere = (threadId: string): boolean => getThreadMeta(threadId)?.move?.state === "moved";
 
 /** A message for a thread that works on another machine: it goes there. True once it did. */
-export const sendThere = async (threadId: string, text: string): Promise<boolean> => {
-  const r = await call((c) => c.MessageMovedThread({ threadId, text }));
-  if (!r.ok) pushNoticeToast(refusalOf(r.error));
-  return r.ok;
+export const sendThere = async (threadId: string, text: string, attachmentIds: string[] = [], sendAt?: string): Promise<boolean> => {
+  rejections.delete(threadId);
+  const r = await call((c) => c.MessageMovedThread({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
+  if (r.ok) return true;
+  // A file it did not take is marked in the composer, as here.
+  if (tagOf(r.error) === "AttachmentRejected") fail("Could not send message", r.error, threadId);
+  else pushNoticeToast(refusalOf(r.error));
+  return false;
 };
 /** Stops what a thread does on another machine. */
 export const stopThere = async (threadId: string): Promise<void> => {
@@ -552,7 +556,7 @@ export const queueMessage = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  if (worksThere(threadId)) return sendThere(threadId, text);
+  if (worksThere(threadId)) return sendThere(threadId, text, attachmentIds, sendAt);
   const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
@@ -648,6 +652,7 @@ export const sumUpThread = async (threadId: string): Promise<void> => {
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {
+  if (worksThere(threadId)) return stopThere(threadId);
   const r = await call((c) => c.InterruptTurn({ threadId }));
   if (!r.ok) fail("Could not stop", r.error);
 };

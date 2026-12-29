@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Bucket } from "../src/env.js";
 import { FLOW_COOKIE } from "../src/providers.js";
+import { fakeCloud } from "./fake-cloud.js";
 import { ISSUER, setup } from "./harness.js";
 
 const SHARE = "https://share.example.test";
@@ -69,6 +70,30 @@ const session = async (w: World, url: string): Promise<string> => {
 const frames = (html: string): string[] => [...html.matchAll(/<iframe[^>]* src="([^"]+)"/g)].map((m) => `${SHARE}${m[1]}`);
 
 describe("shared artifacts", () => {
+  it("a person's own cloud host shares in their name with its control token, until it is removed", async () => {
+    const w = await world();
+    w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.1";
+    const fake = fakeCloud();
+    w.cloud.provider = fake.provider;
+    const tokenOf = async (sub: string) => (await w.tokensFor({ sub, email: `${sub}@example.com`, email_verified: true })).access_token;
+    const [ada, bob] = [await tokenOf("ada"), await tokenOf("bob")];
+    const made = await w.call("/cloud/hosts", { method: "POST", headers: { authorization: `Bearer ${ada}`, "content-type": "application/json" }, body: JSON.stringify({ name: "Ada's cloud" }) });
+    expect(made.ok).toBe(true);
+    const control = fake.specs()[0]!.secret.AFTERMATH_CONTROL_TOKEN!;
+    const { id } = await share(w, control);
+    // The same link from her Mac; nobody else's.
+    expect((await api(w, "GET", `/shares/${id}`, ada)).status).toBe(200);
+    expect((await api(w, "GET", `/shares/${id}`, bob)).status).not.toBe(200);
+    const { id: bobs } = await share(w, bob);
+    expect((await api(w, "GET", `/shares/${bobs}`, control)).status).not.toBe(200);
+    expect((await api(w, "POST", "/shares", "not-a-real-control-token-at-all", upload(PAGE))).status).toBe(401);
+    // A team's host shares in nobody's name.
+    w.sqlite.prepare("UPDATE cloud_hosts SET owner_kind = 'team'").run();
+    expect((await api(w, "POST", "/shares", control, upload(PAGE))).status).toBe(401);
+    w.sqlite.prepare("UPDATE cloud_hosts SET owner_kind = 'account', state = 'removing'").run();
+    expect((await api(w, "POST", "/shares", control, upload(PAGE))).status).toBe(401);
+  });
+
   it("a link asks for a sign-in, then shows the page in a sandboxed frame with its files", async () => {
     const w = await world();
     const { access_token } = await w.tokensFor();
