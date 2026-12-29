@@ -60,6 +60,16 @@ export interface Env {
   AUTH_URL?: string;
   /** Shares made, replaced and ended, per account. */
   SHARE_LIMITER?: RateLimit;
+  /** The origin webhooks are called at: another host of this Worker. Unset: this Worker's own. */
+  HOOK_URL?: string;
+  /** What a Mac asks about its hooks, per account. */
+  HOOK_LIMITER?: RateLimit;
+  /** The Slack app's client id. */
+  SLACK_CLIENT_ID?: string;
+  /** Its client secret (secret). Workspaces' tokens are encrypted with a key derived from it. */
+  SLACK_CLIENT_SECRET?: string;
+  /** Its signing secret (secret): every event is checked with it. */
+  SLACK_SIGNING_SECRET?: string;
   /** AFT-546: one relay room (`RelayObject`) per host Mac. Absent: the relay routes answer 503. */
   RELAY?: DurableObjectNamespace;
   /** Relay tickets minted per account (wrangler.jsonc `ratelimits`). */

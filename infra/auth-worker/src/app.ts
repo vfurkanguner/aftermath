@@ -15,6 +15,7 @@ import { DONE_PATH, donePage } from "./done.js";
 import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./email.js";
 import type { Env } from "./env.js";
 import { clientIp, json, notFound, page } from "./http.js";
+import { CALL_KEPT_S, hooksRoute, webhookCall } from "./hooks.js";
 import { signingKeys } from "./jose.js";
 import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verifyDevice } from "./push.js";
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
@@ -23,6 +24,7 @@ import { relayRoute } from "./relay.js";
 import { SHARE_EMAIL_WINDOW_S } from "./share-access.js";
 import { sharePages } from "./share-pages.js";
 import { sharesRoute } from "./shares.js";
+import { slackCallback, slackDone, slackEvents } from "./slack.js";
 
 /*
  * The auth Worker's routes (spec 2026-12-11, "The Worker"). Pure Web `Request`/`Response`, with the
@@ -53,6 +55,8 @@ const route = async (ctx: Ctx): Promise<Response> => {
 
   // The shares' own host shows shares and nothing else; the sign-in's never shows one.
   if (ctx.env.SHARE_URL !== undefined && ctx.url.origin === ctx.env.SHARE_URL.trim()) return sharePages(ctx);
+  // The webhooks' host takes calls and nothing else.
+  if (ctx.env.HOOK_URL !== undefined && ctx.url.origin === ctx.env.HOOK_URL.trim()) return webhookCall(ctx);
 
   if (pathname === "/.well-known/openid-configuration" && get) return discovery(ctx);
   if (pathname === "/jwks" && get) return jwks(ctx);
@@ -102,6 +106,11 @@ const route = async (ctx: Ctx): Promise<Response> => {
   }
 
   if (pathname === "/shares" || pathname.startsWith("/shares/")) return sharesRoute(ctx);
+  if (pathname.startsWith("/w/")) return webhookCall(ctx);
+  if (pathname === "/hooks" || pathname.startsWith("/hooks/")) return hooksRoute(ctx);
+  if (pathname === "/slack/events" && method === "POST") return slackEvents(ctx);
+  if (pathname === "/slack/callback" && (get || method === "POST")) return slackCallback(ctx);
+  if (pathname === "/slack/done" && get) return slackDone();
   if (pathname.startsWith("/relay/")) return (await relayRoute(ctx)) ?? notFound();
   if (pathname === "/push/devices" && method === "POST") return registerDevice(ctx);
   if (pathname === "/push/devices" && method === "DELETE") return unregisterDevice(ctx);
@@ -164,6 +173,7 @@ export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<voi
     env.DB.prepare("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM macs WHERE updated_at <= ?").bind(nowS - MAC_STALE_S),
     env.DB.prepare("DELETE FROM push_devices WHERE updated_at <= ?").bind(nowS - PUSH_DEVICE_STALE_S),
+    env.DB.prepare("DELETE FROM hook_calls WHERE at <= ?").bind(nowS - CALL_KEPT_S),
     env.DB.prepare("DELETE FROM share_emails WHERE sent_at <= ?").bind(nowS - SHARE_EMAIL_WINDOW_S),
   ]);
 };

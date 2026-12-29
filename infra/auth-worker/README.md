@@ -66,6 +66,30 @@ Set up once, **before the first deploy that has the binding** (a deploy fails wi
 workflow's `CLOUDFLARE_API_TOKEN` needs *Workers R2 Storage: Edit*. Without `SHARES` or `SHARE_URL`
 the routes answer 503 and the rest works.
 
+### Hooks
+
+What starts an automation from outside. `POST https://hooks.getaftermath.co/w/<id>` takes a webhook's
+call (64 KB, its secret as a bearer token, in `x-aftermath-secret`, or as a URL's password) and keeps it
+until the Mac whose automation it is asks for it (`POST /hooks/pull`), 7 days at most. More than 60
+calls in a minute pause the address until its owner turns it on. That host answers nothing else; the
+deploy makes it. Without `HOOK_URL` the addresses are on the sign-in's host.
+
+### Slack
+
+Off (503) until three secrets are there. Set up once:
+
+1. https://api.slack.com/apps, *Create New App*, from scratch, named Aftermath.
+2. *OAuth & Permissions*: redirect URL `https://auth.getaftermath.co/slack/callback`; bot scopes
+   `app_mentions:read channels:history channels:read chat:write groups:history groups:read users:read`.
+3. `npx wrangler secret put` for `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `SLACK_SIGNING_SECRET`
+   (*Basic Information*).
+4. *Event Subscriptions*: request URL `https://auth.getaftermath.co/slack/events`; bot events
+   `app_mention message.channels message.groups app_uninstalled tokens_revoked`.
+5. *Manage Distribution*: public, so workspaces other than ours can add it.
+
+Workspaces' tokens are encrypted with a key derived from the client secret: a new client secret signs
+every workspace out.
+
 ### Clients
 
 Public clients only: no client secret, PKCE S256 required, `state` required.

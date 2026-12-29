@@ -22,6 +22,7 @@ export const TYP = {
   shareLogin: "aftermath-share-login+jwt",
   shareSession: "aftermath-share-session+jwt",
   shareFiles: "aftermath-share-files+jwt",
+  slack: "aftermath-slack+jwt",
 } as const;
 
 /**
