@@ -195,6 +195,7 @@ import { makeArtifacts } from "./artifacts/service.js";
 import { makeArtifactShares } from "./artifacts/shares.js";
 import { makeDesignStickies } from "./artifacts/stickies.js";
 import { notesToolsProvider } from "./notes/mcp-tools.js";
+import { commentToolServer } from "./chat/comment-tools.js";
 import { panelToolsProvider } from "./panel/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
@@ -881,6 +882,8 @@ export const startServer = (
     const sqlClient = Context.get(db, SqlClient.SqlClient);
     chatService.addTurnTools(notesToolsProvider(sqlClient));
     chatService.addTurnTools(panelToolsProvider({ sql: sqlClient, artifacts }));
+    // The owner's comments on changed lines, answered under those lines (a card's agent too).
+    chatService.addTurnTools(() => [commentToolServer()]);
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),

@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { type DesignTweak, tweakCss } from "./design-model.js";
 import { AgentId } from "./domain.js";
+import { commentsWord, lineCommentsOf } from "./line-comments.js";
 
 /*
  * What the owner says about a design from its canvas: a comment pinned to a screen, or a request
@@ -126,8 +127,10 @@ export const designNoteOf = (message: string): DesignNote | null => {
   };
 };
 
-/** A message as one reads it in a list: a note without its marker. */
+/** A message as one reads it in a list: a note without its marker, comments on changed lines by their count. */
 export const withoutNoteMarker = (message: string): string => {
+  const read = lineCommentsOf(message);
+  if (read !== null) return read.text === "" ? commentsWord(read.comments.length) : `${commentsWord(read.comments.length)}: ${read.text}`;
   const note = designNoteOf(message);
   return note === null ? message : `${note.label}: ${note.text}`;
 };

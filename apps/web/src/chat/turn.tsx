@@ -2,7 +2,9 @@ import { ArtifactCard } from "./artifact-card";
 import { DesignBuildCard } from "./design-build-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { SentLineComments } from "@/comments/composer-comments";
+import { commentsProgress } from "@/comments/sent-comments";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -587,6 +589,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const rowIds = useMemo(() => turn.parts.flatMap((p) => (p === live ? [] : p.kind === "tool" ? [p.toolCallId] : p.kind === "reasoning" ? [p.partId] : [])), [turn.parts, live]);
   const arrived = useArrivals(running, rowIds);
   const doing = activityLine(turn.parts);
+  const onComments = useMemo(() => (running ? commentsProgress(turn) : null), [running, turn]);
   const waiting = awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined;
   const byTask = useMemo(() => (plan === null ? null : segmentsByTask(segments, plan)), [segments, plan]);
   const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
@@ -722,7 +725,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const note = useMemo(() => designNoteOf(turn.userText), [turn.userText]);
   // A design handed to the agent: its card, over the owner's own note.
   const build = useMemo(() => designBuildOf(turn.userText), [turn.userText]);
-  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? turn.userText), [build, note, turn.userText]);
+  // Comments on changed lines, over what the owner said with them.
+  const commented = useMemo(() => lineCommentsOf(turn.userText), [turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? commented?.text ?? turn.userText), [build, note, commented, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -761,6 +766,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               )}
             </div>
           ) : null}
+          {commented === null ? null : <SentLineComments threadId={threadId} comments={commented.comments} />}
           {quote === null ? null : (
             <span data-testid="message-quote" className="flex items-start gap-2 text-ui-base text-text-muted" title={quote}>
               <Icon name="reply" size="sm" aria-hidden className="mt-0.5" />
@@ -808,8 +814,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
                 turnId={turn.turnId}
                 agent={agent}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
-                label={helpers ?? doing.label}
-                detail={helpers === null ? doing.detail : undefined}
+                label={helpers ?? (onComments === null ? doing.label : "Working on your comments")}
+                detail={helpers !== null ? undefined : onComments === null ? doing.detail : `${onComments.done} of ${onComments.of} done`}
                 onStop={() => void interrupt(threadId)}
                 waiting={waiting}
               />

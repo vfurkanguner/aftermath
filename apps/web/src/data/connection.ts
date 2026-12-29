@@ -66,6 +66,9 @@ const stopAll = (): void => {
   }
 };
 
+/** Whether this window reaches the app's server now. */
+export const isConnected = (): boolean => open;
+
 /** Diagnostics, counts only: registered listeners, and those with a running fiber. */
 export const connectionDiagnostics = (): { registrations: number; running: number } => {
   let running = 0;

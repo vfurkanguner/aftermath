@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-comments", "tool": "comment_answer", "input": { "comment": "1", "state": "done", "text": "Uses the price list now" } },
+    { "type": "turnTool", "server": "aftermath-comments", "tool": "comment_answer", "input": { "comment": "2", "state": "working" } },
+    { "type": "barrier", "name": "comments-never-met", "count": 1000, "timeoutMs": 3000 },
+    { "type": "turnTool", "server": "aftermath-comments", "tool": "comment_answer", "input": { "comment": "2", "state": "done", "text": "Stops at zero" } },
+    { "type": "turnTool", "server": "aftermath-comments", "tool": "comment_answer", "input": { "comment": "3", "state": "question", "text": "There is already a memberRate in billing. Should I use that one instead?", "choices": "Use that one | Keep them apart" } },
+    { "type": "text", "text": "Two are fixed. I need your answer on the last one." }
+  ]
+}

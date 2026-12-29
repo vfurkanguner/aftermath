@@ -10,6 +10,8 @@ import {
   type PermissionMode,
   type QueuedMessage,
   effortFor,
+  lineCommentsOf,
+  lineCommentsText,
 } from "@aftermath/contracts";
 import { CommandMenu, commandOptionId, commandTone } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
@@ -98,6 +100,8 @@ import { swapIn } from "@/motion/small-motion";
 import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
+import { CommentsAbove, CommentsChip } from "@/comments/composer-comments";
+import { addDrafts, clearDrafts, draftsNotSent, draftsOf, saveWriting, useDrafts } from "@/comments/drafts";
 import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
 import { ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
@@ -413,9 +417,12 @@ export function Composer({
   const [book] = useState(() => new MentionBook());
   const [text, setText] = useState(() => book.collapse(initial.text));
   const quote = useQuote(target.kind === "thread" ? target.threadId : null);
+  /** Comments on changed lines that wait for the next message; it may be sent with them alone. */
+  const lineComments = useDrafts(target.kind === "thread" ? target.threadId : null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
   /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
-  const ghost = suggestion !== null && text === "" && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
+  const ghost = suggestion !== null && text === "" && lineComments.length === 0 && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
   const hasText = text !== "";
   useEffect(() => {
     if (!hasText) return;
@@ -917,7 +924,7 @@ export function Composer({
     }
     const body = book.expand(text).trim();
     // A running turn no longer blocks: the message is queued instead (below).
-    if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
+    if ((body === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject) return;
     // A text file that will be inlined and looks like it holds a secret: the first send only warns,
     // the next one (with the same files) sends it.
     if (secretKey !== "" && secretAsked !== secretKey) {
@@ -935,16 +942,22 @@ export function Composer({
     const compacted = compactTags(body, tray.items);
     // A command goes bare (it does not run inside a message), so the quote waits for the next one.
     const quoted = target.kind === "thread" && !body.startsWith("/") ? getQuote(target.threadId) : null;
-    const sent = quoted === null ? compacted.text : withQuote(quoted, compacted.text);
+    const words = quoted === null ? compacted.text : withQuote(quoted, compacted.text);
     if (quoted !== null && target.kind === "thread") setQuote(target.threadId, null);
+    // So do comments on changed lines, one still being written included.
+    if (target.kind === "thread" && !body.startsWith("/")) saveWriting(target.threadId);
+    const said = target.kind === "thread" && !body.startsWith("/") ? draftsOf(target.threadId) : [];
+    const sent = said.length === 0 ? words : lineCommentsText(said, words);
+    if (said.length > 0 && target.kind === "thread") clearDrafts(target.threadId);
     const putBack = (): void => {
+      if (target.kind === "thread") draftsNotSent(target.threadId, said);
       if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
       restore(compacted.text);
     };
     const attachmentIds = tray.readyIds;
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
-    if (!onlyTags(body)) recordPrompt(body);
+    if (body !== "" && !onlyTags(body)) recordPrompt(body);
     setWalk(null);
     if (live === null) liftSentText(inputEl());
     setText("");
@@ -1032,7 +1045,7 @@ export function Composer({
     threadId: target.kind === "thread" ? target.threadId : null,
     running,
     // The send button's own rule.
-    canSend: !((text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject || starting),
+    canSend: !((text.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject || starting),
     hasText: text !== "",
     text: book.expand(text),
     send: () => void submit(),
@@ -1101,11 +1114,14 @@ export function Composer({
       return;
     }
     // Its attachments join the draft's with new numbers; its text's tags follow them.
-    const back = book.collapse(renameTags(taken.text, tray.adopt(taken.attachments)));
+    // Its comments go back under their lines.
+    const read = lineCommentsOf(taken.text);
+    if (read !== null) addDrafts(target.threadId, read.comments);
+    const back = book.collapse(renameTags(read?.text ?? taken.text, tray.adopt(taken.attachments)));
     // The queue shows while folded: an edited message must come back into a visible input.
     reveal(false);
     setText((t) => {
-      const joined = t.trim() === "" ? back : `${t}\n${back}`;
+      const joined = t.trim() === "" ? back : back === "" ? t : `${t}\n${back}`;
       pendingCaret.current = joined.length;
       return joined;
     });
@@ -1396,6 +1412,7 @@ export function Composer({
           onAllow={(item) => setSecretsAllowed((s) => new Set(s).add(item.localId))}
           notice={secretNotice}
         />
+        {target.kind === "thread" ? <CommentsAbove threadId={target.threadId} agent={answers?.label ?? "Claude"} open={commentsOpen} onRetry={() => void submit()} /> : null}
         <ComposerTray tone={trayTone} left={dictation?.kind === "listening" ? (dictation.left ?? 1) : 1} header={trayHeader}>
         <PromptInput
           maxFiles={0}
@@ -1403,6 +1420,7 @@ export function Composer({
           // UI v3 (ComposerSlack): the panel's own background, 14 px round, the text at 16 % as its edge.
           className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
+          {target.kind === "thread" ? <CommentsChip threadId={target.threadId} agent={answers?.label ?? "Claude"} open={commentsOpen} onOpen={setCommentsOpen} /> : null}
           {quote === null || target.kind !== "thread" ? null : <QuoteRow threadId={target.threadId} quote={quote} />}
           <PromptInputBody>
             {live === null ? null : <LiveWords {...live} getInput={inputEl} />}
@@ -1429,7 +1447,7 @@ export function Composer({
               // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
               className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11", live !== null && "text-transparent caret-transparent")}
               style={{ anchorName: inputAnchor } as CSSProperties}
-              placeholder={ghost === null ? `Message ${answers?.label ?? "Claude"}` : ""}
+              placeholder={ghost !== null ? "" : lineComments.length > 0 ? "Add a message, or just send" : `Message ${answers?.label ?? "Claude"}`}
               // AFT-530: the ghost text is a description, never the field's value or name.
               aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
               value={shown}
@@ -1604,7 +1622,7 @@ export function Composer({
                       data-testid="composer-send"
                       data-queue="true"
                       aria-label={QUEUE_LABEL}
-                      disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
+                      disabled={(shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking}
                       className="shrink-0 rounded-md"
                       variant="ghost"
                     >
@@ -1641,7 +1659,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && target.there === undefined && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0 && target.there === undefined && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1660,7 +1678,7 @@ export function Composer({
                 ) : null}
                 <PromptInputSubmit
                   data-testid="composer-send"
-                  disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
+                  disabled={(shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject}
                   // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
                   className={SEND_CLASS}
                 />

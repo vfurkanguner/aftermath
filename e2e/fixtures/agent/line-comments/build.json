@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Write", "input": { "file_path": "total.ts" }, "output": "ok", "apply": [{ "op": "write", "path": "total.ts", "text": "export const total = 1;\nexport const rate = 0.9;\n" }] },
+    { "type": "text", "text": "Built." }
+  ]
+}

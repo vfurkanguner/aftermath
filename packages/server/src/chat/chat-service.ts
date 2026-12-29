@@ -67,6 +67,7 @@ import {
   ARTIFACTS_SERVER_NAME,
   designNoteOf,
   designNotePrompt,
+  withCommentGuidance,
   PROMPT_FILL_INS,
   promptFillInOf,
   type CommandsSignal,
@@ -2656,7 +2657,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // A note from a design's canvas (a comment, a picked element): the chat keeps its label and the
           // owner's words, the agent is told where it is and what to do with it.
           const note = turn.caller === "remote-non-owner" ? null : designNoteOf(text);
-          const told = note === null ? text : designNotePrompt(note);
+          const told = note === null ? withCommentGuidance(text) : designNotePrompt(note);
           const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);

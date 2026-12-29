@@ -1,7 +1,7 @@
 import type { DiffFile } from "@aftermath/contracts";
-import { type FileDiffMetadata, getSingularPatch, type SelectedLineRange } from "@pierre/diffs";
+import { type DiffLineAnnotation, type FileDiffMetadata, getSingularPatch, type SelectedLineRange } from "@pierre/diffs";
 import { FileDiff, MultiFileDiff } from "@pierre/diffs/react";
-import { memo, useMemo, useRef } from "react";
+import { memo, type ReactNode, useMemo, useRef } from "react";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { useThemeScheme } from "@/settings/theme";
 import { installConsoleGuard } from "./console-guard";
@@ -28,6 +28,22 @@ const UNSAFE_CSS = `:host {
 code:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: -2px;
+}
+[data-utility-button] {
+  background-color: var(--text);
+  color: var(--bg);
+}`;
+
+/** The lines being commented on keep their colours: a bar on their numbers says which they are. */
+const COMMENT_CSS = `${UNSAFE_CSS}
+[data-selected-line] {
+  --diffs-computed-selected-line-bg: var(--diffs-computed-diff-line-bg);
+}
+[data-column-number][data-selected-line] {
+  box-shadow: inset 3px 0 0 var(--ring);
+}
+[data-line-annotation][data-selected-line], [data-gutter-buffer][data-selected-line] {
+  background-color: var(--diffs-computed-decoration-bg);
 }`;
 
 const SCROLLER_LABEL = "Diff code";
@@ -140,14 +156,26 @@ export type DiffSelection = {
   readonly onSelect: (range: SelectedLineRange | null) => void;
 };
 
+/** Comments under a diff's lines (`comments/line-notes.tsx`), and a "+" on each line's number to write one. Drawn again when the object changes. */
+export type DiffComments = {
+  readonly annotations: DiffLineAnnotation<unknown>[];
+  readonly render: (metadata: unknown) => ReactNode;
+  /** The lines of the comment being written. */
+  readonly selected: SelectedLineRange | null;
+  readonly onAdd: (range: SelectedLineRange) => void;
+};
+
 /** The rendered diff of a parsed patch. */
-function ParsedDiff({ patch, diffStyle, selection, signs = false }: { patch: string; diffStyle: DiffStyle; selection?: DiffSelection; signs?: boolean }) {
+function ParsedDiff({ patch, diffStyle, selection, comments, signs = false }: { patch: string; diffStyle: DiffStyle; selection?: DiffSelection; comments?: DiffComments; signs?: boolean }) {
   const parsed = useMemo(() => parseSingle(patch), [patch]);
   const scheme = useThemeScheme();
   // The callback is read through a ref, so the options object stays the same across renders.
   const onSelect = useRef(selection?.onSelect);
   onSelect.current = selection?.onSelect;
   const selectable = selection !== undefined;
+  const onAdd = useRef(comments?.onAdd);
+  onAdd.current = comments?.onAdd;
+  const commentable = comments !== undefined;
   // The options object is compared by reference on every render: keep it stable per style and scheme.
   const options = useMemo(
     () => ({
@@ -155,7 +183,7 @@ function ParsedDiff({ patch, diffStyle, selection, signs = false }: { patch: str
       themeType: scheme,
       theme: scheme === "light" ? PIERRE_LIGHT_THEME : PIERRE_THEME,
       preferredHighlighter: "shiki-js" as const,
-      unsafeCSS: UNSAFE_CSS,
+      unsafeCSS: commentable ? COMMENT_CSS : UNSAFE_CSS,
       // The review row already names the file.
       disableFileHeader: true,
       ...(signs ? { diffIndicators: "classic" as const } : {}),
@@ -168,11 +196,25 @@ function ParsedDiff({ patch, diffStyle, selection, signs = false }: { patch: str
             onLineSelected: (range: SelectedLineRange | null) => onSelect.current?.(range),
           }
         : {}),
+      ...(commentable
+        ? {
+            enableGutterUtility: true,
+            onGutterUtilityClick: (range: SelectedLineRange) => onAdd.current?.(range),
+          }
+        : {}),
     }),
-    [diffStyle, scheme, selectable, signs],
+    [diffStyle, scheme, selectable, commentable, signs],
   );
   if (parsed === null) return <Unrenderable />;
-  return <FileDiff fileDiff={parsed} options={options} selectedLines={selection?.selected ?? null} disableWorkerPool />;
+  return (
+    <FileDiff<unknown>
+      fileDiff={parsed}
+      options={options}
+      selectedLines={selection?.selected ?? comments?.selected ?? null}
+      disableWorkerPool
+      {...(comments === undefined ? {} : { lineAnnotations: comments.annotations, renderAnnotation: (a) => comments.render(a.metadata) })}
+    />
+  );
 }
 
 /** Whether the file's body is a rendered diff (not a notice). */
@@ -182,6 +224,15 @@ export const rendersDiff = (f: DiffFile): boolean =>
   f.patch !== null &&
   (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
   !isHeaderOnly(f.patch);
+
+/**
+ * A file whose body needs its patch (loaded or still to load): a diff, a header-only notice,
+ * or a type change (its copy is read from the patch's mode lines).
+ */
+export const mayHaveDiff = (f: DiffFile): boolean =>
+  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
+  (f.omitted === undefined || f.omitted === "not-requested") &&
+  !(f.omitted === undefined && f.patch === null);
 
 /** Same file content: a refresh that changed nothing keeps the rendered diff. */
 export function sameFile(a: DiffFile, b: DiffFile): boolean {
@@ -202,14 +253,15 @@ type BodyProps = {
   file: DiffFile;
   diffStyle: DiffStyle;
   selection?: DiffSelection;
+  comments?: DiffComments;
   /** Marks changed lines with − and + (the Git page) instead of a bar. */
   signs?: boolean;
 };
 const sameBodyProps = (a: BodyProps, b: BodyProps): boolean =>
-  a.diffStyle === b.diffStyle && a.signs === b.signs && sameFile(a.file, b.file) && a.selection?.selected === b.selection?.selected && (a.selection === undefined) === (b.selection === undefined);
+  a.diffStyle === b.diffStyle && a.signs === b.signs && sameFile(a.file, b.file) && a.comments === b.comments && a.selection?.selected === b.selection?.selected && (a.selection === undefined) === (b.selection === undefined);
 
 /** A single file's diff body. It never reads a file: only the patch the server sent. */
-export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, selection, signs = false }: BodyProps) {
+export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, selection, comments, signs = false }: BodyProps) {
   if (file.status === "type-changed") {
     return (
       <div data-testid="review-type-changed" className={NOTICE}>
@@ -273,7 +325,7 @@ export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, select
   }
   return (
     <ErrorBoundary scope="file diff" fallback={() => <Unrenderable />}>
-      <ParsedDiff patch={file.patch} diffStyle={diffStyle} signs={signs} {...(selection === undefined ? {} : { selection })} />
+      <ParsedDiff patch={file.patch} diffStyle={diffStyle} signs={signs} {...(selection === undefined ? {} : { selection })} {...(comments === undefined ? {} : { comments })} />
     </ErrorBoundary>
   );
 }, sameBodyProps);

@@ -37,6 +37,7 @@ import { DRAWER_COPY, useCardDrawer } from "./card-drawer/use-card-drawer";
 import { BranchValue, WorktreeSection } from "./card-drawer/worktree-section";
 import { WorkflowSection } from "./card-drawer/workflow-section";
 import { CardReview } from "./card-review";
+import { CardReviewChanges } from "./card-review-changes";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GoalDrawer } from "./goal-drawer";
@@ -175,6 +176,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
   const cardThreadId = live?.threadId ?? null;
   const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
+
+  const noReview = <EmptyState icon="review" title={COPY.noReview} description={COPY.noReviewHint} />;
 
   // Goals 2: a goal has no runs, review or tests: its own drawer (progress, cards, plan).
   if (live?.kind === "goal") return <GoalDrawer projectId={projectId} goal={live} d={d} />;
@@ -348,9 +351,12 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             {/* Nothing until the detail is read: a reviewed card never flashes "No review yet". */}
             {detail === null ? null : detail.review !== null && live !== undefined ? (
               <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} reviewer={agentForOwner(live, agents, accounts)} />
-            ) : (
-              <EmptyState icon="review" title={COPY.noReview} description={COPY.noReviewHint} />
-            )}
+            ) : worktree === null ? (
+              noReview
+            ) : null}
+            {live !== undefined && worktree !== null && live.threadId !== null ? (
+              <CardReviewChanges card={live} threadId={live.threadId} projectId={projectId} agent={agents.find((a) => a.id === live.agent)?.label ?? "the agent"} visible={tab === "review"} empty={detail?.review === null ? noReview : null} />
+            ) : null}
           </TabsContent>
 
           <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">

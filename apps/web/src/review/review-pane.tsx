@@ -17,7 +17,8 @@ import { ErrorBoundary, errorTag } from "@/components/error-boundary";
 import { type DiffError, useDiff } from "@/data/diff";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { type DiffStyle, FileDiffBody, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
+import { CommentCount, CommentedDiff, CommentsOf } from "@/comments/line-notes";
+import { type DiffStyle, FileDiffBody, mayHaveDiff, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -144,15 +145,6 @@ export const visiblePath = (path: string): string =>
   path.replace(UNSAFE_CHARS, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
 
 /**
- * A file whose body needs its patch (loaded or still to load): a diff, a header-only notice,
- * or a type change (its copy is read from the patch's mode lines).
- */
-const mayHaveDiff = (f: DiffFile): boolean =>
-  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
-  (f.omitted === undefined || f.omitted === "not-requested") &&
-  !(f.omitted === undefined && f.patch === null);
-
-/**
  * Patch bytes, estimated from the line counts so the choice is the same before and after a patch
  * loads. A file that never gets a diff (too large, binary: a one-line notice) costs nothing, so
  * one huge file at the top does not leave every file after it collapsed.
@@ -257,7 +249,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
       style={active && loaded ? undefined : { height }}
       // A focused diff draws the same ring as in the Changes tab (UI audit: focus-invisible).
       className={cn(
-        "[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text",
+        "[&_diffs-container:focus-within:not(:has(:focus))]:outline-2 [&_diffs-container:focus-within:not(:has(:focus))]:-outline-offset-2 [&_diffs-container:focus-within:not(:has(:focus))]:outline-text",
         active && !loaded && "overflow-hidden",
       )}
     >
@@ -274,7 +266,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
           </button>
         </div>
       ) : active ? (
-        <FileDiffBody file={file} diffStyle={diffStyle} />
+        <CommentedDiff file={file} diffStyle={diffStyle} />
       ) : null}
     </div>
   );
@@ -331,6 +323,7 @@ const FileRow = memo(
               Conflict
             </span>
           ) : null}
+          <CommentCount path={file.path} />
           {counted ? (
             <DiffCounts
               additions={file.additions ?? 0}
@@ -572,7 +565,9 @@ export function ReviewPane(props: {
         </aside>
       )}
     >
-      <ReviewPaneInner {...props} />
+      <CommentsOf threadId={props.threadId}>
+        <ReviewPaneInner {...props} />
+      </CommentsOf>
     </ErrorBoundary>
   );
 }

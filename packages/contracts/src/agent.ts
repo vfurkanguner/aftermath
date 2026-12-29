@@ -62,6 +62,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "mcp__aftermath-panel__panel_open",
   "mcp__aftermath-panel__panel_close",
   "mcp__aftermath-panel__panel_close_tab",
+  // What became of the owner's comment on a changed line: words under that line, nothing else.
+  "mcp__aftermath-comments__comment_answer",
   "mcp__aftermath-notes__note_list",
   "mcp__aftermath-notes__note_read",
   "mcp__aftermath-artifacts__artifact_list",

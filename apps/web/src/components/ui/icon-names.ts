@@ -15,6 +15,7 @@ export const ICON_NAMES = [
   "terminal",
   "chat",
   "chatCircle",
+  "lineComment",
   "worktrees",
   "issue",
   "settings",

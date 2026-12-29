@@ -1,4 +1,4 @@
-import { isGeneralProject } from "@aftermath/contracts";
+import { isGeneralProject, lineCommentsOf } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -200,7 +200,8 @@ export function UserActions({ threadId, turn }: { threadId: string; turn: TurnVi
   if (turn.userText === "") return null;
   return (
     <div className="absolute top-2 right-full mr-1 flex gap-0.5">
-      {rewritable ? (
+      {/* Comments are changed where they were written: under their lines. */}
+      {rewritable && lineCommentsOf(turn.userText) === null ? (
         <IconAction icon="edit" label="Edit message" testId="message-user-edit" className={ON_HOVER} onClick={() => startEdit(threadId, turn.turnId, turn.userText)} />
       ) : null}
       <CopyAction text={turn.userText} label="Copy message" testId="message-user-copy" className={ON_HOVER} />
