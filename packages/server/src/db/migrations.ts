@@ -23,6 +23,7 @@ import { worktreeSlotsMigration } from "./worktree-slots.js";
 import { cardStacksMigration } from "./card-stacks.js";
 import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
+import { automationEventsMigration } from "./automation-events-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
@@ -1868,4 +1869,5 @@ export const migrations = {
   "0106_thread_position": threadPositionMigration,
   "0107_thread_move_start": threadMoveStartMigration,
   "0108_design_stickies": designStickiesMigration,
+  "0109_automation_events": automationEventsMigration,
 };

@@ -20,10 +20,13 @@ import {
   type ScheduleTrigger,
   SHORT_INTERVAL_MINUTES,
 } from "@aftermath/contracts";
+import { answerArrivals, countWords, useWaitingArrivals } from "@/automations/arrivals-store";
+import { type EventDraft, draftOf, eventOf } from "@/automations/event-draft";
+import { connectSlack, eventFoot, EventPicker, GITHUB_ACCESS_URL, openWeb, useEventSources } from "@/automations/event-picker";
 import { StatusGlyph } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { PageBody, PageEmpty, PageHeader } from "@/components/ui/page";
@@ -39,8 +42,10 @@ import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/use-now";
 import { openCardTarget } from "@/spotlight/openers";
+import { openSettingsTab } from "@/settings/settings-store";
+import { agentName, longAgo } from "./sidebar-details";
 import { useScheduledLists } from "./global-lists";
-import { runStatusLabel, runStatusWord, whenLine } from "./global-list-words";
+import { problemWords, runStatusLabel, runStatusWord, whenLine } from "./global-list-words";
 import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 
 /*
@@ -77,6 +82,7 @@ const TRIGGER_COPY: Record<ScheduledRun["trigger"], string> = {
   schedule: "Scheduled",
   "catch-up": "Catch-up after sleep",
   manual: "Run now",
+  event: "Something happened",
 };
 
 const statusTone = (run: ScheduledRun): string =>
@@ -162,6 +168,15 @@ function TaskKindTile({ task }: { readonly task: ScheduledTask }) {
 function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly now: number; readonly onEdit: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const run = task.activeRun ?? task.lastRun;
+  const problem = problemWords(task);
+  const mend = async () => {
+    if (problem?.fix?.does === "slack") setError(await connectSlack());
+    else if (problem?.fix?.does === "github") openWeb(GITHUB_ACCESS_URL);
+    else if (problem?.fix?.does === "account") openSettingsTab("accounts");
+    else void call((c) => c.SetScheduledTaskEnabled({ taskId: task.id, enabled: true }));
+  };
+  // What starts by itself shows when it last did; a run that goes or failed says so.
+  const quiet = task.event !== undefined && (run === null || (run.status !== "running" && run.status !== "claimed" && run.status !== "waiting" && run.status !== "failed"));
   const runNow = async () => {
     setError(null);
     const r = await call((c) => c.RunScheduledTaskNow({ taskId: task.id }));
@@ -172,7 +187,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       data-testid="scheduled-row"
       data-task-id={task.id}
       data-project-id={task.projectId}
-      className={cn("flex min-h-14.5 items-center gap-3 px-4 py-2", !task.enabled && "opacity-60")}
+      className={cn("flex min-h-14.5 items-center gap-3 px-4 py-2", !task.enabled && problem === null && "opacity-60")}
     >
       <TaskKindTile task={task} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -186,8 +201,12 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
           {task.title}
         </button>
         {error === null ? (
-          <span data-testid="scheduled-row-when" className="truncate text-ui-sm text-s3-muted">
-            {whenLine(task, now)}
+          <span
+            data-testid="scheduled-row-when"
+            data-problem={task.problem}
+            className={cn("truncate text-ui-sm", problem === null ? "text-s3-muted" : problem.tone === "danger" ? "text-status-danger" : "text-status-warning")}
+          >
+            {problem?.text ?? whenLine(task, now)}
           </span>
         ) : (
           <span data-testid="scheduled-row-error" role="alert" className="truncate text-ui-sm text-status-danger">
@@ -203,8 +222,21 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
           Loop
         </span>
       ) : null}
-      {run === null ? null : <RunPill run={run} />}
-      <Button
+      {problem !== null ? null : quiet ? (
+        run === null ? null : (
+          <span data-testid="scheduled-row-last" className="shrink-0 text-ui-sm text-s3-muted tabular-nums">
+            {longAgo(new Date(run.startedAt ?? run.scheduledFor).toISOString(), now)}
+          </span>
+        )
+      ) : run === null ? null : (
+        <RunPill run={run} />
+      )}
+      {problem?.fix == null ? null : (
+        <Button data-testid="scheduled-row-fix" variant="secondary" size="row" className="px-3" onClick={() => void mend()}>
+          {problem.fix.label}
+        </Button>
+      )}
+      {task.event !== undefined ? null : <Button
         data-testid="scheduled-run-now"
         variant="quiet"
         size="row"
@@ -215,7 +247,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       >
         <Icon name="play" size="auto" className="size-3" />
         Run now
-      </Button>
+      </Button>}
       <Switch
         data-testid="scheduled-enabled"
         checked={task.enabled}
@@ -271,6 +303,38 @@ function ProjectGroup({
   );
 }
 
+/** What came in while this Mac slept: nothing of it started by itself. */
+function WhileAsleep() {
+  const late = useWaitingArrivals().filter((a) => a.late);
+  if (late.length === 0) return null;
+  const ids = late.map((a) => a.id);
+  return (
+    <SectionGroup data-testid="automations-late">
+      <div className="flex min-h-14.5 items-center gap-3 px-4 py-2">
+        <Icon name="sleep" size="md" aria-hidden="true" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-ui-base font-medium text-text">{late.length} came in while your Mac slept</span>
+          <span className="truncate text-ui-sm text-s3-muted">{countWords(late)}</span>
+        </span>
+        <Button data-testid="automations-late-dismiss" variant="quiet" size="row" className="px-2.5" onClick={() => answerArrivals(ids, false)}>
+          Dismiss
+        </Button>
+        <Button
+          variant="secondary"
+          size="row"
+          className="px-3"
+          onClick={() => document.querySelector<HTMLElement>('[data-testid="sidebar-needs-you"], [data-testid="top-bar-needs-you"]')?.click()}
+        >
+          {ids.length === 1 ? "See it" : "See them"}
+        </Button>
+        <Button data-testid="automations-late-start" variant="primary" size="row" className="px-3" onClick={() => answerArrivals(ids, true)}>
+          {ids.length === 1 ? "Start" : "Start all"}
+        </Button>
+      </div>
+    </SectionGroup>
+  );
+}
+
 /** The Scheduled dock panel: every project's tasks, a collapsible group per project. */
 export function ScheduledPanel() {
   const workspace = useWorkspace();
@@ -308,7 +372,7 @@ export function ScheduledPanel() {
       className={cn("font-semibold", big ? "h-8 px-3.5 text-ui-base has-[>svg]:px-3.5" : "px-3 has-[>svg]:px-3")}
     >
       <Icon name="add" size="auto" className="size-3" />
-      New task
+      New automation
     </Button>
   );
 
@@ -336,12 +400,13 @@ export function ScheduledPanel() {
           <PageEmpty
             data-testid="scheduled-empty"
             icon="scheduled"
-            title={projects.length === 0 ? "Add a project first" : "No scheduled tasks"}
+            title={projects.length === 0 ? "Add a project first" : "No automations yet"}
             action={projects.length === 0 ? undefined : newTask(true)}
           />
         )
       ) : (
         <PageBody>
+          <WhileAsleep />
           {groups.map(({ project, list }) => (
             <ProjectGroup
               key={project.id}
@@ -385,11 +450,12 @@ export function ScheduledPanel() {
   );
 }
 
-type FieldErrors = Partial<Record<"title" | "prompt" | "schedule" | "runAt" | "account" | "maxTurns" | "dailyCap" | "form", string>>;
+type FieldErrors = Partial<Record<"title" | "prompt" | "schedule" | "runAt" | "account" | "maxTurns" | "dailyCap" | "event" | "form", string>>;
 
-const TRIGGERS: ReadonlyArray<{ readonly id: ScheduleTrigger; readonly label: string }> = [
-  { id: "cron", label: "Repeat" },
-  { id: "once", label: "Once" },
+/** How it starts. `cron` holds a one-time run too (its "Once" choice). */
+const STARTS: ReadonlyArray<{ readonly id: Exclude<ScheduleTrigger, "once">; readonly label: string }> = [
+  { id: "cron", label: "On a schedule" },
+  { id: "event", label: "When something happens" },
   { id: "manual", label: "Only by hand" },
 ];
 const TARGETS: ReadonlyArray<{ readonly id: ScheduleTarget; readonly label: string; readonly hint: string }> = [
@@ -487,6 +553,21 @@ function TaskDialog({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const saved = task?.event;
+  const [draft, setDraft] = useState<EventDraft>(() => draftOf(saved));
+  const change = useCallback((next: Partial<EventDraft>) => setDraft((was) => ({ ...was, ...next })), []);
+  /** The browser was sent to Slack: looked at again until a channel is there. */
+  const [connecting, setConnecting] = useState(false);
+  const [reached, setReached] = useState(false);
+  const sources = useEventSources(projectId, trigger === "event", draft.kind === "slack" && !reached && (connecting || saved === undefined));
+  useEffect(() => setReached((sources?.slack.channels.length ?? 0) > 0), [sources]);
+  const event = trigger === "event" ? eventOf(draft, sources, saved) : null;
+  // An address made here that no automation was made with ends with the form.
+  const close = useCallback(() => {
+    const made = draft.webhook;
+    if (made !== null && !(saved?.kind === "webhook" && saved.hookId === made.hookId)) void call((c) => c.DropWebhook({ hookId: made.hookId }));
+    onClose();
+  }, [draft.webhook, saved, onClose]);
   /** The run's agent settings fold away (the design shows the essentials only); an error opens them. */
   const [more, setMore] = useState(false);
   const moreShown = more || errors.account !== undefined || errors.maxTurns !== undefined || errors.dailyCap !== undefined;
@@ -501,6 +582,7 @@ function TaskDialog({
   // What the schedule says, as the owner types (the server reads it again on save).
   const preview = useMemo(() => {
     if (trigger === "manual") return { kind: "manual" as const };
+    if (trigger === "event") return { kind: "event" as const };
     if (trigger === "once") {
       const at = localDateTimeToInstant(runAtText, tz);
       return at === null ? { kind: "error" as const, error: "Pick a date and time." } : { kind: "once" as const, at };
@@ -523,19 +605,24 @@ function TaskDialog({
         ? `Runs once: ${whenLabel(preview.at, tz)}`
         : preview.kind === "manual"
           ? "Runs only when you press Run now"
-          : "";
+          : preview.kind === "event" && task?.lastRun != null
+            ? `Last run ${longAgo(new Date(task.lastRun.startedAt ?? task.lastRun.scheduledFor).toISOString(), Date.now())}`
+            : preview.kind === "event" && draft.kind !== null
+              ? eventFoot(draft.kind, agent === undefined ? "Claude" : agentName(agent.id))
+              : "";
 
   const account = accounts.find((a) => a.id === accountId);
 
   const save = useCallback(async () => {
     const next: FieldErrors = {};
-    if (title.trim() === "") next.title = "Give the task a title.";
+    if (title.trim() === "") next.title = "Give it a title.";
     if (prompt.trim() === "") next.prompt = "Write what the agent should do.";
     if (preview.kind === "error") next[trigger === "once" ? "runAt" : "schedule"] = preview.error;
     const turns = maxTurns.trim() === "" ? null : Number(maxTurns);
     if (turns !== null && (!Number.isInteger(turns) || turns < 1)) next.maxTurns = "A whole number, 1 or more.";
     const cap = Number(dailyCap);
     if (!Number.isInteger(cap) || cap < 1) next.dailyCap = "A whole number, 1 or more.";
+    if (trigger === "event" && event === null) next.event = "Pick what starts it.";
     setErrors(next);
     if (Object.keys(next).length > 0 || agent === undefined) return;
     const input: ScheduledTaskInput = {
@@ -545,6 +632,7 @@ function TaskDialog({
       prompt,
       trigger,
       ...(trigger === "cron" ? { scheduleText } : {}),
+      ...(event === null ? {} : { event }),
       ...(trigger === "once" && preview.kind === "once" ? { runAt: preview.at } : {}),
       timezone: tz,
       target,
@@ -561,15 +649,15 @@ function TaskDialog({
     const r = await call((c) => c.SaveScheduledTask({ task: input }));
     if (!alive.current) return;
     setBusy(false);
-    if (r.ok) return onClose();
+    if (r.ok) return close();
     const e = r.error as { _tag?: string; field?: string; message?: string };
     if (e._tag === "ScheduleInvalid" && e.field !== undefined) {
       const field = e.field === "timezone" ? "form" : (e.field as keyof FieldErrors);
       setErrors({ [field]: e.message ?? "Not valid." });
     } else {
-      setErrors({ form: tagOf(r.error) === "NotFound" ? "That model or project is gone." : "Could not save the task." });
+      setErrors({ form: tagOf(r.error) === "NotFound" ? "That model or project is gone." : "Could not save it." });
     }
-  }, [title, prompt, preview, trigger, maxTurns, dailyCap, agent, task, projectId, scheduleText, tz, target, cardColumn, model, account, mode, nightly, onClose]);
+  }, [title, prompt, preview, trigger, maxTurns, dailyCap, agent, task, projectId, scheduleText, tz, target, cardColumn, model, account, mode, nightly, event, close]);
 
   const remove = async () => {
     if (task === null) return;
@@ -577,12 +665,13 @@ function TaskDialog({
     const r = await call((c) => c.DeleteScheduledTask({ taskId: task.id }));
     if (!alive.current) return;
     setBusy(false);
-    if (r.ok) onClose();
-    else setErrors({ form: "Could not delete the task." });
+    if (r.ok) return close();
+    setConfirmDelete(false);
+    setErrors({ form: "Could not delete it." });
   };
 
   return (
-    <Dialog open onOpenChange={(o) => (o ? undefined : onClose())}>
+    <Dialog open onOpenChange={(o) => (o ? undefined : close())}>
       <DialogContent
         data-testid="scheduled-dialog"
         showCloseButton={false}
@@ -591,7 +680,7 @@ function TaskDialog({
       >
         <header className="flex shrink-0 items-start gap-3 pt-4.5 pr-3.5 pb-3.5 pl-6">
           <DialogTitle className="min-w-0 flex-1 text-ui-headline font-bold text-text">
-            {task === null ? (nightly ? "New nightly e2e" : "New scheduled task") : "Scheduled task"}
+            {task === null ? (nightly ? "New nightly e2e" : "New automation") : task.title}
           </DialogTitle>
           <DialogClose asChild>
             <Button variant="quiet" size="icon-compact" aria-label="Close">
@@ -636,7 +725,7 @@ function TaskDialog({
             </p>
           ) : (
             <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Prompt</span>
+              <span className={labelClass}>What {agent === undefined ? "Claude" : agentName(agent.id)} should do</span>
               <Textarea
                 data-testid="scheduled-prompt"
                 value={prompt}
@@ -645,36 +734,59 @@ function TaskDialog({
                 className="min-h-21 resize-none py-2.5 text-ui-base leading-5"
                 placeholder="Summarise yesterday's commits on {{date}}…"
               />
-              <span className="text-ui-sm text-s3-muted">
-                Placeholders: <span className="font-mono text-ui-xs">date · time · lastRunAt · project</span>
-              </span>
+              {trigger === "event" ? null : (
+                <span className="text-ui-sm text-s3-muted">
+                  Placeholders: <span className="font-mono text-ui-xs">date · time · lastRunAt · project</span>
+                </span>
+              )}
               <FieldError text={errors.prompt} testId="scheduled-prompt-error" />
             </label>
           )}
 
           <div className="flex flex-col gap-2">
-            <span className={labelClass}>When</span>
-            <Segmented value={trigger} options={TRIGGERS} onChange={setTrigger} testId="scheduled-trigger" label="When" />
-            {trigger === "cron" ? (
+            <span className={labelClass}>Starts</span>
+            <Segmented
+              value={trigger === "once" ? "cron" : trigger}
+              options={isAction ? STARTS.filter((s) => s.id !== "event") : STARTS}
+              onChange={setTrigger}
+              testId="scheduled-trigger"
+              label="Starts"
+            />
+            {trigger === "event" ? <EventPicker draft={draft} sources={sources} saved={saved} connecting={connecting} onConnecting={() => setConnecting(true)} onChange={change} /> : null}
+            {trigger === "cron" || trigger === "once" ? (
               <>
-                <Input
-                  data-testid="scheduled-schedule"
-                  aria-label="Schedule"
-                  value={scheduleText}
-                  onChange={(e) => setScheduleText(e.target.value)}
-                  className="text-ui-base"
-                  placeholder="every weekday at 9:00 · hafta içi her gün 09:00 · 0 9 * * 1-5"
-                />
+                {trigger === "cron" ? (
+                  <Input
+                    data-testid="scheduled-schedule"
+                    aria-label="Schedule"
+                    value={scheduleText}
+                    onChange={(e) => setScheduleText(e.target.value)}
+                    className="text-ui-base"
+                    placeholder="every weekday at 9:00 · hafta içi her gün 09:00 · 0 9 * * 1-5"
+                  />
+                ) : (
+                  <Input
+                    data-testid="scheduled-run-at"
+                    aria-label="Run at"
+                    type="datetime-local"
+                    value={runAtText}
+                    onChange={(e) => setRunAtText(e.target.value)}
+                    className="text-ui-base"
+                  />
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {SCHEDULE_PRESETS.map((p) => {
-                    const on = scheduleText.trim().toLowerCase() === p.text;
+                    const on = trigger === "cron" && scheduleText.trim().toLowerCase() === p.text;
                     return (
                       <button
                         key={p.label}
                         type="button"
                         data-testid="scheduled-preset"
                         aria-pressed={on}
-                        onClick={() => setScheduleText(p.text)}
+                        onClick={() => {
+                          setTrigger("cron");
+                          setScheduleText(p.text);
+                        }}
                         className={cn(
                           "h-7 rounded-md px-2.5 text-ui-sm text-text outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
                           on ? "bg-s3-fill" : "shadow-hairline hover:bg-s3-fill",
@@ -684,24 +796,27 @@ function TaskDialog({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    data-testid="scheduled-once"
+                    aria-pressed={trigger === "once"}
+                    onClick={() => setTrigger(trigger === "once" ? "cron" : "once")}
+                    className={cn(
+                      "h-7 rounded-md px-2.5 text-ui-sm text-text outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                      trigger === "once" ? "bg-s3-fill" : "shadow-hairline hover:bg-s3-fill",
+                    )}
+                  >
+                    Once
+                  </button>
                 </div>
               </>
-            ) : trigger === "once" ? (
-              <Input
-                data-testid="scheduled-run-at"
-                aria-label="Run at"
-                type="datetime-local"
-                value={runAtText}
-                onChange={(e) => setRunAtText(e.target.value)}
-                className="text-ui-base"
-              />
             ) : null}
             <div data-testid="scheduled-preview" className="flex flex-col gap-1 text-ui-sm text-s3-muted">
               {preview.kind === "error" ? (
                 <span data-testid="scheduled-preview-error" className="text-status-danger">
                   {preview.error}
                 </span>
-              ) : preview.kind === "manual" ? null : preview.kind === "once" ? (
+              ) : preview.kind === "manual" || preview.kind === "event" ? null : preview.kind === "once" ? (
                 <span className="flex items-center gap-1.5">
                   <StatusGlyph state="scheduled" aria-hidden="true" />
                   Once on {whenLabel(preview.at, tz)}
@@ -732,10 +847,10 @@ function TaskDialog({
                 </>
               )}
             </div>
-            <FieldError text={errors.schedule ?? errors.runAt} testId="scheduled-schedule-error" />
+            <FieldError text={errors.schedule ?? errors.runAt ?? errors.event} testId="scheduled-schedule-error" />
           </div>
 
-          {isAction ? null : (
+          {isAction || (trigger === "event" && target === "chat" && !moreShown) ? null : (
             <div className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-3">
                 <span className={labelClass}>Each run</span>
@@ -831,7 +946,7 @@ function TaskDialog({
               {errors.form}
             </p>
           ) : null}
-          {task !== null ? <RunHistory task={task} projectId={projectId} onOpen={onClose} /> : null}
+          {task !== null ? <RunHistory task={task} projectId={projectId} onOpen={close} /> : null}
         </div>
 
         <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line px-5 py-3.5">
@@ -839,24 +954,34 @@ function TaskDialog({
             {nextRun}
           </span>
           {task !== null ? (
-            confirmDelete ? (
-              <Button data-testid="scheduled-delete-confirm" variant="danger" size="row" disabled={busy} onClick={() => void remove()} className="px-3 font-semibold">
-                Delete for good
-              </Button>
-            ) : (
-              <Button data-testid="scheduled-delete" variant="quiet" size="row" disabled={busy} onClick={() => setConfirmDelete(true)} className="px-3">
-                Delete
-              </Button>
-            )
+            <Button data-testid="scheduled-delete" variant="quiet" size="row" disabled={busy} onClick={() => setConfirmDelete(true)} className="px-3">
+              Delete
+            </Button>
           ) : null}
-          <Button variant="outline" size="row" onClick={onClose} disabled={busy} className="px-3 font-semibold">
+          <Button variant="outline" size="row" onClick={close} disabled={busy} className="px-3 font-semibold">
             Cancel
           </Button>
-          <Button data-testid="scheduled-save" variant="primary" size="row" onClick={() => void save()} disabled={busy || project === undefined} className="px-3 font-semibold">
+          <Button data-testid="scheduled-save" variant="primary" size="row" onClick={() => void save()} disabled={busy || project === undefined || (trigger === "event" && event === null)} className="px-3 font-semibold">
             {task === null ? "Create" : "Save"}
           </Button>
         </footer>
       </DialogContent>
+      {confirmDelete && task !== null ? (
+        <Dialog open onOpenChange={setConfirmDelete}>
+          <DialogContent showCloseButton={false} className="gap-0 rounded-dialog border-sidebar-line p-6 sm:max-w-105">
+            <DialogTitle className="leading-6">Delete “{task.title}”?</DialogTitle>
+            <DialogDescription className="mt-1.5">{task.event?.kind === "webhook" ? "Its address stops working. Threads it started stay." : "Threads it started stay."}</DialogDescription>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="quiet" size="row" className="px-3" onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </Button>
+              <Button data-testid="scheduled-delete-confirm" variant="destructive" size="row" className="px-3 font-semibold" disabled={busy} onClick={() => void remove()}>
+                Delete
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </Dialog>
   );
 }
@@ -877,7 +1002,7 @@ function RunHistory({ task, projectId, onOpen }: { readonly task: ScheduledTask;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between">
-        <span className={labelClass}>Run history</span>
+        <span className={labelClass}>Runs</span>
         {task.totalTokens > 0 ? <span className="text-ui-sm text-s3-muted">{task.totalTokens.toLocaleString()} tokens in all</span> : null}
       </div>
       {runs === null ? (
@@ -895,10 +1020,18 @@ function RunHistory({ task, projectId, onOpen }: { readonly task: ScheduledTask;
               data-status={run.status}
               className="flex min-h-9 items-center gap-2 px-3 [&+&]:border-t [&+&]:border-sidebar-line"
             >
-              <span className="w-32 shrink-0 text-text">{whenLabel(run.startedAt ?? run.scheduledFor, task.timezone)}</span>
-              <span className="w-28 shrink-0 truncate text-ui-xs text-s3-muted">{TRIGGER_COPY[run.trigger]}</span>
-              <span className={cn("min-w-0 flex-1 truncate", statusTone(run))} title={run.error ?? undefined}>
-                {runStatusLabel(run)}
+              <span className={cn("shrink-0 text-text", run.from === undefined ? "w-32" : "w-20")} title={whenLabel(run.startedAt ?? run.scheduledFor, task.timezone)}>
+                {run.from === undefined ? whenLabel(run.startedAt ?? run.scheduledFor, task.timezone) : longAgo(new Date(run.startedAt ?? run.scheduledFor).toISOString(), Date.now())}
+              </span>
+              {run.from === undefined ? (
+                <span className="w-28 shrink-0 truncate text-ui-xs text-s3-muted">{TRIGGER_COPY[run.trigger]}</span>
+              ) : (
+                <span data-testid="scheduled-history-from" title={run.from.title} className="min-w-0 flex-1 truncate text-s3-muted">
+                  {run.from.who}, “{run.from.title}”
+                </span>
+              )}
+              <span className={cn("truncate", run.from === undefined ? "min-w-0 flex-1" : "max-w-48 shrink-0", statusTone(run))} title={run.error ?? (run.from === undefined ? undefined : runStatusLabel(run))}>
+                {run.from === undefined ? runStatusLabel(run) : runStatusWord(run)}
                 {run.error !== null && run.status === "failed" ? `: ${run.error}` : ""}
               </span>
               {run.threadId !== null ? (

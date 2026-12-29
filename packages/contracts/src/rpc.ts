@@ -8,6 +8,7 @@ import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
+import { AutomationRpcs } from "./automations.js";
 import { OutsideAgentRpcs } from "./outside-agents.js";
 import { ArtifactRpcs } from "./artifacts.js";
 import { GuestRpcs } from "./guest.js";
@@ -555,6 +556,7 @@ export const AftermathRpcs = AppRpcs.merge(
   EditorRpcs,
   ScheduledRpcs,
   OutsideAgentRpcs,
+  AutomationRpcs,
   ThreadMoveRpcs,
   PushRpcs,
   EnvironmentRpcs,

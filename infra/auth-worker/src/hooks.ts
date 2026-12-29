@@ -4,7 +4,7 @@ import type { Env } from "./env.js";
 import { json, notFound } from "./http.js";
 import { randomToken, sameString, sha256Hex } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
-import { connectSlack, replyInSlack, slackChannels } from "./slack.js";
+import { connectSlack, replyInSlack, slackChannels, slackIsOff } from "./slack.js";
 
 /*
  * What starts work from outside. A hook is a webhook address or a Slack channel of one account; what
@@ -189,7 +189,7 @@ export const hooksRoute = async (ctx: Ctx): Promise<Response> => {
   if (pathname === "/hooks/slack/connect" && method === "POST") return connectSlack(ctx, who.sub);
   if (pathname === "/hooks/slack" && method === "GET") {
     const listed = await slackChannels(ctx, who.sub);
-    return json(200, listed === null ? { connected: false } : { connected: true, workspace: listed.workspace, channels: listed.channels });
+    return json(200, listed === null ? { connected: false, ...(slackIsOff(ctx.env) ? { off: true } : {}) } : { connected: true, workspace: listed.workspace, channels: listed.channels });
   }
   const id = /^\/hooks\/([^/]+)(\/reply)?$/.exec(pathname);
   if (id === null || !HOOK_ID.test(id[1]!)) return notFound();

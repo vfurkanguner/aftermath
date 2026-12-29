@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Read", "input": { "file_path": "README.md" }, "output": "# fixture" },
+    { "type": "text", "text": "The coupon was taken off in two places. It now comes off once, and I added a test." }
+  ]
+}

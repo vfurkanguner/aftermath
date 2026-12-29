@@ -53,6 +53,8 @@ export const runStatusLabel = (run: ScheduledRun): string => {
       return "Missed: the Mac was off or asleep";
     case "skipped-unchanged":
       return "Skipped: main has not changed since its last green run";
+    case "declined":
+      return "Skipped: you said no";
   }
 };
 
@@ -72,6 +74,7 @@ export const runStatusWord = (run: ScheduledRun): string => {
     case "skipped-overlap":
     case "skipped-cap":
     case "skipped-unchanged":
+    case "declined":
       return "Skipped";
     case "missed":
       return "Missed";
@@ -94,6 +97,31 @@ export const runStatusTone = (run: ScheduledRun): StatusTone => {
   }
 };
 
+/** Why an automation hears nothing, and the button that mends it (`fix`; none: only words). */
+export interface ProblemWords {
+  readonly text: string;
+  readonly tone: "danger" | "warning";
+  readonly fix: { readonly label: string; readonly does: "slack" | "github" | "account" | "turn-on" } | null;
+}
+export const problemWords = (task: ScheduledTask): ProblemWords | null => {
+  const { event, problem } = task;
+  if (problem === undefined || event === undefined || (!task.enabled && problem !== "paused")) return null;
+  switch (problem) {
+    case "slack":
+      return { text: "Slack signed you out", tone: "danger", fix: { label: "Connect again", does: "slack" } };
+    case "access":
+      return { text: `Aftermath can’t see ${"repo" in event ? event.repo : "the repository"} any more`, tone: "danger", fix: { label: "Give access", does: "github" } };
+    case "github":
+      return { text: "Sign in to GitHub: run gh auth login in a terminal", tone: "danger", fix: null };
+    case "account":
+      return { text: "Sign in to Aftermath to go on", tone: "danger", fix: { label: "Sign in", does: "account" } };
+    case "paused":
+      return { text: "Paused after 60 calls in a minute", tone: "warning", fix: { label: "Turn on", does: "turn-on" } };
+    case "gone":
+      return { text: "Its address stopped working. Make a new automation", tone: "danger", fix: null };
+  }
+};
+
 /** The schedule in plain words, then when it runs next ("Every day at 09:00 · next in 3 h"). */
 export const whenLine = (task: ScheduledTask, now: number): string => {
   if (task.loop !== undefined) {
@@ -109,6 +137,7 @@ export const whenLine = (task: ScheduledTask, now: number): string => {
             : "paused";
     return [pace, runs, state].filter(Boolean).join(" · ");
   }
+  if (task.event !== undefined) return task.enabled ? task.words : `${task.words} · off`;
   return [task.words, task.nextRunAt !== null ? `next ${inLabel(task.nextRunAt, now)}` : task.enabled ? null : "off"]
     .filter(Boolean)
     .join(" · ");

@@ -19,6 +19,9 @@ const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql"
   (m) => new URL(`../../infra/auth-worker/migrations/${m}`, import.meta.url),
 );
 
+/** What the fake Slack signs its events with. */
+export const SLACK_SIGNING = "e2e-signing-secret";
+
 export type TeamsMail = { to: string; subject: string; text: string };
 export type RosterMember = { accountId: string; role: string; permissions: string[]; projects: string[] | null };
 
@@ -27,6 +30,10 @@ export type FakeTeams = {
   forward(req: IncomingMessage, body: string, sub: string): Promise<Response>;
   /** Calls the Worker as `sub` from the test (to set up what the UI cannot, e.g. a team's host). */
   api(sub: string, path: string, method?: string, body?: unknown): Promise<Response>;
+  /** Calls the Worker as the outside does, with no account: a webhook, Slack's events, a page. */
+  open(path: string, init?: RequestInit): Promise<Response>;
+  /** What was posted to the fake Slack. */
+  slackPosts: Record<string, string>[];
   /**
    * Adds a cloud host owned by the team (made by `createdBy`), so invites can give its projects;
    * answers its control token (what the host heartbeats with).
@@ -44,7 +51,25 @@ export async function startFakeTeams(origin: string, accounts: readonly { sub: s
   const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const mail: TeamsMail[] = [];
   const objects = new Map<string, Uint8Array>();
+  const slackPosts: Record<string, string>[] = [];
+  /** Slack's API, as far as the Worker asks it: one workspace, one channel, one person. */
+  const outbound: typeof fetch = async (input, init) => {
+    const method = String(input).split("/api/")[1];
+    const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
+    const answer: Record<string, object> = {
+      "oauth.v2.access": { access_token: "xoxb-e2e", team: { id: "T1", name: "Acme" }, authed_user: { id: "UOWNER" } },
+      "users.conversations": { channels: [{ id: "C1", name: "bugs" }] },
+      "users.info": { user: { profile: { display_name: "Mert" } } },
+      "chat.postMessage": {},
+    };
+    if (method === "chat.postMessage") slackPosts.push(params);
+    return Response.json({ ok: method !== undefined && method in answer, ...answer[method ?? ""] });
+  };
   const env: Env = {
+    HOOK_URL: "https://hooks.example.test",
+    SLACK_CLIENT_ID: "e2e-client",
+    SLACK_CLIENT_SECRET: "e2e-client-secret",
+    SLACK_SIGNING_SECRET: SLACK_SIGNING,
     SHARE_URL: "https://share.example.test",
     SHARES: {
       put: async (key, value) => void objects.set(key, value.slice()),
@@ -71,10 +96,12 @@ export async function startFakeTeams(origin: string, accounts: readonly { sub: s
         ...(body === undefined || body === "" ? {} : { body }),
       }),
       env,
-      { deferWork: (work) => void work() },
+      { deferWork: (work) => void work(), fetch: outbound },
     );
 
   return {
+    open: (path, init) => handle(new Request(`${origin}${path}`, init), env, { deferWork: (work) => void work(), fetch: outbound }),
+    slackPosts,
     // The query goes along (`GET /cloud/boards?remote=…`).
     forward: (req, body, sub) => call(sub, req.url ?? "", req.method ?? "GET", body),
     api: (sub, path, method = "GET", body) => call(sub, path, method, body === undefined ? undefined : JSON.stringify(body)),

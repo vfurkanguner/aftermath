@@ -20,6 +20,10 @@ export const ICON_NAMES = [
   "unplugged",
   "worktrees",
   "issue",
+  // What an automation starts from.
+  "slack",
+  "webhook",
+  "channel",
   "settings",
   "usage",
   "scheduled",

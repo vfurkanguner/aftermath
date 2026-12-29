@@ -58,6 +58,7 @@ import { Fold, StepsCard } from "./turn-steps";
 import { WorkCounts } from "./work-counts";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
+import { AnsweredInSlack, SourceCard, useSource } from "@/automations/source-card";
 import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
@@ -713,6 +714,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const sourceNumbers = useMemo(() => (sources.length === 0 ? null : new Map(sources.map((s, i) => [sourceKey(s.url), i + 1]))), [sources]);
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
   const marker = useMemo(() => turnEndMarker(turn, agentLabel), [turn, agentLabel]);
+  const source = useSource(threadId, turn.turnId);
   useEffect(() => {
     schedulePreloadHighlighter();
   }, []);
@@ -753,8 +755,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           <span className="truncate">{note.label}</span>
         </span>
       )}
+      {source === undefined || edit !== null ? null : <SourceCard source={source} />}
       {/* A soft fill, 14 px round, at most 72 % of the column. */}
-      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
+      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", (edit !== null || source !== undefined) && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
           {build === null ? null : <DesignBuildCard threadId={threadId} build={build} />}
           {picked === null ? null : <SentPicks picks={picked.picks} attachments={turn.userAttachments} />}
@@ -829,6 +832,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             ) : null}
             {picked === null ? null : <PickChanges turnId={turn.turnId} text={turn.userText} running={running} agent={agentLabel} />}
             {running ? null : <OutsideHasAnswer turnId={turn.turnId} />}
+            {running ? null : <AnsweredInSlack source={source} />}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
             {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}

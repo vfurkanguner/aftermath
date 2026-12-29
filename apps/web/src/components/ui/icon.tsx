@@ -194,6 +194,9 @@ import { SquareHalfBottomIcon } from "@phosphor-icons/react/SquareHalfBottom";
 import { StackIcon } from "@phosphor-icons/react/Stack";
 import { SunHorizonIcon } from "@phosphor-icons/react/SunHorizon";
 import { StopIcon } from "@phosphor-icons/react/Stop";
+import { HashIcon } from "@phosphor-icons/react/Hash";
+import { SlackLogoIcon } from "@phosphor-icons/react/SlackLogo";
+import { WebhooksLogoIcon } from "@phosphor-icons/react/WebhooksLogo";
 import { TagIcon } from "@phosphor-icons/react/Tag";
 import { TerminalIcon } from "@phosphor-icons/react/Terminal";
 import { TerminalWindowIcon } from "@phosphor-icons/react/TerminalWindow";
@@ -230,6 +233,9 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   unplugged: PlugsIcon,
   worktrees: TreeStructureIcon,
   issue: CircleDashedIcon,
+  slack: SlackLogoIcon,
+  webhook: WebhooksLogoIcon,
+  channel: HashIcon,
   settings: GearIcon,
   usage: ChartBarIcon,
   scheduled: CalendarDotsIcon,

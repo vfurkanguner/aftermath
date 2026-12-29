@@ -246,6 +246,8 @@ export interface AuthServiceShape {
   readonly pushRelayReady: Effect.Effect<boolean>;
   /** One push through the Worker; undefined when not signed in or the Worker did not answer. */
   readonly pushSend: (push: PushSend) => Effect.Effect<Awaited<ReturnType<AccountClient["pushSend"]>>>;
+  /** `AccountClient.hookRequest`; undefined when no account is signed in on this Mac. */
+  readonly hookRequest: (...args: Parameters<AccountClient["hookRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["hookRequest"]>> | undefined>;
   /** `AccountClient.shareRequest`; undefined when no account is signed in on this Mac. */
   readonly shareRequest: (...args: Parameters<AccountClient["shareRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["shareRequest"]>> | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
@@ -1116,6 +1118,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         pushRelayReady: Effect.sync(() => worker !== undefined && tokens?.get() != null),
+        hookRequest: (...args) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hookRequest(...args))),
         shareRequest: (...args) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.shareRequest(...args))),
         pushSend: (push) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.pushSend(push))),
         onSignOut: Stream.fromPubSub(signOuts),

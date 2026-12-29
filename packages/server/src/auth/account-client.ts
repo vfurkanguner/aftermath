@@ -220,6 +220,8 @@ export interface AccountClient {
     id: string | null,
     body?: Uint8Array,
   ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string }; readonly sharing?: ArtifactSharing }>;
+  /** What starts work from outside (`/hooks…`): the Worker's status (0: no answer; 401: not signed in) and its answer. */
+  readonly hookRequest: (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: Readonly<Record<string, unknown>> }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -360,6 +362,19 @@ export const makeAccountClient = (opts: {
       const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
       const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
       return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };
+    },
+    hookRequest: async (method, path, body) => {
+      const response = await withAccess((token) =>
+        doFetch(`${opts.authUrl}/hooks${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }).catch(() => undefined),
+      );
+      if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0, body: {} };
+      const answer = (await response.json().catch(() => null)) as Readonly<Record<string, unknown>> | null;
+      return { status: response.ok && answer === null ? 0 : response.status, body: answer ?? {} };
     },
     authUrl: opts.authUrl,
     discoveryUrl,

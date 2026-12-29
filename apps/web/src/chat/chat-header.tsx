@@ -3,6 +3,7 @@ import { type ComponentProps, memo, useEffect, useState } from "react";
 import { useIsCloudProject } from "@/data/board-sharing";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
+import { useStartedBy } from "@/automations/arrivals-store";
 import { useThreadMeta } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { Icon } from "@/components/ui/icon";
@@ -225,6 +226,7 @@ export const ChatHeader = memo(function ChatHeader({
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
+  const started = useStartedBy(threadId ?? "");
   const parent = useThreadMeta(meta?.parentThreadId ?? null);
   const isWorktree = meta?.worktree !== undefined;
   // Phase 10 T12: a worktree chat's own worktree (a card thread's stays in its drawer).
@@ -273,7 +275,7 @@ export const ChatHeader = memo(function ChatHeader({
           title={`Opened by scheduled task “${meta.scheduledTask?.title ?? ""}”. It runs unattended, like a card, until you write in it.`}
           className={BADGE}
         >
-          Scheduled · unattended
+          {started === undefined ? "Scheduled" : "Automation"} · unattended
         </span>
       ) : meta?.scheduledTask !== undefined ? (
         <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className={BADGE}>

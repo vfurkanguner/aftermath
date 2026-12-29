@@ -766,6 +766,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RunScheduledTaskNow: OWNER_REMOTE,
   CreateLoop: OWNER_REMOTE,
   ListScheduledTaskRuns: OWNER_REMOTE,
+  WatchArrivals: OWNER_REMOTE,
+  AnswerArrivals: OWNER_REMOTE,
+  ReadEventSources: OWNER_REMOTE,
+  ConnectSlack: OWNER_REMOTE,
+  MakeWebhook: OWNER_REMOTE,
+  NewWebhookSecret: OWNER_REMOTE,
+  DropWebhook: OWNER_REMOTE,
+  ReadWebhookCall: OWNER_REMOTE,
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.
   MoveThreadTo: HOST_ONLY,

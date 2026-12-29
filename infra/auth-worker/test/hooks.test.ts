@@ -200,6 +200,7 @@ describe("Slack", () => {
     const w = await setup();
     const { access_token: token } = await w.tokensFor();
     expect((await api(w, "POST", "/hooks/slack/connect", token)).status).toBe(503);
+    expect((await api(w, "GET", "/hooks/slack", token)).body).toEqual({ connected: false, off: true });
     expect((await w.call("/slack/events", { method: "POST", body: "{}" })).status).toBe(503);
   });
 });

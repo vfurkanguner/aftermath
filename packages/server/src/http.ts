@@ -129,9 +129,11 @@ import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeMainE2e } from "./scheduled/main-e2e.js";
-import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
+import { makeScheduler, Scheduler, SCHEDULER_TICK_MS, type SchedulerShape } from "./scheduled/scheduler.js";
 import { OUTSIDE_PORT } from "./outside-agents/endpoint.js";
 import { makeOutsideAgents, OutsideAgents } from "./outside-agents/service.js";
+import { Automations, makeAutomations } from "./automations/service.js";
+import { automationHandlersLayer } from "./handlers/automations.js";
 import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
@@ -1467,7 +1469,17 @@ export const startServer = (
       windowMs: REPORT_COALESCE_MS,
       log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
     });
-    const scheduler = yield* (() => {
+    // Automations that wait for something: Slack and webhooks through the account's server, GitHub with the owner's `gh`.
+    const automations = yield* makeAutomations({
+      db,
+      now: remoteWallClock(opts.testSchedulerClockFile),
+      everyMs: opts.testSchedulerTickMs,
+      request: (...args) => Context.get(auth, AuthService).hookRequest(...args),
+      run: Effect.suspend(() => scheduler.tick),
+      changed: (projectId) => Effect.suspend(() => scheduler.changed(projectId)),
+      log: (line) => Effect.logInfo(line),
+    });
+    const scheduler: SchedulerShape = yield* (() => {
       const board = Context.get(kanban, KanbanEngine);
       const boardService = Context.get(kanban, BoardService);
       return makeScheduler({
@@ -1510,6 +1522,7 @@ export const startServer = (
         },
         resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
         log: (line) => Effect.logInfo(line),
+        events: automations,
         // AFT-586: a chat's `/loop`: the owner's prompt sent again in that same chat.
         loop: {
           send: (threadId, text) => chatService.sendMessage(threadId, text, []),
@@ -1630,6 +1643,7 @@ export const startServer = (
       // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
       // and the dry run's checks take the harness sandbox from it.
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
+      automationHandlersLayer.pipe(Layer.provide(Layer.succeed(Automations, automations))),
       outsideAgentHandlersLayer.pipe(Layer.provide(Layer.succeed(OutsideAgents, outsideAgents))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
@@ -1990,6 +2004,7 @@ export const startServer = (
       }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
+      yield* automations.start.pipe(Scope.provide(scope));
       let lastWakeUpdateCheck = Date.now();
       const triggerReleaseCheck = (minGapMs: number): Effect.Effect<void> =>
         releaseUpdater === undefined

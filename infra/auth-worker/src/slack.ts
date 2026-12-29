@@ -32,6 +32,7 @@ const appOf = (env: Env): { id: string; secret: string; signing: string } | null
   set(env.SLACK_CLIENT_ID) && set(env.SLACK_CLIENT_SECRET) && set(env.SLACK_SIGNING_SECRET)
     ? { id: env.SLACK_CLIENT_ID.trim(), secret: env.SLACK_CLIENT_SECRET.trim(), signing: env.SLACK_SIGNING_SECRET.trim() }
     : null;
+export const slackIsOff = (env: Env): boolean => appOf(env) === null;
 const off = (): Response => json(503, { error: "unavailable", error_description: "Slack is not set up on this server" });
 
 /* ---- The bot's token, encrypted where it is kept ---- */
