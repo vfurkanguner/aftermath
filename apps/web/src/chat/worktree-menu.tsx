@@ -11,6 +11,7 @@ import {
 import { call } from "@/data/connection";
 import { invalidateWorkdir } from "@/data/diff";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
+import { ThreadReposItems } from "@/repos/thread-repos-menu";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -183,7 +184,8 @@ export function WorktreeMenu({
           </Button>
           )}
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" className="min-w-66">
+          <ThreadReposItems threadId={threadId} projectId={projectId} branch={branch} running={running || busy} onAdded={changed} />
           <DropdownMenuItem
             data-testid="chat-worktree-remove"
             disabled={running || busy}

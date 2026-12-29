@@ -64,7 +64,20 @@ function Row({ title, line, tile, end, checked, lit = checked, testId, onPick }:
   );
 }
 
-export function ProjectMenu({ projectId, onChange, children }: { readonly projectId: string | null; readonly onChange: (projectId: string | null) => void; /** The chip. */ readonly children: ReactElement }) {
+export function ProjectMenu({
+  projectId,
+  onChange,
+  before,
+  children,
+}: {
+  readonly projectId: string | null;
+  readonly onChange: (projectId: string | null) => void;
+  /** Shown first, with the way on to the projects (a project of several repositories: which ones). */
+  readonly before?: ((toProjects: () => void) => ReactNode) | undefined;
+  /** The chip. */
+  readonly children: ReactElement;
+}) {
+  const [on, setOn] = useState(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [cloning, setCloning] = useState(false);
@@ -116,12 +129,15 @@ export function ProjectMenu({ projectId, onChange, children }: { readonly projec
         setOpen(next);
         setQuery("");
         setCloning(false);
+        setOn(false);
         setNow(Date.now());
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className="flex w-89 flex-col overflow-hidden rounded-xl bg-surface p-0" onKeyDown={onKeyDown}>
-        {first ? (
+      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className={cn("flex flex-col overflow-hidden rounded-xl bg-surface p-0", before !== undefined && !on ? "w-67" : "w-89")} onKeyDown={onKeyDown}>
+        {before !== undefined && !on ? (
+          before(() => setOn(true))
+        ) : first ? (
           <>
             <div className="flex flex-col gap-3 border-b border-sidebar-line px-3.5 pt-5 pb-3">
               <div>

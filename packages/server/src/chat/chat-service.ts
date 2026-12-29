@@ -558,6 +558,7 @@ export const toThread = (
   ...(row.lastTurnErrored === true && status === "idle" ? { lastTurnErrored: true as const } : {}),
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
+  ...(row.repos === undefined ? {} : { repos: row.repos }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),

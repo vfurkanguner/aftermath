@@ -29,6 +29,7 @@ import { OrgSheets } from "@/org/org-sheets-host";
 import { AddMacHost } from "@/remote/add-mac-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { HostFolderPickerHost } from "@/remote/host-folder-picker";
+import { NewProjectHost } from "@/repos/new-project-host";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
@@ -167,6 +168,7 @@ export function App() {
           {/* Create an organization and Share a project (the workspace menu, an empty organization, Settings). */}
           <OrgSheets />
           <HostFolderPickerHost />
+          <NewProjectHost />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
           {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}

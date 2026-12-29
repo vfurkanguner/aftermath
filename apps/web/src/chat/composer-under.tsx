@@ -162,6 +162,7 @@ export const AccountPicker = memo(function AccountPicker({
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
 const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this thread";
+const WORKTREE_SEVERAL_HINT = "On: a thread that changes several repos works on a branch of its own in each";
 /** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
 const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
@@ -185,12 +186,14 @@ const WorktreeToggle = memo(function WorktreeToggle({
   projectId,
   on,
   locked,
+  several,
   sideTerminal,
   onToggle,
 }: {
   projectId: string;
   on: boolean;
   locked: boolean;
+  several: boolean;
   /** The draft's column holds a terminal tab. */
   sideTerminal: boolean;
   onToggle: () => void;
@@ -204,7 +207,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
         : null;
   // A project that cannot host a worktree blocks turning the toggle ON only: a draft opened with
   // it on (a restored layout, a project that stopped being a repo) can always turn it off.
-  const disabled = locked || (reason !== null && !on);
+  const disabled = locked || several || (reason !== null && !on);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -228,7 +231,8 @@ const WorktreeToggle = memo(function WorktreeToggle({
             // change before, so a click under the pointer looked like nothing happened.
             on &&
               "bg-link/15 text-link ring-1 ring-link/50 ring-inset hover:bg-link/20 hover:text-link dark:bg-link/15 dark:hover:bg-link/20",
-            disabled && "cursor-not-allowed opacity-50",
+            disabled && "cursor-not-allowed",
+            disabled && !several && "opacity-50",
           )}
           onClick={() => {
             if (!disabled) onToggle();
@@ -239,7 +243,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
           {on ? <Icon name="check" size="sm" className="@max-md/panel:hidden" aria-hidden="true" /> : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top">{reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
+      <TooltipContent side="top">{several ? WORKTREE_SEVERAL_HINT : reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
     </Tooltip>
   );
 });
@@ -261,6 +265,7 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   machine,
   fixed,
   draftWorktree,
+  draftSeveralRepos,
   draftHasSideTerminal,
   starting,
   threadId,
@@ -278,6 +283,8 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   /** The thread runs elsewhere: its access stays as it is. */
   fixed: boolean;
   draftWorktree: boolean;
+  /** It may change several repositories: always in worktrees. */
+  draftSeveralRepos: boolean;
   draftHasSideTerminal: boolean;
   starting: boolean;
   threadId: string | null;
@@ -291,8 +298,9 @@ export const ComposerModeControls = memo(function ComposerModeControls({
       {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
         <WorktreeToggle
           projectId={draftProjectId}
-          on={draftWorktree}
+          on={draftWorktree || draftSeveralRepos}
           locked={starting}
+          several={draftSeveralRepos}
           sideTerminal={draftHasSideTerminal}
           onToggle={onDraftWorktreeToggle}
         />

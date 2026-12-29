@@ -291,6 +291,7 @@ export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: Reg
   { ids: ["new-tab"], title: /new tab/i, effect: newTabEffect },
   { ids: ["toggle-review", "toggle-review-pane", "review"], title: /review pane/i, effect: reviewEffect },
   { ids: ["add-project"], title: /add project/i, effect: addProjectEffect },
+  { ids: ["new-project-folders"], title: /^new project from several folders$/i, effect: overlayEffect("new-project") },
   { ids: ["toggle-sidebar"], title: /toggle sidebar/i, effect: SHORTCUT_EFFECTS["toggle-sidebar"]! },
   { ids: ["toggle-side-panel"], title: /toggle side panel/i, effect: SHORTCUT_EFFECTS["toggle-side-panel"]! },
   // Every theme in `apps/web/src/settings/theme.ts` (Spotlight lists one command per theme).

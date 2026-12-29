@@ -9,6 +9,8 @@ import { useThreadSelector } from "@/data/use-thread";
 import { openThread, openThreadReview } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
+import { changedRepos, UndoTurnDialog } from "@/repos/undo-turn";
+import { useThreadRepos } from "@/repos/repos-store";
 import { openInBrowser } from "@/side/browser/browser-store";
 import { distinctPorts, portUrl } from "@/shell/status-ports-words";
 import { announceMessageSent } from "./sent-signal";
@@ -84,10 +86,17 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const repos = changedRepos(turn.changes?.files ?? [], useThreadRepos(threadId));
   const { changes } = turn;
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
   const undone = turn.undone !== undefined;
+  const undo = (only?: ReadonlyArray<string>): void => {
+    setChoosing(false);
+    setUndoing(true);
+    void undoTurn(threadId, turn.turnId, only).finally(() => setUndoing(false));
+  };
   return (
     <div data-testid="turn-actions" className="flex min-h-8 flex-wrap items-center gap-2 text-ui-base text-text-muted">
       {changes === undefined ? null : undone ? (
@@ -107,14 +116,12 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
               variant="quiet"
               size="sm"
               disabled={undoing || busy}
-              onClick={() => {
-                setUndoing(true);
-                void undoTurn(threadId, turn.turnId).finally(() => setUndoing(false));
-              }}
+              onClick={() => (repos.length > 1 ? setChoosing(true) : undo())}
             >
               Undo
             </Button>
           ) : null}
+          {choosing ? <UndoTurnDialog repos={repos} onCancel={() => setChoosing(false)} onUndo={undo} /> : null}
         </>
       )}
       {checks === null ? null : (

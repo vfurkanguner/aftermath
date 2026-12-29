@@ -42,6 +42,7 @@ import { errorText, fileRowsOf, type ScmFileRow, splitPath } from "@/scm/scm-vie
 import { openInEditorLater } from "../editor/open-later";
 import type { SideTab } from "../side-tabs-store";
 import { baseText, canDiscard, discardConfirmText, emptyText, firstChangedLine, inStatus } from "./changes-view";
+import { ReviewPane } from "@/review/review-pane";
 import { CommitLine, type CommitWay } from "./commit-line";
 import { memoryOf, onChangesOf } from "./open-changes";
 
@@ -638,6 +639,13 @@ export function ChangesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     return <EmptyState className="h-full" illustration="noChanges" title="No changes yet" description="This thread's changes show here after its first message." />;
   }
   const worktree = meta.worktree !== undefined;
+  // Several repositories: each with its own files, one after another.
+  if ((meta.repos?.length ?? 0) > 1)
+    return (
+      <div data-testid="changes-tab" data-repos={meta.repos?.length} className="-ml-4 h-full min-h-0">
+        <ReviewPane threadId={meta.id} projectId={meta.projectId} visible />
+      </div>
+    );
   return (
     <CommentsOf threadId={meta.id}>
       <ChangesBody

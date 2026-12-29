@@ -19,6 +19,7 @@ import { Effect, Stream } from "effect";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
+import { askNewProject } from "@/repos/new-project-store";
 import { refusalOf } from "@/chat/moves";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
@@ -336,7 +337,11 @@ export const addProject = async (): Promise<string | null> => {
   const path = await pickFolderForHost();
   if (!path) return null;
   set({ error: null });
-  const r = await call((c) => c.AddProject({ path }));
+  const found = await call((c) => c.FindReposIn({ path }));
+  if (found.ok && found.value.repos.length > 1) return askNewProject({ kind: "found", ...found.value });
+  // A folder around a single repository means that repository.
+  const only = found.ok ? found.value.repos[0]?.path : undefined;
+  const r = await call((c) => c.AddProject({ path: only ?? path }));
   if (r.ok) return r.value.id;
   if (tagOf(r.error) === "NotGitRepo") set({ error: `Not a git repository: ${path}` });
   else fail("Could not add project", r.error);
@@ -358,6 +363,8 @@ export interface StartThreadInput {
    * the thread; absent or false sends today's request unchanged (no `worktree` key).
    */
   worktree?: boolean;
+  /** The project's other repositories it may change; it then works in a worktree of each. */
+  repos?: ReadonlyArray<string>;
   /** Another machine it starts on: the thread is made here and its first message goes there. */
   host?: { readonly id: string; readonly name: string };
   text: string;
@@ -469,6 +476,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       title: titleFromPrompt(input.text),
       ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
       ...(input.worktree === true && input.projectId !== null ? { worktree: true } : {}),
+      ...(input.repos !== undefined && input.repos.length > 0 && input.projectId !== null ? { worktree: true, repos: [...input.repos] } : {}),
     }),
   );
   if (!created.ok) {
@@ -600,9 +608,9 @@ const undoRefusedCopy = (error: unknown): string | null => {
   }
 };
 
-/** Puts the files a turn changed back; says why when it cannot. */
-export const undoTurn = async (threadId: string, turnId: string): Promise<boolean> => {
-  const r = await call((c) => c.UndoTurn({ threadId, turnId }));
+/** Puts the files a turn changed back, in `repos` alone when given; says why when it cannot. */
+export const undoTurn = async (threadId: string, turnId: string, repos?: ReadonlyArray<string>): Promise<boolean> => {
+  const r = await call((c) => c.UndoTurn({ threadId, turnId, ...(repos === undefined ? {} : { repos: [...repos] }) }));
   if (r.ok) {
     const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
     if (thread !== undefined) invalidateWorkdir(thread.projectId, thread.worktree === undefined ? null : thread.id);

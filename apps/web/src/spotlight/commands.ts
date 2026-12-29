@@ -10,7 +10,7 @@ import {
   terminalShortcut,
   toggleActiveReview,
 } from "@/dock/dock-store";
-import { addLocalProject } from "@/shell/add-local-project";
+import { addLocalProject, newProjectFromFolders } from "@/shell/add-local-project";
 import { runAppShortcut } from "@/shell/shortcut-actions";
 import type { ShortcutId } from "@/dock/shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
@@ -285,6 +285,14 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: null,
     keywords: ["folder", "open", "repository"],
     run: () => addLocalProject(),
+  },
+  {
+    id: "new-project-folders",
+    icon: "repos",
+    title: "New project from several folders",
+    shortcut: null,
+    keywords: ["repos", "repositories", "multiple"],
+    run: () => newProjectFromFolders(),
   },
   // One per theme, last, so the empty query's first rows stay the dock's actions.
   ...THEMES.map(

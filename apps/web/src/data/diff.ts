@@ -302,6 +302,8 @@ export const useDiff = (
   worktree = false,
   /** `head`: only what is not committed yet (the side panel's Changes tab). */
   base: DiffBaseChoice = "default",
+  /** One repository of a thread that changed several; absent: the project's own. */
+  repo?: string,
 ): DiffState => {
   const [listing, setListing] = useState<DiffResult | null>(null);
   const [patches, setPatches] = useState<ReadonlyMap<string, DiffFile>>(() => new Map());
@@ -339,7 +341,7 @@ export const useDiff = (
     if (!enabled) return;
     const st = ref.current;
     st.alive = true;
-    const baseArg = base === "head" ? { base } : {};
+    const baseArg = { ...(base === "head" ? { base } : {}), ...(repo === undefined ? {} : { repo }) };
     if (st.base !== base) {
       // Another base is another listing: nothing of the old one is shown as this one's.
       st.base = base;
@@ -519,7 +521,7 @@ export const useDiff = (
       watchers.delete(watcher);
       syncFocusListener();
     };
-  }, [threadId, projectId, enabled, worktree, base]);
+  }, [threadId, projectId, enabled, worktree, base, repo]);
 
   const want = useCallback((path: string, wanted: boolean) => {
     const st = ref.current;

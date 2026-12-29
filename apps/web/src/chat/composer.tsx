@@ -1,3 +1,4 @@
+import { useDraftRepos } from "@/repos/draft-repos";
 import { suggestionKey } from "./suggestion";
 import "./composer.css";
 import {
@@ -502,6 +503,7 @@ export function Composer({
   // Where the new thread starts: this Mac, or another machine (a git project only).
   const placeable = target.kind === "draft" && target.projectId !== null && !isGeneralProjectId(target.projectId) && !isRemoteWindow();
   const place = useDraftPlace(placeable, values.agent);
+  const draftRepos = useDraftRepos(target.kind === "draft" ? target.projectId : null, target.kind === "draft" && place.send === "here");
   const draftProject = useProject(target.kind === "draft" ? target.projectId : null);
   // The picked machine cannot take it now: the note under the composer says why.
   const noProject = place.send === "away";
@@ -1027,6 +1029,7 @@ export function Composer({
         accountId: resolveDraftAccount(accounts, draft.agent, draft.accountId)?.id,
         text: sent,
         attachmentIds,
+        ...(hostId === null ? { repos: draftRepos.others } : {}),
         // Kept only if the send fails, so the refilled tray labels and names each file as sent.
         attachmentMeta: attachmentIds.map((_, i) => ({ kind: held[i] === undefined ? ("image" as const) : held[i].kind, name: held[i]?.name ?? "" })),
         // On another machine it works on a branch of its own there.
@@ -1742,6 +1745,7 @@ export function Composer({
                 <ProjectChip
                   projectId={target.projectId}
                   disabled={starting}
+                  repos={draftRepos}
                   onChange={(projectId) => {
                     if (target.onProject !== undefined) target.onProject(projectId);
                     else if (panelId !== null) setDraftProject(panelId, projectId);
@@ -1756,6 +1760,7 @@ export function Composer({
                 machine={machine}
                 fixed={there !== undefined}
                 draftWorktree={target.kind === "draft" && target.worktree}
+                draftSeveralRepos={draftRepos.others.length > 0}
                 draftHasSideTerminal={draftHasSideTerminal}
                 starting={starting}
                 threadId={target.kind === "thread" ? target.threadId : null}

@@ -116,6 +116,7 @@ import { FlaskIcon } from "@phosphor-icons/react/Flask";
 import { FolderIcon } from "@phosphor-icons/react/Folder";
 import { FolderDashedIcon } from "@phosphor-icons/react/FolderDashed";
 import { FolderLockIcon } from "@phosphor-icons/react/FolderLock";
+import { FoldersIcon } from "@phosphor-icons/react/Folders";
 import { FolderOpenIcon } from "@phosphor-icons/react/FolderOpen";
 import { FolderPlusIcon } from "@phosphor-icons/react/FolderPlus";
 import { GaugeIcon } from "@phosphor-icons/react/Gauge";
@@ -405,6 +406,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   folderAdd: FolderPlusIcon,
   folderLock: FolderLockIcon,
   folderMissing: FolderDashedIcon,
+  repos: FoldersIcon,
   file: FileIcon,
   fileText: FileTextIcon,
   audit: LinkIcon,

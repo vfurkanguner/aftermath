@@ -28,6 +28,10 @@ interface Thread {
 }
 const Comments = createContext<Thread | null>(null);
 
+/** The repository the files inside are in, of a thread that changed several: their comments say so. */
+export const CommentRepo = createContext<string | null>(null);
+const pathIn = (repo: string | null, path: string): string => (repo === null ? path : `${repo}/${path}`);
+
 const NO_QUEUE: ReadonlyArray<never> = [];
 const same = (a: ReadonlyArray<SentComment>, b: ReadonlyArray<SentComment>): boolean => a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 
@@ -55,7 +59,8 @@ const NO_SENT: ReadonlyArray<SentComment> = [];
 
 export function CommentedDiff({ file, diffStyle, signs = false }: { file: DiffFile; diffStyle: DiffStyle; signs?: boolean }) {
   const thread = useContext(Comments);
-  const { path, patch } = file;
+  const path = pathIn(useContext(CommentRepo), file.path);
+  const { patch } = file;
   const drafts = thread?.drafts ?? NO_DRAFTS;
   const sent = thread?.sent ?? NO_SENT;
   const writing = thread?.writing?.path === path ? thread.writing : null;
@@ -253,7 +258,8 @@ function SentNote({ threadId, agent, comment: c }: { threadId: string; agent: st
 }
 
 /** How many comments a file has; a check once the agent dealt with every one. */
-export function CommentCount({ path }: { path: string }) {
+export function CommentCount({ path: file }: { path: string }) {
+  const path = pathIn(useContext(CommentRepo), file);
   const thread = useContext(Comments);
   const drafts = thread?.drafts.filter((d) => d.path === path).length ?? 0;
   const sent = thread?.sent.filter((c) => c.path === path) ?? [];

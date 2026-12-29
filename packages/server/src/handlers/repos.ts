@@ -28,6 +28,7 @@ export const repoHandlersLayer = RepoRpcs.toLayer(
         absolute(path).pipe(
           Effect.andThen(Effect.tryPromise({ try: () => realpath(path), catch: () => new NotGitRepo({ path }) })),
           Effect.flatMap((real) => Effect.promise(async () => ({ path: real, repos: await reposUnder(real).catch(() => []) }))),
+          Effect.filterOrFail((found) => found.repos.length > 0, () => new NotGitRepo({ path })),
           dbBoundary("FindReposIn"),
         ),
       CreateRepoProject: ({ name, paths }) =>
