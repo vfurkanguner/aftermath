@@ -1,5 +1,7 @@
-import { isWorkingThere, send, sendThere } from "@/data/store";
-import { leavingOf, markLeaving, removeLeaving } from "./leaving";
+import { getThreadMeta, isWorkingThere, send, sendThere } from "@/data/store";
+import { turnCount } from "@/data/use-thread";
+import { announceMessageSent } from "./sent-signal";
+import { addLeaving, leavingOf, markLeaving, removeLeaving } from "./leaving";
 
 /** Sent, but the thread's copy here never showed it (the host dropped it as said before): it goes. */
 const LANDS_MS = 30_000;
@@ -26,4 +28,12 @@ export const sendLeaving = async (threadId: string, id: string): Promise<"sent" 
   }
   markLeaving(threadId, id, { reason: sent.reason ?? REFUSED_FILE });
   return sent.reason === null ? "refused" : "failed";
+};
+
+/** Words alone, from a button in the chat, to an idle thread on another machine: seen at once. */
+export const sayThere = (threadId: string, text: string): Promise<unknown> => {
+  const queue = getThreadMeta(threadId)?.queue ?? [];
+  const id = addLeaving(threadId, { text, attachments: [], queued: false, turnsBefore: turnCount(threadId), queueBefore: queue.map((q) => q.id), sameBefore: queue.filter((q) => q.text === text).length });
+  announceMessageSent(threadId);
+  return sendLeaving(threadId, id);
 };

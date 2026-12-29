@@ -2,6 +2,7 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 import { Slot } from "radix-ui";
+import { Spinner } from "./spinner";
 
 /*
  * UI v3 (the Slack-style redesign, design `slack.css`): flat controls. No gradients, no lift.
@@ -60,10 +61,15 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  loading,
+  disabled,
+  children,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
+    /** What it does is under way: its words give way to a loader, at the same width, and it takes no press. */
+    loading?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : "button";
 
@@ -72,9 +78,22 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant, size, className }), loading !== undefined && "relative", loading === true && "disabled:opacity-100")}
       {...props}
-    />
+      disabled={disabled === true || loading === true}
+      aria-busy={loading ?? props["aria-busy"]}
+    >
+      {loading === undefined ? (
+        children
+      ) : (
+        <>
+          <span className={cn("inline-flex items-center gap-[inherit] transition-opacity duration-(--motion-fast)", loading && "opacity-0")}>{children}</span>
+          <span aria-hidden="true" className={cn("absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-(--motion-fast)", loading && "opacity-100")}>
+            {loading ? <Spinner role={undefined} aria-label={undefined} className="text-current" /> : null}
+          </span>
+        </>
+      )}
+    </Comp>
   );
 }
 
