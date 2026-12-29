@@ -15,7 +15,10 @@
   ],
   "observability": { "enabled": false },
   "d1_databases": [{ "binding": "DB", "database_name": "aftermath-auth-staging", "database_id": "57a486b2-40dc-4450-a876-0582404385d3", "migrations_dir": "migrations" }],
-  "r2_buckets": [{ "binding": "SHARES", "bucket_name": "aftermath-shares-staging" }],
+  "r2_buckets": [
+    { "binding": "SHARES", "bucket_name": "aftermath-shares-staging" },
+    { "binding": "BACKUPS", "bucket_name": "aftermath-backups-staging" }
+  ],
   "send_email": [{ "name": "EMAIL" }],
   "ratelimits": [
     { "name": "EMAIL_IP_LIMITER", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } },
@@ -33,6 +36,8 @@
     "EMAIL_ENABLED": "1",
     "EMAIL_FROM": "Aftermath test <noreply@getaftermath.co>",
     "CLOUD_DEPLOYMENT": "staging",
+    // Backups are on once `sh scripts/set-staging-backup-secrets.sh` has run.
+    "BACKUP_BUCKET": "aftermath-backups-staging",
     // Here only: the owner tries their own Claude login on their own test host. Never on the live Worker without
     // Anthropic's written confirmation (infra/cloud-host/README.md, "Agent credentials").
     "CLOUD_SUBSCRIPTION_SIGNIN": "on",
