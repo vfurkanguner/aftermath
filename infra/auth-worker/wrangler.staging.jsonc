@@ -9,20 +9,26 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "auth.staging.getaftermath.co", "custom_domain": true }],
+  "routes": [
+    { "pattern": "auth.staging.getaftermath.co", "custom_domain": true },
+    { "pattern": "share.staging.getaftermath.co", "custom_domain": true }
+  ],
   "observability": { "enabled": false },
   "d1_databases": [{ "binding": "DB", "database_name": "aftermath-auth-staging", "database_id": "57a486b2-40dc-4450-a876-0582404385d3", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "SHARES", "bucket_name": "aftermath-shares-staging" }],
   "send_email": [{ "name": "EMAIL" }],
   "ratelimits": [
     { "name": "EMAIL_IP_LIMITER", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } },
     { "name": "TOKEN_LIMITER", "namespace_id": "4202", "simple": { "limit": 60, "period": 60 } },
-    { "name": "RELAY_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } }
+    { "name": "RELAY_LIMITER", "namespace_id": "4205", "simple": { "limit": 60, "period": 60 } },
+    { "name": "SHARE_LIMITER", "namespace_id": "4206", "simple": { "limit": 20, "period": 60 } }
   ],
   "durable_objects": { "bindings": [{ "name": "RELAY", "class_name": "RelayObject" }] },
   "migrations": [{ "tag": "relay-v1", "new_sqlite_classes": ["RelayObject"] }],
   "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   "vars": {
     "AUTH_URL": "https://auth.staging.getaftermath.co",
+    "SHARE_URL": "https://share.staging.getaftermath.co",
     "TESTERS_ONLY": "1",
     "EMAIL_ENABLED": "1",
     "EMAIL_FROM": "Aftermath test <noreply@getaftermath.co>",
@@ -30,7 +36,7 @@
     // Here only: the owner tries their own Claude login on their own test host. Never on the live Worker without
     // Anthropic's written confirmation (infra/cloud-host/README.md, "Agent credentials").
     "CLOUD_SUBSCRIPTION_SIGNIN": "on",
-    "CLOUD_IMAGE": "ghcr.io/vfurkanguner/aftermath-host:2026.12.3",
+    "CLOUD_IMAGE": "ghcr.io/vfurkanguner/aftermath-host:2026.12.4",
     "CLOUD_PACKAGES": "standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500"
   }
 }
