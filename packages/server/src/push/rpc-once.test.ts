@@ -11,16 +11,21 @@ const deps = (calls: unknown[], granted = new Set<string>(["p1"])): RpcOnceDeps 
   hiddenFrom: (_accountId, threadId) => Effect.succeed(threadId === "t3"),
   granted: (_accountId, isOwner, projectId) => Effect.succeed(isOwner || granted.has(projectId)),
   pendingTool: (_threadId, requestId) => (requestId === "plan" ? "ExitPlanMode" : requestId === "question" ? "AskUserQuestion" : requestId === "gone" ? undefined : "Bash"),
-  respond: (threadId, requestId, decision, actor, isOwner) =>
-    requestId === "gone" ? Effect.fail({ _tag: "ApprovalNotPending" }) : Effect.sync(() => void calls.push({ threadId, requestId, decision, actor, isOwner })),
+  pendingInput: (_threadId, requestId) => (requestId === "question" ? { questions: [{ question: "How should people sign in?", options: [{ label: "Email link" }, { label: "Google" }] }] } : undefined),
+  interrupt: (threadId, actor) => Effect.sync(() => void calls.push({ stop: threadId, actor })),
+  failedAt: (_threadId, turnId) => turnId === "failed",
+  send: (threadId, text, actor, isOwner) => Effect.sync(() => void calls.push({ threadId, text, actor, isOwner })),
+  setLive: (deviceId, change) => Effect.sync(() => void calls.push({ deviceId, ...change })),
+  respond: (threadId, requestId, decision, actor, isOwner, answers) =>
+    requestId === "gone" ? Effect.fail({ _tag: "ApprovalNotPending" }) : Effect.sync(() => void calls.push({ threadId, requestId, decision, actor, isOwner, ...(answers === undefined ? {} : { answers }) })),
 });
 
-test("only RespondToApproval with approve or deny, and nothing else in the body", () => {
-  expect(parseRpcOnce(ok)).toEqual({ threadId: "t1", requestId: "r1", decision: "approve" });
-  expect(parseRpcOnce({ ...ok, payload: { ...ok.payload, decision: "deny" } })?.decision).toBe("deny");
+test("RespondToApproval only with approve or deny, and nothing else in the body", () => {
+  expect(parseRpcOnce(ok)).toEqual({ tag: "RespondToApproval", threadId: "t1", requestId: "r1", decision: "approve" });
+  expect(parseRpcOnce({ ...ok, payload: { ...ok.payload, decision: "deny" } })).toMatchObject({ decision: "deny" });
   for (const decision of ["approve-always", "approve-folder", "cancelled", 1]) expect(parseRpcOnce({ ...ok, payload: { ...ok.payload, decision } })).toBeUndefined();
   expect(parseRpcOnce({ tag: "SendMessage", payload: ok.payload })).toBeUndefined();
-  expect(parseRpcOnce({ tag: "InterruptTurn", payload: { threadId: "t1" } })).toBeUndefined();
+  expect(parseRpcOnce({ tag: "InterruptTurn", payload: { threadId: "t1", reason: "x" } })).toBeUndefined();
   expect(parseRpcOnce({ ...ok, payload: { ...ok.payload, answers: {} } })).toBeUndefined();
   expect(parseRpcOnce({ ...ok, payload: { ...ok.payload, mode: "auto" } })).toBeUndefined();
   expect(parseRpcOnce({ ...ok, extra: 1 })).toBeUndefined();
@@ -75,4 +80,44 @@ test("a viewer (read-only grant) cannot approve from a notification: NotFound, n
   expect(await Effect.runPromise(handleRpcOnce(readOnly, PERSON, ok))).toEqual({ status: 404, body: { error: "NotFound" } });
   expect(needs).toEqual(["project.write"]);
   expect(calls).toEqual([]);
+});
+
+const post = (calls: unknown[], who: typeof OWNER, tag: string, payload: unknown, granted?: Set<string>) => Effect.runPromise(handleRpcOnce(deps(calls, granted), who, { tag, payload }));
+
+test("a question is answered with one of the answers it offered, by its place", async () => {
+  const calls: unknown[] = [];
+  expect((await post(calls, OWNER, "AnswerQuestion", { threadId: "t1", requestId: "question", choice: 1 })).status).toBe(200);
+  expect(calls).toEqual([expect.objectContaining({ requestId: "question", decision: "approve", answers: { "How should people sign in?": "Google" } })]);
+  for (const [requestId, choice, status] of [["question", 2, 400], ["r1", 0, 400], ["plan", 0, 400], ["gone", 0, 409]] as const) {
+    expect((await post(calls, OWNER, "AnswerQuestion", { threadId: "t1", requestId, choice })).status).toBe(status);
+  }
+  for (const choice of [-1, 0.5, "0", undefined]) expect(parseRpcOnce({ tag: "AnswerQuestion", payload: { threadId: "t1", requestId: "question", choice } })).toBeUndefined();
+  expect(calls).toHaveLength(1);
+});
+
+test("Stop stops the turn, and Try again goes on only from the failed turn it names", async () => {
+  const calls: unknown[] = [];
+  expect((await post(calls, OWNER, "InterruptTurn", { threadId: "t1" })).status).toBe(200);
+  expect((await post(calls, OWNER, "TryAgain", { threadId: "t1", turnId: "failed" })).status).toBe(200);
+  expect((await post(calls, OWNER, "TryAgain", { threadId: "t1", turnId: "older" })).status).toBe(409);
+  expect(calls).toEqual([expect.objectContaining({ stop: "t1" }), expect.objectContaining({ threadId: "t1", text: "Continue where you left off.", isOwner: true })]);
+});
+
+test("none of them reaches a thread the person may not see", async () => {
+  const calls: unknown[] = [];
+  for (const threadId of ["t2", "t3", "t9"]) {
+    for (const [tag, more] of [["InterruptTurn", {}], ["TryAgain", { turnId: "failed" }], ["AnswerQuestion", { requestId: "question", choice: 0 }]] as const) {
+      expect((await post(calls, PERSON, tag, { threadId, ...more })).status).toBe(404);
+    }
+  }
+  expect(calls).toEqual([]);
+});
+
+test("a phone sets its own Live Activity's token only", async () => {
+  const calls: unknown[] = [];
+  const token = "ab".repeat(40);
+  expect((await post(calls, PERSON, "SetLiveActivity", { token })).status).toBe(200);
+  expect((await post(calls, PERSON, "SetLiveActivity", { token: null })).status).toBe(200);
+  expect(calls).toEqual([expect.objectContaining({ deviceId: "d-person", token }), expect.objectContaining({ deviceId: "d-person", token: null })]);
+  for (const payload of [{}, { token: "nope" }, { token, deviceId: "d-owner" }, { prefs: { on: false } }]) expect(parseRpcOnce({ tag: "SetLiveActivity", payload })).toBeUndefined();
 });

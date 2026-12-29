@@ -3,6 +3,7 @@ import {
   ApnsKeyInvalid,
   type ApnsStatus,
   IOS_BUNDLE_ID_DEFAULT,
+  type LivePrefs,
   type PushEnv,
   type PushPrefs,
   PushUnavailable,
@@ -22,10 +23,11 @@ import {
   upsertRegistration,
   writePrefs,
 } from "../db/push.js";
+import * as Live from "../db/push-live.js";
 import * as settingsDb from "../db/settings.js";
 import { appendAudit } from "../remote/audit.js";
 import type { PushSend } from "../auth/account-client.js";
-import { type ApnsAnswer, type ApnsKey, type ApnsTransport, buildApnsRequest, makeTokenCache, parseP8, type PushMessage } from "./apns.js";
+import { type ApnsAnswer, type ApnsKey, type ApnsRequest, type ApnsTransport, buildApnsRequest, buildLiveRequest, type LiveMessage, makeTokenCache, parseP8, type PushMessage } from "./apns.js";
 
 /*
  * The push service (iPhone spec §6.1, §6.5): the owner's APNs key (sealed with the Keychain data key
@@ -75,7 +77,12 @@ export interface PushServiceShape {
   readonly register: (deviceId: string, token: string, env: PushEnv) => Effect.Effect<void>;
   readonly unregister: (deviceId: string) => Effect.Effect<void>;
   readonly setPrefs: (deviceId: string, prefs: PushPrefs) => Effect.Effect<void>;
-  readonly prefs: (deviceId: string) => Effect.Effect<{ readonly prefs: PushPrefs; readonly registered: boolean; readonly configured: boolean }>;
+  readonly prefs: (deviceId: string) => Effect.Effect<{ readonly prefs: PushPrefs; readonly registered: boolean; readonly configured: boolean; readonly live: LivePrefs }>;
+  /** The phone's Live Activity: its tokens and what it wants on it. */
+  readonly setLive: (deviceId: string, change: Live.LiveChange) => Effect.Effect<void>;
+  readonly liveTargets: Effect.Effect<ReadonlyArray<Live.LiveTarget>>;
+  /** A token that no longer works is forgotten. */
+  readonly deliverLive: (target: Live.LiveTarget, token: string, message: LiveMessage) => Effect.Effect<DeliveryOutcome>;
   /** Live phones with a registration and a push key (a revoked device is never among them). */
   readonly targets: Effect.Effect<readonly PushTarget[]>;
   readonly deliver: (target: PushTarget, message: PushMessage) => Effect.Effect<DeliveryOutcome>;
@@ -155,28 +162,36 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
         return { configured: key !== undefined, keyId: stored?.keyId ?? null, teamId: stored?.teamId ?? null, bundleId, registered, phones, relay: ready };
       });
 
-      const deliver: PushServiceShape["deliver"] = (target, message) =>
+      type Sent = { readonly outcome: DeliveryOutcome; readonly gone: boolean };
+      /** One request, through the account's Worker when it may go that way, else with the owner's key. */
+      const sendTo = (
+        target: { readonly deviceId: string; readonly env: PushEnv; readonly keySealed: string },
+        hostId: string,
+        make: (pushKey: Uint8Array) => ApnsRequest,
+        /** The phone's own token, by which the Worker knows it; `live`: where the request goes instead. */
+        relayed: { readonly token: string; readonly live?: string },
+      ): Effect.Effect<Sent> =>
         Effect.gen(function* () {
           const k = key;
           const sealer = config.sealer;
-          if (sealer === undefined) return "no-key" as const;
+          if (sealer === undefined) return { outcome: "no-key", gone: false } satisfies Sent;
           // The Worker sends to APNs production only: a sandbox (development build) registration needs the owner's key.
           const viaRelay = relay !== undefined && target.env === "production" && (yield* relayReady);
-          if (!viaRelay && k === undefined) return "no-key" as const;
+          if (!viaRelay && k === undefined) return { outcome: "no-key", gone: false } satisfies Sent;
           let pushKey: Uint8Array;
           try {
             pushKey = sealer.open(target.keySealed);
           } catch {
             yield* log("a device's push key does not open; skipped");
-            return "failed" as const;
+            return { outcome: "failed", gone: false } satisfies Sent;
           }
-          const request = buildApnsRequest({ deviceId: target.deviceId, token: target.token, env: target.env, key: pushKey }, message, bundleId);
+          const request = make(pushKey);
           let answer: ApnsAnswer | undefined;
           if (viaRelay) {
             const collapseId = request.headers["apns-collapse-id"];
             answer = yield* relay.send({
-              hostId: message.hostId,
-              token: target.token,
+              hostId,
+              ...relayed,
               priority: request.headers["apns-priority"] === "10" ? 10 : 5,
               ...(collapseId === undefined ? {} : { collapseId }),
               payload: request.body,
@@ -191,28 +206,50 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
           }
           let direct = false;
           if (answer === undefined) {
-            if (k === undefined) {
-              yield* withSql(appendAudit("push", target.accountId, target.deviceId, { kind: message.kind, count: 1, outcome: "failed" }));
-              return "failed" as const;
-            }
+            if (k === undefined) return { outcome: "failed", gone: false } satisfies Sent;
             let provider: string;
             try {
               provider = tokens.get(k);
             } catch {
               yield* log("the APNs key cannot sign");
-              return "failed" as const;
+              return { outcome: "failed", gone: false } satisfies Sent;
             }
             direct = true;
             answer = yield* Effect.promise(() => config.transport.send(request, provider));
           }
           const gone = answer.status === TOKEN_GONE_STATUS || (answer.status === 400 && TOKEN_GONE_REASONS.has(answer.reason ?? ""));
-          const outcome: DeliveryOutcome = answer.status === 200 ? "sent" : gone ? "token-gone" : "failed";
-          if (gone) yield* withSql(deleteRegistrationToken(target.deviceId, target.token));
           if (direct && answer.status === 403 && answer.reason === "ExpiredProviderToken") tokens.clear();
+          const outcome: DeliveryOutcome = answer.status === 200 ? "sent" : gone ? "token-gone" : "failed";
           if (outcome === "failed") yield* log(`${direct ? "APNs" : "the push relay"} refused a push (${answer.status}${answer.reason === undefined ? "" : ` ${answer.reason}`})`);
-          yield* withSql(appendAudit("push", target.accountId, target.deviceId, { kind: message.kind, count: 1, outcome }));
-          return outcome;
-        }).pipe(Effect.catchDefect(() => log("a push could not be delivered").pipe(Effect.as("failed" as const))));
+          return { outcome, gone } satisfies Sent;
+        });
+      const undelivered = Effect.catchDefect(() => log("a push could not be delivered").pipe(Effect.as({ outcome: "failed", gone: false } as Sent)));
+
+      const deliver: PushServiceShape["deliver"] = (target, message) =>
+        Effect.gen(function* () {
+          const { outcome, gone } = yield* sendTo(
+            target,
+            message.hostId,
+            (pushKey) => buildApnsRequest({ deviceId: target.deviceId, token: target.token, env: target.env, key: pushKey }, message, bundleId),
+            { token: target.token },
+          );
+          if (gone) yield* withSql(deleteRegistrationToken(target.deviceId, target.token));
+          if (outcome !== "no-key") yield* withSql(appendAudit("push", target.accountId, target.deviceId, { kind: message.kind, count: 1, outcome }));
+          return { outcome, gone };
+        }).pipe(undelivered, Effect.map((sent) => sent.outcome));
+
+      const deliverLive: PushServiceShape["deliverLive"] = (target, token, message) =>
+        Effect.gen(function* () {
+          const sent = yield* sendTo(
+            target,
+            message.glance.hostId,
+            (pushKey) => buildLiveRequest({ deviceId: target.deviceId, token, env: target.env, key: pushKey }, message, bundleId),
+            { token: target.deviceToken, live: token },
+          );
+          // An ended one's token is spent.
+          if (sent.gone || (message.event === "end" && sent.outcome === "sent")) yield* withSql(Live.drop(target.deviceId, token));
+          return sent;
+        }).pipe(undelivered, Effect.map((sent) => sent.outcome));
 
       return {
         setKey,
@@ -228,10 +265,13 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
             const registration = yield* withSql(readRegistration(deviceId));
             // What reaches this phone: the owner's key, or the Worker (APNs production only).
             const reachable = key !== undefined || ((yield* relayReady) && registration?.env === "production");
-            return { prefs, registered: registration !== undefined, configured: reachable };
+            return { prefs, registered: registration !== undefined, configured: reachable, live: yield* withSql(Live.readLivePrefs(deviceId)) };
           }),
         targets: withSql(readTargets),
         deliver,
+        setLive: (deviceId, change) => withSql(Live.change(deviceId, change)),
+        liveTargets: withSql(Live.readLiveTargets),
+        deliverLive,
       };
     }),
   );

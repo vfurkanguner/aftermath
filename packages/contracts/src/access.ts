@@ -804,6 +804,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RegisterPush: OPEN,
   UnregisterPush: OPEN,
   SetPushPrefs: OPEN,
+  SetLiveActivity: OPEN,
+  ReadGlance: OPEN,
   GetPushPrefs: OPEN,
   SetApnsKey: HOST_ONLY,
   ClearApnsKey: HOST_ONLY,

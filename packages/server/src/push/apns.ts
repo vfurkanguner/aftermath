@@ -6,6 +6,9 @@ import {
   APNS_HOSTS,
   APNS_JWT_TTL_MS,
   APNS_PAYLOAD_MAX,
+  type Glance,
+  LIVE_ATTRIBUTES_TYPE,
+  LIVE_TOPIC_SUFFIX,
   PUSH_BODY_MAX,
   PUSH_CATEGORY,
   PUSH_COLLAPSE_ID_CHARS,
@@ -104,6 +107,8 @@ export interface PushMessage {
   readonly title: string;
   readonly body: string;
   readonly ts: number;
+  /** What runs now, for the phone's widgets: the first thing to go when the push is too long. */
+  readonly glance?: Glance | undefined;
 }
 
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`);
@@ -126,7 +131,7 @@ export const buildApnsRequest = (
 ): ApnsRequest => {
   const approval = message.kind === "approval";
   let body = cut(message.body, PUSH_BODY_MAX);
-  const seal = (b: string): string => {
+  const seal = (b: string, glance?: Glance): string => {
     const plain: PushPlaintext = {
       v: PUSH_PLAINTEXT_VERSION,
       kind: message.kind,
@@ -141,6 +146,7 @@ export const buildApnsRequest = (
       title: cut(message.title, PUSH_TITLE_MAX),
       body: b,
       ts: message.ts,
+      ...(glance === undefined ? {} : { glance }),
     };
     const aps: Record<string, unknown> = {
       alert: { title: PUSH_COPY.placeholderTitle, body: message.kind === "approval-resolved" ? PUSH_COPY.answered : PUSH_COPY.placeholderBody },
@@ -151,7 +157,8 @@ export const buildApnsRequest = (
     };
     return JSON.stringify({ aps, e: sealPushEnvelope(target.key, target.deviceId, JSON.stringify(plain)) });
   };
-  let json = seal(body);
+  let json = seal(body, message.glance);
+  if (message.glance !== undefined && Buffer.byteLength(json) > APNS_PAYLOAD_MAX) json = seal(body);
   while (Buffer.byteLength(json) > APNS_PAYLOAD_MAX && body.length > 0) {
     body = cut(body, Math.floor(body.length * 0.75));
     json = seal(body);
@@ -166,6 +173,60 @@ export const buildApnsRequest = (
       "apns-priority": approval ? "10" : "5",
       ...(collapse === undefined ? {} : { "apns-collapse-id": collapse }),
     },
+    body: json,
+  };
+};
+
+export interface LiveMessage {
+  readonly event: "start" | "update" | "end";
+  readonly glance: Glance;
+  /** A thread began to wait, or ended: Apple delivers it at once. */
+  readonly urgent: boolean;
+  /** Epoch ms: past it the phone says it has not heard since. */
+  readonly staleAt: number;
+  /** When an ended one leaves the lock screen. */
+  readonly leaveAt?: number | undefined;
+}
+
+const seconds = (ms: number): number => Math.floor(ms / 1000);
+
+/**
+ * A Live Activity's push. Apple reads its content, and no extension may rewrite it first: so the
+ * content is the sealed glance, which the phone's widget opens as it draws. Threads beyond what fits
+ * are left out, the last ones first.
+ */
+export const buildLiveRequest = (
+  target: { readonly deviceId: string; readonly token: string; readonly env: PushEnv; readonly key: Uint8Array },
+  message: LiveMessage,
+  bundleId: string,
+): ApnsRequest => {
+  const body = (threads: number): string => {
+    const glance = { ...message.glance, threads: message.glance.threads.slice(0, threads) };
+    return JSON.stringify({
+      aps: {
+        timestamp: seconds(glance.at),
+        event: message.event,
+        "content-state": { e: sealPushEnvelope(target.key, target.deviceId, JSON.stringify(glance)) },
+        "stale-date": seconds(message.staleAt),
+        ...(message.leaveAt === undefined ? {} : { "dismissal-date": seconds(message.leaveAt) }),
+        ...(message.event === "start"
+          ? {
+              "attributes-type": LIVE_ATTRIBUTES_TYPE,
+              attributes: { hostId: glance.hostId },
+              "input-push-token": 1,
+              alert: { title: PUSH_COPY.placeholderTitle, body: PUSH_COPY.placeholderBody },
+            }
+          : {}),
+      },
+    });
+  };
+  let threads = message.glance.threads.length;
+  let json = body(threads);
+  while (Buffer.byteLength(json) > APNS_PAYLOAD_MAX && threads > 0) json = body(--threads);
+  return {
+    env: target.env,
+    token: target.token,
+    headers: { "apns-topic": `${bundleId}${LIVE_TOPIC_SUFFIX}`, "apns-push-type": "liveactivity", "apns-priority": message.urgent ? "10" : "5" },
     body: json,
   };
 };

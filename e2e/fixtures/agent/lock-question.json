@@ -1,0 +1,24 @@
+{
+  "steps": [
+    { "type": "text", "text": "One choice for you before I go on." },
+    {
+      "type": "tool",
+      "name": "AskUserQuestion",
+      "input": {
+        "questions": [
+          {
+            "question": "How should people sign in?",
+            "header": "",
+            "multiSelect": false,
+            "options": [
+              { "label": "Email link", "description": "" },
+              { "label": "Google", "description": "" }
+            ]
+          }
+        ]
+      },
+      "output": "(no answers)"
+    },
+    { "type": "text", "text": "Thanks, going on with that." }
+  ]
+}

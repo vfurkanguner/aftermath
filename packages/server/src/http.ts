@@ -77,6 +77,9 @@ import * as Worktrees from "./db/worktrees.js";
 import { readHost } from "./db/remote.js";
 import { pushHandlersLayer } from "./handlers/push.js";
 import { captureTransport, http2Transport } from "./push/apns.js";
+import { STEP_TOOLS, stepOf } from "./push/glance.js";
+import { Glances, glancesLayer } from "./push/glances.js";
+import { type LivePhones, runLivePhones } from "./push/live-phones.js";
 import { runPushNotifier } from "./push/push-notifier.js";
 import { PushService, pushServiceLayer } from "./push/push-service.js";
 import { handleRpcOnce } from "./push/rpc-once.js";
@@ -1038,6 +1041,7 @@ export const startServer = (
           bundleId: opts.iosBundleId,
         }),
         threadWatchersLayer,
+        glancesLayer,
       ).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -1069,6 +1073,8 @@ export const startServer = (
     const policyStore = makeTeamPolicyStore();
     policyStore.set(settingsService.currentPolicy());
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
+    /** Set once the phone notifier runs; a phone's button needs it to know what is asked. */
+    let livePhones: LivePhones | undefined;
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
         sealer: opts.secrets?.sealer,
@@ -1134,7 +1140,7 @@ export const startServer = (
         tailnetPollMs: opts.testTailnetIface === undefined ? undefined : TEST_TAILNET_POLL_MS,
         // iPhone M4: a phone counts as watching a thread only while its socket keeps talking.
         heard: Context.get(push, ThreadWatchers).heard,
-        // iPhone M4: a notification's Approve / Deny (`RespondToApproval` approve|deny only).
+        // iPhone M4: a notification's and a Live Activity's buttons (`rpc-once.ts`: the allow-list).
         rpcOnce: (caller, body) =>
           handleRpcOnce(
             {
@@ -1142,7 +1148,15 @@ export const startServer = (
               hiddenFrom: (accountId, threadId) => withDb(isHiddenFrom(accountId, threadId)),
               granted: registry.isGranted,
               pendingTool: chatService.pendingApprovalTool,
-              respond: (threadId, requestId, decision, actor, isOwner) => chatService.respondToApproval(threadId, requestId, decision, actor, isOwner),
+              pendingInput: (threadId, requestId) => livePhones?.row(threadId)?.asks.find((a) => a.requestId === requestId)?.input,
+              respond: chatService.respondToApproval,
+              interrupt: Context.get(kanban, KanbanEngine).interruptWithStopIntent,
+              failedAt: (threadId, turnId) => {
+                const row = livePhones?.row(threadId);
+                return row?.turnId === turnId && row.ended?.failed === true;
+              },
+              send: (threadId, text, actor, isOwner) => chatService.sendMessage(threadId, text, [], actor, isOwner),
+              setLive: Context.get(push, PushService).setLive,
             },
             caller,
             body,
@@ -1157,26 +1171,42 @@ export const startServer = (
       const watchers = Context.get(push, ThreadWatchers);
       const remoteService = Context.get(remote, RemoteService);
       const board = Context.get(kanban, KanbanEngine);
+      const host = withDb(readHost).pipe(
+        Effect.flatMap((row) => (row === undefined ? Effect.succeed(undefined) : Effect.map(remoteService.hostName, (hostName) => ({ hostId: row.hostId, hostName })))),
+      );
+      const threadInfo = (threadId: string) =>
+        withDb(
+          Effect.gen(function* () {
+            const thread = yield* Threads.get(threadId);
+            if (Option.isNone(thread)) return undefined;
+            const card = Option.getOrUndefined(yield* Cards.byThread(threadId));
+            const project = Option.getOrUndefined(yield* Projects.get(thread.value.projectId));
+            return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id, isPrivate: thread.value.private === true, startedBy: thread.value.startedBy?.accountId };
+          }),
+        );
+      const ownerPhones = () => settingsService.get().notify.iphone !== false;
+      const live = yield* runLivePhones({
+        host,
+        targets: pushService.liveTargets,
+        send: pushService.deliverLive,
+        threadInfo,
+        granted: registry.isGranted,
+        isWatching: watchers.isWatching,
+        step: (threadId, turnId) => Effect.map(withDb(Events.callsOfTurn(threadId, turnId, STEP_TOOLS)), stepOf),
+        filesChanged: (threadId, turnId) => withDb(Events.filesChangedInTurn(threadId, turnId)),
+        ownerPhones,
+      }).pipe(Scope.provide(scope));
+      livePhones = live;
+      Context.get(push, Glances).read = (reader) => live.glanceFor(reader, true);
       const phone = yield* runPushNotifier(
         {
-          host: withDb(readHost).pipe(
-            Effect.flatMap((row) => (row === undefined ? Effect.succeed(undefined) : Effect.map(remoteService.hostName, (hostName) => ({ hostId: row.hostId, hostName })))),
-          ),
+          host,
           targets: pushService.targets,
-          deliver: pushService.deliver,
+          deliver: (target, message) => Effect.flatMap(live.glanceFor(target), (glance) => pushService.deliver(target, glance === null ? message : { ...message, glance })),
           granted: registry.isGranted,
           isWatching: watchers.isWatching,
-          ownerPhones: () => settingsService.get().notify.iphone !== false,
-          threadInfo: (threadId) =>
-            withDb(
-              Effect.gen(function* () {
-                const thread = yield* Threads.get(threadId);
-                if (Option.isNone(thread)) return undefined;
-                const card = Option.getOrUndefined(yield* Cards.byThread(threadId));
-                const project = Option.getOrUndefined(yield* Projects.get(thread.value.projectId));
-                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id, isPrivate: thread.value.private === true, startedBy: thread.value.startedBy?.accountId };
-              }),
-            ),
+          ownerPhones,
+          threadInfo,
           flaggedCards: () =>
             withDb(
               Effect.gen(function* () {
@@ -1192,7 +1222,8 @@ export const startServer = (
           lastReply: (threadId, turnId) => withDb(Events.lastReplyOfTurn(threadId, turnId)),
         },
         {
-          activity: chatService.activity,
+          // What runs now is brought up to date first: each push carries it.
+          activity: Stream.tap(chatService.activity, live.hear),
           boardChanges: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
         },
       ).pipe(Scope.provide(scope), Effect.onError(() => close));

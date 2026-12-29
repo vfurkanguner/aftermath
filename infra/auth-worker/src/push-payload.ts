@@ -35,3 +35,35 @@ export const contentFree = (payload: string): boolean => {
   const { title, body: text, ...alertRest } = alert as Record<string, unknown>;
   return Object.keys(alertRest).length === 0 && title === PLACEHOLDER_TITLE && typeof text === "string" && PLACEHOLDER_BODIES.includes(text);
 };
+
+const seconds = (v: unknown): boolean => typeof v === "number" && Number.isInteger(v) && v > 0;
+const HOST_ID = /^[A-Za-z0-9_-]{8,128}$/;
+/** The Live Activity's type on the phone (contracts `LIVE_ATTRIBUTES_TYPE`). */
+export const LIVE_ATTRIBUTES_TYPE = "ThreadsAttributes";
+
+/**
+ * A Live Activity's payload: its content is one sealed envelope and nothing else, so neither Apple nor
+ * the Worker reads it. One that starts also names the host, and carries the same placeholder alert.
+ */
+export const liveContentFree = (payload: string): boolean => {
+  const only = (v: unknown, ...known: string[]): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).every((k) => known.includes(k));
+  let body: unknown;
+  try {
+    body = JSON.parse(payload);
+  } catch {
+    return false;
+  }
+  if (!only(body, "aps")) return false;
+  const aps = body.aps;
+  const start = ["attributes-type", "attributes", "input-push-token", "alert"];
+  if (!only(aps, "timestamp", "event", "content-state", "stale-date", "dismissal-date", ...start)) return false;
+  if (!seconds(aps.timestamp) || (aps["stale-date"] !== undefined && !seconds(aps["stale-date"])) || (aps["dismissal-date"] !== undefined && !seconds(aps["dismissal-date"]))) return false;
+  const state = aps["content-state"];
+  if (!only(state, "e") || typeof state.e !== "string" || !ENVELOPE.test(state.e)) return false;
+  if (aps.event === "update" || aps.event === "end") return start.every((k) => aps[k] === undefined);
+  if (aps.event !== "start" || aps["attributes-type"] !== LIVE_ATTRIBUTES_TYPE || aps["input-push-token"] !== 1) return false;
+  const { attributes, alert } = aps;
+  if (!only(attributes, "hostId") || typeof attributes.hostId !== "string" || !HOST_ID.test(attributes.hostId)) return false;
+  return only(alert, "title", "body") && alert.title === PLACEHOLDER_TITLE && typeof alert.body === "string" && PLACEHOLDER_BODIES.includes(alert.body);
+};

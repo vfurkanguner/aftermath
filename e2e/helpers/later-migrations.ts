@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0112_push_live: the triggers `push_live_device_ended` and `push_live_account_ended`, then `push_live`;
  * - 0111_thread_pulls: `thread_pulls`;
  * - 0110_project_repos: the index `worktrees_repo_thread`, then `project_repos` (its index goes with it),
  *   `projects.repo_only`, `worktrees.repo_thread_id`;
@@ -136,8 +137,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0111_thread_pulls`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 111;
+/** The newest migration this helper undoes (`0112_push_live`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 112;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -183,6 +184,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
+  // 0112: before the tables its triggers are on.
+  dropTriggers(["push_live_device_ended", "push_live_account_ended"]);
   // 0110: a project's other repositories.
   dropIndexes(["worktrees_repo_thread"]);
   dropColumns([["projects", "repo_only"], ["worktrees", "repo_thread_id"]]);
@@ -198,7 +201,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   // 0101: a column of `cards`.
   dropColumns([["cards", "keep_sandboxed"]]);
   // 0100, 0099, then 0098: each table before the one it references.
-  for (const table of ["thread_pulls", "project_repos", "automation_arrivals", "design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
+  for (const table of ["push_live", "thread_pulls", "project_repos", "automation_arrivals", "design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);

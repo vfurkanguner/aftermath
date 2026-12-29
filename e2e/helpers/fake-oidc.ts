@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
 import { DONE_PATH, donePageFor } from "../../infra/auth-worker/src/done";
-import { contentFree } from "../../infra/auth-worker/src/push-payload";
+import { contentFree, liveContentFree } from "../../infra/auth-worker/src/push-payload";
 import { type FakeTeams, startFakeTeams } from "./fake-teams";
 
 /*
@@ -109,7 +109,7 @@ const CLOUD_PREFIX = "/cloud/";
 const cloudIdOf = (n: number): string => `ce2ecloudhost${[...String(n)].map((d) => "abcdefghij"[Number(d)]).join("")}`;
 
 /** Push through the Worker (AFT-552): one `/push/send` the Worker relayed to (fake) APNs. */
-export type FakePushSend = { sub: string; hostId: string; token: string; priority: number; collapseId?: string; payload: string };
+export type FakePushSend = { sub: string; hostId: string; token: string; /** A Live Activity's token, where it went instead. */ live?: string; priority: number; collapseId?: string; payload: string };
 const PUSH_SEND_PATH = "/push/send";
 
 export type FakeIssuer = {
@@ -406,9 +406,9 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
     const sub = token?.accountId;
     if (sub === undefined) return refuse(401, "invalid_token");
-    const body = JSON.parse((await bodyOf(req)) || "{}") as { hostId?: unknown; token?: unknown; priority?: unknown; collapseId?: unknown; payload?: unknown };
+    const body = JSON.parse((await bodyOf(req)) || "{}") as { hostId?: unknown; token?: unknown; live?: unknown; priority?: unknown; collapseId?: unknown; payload?: unknown };
     if (typeof body.hostId !== "string" || typeof body.token !== "string" || typeof body.payload !== "string") return refuse(400, "invalid_request");
-    if (!contentFree(body.payload)) return refuse(400, "invalid_request");
+    if (!(body.live === undefined ? contentFree : liveContentFree)(body.payload)) return refuse(400, "invalid_request");
     const devToken = body.token.toLowerCase();
     const hostId = body.hostId;
     const allowed = pushDevices.some((d) => d.token === devToken && (d.sub === sub || (d.hostIds.includes(hostId) && macs.get(hostId)?.sub === sub)));
@@ -417,12 +417,13 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       sub,
       hostId,
       token: devToken,
+      ...(typeof body.live === "string" ? { live: body.live } : {}),
       priority: typeof body.priority === "number" ? body.priority : 10,
       ...(typeof body.collapseId === "string" ? { collapseId: body.collapseId } : {}),
       payload: body.payload,
     });
     const answer = apnsAnswers.shift() ?? { status: 200 };
-    const gone = answer.status === 410;
+    const gone = answer.status === 410 && body.live === undefined;
     if (gone) for (let i = pushDevices.length - 1; i >= 0; i--) if (pushDevices[i]!.token === devToken) pushDevices.splice(i, 1);
     json(res, 200, { status: answer.status, ...(answer.reason === undefined ? {} : { reason: answer.reason }) });
   };

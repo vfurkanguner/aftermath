@@ -5,7 +5,7 @@ import { MAC_STALE_S } from "./directory.js";
 import { json } from "./http.js";
 import { apnsProviderToken, randomToken, sameString, sha256b64url, sha256Hex } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
-import { contentFree } from "./push-payload.js";
+import { contentFree, liveContentFree } from "./push-payload.js";
 
 /*
  * Push through the Worker (AFT-552). The Worker holds the one APNs key (`APNS_PRIVATE_KEY`,
@@ -31,6 +31,10 @@ import { contentFree } from "./push-payload.js";
  *   sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
  *   answers Apple's status and reason. A dead token (410, `BadDeviceToken`, `Unregistered`) is
  *   deleted here.
+ *   With `live`, a Live Activity's token of that phone, the push goes there instead (topic
+ *   `<bundle>.push-type.liveactivity`), its content sealed the same way (`liveContentFree`). `token`
+ *   still says whose phone it is, and is what the checks and limits go by. The phone gives its live
+ *   tokens to the computers it is paired to only, never to the Worker.
  *
  * A managed cloud host sends too, with its control token in place of a Mac's: only as itself
  * (`hostId` is its own id), and only to confirmed phones of the accounts it admits (its owner, or its
@@ -51,6 +55,7 @@ const DEVICES_PER_ACCOUNT = 50;
 const HOST_IDS_MAX = 64;
 const BODY_MAX = 16384;
 const TOKEN = /^[0-9a-fA-F]{64,200}$/;
+const LIVE_TOKEN = /^[0-9a-fA-F]{64,512}$/;
 const HOST_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const COLLAPSE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** APNs answers that mean the token will never work again. */
@@ -209,7 +214,7 @@ type Delivered = { status: number; reason: string | undefined; gone: boolean } |
 const deliver = async (
   ctx: Ctx,
   token: string,
-  opts: { pushType: "alert" | "background"; priority: 5 | 10; collapseId?: string | undefined },
+  opts: { pushType: "alert" | "background" | "liveactivity"; priority: 5 | 10; collapseId?: string | undefined },
   payload: string,
 ): Promise<Delivered> => {
   const { APNS_PRIVATE_KEY: privateKey, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = ctx.env;
@@ -228,7 +233,7 @@ const deliver = async (
       headers: {
         authorization: `bearer ${auth}`,
         "content-type": "application/json",
-        "apns-topic": ctx.env.APNS_TOPIC?.trim() || APNS_TOPIC_DEFAULT,
+        "apns-topic": `${ctx.env.APNS_TOPIC?.trim() || APNS_TOPIC_DEFAULT}${opts.pushType === "liveactivity" ? ".push-type.liveactivity" : ""}`,
         "apns-push-type": opts.pushType,
         "apns-priority": String(opts.priority),
         ...(opts.collapseId === undefined ? {} : { "apns-collapse-id": opts.collapseId }),
@@ -310,13 +315,14 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   if (!apnsConfigured(ctx)) return json(503, { error: "push_unavailable" });
   const body = await bodyOf(ctx);
   if (body instanceof Response) return body;
-  const { hostId, token, priority, collapseId, payload } = body;
+  const { hostId, token, live, priority, collapseId, payload } = body;
   if (typeof hostId !== "string" || !HOST_ID.test(hostId)) return bad("hostId is malformed");
   if (typeof token !== "string" || !TOKEN.test(token)) return bad("token must be the APNs device token (hex)");
+  if (live !== undefined && (typeof live !== "string" || !LIVE_TOKEN.test(live))) return bad("live must be a Live Activity's push token (hex)");
   if (priority !== undefined && priority !== 5 && priority !== 10) return bad("priority is 5 or 10");
   if (collapseId !== undefined && (typeof collapseId !== "string" || !COLLAPSE_ID.test(collapseId))) return bad("collapseId is malformed");
   if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > PUSH_PAYLOAD_MAX) return bad("payload must be a JSON string of up to 4096 bytes");
-  if (!contentFree(payload)) return bad("payload must be Aftermath's placeholder alert and a sealed envelope");
+  if (!(live === undefined ? contentFree : liveContentFree)(payload)) return bad("payload must be Aftermath's placeholder alert and a sealed envelope");
 
   if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push:${sender.key}`)) return tooMany();
   const hash = await tokenHash(token);
@@ -330,10 +336,15 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   // AFT-553: key per-device rate limit by (token, sender account) so one paired account cannot starve another.
   if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}:${sender.key}`)) return tooMany();
 
-  const sent = await deliver(ctx, device.token, { pushType: "alert", priority: priority === 5 ? 5 : 10, collapseId: typeof collapseId === "string" ? collapseId : undefined }, payload);
+  const sent = await deliver(
+    ctx,
+    live ?? device.token,
+    { pushType: live === undefined ? "alert" : "liveactivity", priority: priority === 5 ? 5 : 10, collapseId: typeof collapseId === "string" ? collapseId : undefined },
+    payload,
+  );
   if (sent === "unavailable") return json(503, { error: "push_unavailable" });
   if (sent === "unreachable") return json(502, { error: "apns_unreachable" });
-  // Dead for Apple is dead for every account that registered it.
-  if (sent.gone) await ctx.env.DB.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
+  // Dead for Apple is dead for every account that registered it. A Live Activity ends; its phone does not.
+  if (sent.gone && live === undefined) await ctx.env.DB.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
   return json(200, { status: sent.gone ? 410 : sent.status, ...(sent.reason === undefined ? {} : { reason: sent.reason }) });
 };

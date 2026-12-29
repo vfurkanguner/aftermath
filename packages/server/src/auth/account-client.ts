@@ -131,6 +131,8 @@ export const pushAnswer = async (response: Response): Promise<PushAnswer> => {
 export interface PushSend {
   readonly hostId: string;
   readonly token: string;
+  /** A Live Activity's token: the push goes there; `token` says whose phone it is. */
+  readonly live?: string | undefined;
   readonly priority: 5 | 10;
   readonly collapseId?: string | undefined;
   /** The APNs JSON body (a placeholder alert and the envelope sealed to the phone). */
