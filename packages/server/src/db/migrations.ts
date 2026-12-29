@@ -24,6 +24,7 @@ import { cardStacksMigration } from "./card-stacks.js";
 import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
 import { automationEventsMigration } from "./automation-events-schema.js";
+import { projectReposMigration } from "./project-repos-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
@@ -1870,4 +1871,5 @@ export const migrations = {
   "0107_thread_move_start": threadMoveStartMigration,
   "0108_design_stickies": designStickiesMigration,
   "0109_automation_events": automationEventsMigration,
+  "0110_project_repos": projectReposMigration,
 };

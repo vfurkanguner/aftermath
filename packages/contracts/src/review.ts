@@ -101,7 +101,12 @@ export type DiffBaseChoice = typeof DiffBaseChoice.Type;
 
 export const ReviewRpcs = RpcGroup.make(
   Rpc.make("GetDiffSummary", {
-    payload: { threadId: Schema.String, base: Schema.optionalKey(DiffBaseChoice) },
+    payload: {
+      threadId: Schema.String,
+      base: Schema.optionalKey(DiffBaseChoice),
+      /** One repository of a thread that may change several; absent: the totals of all of them. */
+      repo: Schema.optionalKey(Schema.String),
+    },
     success: DiffSummary,
     error: Schema.Union([NotFound, DiffFailed, DbError]),
   }),
@@ -109,6 +114,8 @@ export const ReviewRpcs = RpcGroup.make(
     payload: {
       threadId: Schema.String,
       base: Schema.optionalKey(DiffBaseChoice),
+      /** One repository of a thread that may change several; absent: the project's own. */
+      repo: Schema.optionalKey(Schema.String),
       /**
        * Only these files get a patch (the visible ones first); every changed file is still
        * listed. Absent: every listed file. At most DIFF_MAX_FILES paths.

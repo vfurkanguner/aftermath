@@ -137,6 +137,8 @@ export const Project = Schema.Struct({
   archivedAt: Schema.optionalKey(Schema.String),
   /** UI v3 P8a: the board's icon, one of `BOARD_ICONS` (board.ts); absent: the Aftermath mark. */
   icon: Schema.optionalKey(Schema.String),
+  /** Its repositories, its own folder first (under the project's id); absent while that is the only one. */
+  repos: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, path: Schema.String }))),
 });
 export type Project = typeof Project.Type;
 
@@ -353,6 +355,8 @@ export const Thread = Schema.Struct({
       baseDirty: Schema.Boolean,
     }),
   ),
+  /** The repositories it may change, the project's own first; absent when that is the only one. */
+  repos: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }))),
   /** Messages waiting for the running turn to end, oldest first; absent when none wait. */
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */

@@ -133,6 +133,7 @@ import { makeScheduler, Scheduler, SCHEDULER_TICK_MS, type SchedulerShape } from
 import { OUTSIDE_PORT } from "./outside-agents/endpoint.js";
 import { makeOutsideAgents, OutsideAgents } from "./outside-agents/service.js";
 import { Automations, makeAutomations } from "./automations/service.js";
+import { repoHandlersLayer } from "./handlers/repos.js";
 import { automationHandlersLayer } from "./handlers/automations.js";
 import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
@@ -1643,6 +1644,11 @@ export const startServer = (
       // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
       // and the dry run's checks take the harness sandbox from it.
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
+      repoHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(worktreeChats)),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
       automationHandlersLayer.pipe(Layer.provide(Layer.succeed(Automations, automations))),
       outsideAgentHandlersLayer.pipe(Layer.provide(Layer.succeed(OutsideAgents, outsideAgents))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),

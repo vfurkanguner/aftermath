@@ -303,6 +303,7 @@ export const MOVE_REFUSALS = [
   "failed",
   "agent-signed-out",
   "host-old",
+  "several-repos",
 ] as const;
 export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
 
@@ -439,6 +440,7 @@ export const MOVE_COPY = {
     failed: "The move failed. Nothing changed on the source.",
     "agent-signed-out": "The thread's agent isn't signed in on the other machine. Sign in to its CLI there, then move again. Nothing was moved.",
     "host-old": "Aftermath on the other machine is too old for this. Update it, then try again.",
+    "several-repos": "This thread works in several repositories. It can't move to another machine yet.",
   } satisfies Record<MoveRefusal, string>,
   /** Sent to a thread that was working when it moved. */
   resume: "Continue where you left off.",

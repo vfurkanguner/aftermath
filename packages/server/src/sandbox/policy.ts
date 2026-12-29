@@ -590,6 +590,8 @@ export interface SandboxPolicyInput {
   readonly cwdSockets?: boolean;
   /** A worktree thread's git common dir, resolved from the WORKTREE (not the root); else null. */
   readonly worktreeGitCommonDir: string | null;
+  /** The thread's worktrees in the project's other repositories, each with that repository's git dir: as writable as the cwd. */
+  readonly folders?: ReadonlyArray<{ readonly path: string; readonly gitDir: string }>;
   /** Phase 6's `excludedFor`: a root thread's `<root>/.aftermath`. */
   readonly excluded: ReadonlyArray<string>;
   readonly prefs: SandboxPrefs;
@@ -668,6 +670,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const allowWrite = dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
+    ...(input.folders ?? []).flatMap((f) => [f.path, f.gitDir]),
     ...tempRoots,
     ...caches,
     ...(pnpmStore === null ? [] : [pnpmStore]),

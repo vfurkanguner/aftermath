@@ -1,5 +1,5 @@
 import { copyFile, lstat, mkdir, readdir, readFile, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { TURN_CHANGES_MAX_FILES, type TurnChanges, TurnUndoRefused } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
 import { harnessGit, type HarnessGit } from "../git/worktree.js";
@@ -37,6 +37,9 @@ const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SAFE_ID = /^[\w-]{1,80}$/;
 const SUBMODULE = "160000";
 const META = "meta.json";
+/** A turn on several repositories has a checkpoint in each: `<turnId>-<repoId>`, the project's own `<turnId>`. */
+export const repoCheckpointId = (turnId: string, repoId: string): string => `${turnId}-${repoId}`;
+const TURN_ID_CHARS = 36;
 const NO_FILTER = new Set(["unspecified", "unset", "set"]);
 /** The app's own folder in a project (card worktrees live there). */
 const PATHS = ["--", ".", ":(exclude,top).aftermath"] as const;
@@ -222,7 +225,8 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         (await readdir(dir).catch(() => [] as string[])).map(async (name) => ({ path: join(dir, name), at: (await lstatOrNull(join(dir, name)))?.mtimeMs ?? 0 })),
       );
       kept.sort((a, b) => b.at - a.at);
-      const old = kept.filter((k, i) => i >= KEEP_TURNS || Date.now() - k.at > KEEP_MS);
+      const turns = new Set<string>();
+      const old = kept.filter((k) => turns.add(basename(k.path).slice(0, TURN_ID_CHARS)).size > KEEP_TURNS || Date.now() - k.at > KEEP_MS);
       await Promise.all(old.map((k) => rm(k.path, { recursive: true, force: true }).catch(() => undefined)));
     });
 
@@ -309,9 +313,9 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
 
   /**
    * Puts the turn's files back as they were before it; how many. Refuses, with nothing changed,
-   * unless every one of them is still exactly as the turn left it.
+   * unless every one of them is still exactly as the turn left it. `check`: only whether it would.
    */
-  const undo = (p: { readonly threadId: string; readonly turnId: string; readonly folder: TurnFolder }): Effect.Effect<number, TurnUndoRefused> =>
+  const undo = (p: { readonly threadId: string; readonly turnId: string; readonly folder: TurnFolder; readonly check?: boolean }): Effect.Effect<number, TurnUndoRefused> =>
     locked(
       p.folder.cwd,
       Effect.gen(function* () {
@@ -350,6 +354,7 @@ export const makeCheckpoints = (storeRoot: string, log: (line: string) => Effect
         const blocked = yield* io(() => blockedPath(folder.dir, [...added, ...back], added));
         if (blocked !== null) return yield* Effect.fail(refused("changed", blocked));
 
+        if (p.check === true) return changed.length;
         // The old contents come first, into a scratch index: missing objects refuse before a file moves.
         const run = own(folder, store, "undo-index");
         yield* run(["read-tree", meta.before]).pipe(Effect.mapError(() => refused("gone")));

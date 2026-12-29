@@ -259,6 +259,8 @@ export const TurnChanges = Schema.Struct({
       /** Lines; null for a file that is not text. */
       additions: Schema.NullOr(NonNegativeInt),
       deletions: Schema.NullOr(NonNegativeInt),
+      /** The repository it is in, on a thread that may change several (`Thread.repos`); `path` is relative to it. */
+      repo: Schema.optionalKey(Schema.String),
     }),
   ),
   /** Files past `TURN_CHANGES_MAX_FILES`. */
@@ -270,6 +272,8 @@ export type TurnChanges = typeof TurnChanges.Type;
 export const TurnUndone = Schema.Struct({
   type: Schema.Literal("turn-undone"),
   files: NonNegativeInt,
+  /** The repositories it was undone in; absent: all of them. */
+  repos: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 /**
  * The owner edited an earlier message (or tried it again): written in the new turn, it takes back

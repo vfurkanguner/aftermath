@@ -6,6 +6,10 @@ import { Schema } from "effect";
  * `rpc.ts` re-exports both, so consumers keep importing them from the barrel.
  */
 
+export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
+  path: Schema.String,
+}) {}
+
 export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
   what: Schema.String,
   id: Schema.String,

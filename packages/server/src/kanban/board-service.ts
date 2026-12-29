@@ -126,7 +126,7 @@ import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
-import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
+import { deleteCardBranch, removeWorktree, restoreWorktree, uncommittedPaths, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard, strictHeldForOwner } from "./engine.js";
 import { type CardChatState, type CardState } from "./card-states.js";
@@ -1838,7 +1838,11 @@ export const boardServiceLayer = (
     const listOrphans: BoardServiceShape["listOrphans"] = (projectId) =>
       Effect.gen(function* () {
         yield* requireProject(projectId);
-        const rows = yield* Worktrees.listOrphans(projectId).pipe(withDb);
+        const project = yield* Projects.get(projectId).pipe(withDb);
+        // A repository of only this project is on no board of its own: its orphans are listed here.
+        const repos = Option.isNone(project) ? [] : (project.value.repos ?? []).slice(1);
+        const rows = [...(yield* Worktrees.listOrphans(projectId).pipe(withDb))];
+        for (const r of repos) if (yield* Projects.isRepoOnly(r.id).pipe(withDb)) rows.push(...(yield* Worktrees.listOrphans(r.id).pipe(withDb)));
         const out: OrphanWorktree[] = [];
         for (const w of rows) {
           if (w.state === "creating") continue;
@@ -1884,14 +1888,15 @@ export const boardServiceLayer = (
             if (w.state === "removed" || w.state === "creating") {
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
-            if (threadBusy(w.threadId)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
-            if (yield* terminalOpen(w.threadId)) return yield* Effect.fail(new WorktreeError({ reason: "terminal-open" }));
+            const threadId = w.threadId ?? w.repoThreadId;
+            if (threadBusy(threadId)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
+            if (yield* terminalOpen(threadId)) return yield* Effect.fail(new WorktreeError({ reason: "terminal-open" }));
             const root = yield* projectRoot(projectId);
             if (!(yield* Worktrees.setState(w.id, w.state, "removing").pipe(withDb))) {
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
-            const terminalNow = yield* terminalOpen(w.threadId);
-            if (threadBusy(w.threadId) || terminalNow) {
+            const terminalNow = yield* terminalOpen(threadId);
+            if (threadBusy(threadId) || terminalNow) {
               yield* Worktrees.setState(w.id, "removing", w.state).pipe(withDb);
               return yield* Effect.fail(new WorktreeError({ reason: terminalNow ? "terminal-open" : "running" }));
             }
@@ -1908,7 +1913,7 @@ export const boardServiceLayer = (
      * holds. A live chat's worktree is removed from its chat header (`removeForThread`).
      */
     const isOrphan = (w: WorktreeRow) =>
-      (w.origin === "card" && w.cardId === null) || (w.origin === "chat" && w.threadId === null);
+      (w.origin === "card" && w.cardId === null) || (w.origin === "chat" && w.threadId === null && w.repoThreadId === null);
 
     const removeOrphan: BoardServiceShape["removeOrphan"] = ({ worktreeId, force, deleteBranch }) =>
       removeCardless(worktreeId, isOrphan, new NotFound({ what: "worktree", id: worktreeId }), { force, deleteBranch });
@@ -1927,6 +1932,18 @@ export const boardServiceLayer = (
     const removeForThread: BoardServiceShape["removeForThread"] = ({ threadId, force, deleteBranch }) =>
       Effect.gen(function* () {
         const { w, notFound } = yield* chatWorktreeOf(threadId);
+        // Its other repositories' first; one that holds work nobody committed keeps them all.
+        const others = (yield* Worktrees.reposOfThread(threadId).pipe(withDb)).filter((r) => r.state !== "removed");
+        if (!force && others.length > 0) {
+          for (const r of [w, ...others]) {
+            const dirty = yield* uncommittedPaths(r.path).pipe(Effect.orElseSucceed(() => []));
+            if (dirty.length > 0) return { removed: false, refused: "dirty", branchDeleted: false, branchKept: null };
+          }
+        }
+        for (const r of others) {
+          const gone = yield* removeCardless(r.id, (row) => row.repoThreadId === threadId, notFound, { force, deleteBranch });
+          if (!gone.removed) return gone;
+        }
         return yield* removeCardless(
           w.id,
           (row) => row.origin === "chat" && row.threadId === threadId,
@@ -1958,6 +1975,10 @@ export const boardServiceLayer = (
           }),
         );
         yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
+        for (const r of yield* Worktrees.reposOfThread(threadId).pipe(withDb)) {
+          if (r.state === "removing" || r.state === "creating") return yield* Effect.fail(new WorktreeError({ reason: r.state === "removing" ? "removing" : "running" }));
+          yield* recreateSteps(r, yield* projectRoot(r.projectId), null).pipe(Effect.tapError(logWorktreeFailure));
+        }
       });
 
     const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);

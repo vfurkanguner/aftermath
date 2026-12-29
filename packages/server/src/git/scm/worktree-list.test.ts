@@ -73,6 +73,7 @@ const row = (p: Partial<WorktreeRow>): WorktreeRow => ({
   createdAt: "",
   removedAt: null,
   origin: "card",
+  repoThreadId: null,
   ...p,
 });
 

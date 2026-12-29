@@ -133,6 +133,7 @@ export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; reado
     if (Option.isNone(tree)) return yield* Effect.fail(refused("failed"));
     const { root, childIds } = tree.value;
     if (root.move !== undefined) return yield* Effect.fail(refused("moving"));
+    if (root.repos !== undefined) return yield* Effect.fail(refused("several-repos"));
     const project = yield* Projects.get(root.projectId);
     if (Option.isNone(project)) return yield* Effect.fail(refused("failed"));
     const card = yield* Cards.byThread(root.id);

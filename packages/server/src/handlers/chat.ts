@@ -156,21 +156,23 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // A remote create records the mode it starts in and whether it made a worktree.
       // Round 4 (R3-2, owner ruling 2026-12-01): a remote non-owner's chat is made asking, whatever
       // mode it asked for (made, not refused: the client's default is `auto`).
-      CreateThread: ({ worktree, ...asked }) =>
+      CreateThread: ({ worktree: own, repos, ...asked }) =>
         Effect.map(currentRemote, (caller) => (caller !== undefined && !caller.isOwner ? { ...asked, permissionMode: "ask" as const, startedBy: caller.accountId } : asked)).pipe(
           Effect.flatMap((payload) => {
+            // Several repositories are changed in a worktree of each.
+            const worktree = own === true || (repos ?? []).length > 0;
             const create =
-              worktree === true
+              worktree
                 ? payload.projectId == null
                   ? Effect.fail(new WorktreeError({ reason: "not-git" }))
-                  : worktreeChats.create({ ...payload, projectId: payload.projectId })
+                  : worktreeChats.create({ ...payload, projectId: payload.projectId, repos })
                 : chat.createThread(payload);
             return remote(create, (actor, thread) =>
               RemoteActivity.addAfter({
                 projectId: thread.projectId,
                 threadId: thread.id,
                 subject: thread.title,
-                line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree === true),
+                line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree),
                 actor,
               }),
             );
@@ -245,7 +247,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
         ),
-      UndoTurn: ({ threadId, turnId }) => chat.undoTurn(threadId, turnId).pipe(dbBoundary("UndoTurn")),
+      UndoTurn: ({ threadId, turnId, repos }) => chat.undoTurn(threadId, turnId, repos).pipe(dbBoundary("UndoTurn")),
       EditMessage: ({ threadId, turnId, text, undoChanges }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => chat.editMessage({ threadId, turnId, text, undoChanges: undoChanges === true }, actor)),

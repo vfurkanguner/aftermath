@@ -69,15 +69,19 @@ export const workdirFor = (projectId: string, threadId?: string) =>
  * cleanup's deleted docs) never count as the card's. The drawer's branch +/− and the Changes tab
  * then match `git diff main...<branch>`. When git cannot answer (a missing folder), the recorded
  * base sha.
+ *
+ * `repo`: that repository's worktree on a thread that works in several; absent, the thread's own folder.
  */
-export const diffBaseFor = (threadId: string) =>
+export const diffBaseFor = (threadId: string, repo?: string) =>
   Effect.gen(function* () {
     const thread = yield* Threads.get(threadId);
     if (Option.isNone(thread)) {
       return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
     }
-    const workdir = yield* workdirFor(thread.value.projectId, threadId);
-    const worktree = yield* Worktrees.byThread(threadId);
+    const other = repo === undefined || repo === thread.value.projectId ? undefined : (yield* Worktrees.reposOfThread(threadId)).find((w) => w.projectId === repo);
+    if (other === undefined && repo !== undefined && repo !== thread.value.projectId) return yield* Effect.fail(new NotFound({ what: "repository", id: repo }));
+    const workdir = other === undefined ? yield* workdirFor(thread.value.projectId, threadId) : { path: other.path, kind: "worktree" as const };
+    const worktree = other === undefined ? yield* Worktrees.byThread(threadId) : Option.some(other);
     if (workdir.kind === "worktree" && Option.isSome(worktree) && FULL_SHA.test(worktree.value.baseSha)) {
       const w = worktree.value;
       const trustedMain = yield* GitRefMoves.trustedMainOf(w.projectId, w.baseRef);

@@ -91,7 +91,9 @@ test("0084 keeps every row that depends on a card, and the cards table's indexes
     dir,
     Effect.gen(function* () {
       const after = yield* snapshot;
-      expect(after.rows).toEqual(before.rows);
+      // 0110 gave `worktrees` a column.
+      const since0110 = (rows: ReadonlyArray<string>) => rows.map((row) => row.replace(',"repo_thread_id":null', ""));
+      expect({ ...after.rows, worktrees: since0110(after.rows.worktrees!) }).toEqual(before.rows);
       // Every pre-0084 index and trigger survived the 0084 rebuild (later migrations may add new indexes).
       for (const obj of before.objects) expect(after.objects).toContain(obj);
       expect(after.objects).toContain("cards_transitions_attention");

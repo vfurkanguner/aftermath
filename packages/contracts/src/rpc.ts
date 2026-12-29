@@ -9,6 +9,7 @@ import { BookmarkRpcs } from "./bookmarks.js";
 import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
 import { AutomationRpcs } from "./automations.js";
+import { RepoRpcs } from "./repos.js";
 import { OutsideAgentRpcs } from "./outside-agents.js";
 import { ArtifactRpcs } from "./artifacts.js";
 import { GuestRpcs } from "./guest.js";
@@ -30,7 +31,7 @@ import { EnvironmentRpcs } from "./environments.js";
 import { AgentCredentialRpcs } from "./agent-credentials.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
-import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
+import { DbError, NotFound, NotGitRepo, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
@@ -47,11 +48,8 @@ import { TerminalRpcs } from "./terminal.js";
 import { PortRpcs } from "./ports.js";
 import { UsageRpcs } from "./usage.js";
 
-export { DbError, NotFound, StorageError } from "./errors.js";
+export { DbError, NotFound, NotGitRepo, StorageError } from "./errors.js";
 
-export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
-  path: Schema.String,
-}) {}
 export class InvalidTitle extends Schema.TaggedError<InvalidTitle>()("InvalidTitle", {
   reason: Schema.String,
 }) {}
@@ -202,6 +200,8 @@ export const ChatRpcs = RpcGroup.make(
        * nothing created. Absent or `false`: an ordinary root thread, no git call.
        */
       worktree: Schema.optionalKey(Schema.Boolean),
+      /** The project's other repositories it may change (`Project.repos`); any makes it a worktree thread. */
+      repos: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
     },
     success: Thread,
     error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, WorktreeError, DbError]),
@@ -483,7 +483,12 @@ export const ChatRpcs = RpcGroup.make(
    * says `undo`), and records it in the thread (`turn-undone`). All of them or none.
    */
   Rpc.make("UndoTurn", {
-    payload: { threadId: Schema.String, turnId: Schema.String },
+    payload: {
+      threadId: Schema.String,
+      turnId: Schema.String,
+      /** Only in these repositories of a thread that changed several; absent: in all. */
+      repos: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
     error: Schema.Union([NotFound, TurnUndoRefused, DbError]),
   }),
   /**
@@ -557,6 +562,7 @@ export const AftermathRpcs = AppRpcs.merge(
   ScheduledRpcs,
   OutsideAgentRpcs,
   AutomationRpcs,
+  RepoRpcs,
   ThreadMoveRpcs,
   PushRpcs,
   EnvironmentRpcs,

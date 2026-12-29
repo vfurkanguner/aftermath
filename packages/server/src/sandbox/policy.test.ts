@@ -51,6 +51,11 @@ test.each([
   expect(validateExtraWritePath(path(), home, [])).toBe("claude-dir");
 });
 
+test("a thread's worktrees in other repositories are writable, each with its git dir", () => {
+  const result = sandboxPolicyFor({ cwd: p("repo/src"), cwdSockets: true, worktreeGitCommonDir: null, folders: [{ path: p("checkout"), gitDir: p("checkout/.git") }], excluded: [], prefs: { extraWritePaths: [] }, home, accountConfigDirs: [], dataDir: p("data"), turnConfigDir: null, threadId: THREAD, projectRoots: [p("repo"), p("checkout")] });
+  expect(result.ok && result.policy.allowWrite).toEqual(expect.arrayContaining([p("checkout"), p("checkout/.git")]));
+});
+
 const policyFor = (extraWritePaths: ReadonlyArray<string>, cwdSockets = true) =>
   sandboxPolicyFor({
     cwd: p("repo/src"),

@@ -168,7 +168,8 @@ import { awayState } from "./away.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
-import { makeCheckpoints } from "./checkpoints.js";
+import { makeCheckpoints, repoCheckpointId } from "./checkpoints.js";
+import { changesInRepos, type RepoFolder, reposGuidance, reposToUndo } from "./repo-turns.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
   unpromptedLostNotice,
@@ -252,6 +253,7 @@ export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started 
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 /** A worktree thread whose folder is gone (deleted by hand), or a worktree chat's removed one. */
 export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
+const repoMissingMessage = (name: string) => `The folder this thread uses for ${name} is missing. Recreate its worktree to go on.`;
 /** A card thread whose worktree the owner removed: Recreate (or a move back to In progress) restores it. */
 export const WORKTREE_REMOVED_MESSAGE =
   "This card's worktree was removed. Press Recreate, or move the card back to In progress.";
@@ -743,7 +745,7 @@ export interface ChatServiceShape {
   readonly isIdle: (threadId: string) => boolean;
   readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
   /** Puts back the files a finished turn changed (`UndoTurn`); see `checkpoints.ts`. */
-  readonly undoTurn: (threadId: string, turnId: string) => Effect.Effect<void, NotFound | TurnUndoRefused>;
+  readonly undoTurn: (threadId: string, turnId: string, repos?: ReadonlyArray<string>) => Effect.Effect<void, NotFound | TurnUndoRefused>;
   /** Sends `text` in the place of the message that opened `turnId` (`EditMessage`). */
   readonly editMessage: (
     p: { readonly threadId: string; readonly turnId: string; readonly text: string; readonly undoChanges: boolean },
@@ -1016,6 +1018,8 @@ export interface ChatServiceShape {
   readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
   readonly workspaceChanged: Effect.Effect<void>;
+  /** The thread as clients see it now. */
+  readonly threadView: (threadId: string) => Effect.Effect<Thread, NotFound>;
   /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
@@ -1593,6 +1597,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let turnMaxTurns: number | null = null;
       /** Set once the turn is in its folder (`checkpoints.begin`). */
       let turnCwd: string | null = null;
+      /** The thread's worktrees in the project's other repositories. */
+      let further: ReadonlyArray<RepoFolder> = [];
       /** The files its calls named: whose changes they are when another turn shared the folder. */
       const editedPaths = new Set<string>();
       let terminalWritten = false;
@@ -1672,6 +1678,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         cardTurn,
         configRoots,
         deniedDirs,
+        folders: further.map((f) => f.cwd),
         ownMcpServers,
         writableRoots,
         projectRoot: project.path,
@@ -1728,6 +1735,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // denied that `.git`'s `commondir`, `config`, `hooks` and each worktree's `commondir`.
           let commonDir: string | null = null;
           let gitDeny: ReadonlyArray<string> = [];
+          const furtherDirs: Array<{ readonly path: string; readonly gitDir: string }> = [];
           if (isGeneralProject(project)) {
             yield* Effect.promise(() => mkdir(cwd, { recursive: true })).pipe(Effect.ignore);
           }
@@ -1766,31 +1774,44 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
               // working tree) refuses the turn; the first attempt's state is what the turn's end
               // compares against (a turn that adds or repoints one gets a warning).
-              const scanStarted = performance.now();
-              const state = yield* nestedReposOf(cwd);
-              scanMs = performance.now() - scanStarted;
-              // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
-              // (an oversized or corrupt index, say) must not switch the check off.
-              if (state === null) {
-                yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
-                return yield* done({
-                  ok: false as const,
-                  terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
-                });
+              const checked = [{ cwd, gitDir: check.gitDir }];
+              for (const f of further) {
+                const linked = worktreeGitDir(f.root, f.cwd);
+                if (!linked.ok) {
+                  yield* log(`turn ${turnId} sandbox refused (git ${linked.issue})`);
+                  return yield* done({ ok: false as const, terminal: failedWith("sandbox-unavailable", gitRefusedMessage(linked), thread.accountId) });
+                }
+                furtherDirs.push({ path: realpathCached(f.cwd), gitDir: linked.gitDir });
+                gitDeny = [...gitDeny, ...projectGitDenyPaths(linked.gitDir), worktreePointerDenyPath(f.cwd)];
+                checked.push({ cwd: f.cwd, gitDir: linked.gitDir });
               }
-              const nestedPath = nestedRepoPath(cwd, check.gitDir, state);
-              if (nestedPath !== null) {
-                yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
-                return yield* done({
-                  ok: false as const,
-                  terminal: failedWith(
-                    "sandbox-unavailable",
-                    `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
-                    thread.accountId,
-                  ),
-                });
+              for (const { cwd, gitDir } of checked) {
+                const scanStarted = performance.now();
+                const state = yield* nestedReposOf(cwd);
+                scanMs += performance.now() - scanStarted;
+                // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
+                // (an oversized or corrupt index, say) must not switch the check off.
+                if (state === null) {
+                  yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
+                  return yield* done({
+                    ok: false as const,
+                    terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
+                  });
+                }
+                const nestedPath = nestedRepoPath(cwd, gitDir, state);
+                if (nestedPath !== null) {
+                  yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
+                  return yield* done({
+                    ok: false as const,
+                    terminal: failedWith(
+                      "sandbox-unavailable",
+                      `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
+                      thread.accountId,
+                    ),
+                  });
+                }
+                if (!nested.has(cwd)) nested.set(cwd, state);
               }
-              if (nested === undefined) nested = { cwd, before: state };
             }
           }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
@@ -1809,7 +1830,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const realCwd = realpathCached(cwd);
           // R9-1 at turn time: an account config dir that is, holds or sits in one of this turn's
           // write roots ends the turn, whatever the sandbox mode.
-          const cwdRoots = commonDir === null ? [realCwd] : [realCwd, commonDir];
+          const cwdRoots = [realCwd, ...(commonDir === null ? [] : [commonDir]), ...(sandboxOn ? furtherDirs.flatMap((f) => [f.path, f.gitDir]) : further.map((f) => realpathCached(f.cwd)))];
           if (accounts.accountDirConflicts(account.value.id, { cwdRoots, extraWritePaths: prefs.extraWritePaths })) {
             yield* log(`turn ${turnId} sandbox refused (account dir)`);
             const message = !sandboxOn ? ACCOUNT_DIR_IN_FOLDER_MESSAGE : SANDBOX_UNAVAILABLE_MESSAGE;
@@ -1836,6 +1857,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // AFT-615: sockets in the cwd only for a worktree turn (its row says so), never a root chat's.
               cwdSockets: commonDir !== null,
               worktreeGitCommonDir: commonDir,
+              folders: furtherDirs,
               // `excluded` entries are denied writes: the root thread's `.aftermath`, then R9-8's.
               excluded: [...excluded, ...gitDeny],
               prefs,
@@ -1848,7 +1870,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Its own attachment folder only (bound into it after this, by `bindForTurn`).
               threadId,
               // Review P9-I2: the project's Claude settings, in the root and in every worktree.
-              projectRoots: [project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))],
+              projectRoots: configRoots,
             });
             if (!policy.ok) {
               yield* log(`turn ${turnId} sandbox refused (${policy.issue.list} ${policy.issue.issue})`);
@@ -1875,7 +1897,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let ranOn: AccountContext | undefined;
 
       /** R9-8d: the workdir's gitlink state before the first attempt (sandboxed turns only). */
-      let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> } | undefined;
+      const nested = new Map<string, ReadonlyMap<string, string>>();
       /** Set when the turn made or repointed a nested repository (turn-ended carries it). */
       let nestedRepoAdded: NestedRepoSignal | undefined;
       /**
@@ -1892,12 +1914,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         );
       });
       const checkNestedRepos = Effect.suspend(() => {
-        if (nested === undefined) return Effect.void;
-        const { cwd, before } = nested;
+        if (nested.size === 0) return Effect.void;
         return Effect.gen(function* () {
-          const after = yield* nestedReposOf(cwd);
-          if (after === null) return yield* nestedCheckFailed;
-          const changed = [...after].filter(([path, sig]) => sig !== "none" && before.get(path) !== sig).map(([path]) => path);
+          const changed: string[] = [];
+          for (const [cwd, before] of nested) {
+            const after = yield* nestedReposOf(cwd);
+            if (after === null) return yield* nestedCheckFailed;
+            for (const [path, sig] of after) if (sig !== "none" && before.get(path) !== sig) changed.push(path);
+          }
           if (changed.length === 0) return;
           nestedRepoAdded = "added";
           yield* log(`turn ${turnId} nested repositories changed: ${changed.length}`);
@@ -1981,14 +2005,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const chat = Option.isSome(row) && row.value.origin === "chat";
           return failed(chat ? WORKTREE_MISSING_MESSAGE : WORKTREE_REMOVED_MESSAGE);
         }
+        const others = yield* repoFolders(threadId);
+        for (const f of others) if (!f.active || !(yield* folderExists(f.cwd))) return failed(repoMissingMessage(f.name));
         yield* checkpoints.begin({ threadId, turnId, folder: { root: project.path, cwd }, keep: turn.origin !== "board" });
+        for (const f of others) {
+          yield* checkpoints.begin({ threadId, turnId: repoCheckpointId(turnId, f.id), folder: { root: f.root, cwd: f.cwd }, keep: turn.origin !== "board" });
+        }
+        further = others;
         turnCwd = cwd;
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
         // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
+        for (const f of further) toolRoots.push(f.cwd, f.root, ...(yield* Worktrees.heldPaths(f.id).pipe(withDb)));
         configRoots = toolRoots;
-        deniedDirs = [join(project.path, AFTERMATH_DIR)];
+        deniedDirs = [project.path, ...further.map((f) => f.root)].map((root) => join(root, AFTERMATH_DIR));
         // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
         // An extra path into project Claude config (saved before that was refused) is skipped.
         writableRoots = nonOwnerTurn
@@ -2008,6 +2039,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // folder remembered mid-turn). A non-owner's turn keeps today's check, unchanged.
         const outsideScope = () => ({
           deniedDirs,
+          folders: further.map((f) => f.cwd),
           projectRoot: project.path,
           configRoots,
           rememberedFolders: AllowedPaths.cachedPaths(project.id) ?? [],
@@ -2459,10 +2491,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const noteChanges = Effect.suspend(() => {
         if (shuttingDown || turnCwd === null) return Effect.void;
         const cwd = turnCwd;
-        const named = new Set([...editedPaths].map((path) => relative(cwd, resolve(cwd, path))));
-        return checkpoints
-          .end({ turnId, named })
-          .pipe(Effect.flatMap((changes) => (changes === null ? Effect.void : hub.append(threadId, turnId, changes))));
+        const changesIn = (id: string, folder: string) =>
+          checkpoints.end({ turnId: id, named: new Set([...editedPaths].map((path) => relative(folder, resolve(cwd, path)))) });
+        return Effect.gen(function* () {
+          const own = yield* changesIn(turnId, cwd);
+          if (further.length === 0) return own;
+          const found = [{ repo: project.id, changes: own }];
+          for (const f of further) found.push({ repo: f.id, changes: yield* changesIn(repoCheckpointId(turnId, f.id), f.cwd) });
+          return changesInRepos(found);
+        }).pipe(Effect.flatMap((changes) => (changes === null ? Effect.void : hub.append(threadId, turnId, changes))));
       });
 
       return produce.pipe(
@@ -2493,7 +2530,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
         Effect.ensuring(
           Effect.suspend(() => {
-            const left = checkpoints.leave(threadId, turnId);
+            const left = Effect.forEach([turnId, ...further.map((f) => repoCheckpointId(turnId, f.id))], (id) => checkpoints.leave(threadId, id), { discard: true });
             // Whatever the path (a DB defect skips `markAccount`): the registry never keeps this
             // turn's credential warning (taking it again after `markAccount` is a no-op).
             registry.takeCredentialWarning(turnId);
@@ -3525,25 +3562,54 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return { root: project.value.path, cwd: workdir.value.path };
       });
 
-    /** Under the thread's hold: the files go back, and the thread says so. */
-    const undoHeld = (thread: ThreadRow, turnId: string) =>
+    /** The thread's worktrees in the project's other repositories. */
+    const repoFolders = (threadId: string) =>
+      Effect.gen(function* () {
+        const rows = yield* Worktrees.reposOfThread(threadId).pipe(withDb);
+        const out: RepoFolder[] = [];
+        for (const w of rows) {
+          const repo = yield* Projects.get(w.projectId).pipe(withDb);
+          if (Option.isSome(repo)) out.push({ id: w.projectId, name: basename(repo.value.path), root: repo.value.path, cwd: w.path, active: w.state === "active" });
+        }
+        return out;
+      });
+    turnPromptProviders.push(({ threadId }) =>
+      Effect.map(repoFolders(threadId), (repos) => (repos.length === 0 ? {} : { systemPromptAppend: reposGuidance(repos) })),
+    );
+
+    /** Under the thread's hold: the files go back, and the thread says so. `repos`: only there. */
+    const undoHeld = (thread: ThreadRow, turnId: string, repos?: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const folder = yield* folderOf(thread);
         if (folder === null) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+        const left = reposToUndo((yield* allEvents(thread.id)).filter((e) => e.turnId === turnId).map((e) => e.body));
+        const others = left.length === 0 ? [] : yield* repoFolders(thread.id);
+        const chosen = repos === undefined ? left : left.filter((id) => repos.includes(id));
+        if (left.length > 0 && chosen.length === 0) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+        const parts: Array<Parameters<typeof checkpoints.undo>[0]> = left.length === 0 ? [{ threadId: thread.id, turnId, folder }] : [];
+        for (const id of chosen) {
+          const at = id === thread.projectId ? folder : others.find((f) => f.id === id);
+          if (at === undefined) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+          parts.push({ threadId: thread.id, turnId: id === thread.projectId ? turnId : repoCheckpointId(turnId, id), folder: { root: at.root, cwd: at.cwd } });
+        }
+        // Every repository can go back, or none does.
+        if (parts.length > 1) for (const part of parts) yield* checkpoints.undo({ ...part, check: true });
         // Once the files moved, the record follows whatever happens to the caller.
         yield* Effect.uninterruptible(
-          checkpoints
-            .undo({ threadId: thread.id, turnId, folder })
-            .pipe(Effect.flatMap((files) => hub.append(thread.id, turnId, { type: "turn-undone", files }))),
+          Effect.forEach(parts, checkpoints.undo).pipe(
+            Effect.flatMap((files) =>
+              hub.append(thread.id, turnId, { type: "turn-undone", files: files.reduce((a, b) => a + b, 0), ...(chosen.length === left.length ? {} : { repos: chosen }) }),
+            ),
+          ),
         );
         yield* log(`thread ${thread.id} turn ${turnId} changes undone`);
       });
 
-    const undoTurn: ChatServiceShape["undoTurn"] = (threadId, turnId) =>
+    const undoTurn: ChatServiceShape["undoTurn"] = (threadId, turnId, repos) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         yield* claimIdle(threadId).pipe(Effect.mapError(() => new TurnUndoRefused({ reason: "busy" })));
-        yield* undoHeld(thread, turnId).pipe(Effect.ensuring(releaseHold(threadId)));
+        yield* undoHeld(thread, turnId, repos).pipe(Effect.ensuring(releaseHold(threadId)));
       });
 
     const editMessage: ChatServiceShape["editMessage"] = (p, actor) =>
@@ -3559,7 +3625,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (edited?.type !== "user-message" || gone.has(p.turnId)) return yield* Effect.fail(new NotFound({ what: "message", id: p.turnId }));
         if (p.undoChanges) {
           const from = events.findIndex((e) => e.turnId === p.turnId);
-          const undone = new Set(events.filter((e) => e.body.type === "turn-undone").map((e) => e.turnId));
+          const undone = new Set(events.filter((e) => e.body.type === "turn-undone" && e.body.repos === undefined).map((e) => e.turnId));
           const changed = events.slice(from).filter((e) => e.body.type === "turn-changes" && !undone.has(e.turnId) && !gone.has(e.turnId));
           // One that cannot be undone stops it before any file moves.
           if (changed.some((e) => e.body.type === "turn-changes" && !e.body.undo)) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
@@ -3862,6 +3928,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setAgent,
       deleteThread: (threadId) => deleteThread(threadId).pipe(Effect.tap(() => checkpoints.forget(threadId))),
       undoTurn,
+      threadView,
       editMessage,
       forkThread,
       sumUpThread,

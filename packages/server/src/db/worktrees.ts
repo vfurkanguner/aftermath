@@ -23,6 +23,8 @@ export const WorktreeRow = Schema.Struct({
   removedAt: Schema.NullOr(Schema.String),
   /** Phase 10 T12: a card's run made it, or a worktree chat's first send (`cardId` stays null). */
   origin: Schema.Literals(WORKTREE_ORIGINS),
+  /** 0110: the thread that works here beside its own folder (this row is another repository's). */
+  repoThreadId: Schema.NullOr(Schema.String),
 });
 export type WorktreeRow = typeof WorktreeRow.Type;
 
@@ -32,18 +34,18 @@ const toRow = (stored: typeof StoredRow.Type): WorktreeRow => ({ ...stored, base
 
 const COLUMNS = `id, project_id AS projectId, card_id AS cardId, thread_id AS threadId, path, branch,
   base_ref AS baseRef, base_sha AS baseSha, base_dirty AS baseDirty, state,
-  created_at AS createdAt, removed_at AS removedAt, origin`;
+  created_at AS createdAt, removed_at AS removedAt, origin, repo_thread_id AS repoThreadId`;
 /** `COLUMNS` qualified by the alias `w`, for a join whose other table shares column names. */
 const W_COLUMNS = `w.id, w.project_id AS projectId, w.card_id AS cardId, w.thread_id AS threadId, w.path, w.branch,
   w.base_ref AS baseRef, w.base_sha AS baseSha, w.base_dirty AS baseDirty, w.state,
-  w.created_at AS createdAt, w.removed_at AS removedAt, w.origin`;
+  w.created_at AS createdAt, w.removed_at AS removedAt, w.origin, w.repo_thread_id AS repoThreadId`;
 
 /**
  * A worktree nobody owns any more (ruling 11.6.20): a card's whose card was deleted, or a chat's
  * that no thread is bound to (a rolled-back create that could not be undone, or a quit before
  * the bind). Never a live chat's worktree: its `card_id` is always null.
  */
-const ORPHANED = `((origin = 'card' AND card_id IS NULL) OR (origin = 'chat' AND thread_id IS NULL))`;
+const ORPHANED = `((origin = 'card' AND card_id IS NULL) OR (origin = 'chat' AND thread_id IS NULL AND repo_thread_id IS NULL))`;
 
 const lookup = (column: "id" | "thread_id" | "card_id") => {
   const find = SqlSchema.findOneOption({
@@ -210,7 +212,7 @@ const heldRows = SqlSchema.findAll({
     Effect.flatMap(SqlClient.SqlClient, (sql) =>
       sql.unsafe(
         `SELECT path, state FROM worktrees WHERE project_id = ?
-          AND (state NOT IN ('removed', 'stale') OR (origin = 'chat' AND thread_id IS NOT NULL))`,
+          AND (state NOT IN ('removed', 'stale') OR (origin = 'chat' AND COALESCE(thread_id, repo_thread_id) IS NOT NULL))`,
         [projectId],
       ),
     ),
@@ -263,6 +265,25 @@ export const bindChatThread = (id: string, threadId: string) =>
       RETURNING id`;
     return rows.length > 0;
   });
+
+const byRepoThreadRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: StoredRow,
+  execute: (threadId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE repo_thread_id = ? ORDER BY created_at, rowid`, [threadId])),
+});
+
+/** 0110: the thread's worktrees in the project's other repositories. */
+export const reposOfThread = (threadId: string) => byRepoThreadRows(threadId).pipe(Effect.map((rows) => rows.map(toRow)), Effect.orDie);
+
+/** Gives a fresh worktree to the thread as one of its other repositories'; false when it holds one there already. */
+export const bindRepoThread = (id: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE OR IGNORE worktrees SET repo_thread_id = ${threadId}
+      WHERE id = ${id} AND origin = 'chat' AND thread_id IS NULL AND repo_thread_id IS NULL AND state = 'active' RETURNING id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
 export type WorktreeRowState = WorktreeRow["state"];
 

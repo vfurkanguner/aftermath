@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, ThreadTriage, WORKTREE_ORIGINS } from "@aftermath/contracts";
@@ -38,6 +39,9 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag,
   threads.move_state AS moveState, threads.moved_to AS movedTo,
   threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles,
+  (SELECT json_group_array(json_object('id', r.id, 'path', r.path)) FROM (SELECT rp.id, rp.path FROM worktrees rw JOIN projects rp ON rp.id = rw.project_id
+    WHERE rw.repo_thread_id = threads.id ORDER BY rw.created_at, rw.rowid) r) AS furtherRepos,
+  (SELECT path FROM projects WHERE id = threads.project_id) AS projectPath,
   threads.triage AS triage, threads.shared_at AS sharedAt, starter.id AS starterId, starter.name AS starterName`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
@@ -68,6 +72,7 @@ const {
   private: _private,
   startedBy: _startedBy,
   effort: _effort,
+  repos: _repos,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -117,6 +122,9 @@ const StoredRow = Schema.Struct({
   sharedAt: Schema.NullOr(Schema.String),
   starterId: Schema.NullOr(Schema.String),
   starterName: Schema.NullOr(Schema.String),
+  /** 0110: the other repositories it works in, as JSON (`[]`: none). */
+  furtherRepos: Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String }))),
+  projectPath: Schema.String,
 });
 
 const decodeTriage = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadTriage));
@@ -182,6 +190,8 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     sharedAt,
     starterId,
     starterName,
+    furtherRepos,
+    projectPath,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
@@ -190,10 +200,11 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
   const pins = pinnedFilesOf(pinnedFiles);
   // Read leniently: a mark this version cannot read is no mark.
   const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
-  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy"> = {
+  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy" | "repos"> = {
     ...fields,
     ...(triage === undefined ? {} : { triage }),
     ...(position === null ? {} : { position }),
+    ...(furtherRepos.length === 0 ? {} : { repos: [{ id: fields.projectId, path: projectPath }, ...furtherRepos].map((r) => ({ id: r.id, name: basename(r.path) })) }),
     ...(sharedAt === null ? { private: true as const } : {}),
     ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),
     ...(effort === null || effort === "" ? {} : { effort }),

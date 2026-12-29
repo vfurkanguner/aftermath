@@ -378,7 +378,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // UI v3: one project's when `projectId` is given; everyone's with `author: "anyone"`.
         ScmPrList: ({ state, projectId, author }) =>
           Effect.gen(function* () {
-            const all = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list({ includeRepos: true }).pipe(withSql);
             const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
             if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
@@ -457,7 +457,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
         ScmIssueList: ({ state, projectId, filter }) =>
           Effect.gen(function* () {
-            const all = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list({ includeRepos: true }).pipe(withSql);
             const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
             if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
