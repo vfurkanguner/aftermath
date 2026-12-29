@@ -31,7 +31,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { cn } from "@/lib/utils";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
-import { CodeRunThreadContext, ReaderJumpContext, SourceNumbersContext, sourceKey } from "@/markdown/contexts";
+import { CodeRunThreadContext, PageThereContext, ReaderJumpContext, SourceNumbersContext, sourceKey } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
@@ -45,6 +45,7 @@ import { spentTime, stringField, type ToolPart, workedText } from "./steps";
 import { subagentTitle, type SubagentSegment } from "./sub-threads";
 import { SubThreads } from "./sub-threads-card";
 import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
+import { usePageThere } from "@/side/browser/browser-store";
 import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
 import { isConsultPart } from "./consult";
 import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
@@ -230,6 +231,7 @@ const Part = memo(function Part({
   // Paths in the text are read from this chat's checkout. One object per thread: a new one every
   // render would re-render every consumer below on each streamed delta.
   const pathScope = useMemo(() => ({ projectId: null, threadId }), [threadId]);
+  const pageThere = usePageThere(threadId);
   switch (part.kind) {
     case "text":
       return (
@@ -237,6 +239,7 @@ const Part = memo(function Part({
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
           <CodeRunThreadContext.Provider value={threadId}>
           <PathScopeContext.Provider value={pathScope}>
+          <PageThereContext.Provider value={pageThere}>
           <RichMarkdown
             text={part.text}
             scopeId={`${turnId}-${part.partId}`}
@@ -246,6 +249,7 @@ const Part = memo(function Part({
             components={agentImages}
             extraRemarkPlugins={agentTextExtraRemarkPlugins}
           />
+          </PageThereContext.Provider>
           </PathScopeContext.Provider>
           </CodeRunThreadContext.Provider>
           <AgentMediaStrip text={part.text} />

@@ -63,7 +63,8 @@ import { repoIdentity, repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
 import type { Elsewhere } from "../remote/access-guard.js";
 import { parseGithubRepo } from "../remote/clone-repo.js";
-import { makePortForwards, pageUse, serveTunnel } from "../ports/port-tunnel.js";
+import { type AwayRoutes, makeAwayRoutes } from "../browser/away-routes.js";
+import { makeTunnels, serveTunnel } from "../ports/port-tunnel.js";
 import { connectLocalPort } from "../ports/local-connect.js";
 import { workdirFor } from "../workdir.js";
 import { githubHere, parseGithubSignIn, readGithubSignIn, signInToGithub, signOutOfGithub } from "../remote/github-sign-in.js";
@@ -233,8 +234,8 @@ export interface ThreadMoveShape {
   readonly terminalThere: <A>(tag: "AttachTerminal" | "HoldTerminal", terminalId: string) => Stream.Stream<A, TerminalNotFound | OwnerOnlySetting> | null;
   /** The files an Editor has open, watched on the machine their thread works on; null: it works here. */
   readonly watchThere: (payload: { readonly projectId: string; readonly target: EditorTarget; readonly paths: ReadonlyArray<string> }) => Effect.Effect<Stream.Stream<EditorFileChange> | null>;
-  /** A port of the machine a thread works on, on this one's localhost. */
-  readonly openPort: (threadId: string, port: number) => Effect.Effect<{ readonly port: number }, NotFound | ThreadMoveRefused>;
+  /** How the browser tabs of a thread that works on another machine reach anything. */
+  readonly browser: AwayRoutes;
   /** Stops what it does there. */
   readonly stop: (threadId: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   /** Answers what the thread asks there. */
@@ -333,7 +334,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         return yield* config.accounts.create({ kind, name: `Account ${n}`, shareSetup: true }).pipe(Effect.orElseSucceed(() => null));
       });
     const runners = yield* FiberMap.make<string>();
-    const forwards = yield* Effect.acquireRelease(Effect.sync(makePortForwards), (f) => Effect.sync(f.close));
+    const tunnels = yield* Effect.acquireRelease(Effect.sync(makeTunnels), (t) => Effect.sync(t.close));
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
     /** What a thread made to run elsewhere waits for (`ThreadMoveView.waits`). */
     const waiting = new Map<string, "host" | "agent">();
@@ -406,7 +407,6 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const forgetLooked = (moveId: string): void => {
       for (const key of [...looked.keys()]) if (key.startsWith(`${moveId} `)) looked.delete(key);
     };
-    const pageSeen = pageUse(() => remoteUsed());
     /** Messages queued here that the other machine won't take: not tried again until this one restarts. */
     const stuck = new Set<string>();
     /** When each host was last woken for its finished work. */
@@ -428,7 +428,6 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         return live === undefined ? v : { ...v, bytesDone: Math.max(v.bytesDone, live), state: v.state === "preparing" && live > 0 ? ("transferring" as const) : v.state };
       });
       yield* SubscriptionRef.set(views, list);
-      for (const threadId of forwards.threads()) if ((yield* awayNow(threadId)) === null) forwards.dropThread(threadId);
     });
     const publish = publishNow.pipe(Effect.catchCause(() => Effect.void));
     /** Progress: at most one publish per `PUBLISH_EVERY_MS`. */
@@ -1478,18 +1477,23 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       });
     };
 
-    const openPort: ThreadMoveShape["openPort"] = (threadId, port) =>
-      Effect.gen(function* () {
-        const gone = yield* awayNow(threadId);
-        if (gone === null) return { port };
-        const { peerHostId, peerThreadId } = gone;
-        // Reached now, or said so at once.
-        const p = yield* peerNow(peerHostId);
-        if (p === null) return yield* Effect.fail(refused("offline"));
-        p.release();
-        const connect = () => Effect.runPromise(peerNow(peerHostId).pipe(Effect.orElseSucceed(() => null)));
-        return { port: yield* Effect.tryPromise({ try: () => forwards.open({ hostId: peerHostId, threadId: peerThreadId, port, shownBy: threadId, connect }), catch: () => refused("failed") }) };
-      });
+    const browser = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        makeAwayRoutes({
+          tunnels,
+          connect: (hostId) => () => Effect.runPromise(peerNow(hostId).pipe(Effect.orElseSucceed(() => null))),
+          placeOf: (threadId) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                if ((yield* Moves.threadMoveState(threadId)) !== "moved") return null;
+                const gone = yield* Moves.goneOutOf(threadId);
+                return { hostId: gone?.peerHostId ?? "", peer: gone?.follow === true && gone.peerThreadId !== null ? { threadId: gone.peerThreadId } : null };
+              }).pipe(withSql),
+            ),
+        }),
+      ),
+      (b) => Effect.promise(b.close),
+    );
 
     const elsewhere: Elsewhere = <A, E, R>(rpc: Parameters<Elsewhere>[0], payload: unknown, here: Effect.Effect<A, E, R>): Effect.Effect<A, E | NotFound | ThreadMoveRefused, R> => {
       const sets = SETTING_TAGS.has(rpc._tag);
@@ -1774,7 +1778,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                       return yield* workdirFor(thread.projectId, threadId).pipe(withSql);
                     }),
                   ).then((folder) => connectLocalPort(port, { near: folder.path })),
-                pageSeen,
+                () => remoteUsed(),
               )
           : null,
       github: (caller, method, body) => {
@@ -2224,7 +2228,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       elsewhere,
       terminalThere,
       watchThere,
-      openPort,
+      browser,
       stop,
       answer,
       moveTo,

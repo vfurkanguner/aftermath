@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppSettings } from "@/data/accounts";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
+import { useThreadMeta } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
@@ -108,6 +109,10 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
   }, [state?.url, editing]);
 
+  // Where its thread works: gone to another machine or back, the view is shown anew, and asked for that one's session.
+  const move = useThreadMeta(chat.key)?.move;
+  const machine = move?.state === "moved" ? (move.peer?.hostId ?? "") : null;
+
   const visible = b !== undefined && hasPage(state?.url) && !covered && windowShown;
 
   // The view sits exactly over the placeholder while it can be seen; off the window otherwise.
@@ -143,7 +148,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       window.removeEventListener("transitionend", report, true);
       b.hide(chat.key, tab.id);
     };
-  }, [b, visible, chat.key, tab.id, chat.projectId]);
+  }, [b, visible, chat.key, tab.id, chat.projectId, machine]);
 
   if (b === undefined) {
     return (
@@ -267,13 +272,13 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           <Icon name="bug" size="auto" />
         </Button>
       </form>
-      {refused ? (
-        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
-          {REFUSED_COPY}
-        </div>
-      ) : state?.error != null && state.error !== "" ? (
+      {state?.error != null && state.error !== "" && !(refused && editing) ? (
         <div data-testid="browser-error" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
           {state.error}
+        </div>
+      ) : refused ? (
+        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
+          {REFUSED_COPY}
         </div>
       ) : null}
       {download !== undefined ? (

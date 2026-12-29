@@ -52,6 +52,9 @@ const RETRY_MS = 15_000;
 const CDP_MS = 15_000;
 const VIEWPORT: PageSize = { width: 1280, height: 800 };
 const WORLD = "aftermath";
+/** This browser has no screen: the owner's Mac opens the page again, in a tab of its own (the web's `there-page.ts`). */
+const OWN_COPY =
+  "This browser runs on this machine, without a screen. Unless show was false, the owner's Mac, when it is connected, opens the same page in its own Browser tab, loaded afresh: what you click or type here does not show there.";
 
 export interface HeadlessShellOptions {
   readonly browserPath: string;
@@ -461,12 +464,13 @@ export const makeHeadlessShell = (opts: HeadlessShellOptions): HeadlessShell => 
       // An unloaded tab loads its page again before anything reads it (under this op's allowlist).
       if (back !== "") await (page.url() === "" ? page.open(back) : page.stopped());
       const made = newTab || fresh ? acting.id : null;
-      return await runBrowserOp(
+      const done = await runBrowserOp(
         page,
         command,
         () => record.refused,
         () => tabNote(made, record.opened, chat.selected),
       );
+      return command.op === "open" && done.ok ? { ...done, text: `${done.text}\n${OWN_COPY}` } : done;
     } catch (error) {
       return answer(false, BROWSER_COPY.failed((error instanceof Error ? error.message : String(error)).slice(0, 300)));
     } finally {

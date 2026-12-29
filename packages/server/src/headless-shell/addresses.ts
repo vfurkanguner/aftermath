@@ -77,6 +77,44 @@ export const addressOpen = (raw: string, port: number, ownPorts: ReadonlySet<num
   return !(ownPorts.has(port) && isThisMachine(address));
 };
 
+/** Private networks, and NAT64 spellings of them. */
+const PRIVATE = list(
+  [
+    ["10.0.0.0", 8],
+    ["172.16.0.0", 12],
+    ["192.168.0.0", 16],
+    ["100.64.0.0", 10],
+    ["192.0.0.0", 24],
+  ],
+  [
+    ["fc00::", 7],
+    ["fec0::", 10],
+    ["64:ff9b::a00:0", 104],
+    ["64:ff9b::ac10:0", 108],
+    ["64:ff9b::c0a8:0", 112],
+    ["64:ff9b::6440:0", 106],
+  ],
+);
+/** What a VPN or a filter on this machine answers names with, for sites it carries itself: no one's network. */
+const STAND_IN = list([["198.18.0.0", 15]], []);
+
+/** Whether `raw` is on the public internet: not this machine, nor any network it is on. */
+export const addressPublic = (raw: string): boolean => {
+  const address = bare(raw);
+  if (!addressOpen(address, 0, new Set()) || isLoopback(address) || inList(PRIVATE, address)) return false;
+  if (inList(STAND_IN, address)) return true;
+  const near = new BlockList();
+  for (const infos of Object.values(networkInterfaces())) {
+    for (const { cidr } of infos ?? []) {
+      const [net, prefix] = (cidr ?? "").split("/");
+      if (net === undefined || prefix === undefined) continue;
+      // A public address given to this machine alone, or to its whole network.
+      near.addSubnet(bare(net), Number(prefix), isIP(bare(net)) === 6 ? "ipv6" : "ipv4");
+    }
+  }
+  return !inList(near, address);
+};
+
 /**
  * Every port this process listens on now: the server's own, its direct endpoint, the LAN listener,
  * the filtering proxy itself. Asked of Node, so a listener added later is closed too.

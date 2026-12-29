@@ -803,7 +803,6 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   StartAgentSignIn: HOST_ONLY,
   GetAgentSignIn: HOST_ONLY,
   SendAgentSignInCode: HOST_ONLY,
-  OpenThreadPort: HOST_ONLY,
   GetHostAgentSignIns: HOST_ONLY,
   GetHostGithub: HOST_ONLY,
   ConnectHostGithub: HOST_ONLY,

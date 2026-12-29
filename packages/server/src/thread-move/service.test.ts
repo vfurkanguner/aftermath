@@ -1151,7 +1151,9 @@ moveTest("cloud: the side panel's tools of a thread there are asked there, and n
   expect(failureOf(await call("OpenTerminal", { projectId: A.projectId, threadId: "panel", cols: 80, rows: 24 }))).toContain("offline");
   expect(failureOf(await call("WriteTerminal", { terminalId: opened.terminalId, data: "x", seq: 2 }))).toContain("TerminalBusy");
   expect(Exit.isSuccess(await call("CloseTerminal", { terminalId: opened.terminalId }))).toBe(true);
-  expect(failureOf(await Effect.runPromiseExit(A.moves.openPort("panel", 5173)))).toContain("offline");
+  // Its browser tabs keep that machine's session and way out while it sleeps; those of a thread that works here have none.
+  expect(await A.moves.browser.route("panel", A.projectId)).toMatchObject({ key: `host-${C.name}` });
+  expect(await A.moves.browser.route("works-here", A.projectId)).toBeNull();
   expect(woken.size).toBe(0);
   awayHosts.delete(C.name);
 }, 40_000);

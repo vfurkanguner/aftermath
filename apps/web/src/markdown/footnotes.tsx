@@ -64,7 +64,7 @@ export const useFootnoteScope = (scopeId: string, text: string): FootnoteScope =
  * Supplied by whoever hosts the message (the conversation lets go of its bottom pin); a message
  * outside a conversation has none. Inverts the old markdown -> chat import (T6 review M6).
  */
-import { ReaderJumpContext, sourceKey, SourceNumbersContext } from "./contexts";
+import { PageThereContext, ReaderJumpContext, sourceKey, SourceNumbersContext } from "./contexts";
 
 export { ReaderJumpContext };
 
@@ -121,9 +121,20 @@ export function MarkdownLink(props: AnchorProps) {
   // rehype-harden marks every link `target="_blank"`; an in-page jump must never open a window.
   const { href, node: _node, children, className: _className, target: _target, rel: _rel, ...rest } = props;
   const cited = useContext(SourceNumbersContext)?.get(href === undefined ? "" : sourceKey(href));
+  const there = useContext(PageThereContext);
   if (!isInPage(href)) {
-    const link = <InsideLinkContext.Provider value>{createElement(DefaultAnchor, props)}</InsideLinkContext.Provider>;
-    if (cited === undefined) return link;
+    const open = href === undefined ? null : (there?.(href) ?? null);
+    const usual =
+      open === null ? (
+        createElement(DefaultAnchor, props)
+      ) : (
+        <button type="button" data-testid="link-there" className="wrap-anywhere appearance-none text-start font-medium text-primary underline" onClick={open}>
+          {children}
+        </button>
+      );
+    const link = <InsideLinkContext.Provider value>{usual}</InsideLinkContext.Provider>;
+    // A source on that machine: its number would open this Mac's own port.
+    if (cited === undefined || open !== null) return link;
     const number = (
       <a
         href={href}

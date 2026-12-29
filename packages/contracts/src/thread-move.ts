@@ -727,15 +727,6 @@ export const ThreadMoveRpcs = RpcGroup.make(
     success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
-  /**
-   * A port of the machine a thread works on, opened on this Mac's localhost: the same number when it
-   * is free here, else another. A thread that works here: the port itself.
-   */
-  Rpc.make("OpenThreadPort", {
-    payload: { threadId: Schema.String, port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })) },
-    success: Schema.Struct({ port: Schema.Int }),
-    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
-  }),
   /** Each sign-in agent's state on a paired server (Settings › Machines). */
   Rpc.make("GetHostAgentSignIns", {
     payload: { hostId: Schema.String },

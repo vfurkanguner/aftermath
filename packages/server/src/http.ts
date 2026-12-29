@@ -2027,10 +2027,20 @@ export const startServer = (
           silent: true,
         });
       });
+      const browserAway = Context.get(threadMove, ThreadMoveService).browser;
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "check-release"
             ? Effect.asVoid(Effect.forkIn(checkNow, scope))
+            : message.type === "browser-route-ask"
+            ? Effect.promise(() =>
+                browserAway.route(message.threadId, message.projectId).then(
+                  (route) => opts.shellPort.post({ type: "browser-route", id: message.id, ok: true, route }),
+                  () => opts.shellPort.post({ type: "browser-route", id: message.id, ok: false, route: null }),
+                ),
+              ).pipe(Effect.forkIn(scope), Effect.asVoid)
+            : message.type === "browser-used"
+            ? Effect.sync(() => browserAway.used(message.threadId))
             : message.type === "window-open"
             ? Effect.sync(() => terminalService.setWindowOpen(message.open))
             : message.type === "power"

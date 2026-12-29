@@ -18,7 +18,7 @@ import {
   type BrowserTabHint,
 } from "../ipc.js";
 import { isAppPage } from "../window.js";
-import { BrowserPanes } from "./panes.js";
+import { BrowserPanes, type BrowserPanesOptions } from "./panes.js";
 
 /*
  * The browser pane's IPC for one window (spec 2026-12-07 §2): every handler takes only the app's
@@ -71,14 +71,14 @@ const discardAfterMs = (): number | undefined => {
 };
 
 /** Installs the handlers on `win` and returns its panes (the agent's commands run on them). */
-export const installBrowserIpc = (win: BrowserWindow): BrowserPanes => {
+export const installBrowserIpc = (win: BrowserWindow, away: Pick<BrowserPanesOptions, "sessionFor" | "used">): BrowserPanes => {
   const discard = discardAfterMs();
   const panes = new BrowserPanes(
     win,
     (event) => {
       if (!win.isDestroyed()) win.webContents.send(BROWSER_EVENT_CHANNEL, event);
     },
-    discard === undefined ? {} : { discardAfterMs: discard },
+    { ...away, ...(discard === undefined ? {} : { discardAfterMs: discard }) },
   );
   const ipc = win.webContents.ipc;
   /** `{ chatKey, tabId }` of a payload from the app's own page, or `null`. */
@@ -127,7 +127,7 @@ export const installBrowserIpc = (win: BrowserWindow): BrowserPanes => {
     if (t === null || !(BROWSER_ACTIONS as ReadonlyArray<unknown>).includes(action)) return;
     panes.action(t.chatKey, t.tabId, action as BrowserAction);
   });
-  ipc.handle(BROWSER_NAVIGATE_CHANNEL, (event, payload: unknown): boolean => {
+  ipc.handle(BROWSER_NAVIGATE_CHANNEL, (event, payload: unknown): boolean | Promise<boolean> => {
     const p = record(payload);
     const t = target(event, p);
     const projectId = key(p?.["projectId"]);

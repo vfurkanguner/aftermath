@@ -43,12 +43,11 @@ const useRootProject = (threadId: string): string | null =>
     return entry === undefined || thread === undefined || thread.worktree !== undefined || isGeneralProject(entry.project) ? null : entry.project.id;
   });
 
-/** "Try it" for a thread that works on another machine: its own dev server there, opened through this Mac. */
+/** "Try it" for a thread that works on another machine: its own dev server there (`localhost` in its Browser tab is that machine). */
 function TryItThere({ threadId }: { threadId: string }) {
   const projectId = useWorkspaceSelector((w) => w?.projects.find((p) => p.threads.some((t) => t.id === threadId))?.project.id ?? null);
   const up = useThreadPlace(threadId)?.state === "up";
   const [port, setPort] = useState<number | null>(null);
-  const [opening, setOpening] = useState(false);
   const able = projectId !== null && window.aftermathShell?.browser !== undefined;
   useEffect(() => {
     if (!able || !up) return setPort(null);
@@ -67,15 +66,8 @@ function TryItThere({ threadId }: { threadId: string }) {
     };
   }, [able, up, threadId]);
   if (projectId === null || port === null) return null;
-  const open = async (): Promise<void> => {
-    setOpening(true);
-    const r = await call((c) => c.OpenThreadPort({ threadId, port }));
-    setOpening(false);
-    if (r.ok) openInBrowser(threadId, projectId, portUrl(r.value.port));
-    else setPort(null);
-  };
   return (
-    <Button data-testid="turn-try" variant="primary" size="sm" disabled={opening} onClick={() => void open()}>
+    <Button data-testid="turn-try" variant="primary" size="sm" onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
       Try it
     </Button>
   );

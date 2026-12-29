@@ -219,7 +219,7 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
 
   writeFileSync(
     join(box.home, "site.cjs"),
-    'require("node:http").createServer((_q, s) => { s.setHeader("content-type", "text/html"); s.end("<title>Site from there</title>Hello"); }).listen(0, "127.0.0.1", () => console.log("site is up"));',
+    'require("node:http").createServer((_q, s) => { s.setHeader("content-type", "text/html"); s.end("<title>Site from there</title>Hello"); }).listen(0, "127.0.0.1", function () { console.log("site is up on " + this.address().port); });',
   );
   // A terminal there: what is typed runs on that machine, in the thread's folder.
   await openTool(page, "terminal");
@@ -231,6 +231,8 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await page.keyboard.type(`"${process.execPath}" "${join(box.home, "site.cjs")}"`);
   await page.keyboard.press("Enter");
   await expect(page.locator(".xterm-rows").filter({ visible: true }).last()).toContainText("site is up", { timeout: HOST_MS });
+  const port = /site is up on (\d+)/.exec(await page.locator(".xterm-rows").filter({ visible: true }).last().innerText())?.[1];
+  expect(port).toBeDefined();
   await shot(page, "7-terminal");
 
   // Under the turn that changed a file: its dev server opens in this Mac's browser, through the link.
@@ -242,6 +244,17 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await tryIt.click();
   await expect(page.getByTestId("browser-title")).toHaveText("Site from there", { timeout: HOST_MS });
   await shot(page, "7-try-it");
+
+  // A `localhost` address written there is that machine's: it opens here the same way.
+  await page.locator('[data-testid="side-tab"][data-kind="browser"]').click();
+  await page.keyboard.press("Meta+w");
+  await expect(page.locator('[data-testid="side-tab"][data-kind="browser"]')).toHaveCount(0, { timeout: UI_MS });
+  await panel.getByTestId("composer-input").fill(`echo [the site](http://127.0.0.1:${port}/there)`);
+  await panel.getByTestId("composer-send").click();
+  await panel.getByTestId("link-there").last().click({ timeout: HOST_MS });
+  await expect(page.getByTestId("browser-title")).toHaveText("Site from there", { timeout: HOST_MS });
+  await expect(page.getByTestId("browser-address")).toHaveValue(`http://127.0.0.1:${port}/there`);
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
 
   // Its files: the one made by hand, changed and saved there.
   await openTool(page, "editor");
@@ -284,7 +297,7 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("composer-send").click();
   await expect(panel).toContainText("You said: echo Now here", { timeout: HOST_MS });
   // The line about the move sits in the turn before: no empty message, nothing left working.
-  await expect(panel.getByTestId("message-user")).toHaveCount(10);
+  await expect(panel.getByTestId("message-user")).toHaveCount(11);
   await shot(page, "8-back");
 });
 
@@ -411,4 +424,52 @@ test("cloud5-composer-host-that-does-not-start", async () => {
   await expect(cloud).toHaveCount(0, { timeout: UI_MS });
   await expect(page.locator(`[data-testid="machine-row"][data-cloud-state="wake_failed"]`)).toBeVisible({ timeout: UI_MS });
   await shot(page, "5-machines");
+});
+
+// Catches the chat that jumps up when a message is sent: the message left the list a moment before its
+// turn came, the chat got shorter, and the view stopped following it.
+test("cloud5-sent-message-stays-in-view", async () => {
+  test.setTimeout(240_000);
+  const { page, issuer, draft } = await open();
+  await draft.getByTestId("composer-input").fill(`echo first ${"long words here ".repeat(300)}`);
+  const { cloud, host } = await buy(page, issuer);
+  box = await startCloudBox(issuer, host.hostId);
+  await signIn(page);
+  await cloud.getByTestId("cloud-first-thread").click({ timeout: HOST_MS });
+  const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
+  await expect(panel).toContainText("You said: echo first", { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  await panel.getByTestId("composer-input").fill(`echo again ${"more words to say ".repeat(120)}`);
+  await page.evaluate(() => {
+    type Watch = { seen: Set<string>; away: number; since: number | null; on: boolean };
+    const w: Watch = { seen: new Set(), away: 0, since: null, on: true };
+    (window as unknown as { watch: Watch }).watch = w;
+    const turns = (): number => document.querySelectorAll("[data-turn-key]").length;
+    const before = turns();
+    const tick = (): void => {
+      const list = [...document.querySelectorAll<HTMLElement>('[role="log"] > :first-child')].find((e) => e.clientHeight > 0);
+      if (list !== undefined) {
+        const leaving = document.querySelector('[data-testid="message-leaving"]') !== null;
+        if (leaving) w.seen.add("leaving");
+        else if (turns() > before) w.seen.add("turn");
+        else if (w.seen.has("leaving")) w.seen.add("gone");
+        const now = performance.now();
+        if (list.scrollHeight - list.clientHeight - list.scrollTop <= 40) w.since = null;
+        else w.away = Math.max(w.away, now - (w.since ??= now));
+      }
+      if (w.on) requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  await panel.getByTestId("composer-input").press("Enter");
+  await expect(panel).toContainText("You said: echo again", { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  const { seen, away } = await page.evaluate(() => {
+    const { watch } = window as unknown as { watch: { seen: Set<string>; away: number; on: boolean } };
+    watch.on = false;
+    return { seen: [...watch.seen], away: watch.away };
+  });
+  // On its way, then its turn, and never neither.
+  expect(seen).toEqual(["leaving", "turn"]);
+  expect(away).toBeLessThan(1_000);
 });

@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { connect, isIP } from "node:net";
 import type { Duplex } from "node:stream";
-import { addressOpen, isLoopback } from "./addresses.js";
+import { addressOpen, addressPublic, isLoopback } from "./addresses.js";
 
 /*
  * The one way out of the host's Chromium. It runs outside the agents' sandbox, so what its pages may
@@ -16,11 +16,15 @@ import { addressOpen, isLoopback } from "./addresses.js";
  * They also say what the context may reach:
  *  - `web`: any web address but the closed ones (`addresses.ts`); this machine's dev servers included.
  *  - `frame`: a page being printed or drawn: its own folder on this server, and nothing else.
+ *  - `away`: on a person's own Mac, the browser tabs of a thread that works on another machine
+ *    (`browser/away-routes.ts`): that machine's localhost, and public addresses. Never this Mac's own
+ *    localhost nor the networks it is on.
  */
 
 export type ProxyPolicy =
   | { readonly kind: "web"; /** The chat's checkout, when known: which dev server a shared port means. */ readonly near?: string | undefined }
-  | { readonly kind: "frame"; /** `http://127.0.0.1:<port>/frame/<cap>/` */ readonly folder: string };
+  | { readonly kind: "frame"; /** `http://127.0.0.1:<port>/frame/<cap>/` */ readonly folder: string }
+  | { readonly kind: "away"; /** To that machine's own localhost. */ readonly connect: (port: number) => Promise<Duplex>; /** Whether `port` is this server's: its pages (`/frame/<cap>/`) are shown in these tabs too. */ readonly framesOn: (port: number) => boolean };
 
 /** Why the proxy did not connect. */
 export type ProxyFailure = "blocked" | "refused" | "unresolved" | "unreachable" | "timeout";
@@ -54,6 +58,15 @@ const MAX_CONNECTIONS = 512;
 const MAX_NOTES = 200;
 /** Between two hops only: never passed on. */
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "expect"]);
+
+/** What an `away` tab shows in place of the page. */
+const AWAY_TEXT: Readonly<Record<ProxyFailure, string>> = {
+  blocked: "This address is on your own network. A thread that works on another machine can't open it.",
+  refused: "Nothing answers there right now. Is the server running?",
+  unresolved: "There is no site with this name.",
+  unreachable: "The thread's machine can't be reached right now.",
+  timeout: "It took too long to answer.",
+};
 
 class ConnectError extends Error {
   constructor(readonly reason: ProxyFailure) {
@@ -106,6 +119,9 @@ const dial = (address: string, port: number): Promise<Duplex> =>
 
 const portOf = (url: URL): number => (url.port !== "" ? Number(url.port) : url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80);
 const hostOf = (url: URL): string => url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+/** A page this Mac's own server holds, by its secret address: read only. */
+const isFrame = (method: string | undefined, url: URL): boolean =>
+  (method === "GET" || method === "HEAD") && (url.hostname === LOOPBACK || url.hostname === "localhost") && /^\/frame\/[A-Za-z0-9_-]{20,}\//.test(url.pathname);
 const noteKey = (url: URL): string => `${hostOf(url)}:${portOf(url)}`;
 
 const headersOf = (raw: ReadonlyArray<string>, dropHost: boolean): string[] => {
@@ -143,6 +159,24 @@ export const makeFilterProxy = async (opts: FilterProxyOptions): Promise<FilterP
     return found;
   };
 
+  /** For an `away` page: that machine's localhost, or a public address that was checked. */
+  const openAway = async (url: URL, there: (port: number) => Promise<Duplex>): Promise<Duplex> => {
+    const port = portOf(url);
+    const addresses = await addressesOf(hostOf(url));
+    if (addresses.every(isLoopback)) return within(there(port), (made) => made.destroy());
+    const allowed = addresses.filter(addressPublic);
+    if (allowed.length === 0) throw new ConnectError("blocked");
+    let failed: unknown;
+    for (const address of allowed) {
+      try {
+        return await within(dial(address, port), (made) => made.destroy());
+      } catch (error) {
+        failed = error;
+      }
+    }
+    throw failed;
+  };
+
   /** A connection to `url`'s host for a `web` page: to an address that was checked, and only to it. */
   const open = async (url: URL, near: string | undefined): Promise<Duplex> => {
     const port = portOf(url);
@@ -171,7 +205,12 @@ export const makeFilterProxy = async (opts: FilterProxyOptions): Promise<FilterP
     grant.notes.delete(key);
     try {
       // `frame`: its URL was held to its folder already, whose origin is this server.
-      const socket = await (grant.policy.kind === "frame" ? within(dial(LOOPBACK, portOf(url)), (made) => made.destroy()) : open(url, grant.policy.near));
+      const { policy } = grant;
+      const socket = await (policy.kind === "frame"
+        ? within(dial(LOOPBACK, portOf(url)), (made) => made.destroy())
+        : policy.kind === "away"
+          ? openAway(url, policy.connect)
+          : open(url, policy.near));
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
       return socket;
@@ -182,13 +221,13 @@ export const makeFilterProxy = async (opts: FilterProxyOptions): Promise<FilterP
     }
   };
 
-  const refuse = (res: ServerResponse, status: number, headers: Record<string, string> = {}): void => {
+  const refuse = (res: ServerResponse, status: number, headers: Record<string, string> = {}, text = ""): void => {
     if (res.headersSent) {
       res.destroy();
       return;
     }
-    res.writeHead(status, { "content-length": "0", ...headers });
-    res.end();
+    res.writeHead(status, { "content-length": String(Buffer.byteLength(text)), ...(text === "" ? {} : { "content-type": "text/plain; charset=utf-8" }), ...headers });
+    res.end(text);
   };
   const NEED_AUTH = { "proxy-authenticate": 'Basic realm="aftermath"' };
 
@@ -206,9 +245,10 @@ export const makeFilterProxy = async (opts: FilterProxyOptions): Promise<FilterP
     if (policy.kind === "frame" && !((req.method === "GET" || req.method === "HEAD") && url.href.startsWith(policy.folder))) return refuse(res, 403);
     let upstream: Duplex;
     try {
-      upstream = await connectFor(grant, url);
+      upstream = await (policy.kind === "away" && isFrame(req.method, url) && policy.framesOn(portOf(url)) ? within(dial(LOOPBACK, portOf(url)), (made) => made.destroy()) : connectFor(grant, url));
     } catch (error) {
-      return refuse(res, reasonOf(error) === "blocked" ? 403 : 502);
+      const reason = reasonOf(error);
+      return refuse(res, reason === "blocked" ? 403 : 502, {}, policy.kind === "away" ? AWAY_TEXT[reason] : "");
     }
     if (res.destroyed) {
       upstream.destroy();

@@ -4,7 +4,7 @@ import { type AddressInfo, connect } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import { addressOpen, listeningPorts } from "./addresses.js";
+import { addressOpen, addressPublic, listeningPorts } from "./addresses.js";
 import { chromiumArgs } from "./chromium.js";
 import { findBrowser } from "./find-browser.js";
 import { type FilterProxy, type FilterProxyOptions, makeFilterProxy, type ProxyGrant } from "./proxy.js";
@@ -73,6 +73,12 @@ describe("addressOpen", () => {
     expect(addressOpen("2606:4700::1111", 443, own)).toBe(true);
     expect(addressOpen("64:ff9b::7f00:1", 5173, own)).toBe(false);
   });
+  test("only the internet is public: no private network, nor any this machine is on", () => {
+    const own = Object.values(networkInterfaces()).flatMap((i) => i ?? []).map((i) => i.address);
+    for (const a of ["127.0.0.1", "0.0.0.0", "::1", "::ffff:127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.1", "100.64.0.1", "169.254.169.254", "::ffff:192.168.1.1", "fd12::1", "fe80::1%en0", "fec0::1", "64:ff9b::c0a8:101", "64:ff9b::a01:203", "64:ff9b::ac10:1", "2002:c0a8:101::1", "::c0a8:101", "", "nas", ...own]) expect(addressPublic(a), a).toBe(false);
+    for (const a of ["93.184.216.34", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "64:ff9b::5db8:d822"]) expect(addressPublic(a), a).toBe(true);
+  });
+
   test("every port this process listens on is known", async () => {
     const port = await serve("x");
     expect(listeningPorts().has(port)).toBe(true);

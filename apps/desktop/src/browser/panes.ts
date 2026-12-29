@@ -18,15 +18,17 @@ import {
   tabNote,
   urlAllowed,
 } from "@aftermath/contracts";
-import { type BrowserWindow, type NavigationEntry, nativeImage, shell, WebContentsView, type WebContents } from "electron";
+import { type BrowserWindow, type NavigationEntry, nativeImage, type Session, shell, WebContentsView, type WebContents } from "electron";
 import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState, BrowserTabHint } from "../ipc.js";
-import { browserSession, onBrowserDownload } from "./session.js";
+import { isAwaySession, wireAway } from "./away-session.js";
+import { onBrowserDownload } from "./session.js";
 
 /*
  * The browser views (spec 2026-12-07 §3.2; several tabs per chat, 2026-12-10): one
  * `WebContentsView` per Browser side tab, keyed by chat key + side-tab id, on the window only while
  * its tab shows it, at the rect the renderer reports. A view has no preload and its project's own
- * session (cookies shared by a project's tabs); it never opens a window: a page's `window.open`, a
+ * session (cookies shared by a project's tabs), or, for a thread that works on another machine, that
+ * machine's (`away-session.ts`), asked for before anything is loaded; it never opens a window: a page's `window.open`, a
  * `target=_blank` link, a middle- or ⌘-click opens another tab of the chat instead (same rules).
  *
  * A tab exists before its view: the renderer registers its tabs (`sync`), a restored or discarded
@@ -83,6 +85,12 @@ interface Tab {
   projectId: string | null;
   /** `null`: never loaded, or discarded (unloaded). */
   view: WebContentsView | null;
+  /** The session `view` was made in. */
+  session: Session | null;
+  /** Where its tab wants it on the window; null: hidden. Shown there once it has a view. */
+  wanted: BrowserRect | null;
+  /** The owner's addresses so far: a later one stands, however long the earlier waited. */
+  turn: number;
   saved: SavedPage;
   attached: boolean;
   /** Shown by its tab right now (the agent's ops then report nothing to the renderer). */
@@ -116,12 +124,27 @@ const refusingOp = (tab: Tab, url: string): AgentOp | undefined => {
   return undefined;
 };
 
+const NOT_ROUTED = "This page can't be opened right now. Try again in a moment.";
+/** ERR_TUNNEL_CONNECTION_FAILED: the proxy of an away session refused. */
+const TUNNEL_FAILED = -111;
+const AWAY_REFUSED = "This page can't be reached. Addresses on your own network are closed to a thread that works on another machine.";
+/** What a person does in a page (a pointer passing over it is not that). */
+const TOUCHES = new Set(["mouseDown", "mouseWheel", "rawKeyDown", "keyDown", "touchStart", "gestureTap"]);
+const USED_EVERY_MS = 20_000;
+const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/;
+/** In an away session, a page of the other machine's; one of the web needs no machine awake. */
+const ofThatMachine = (url: string): boolean => URL.canParse(url) && LOOPBACK.test(new URL(url).hostname);
+
 const live = (tab: Tab): WebContents | null => {
   const wc = tab.view?.webContents;
   return wc === undefined || wc.isDestroyed() ? null : wc;
 };
 
 export interface BrowserPanesOptions {
+  /** The session of a chat's tabs; rejects when it is not known, and then nothing is loaded. */
+  readonly sessionFor: (chatKey: string, projectId: string) => Promise<Session>;
+  /** A person used a page of a thread that works on another machine. */
+  readonly used?: (threadId: string) => void;
   /** Unused this long, a hidden tab is unloaded (tests shorten it). */
   readonly discardAfterMs?: number;
   readonly sweepMs?: number;
@@ -142,7 +165,7 @@ export class BrowserPanes {
   constructor(
     private readonly win: BrowserWindow,
     private readonly send: (event: BrowserEvent) => void,
-    options: BrowserPanesOptions = {},
+    private readonly options: BrowserPanesOptions,
   ) {
     this.discardAfterMs = options.discardAfterMs ?? DISCARD_AFTER_MS;
     const sweepMs = options.sweepMs ?? Math.min(SWEEP_MS, Math.max(250, Math.floor(this.discardAfterMs / 4)));
@@ -200,6 +223,9 @@ export class BrowserPanes {
       chatKey,
       projectId,
       view: null,
+      session: null,
+      wanted: null,
+      turn: 0,
       saved,
       attached: false,
       shown: false,
@@ -216,15 +242,43 @@ export class BrowserPanes {
     return tab;
   }
 
-  /** The tab's view, made (in its project's session) and its saved page loaded when it has none. */
-  private ensureView(tab: Tab, projectId: string | null): WebContentsView | null {
-    if (live(tab) !== null) return tab.view;
+  /**
+   * The tab's view, in the session its chat has now: made, and its saved page loaded, when it has none
+   * or its thread has gone to another machine or come back since. `blank`: another page is about to be
+   * loaded, not the saved one.
+   */
+  private async ready(tab: Tab, projectId: string | null, blank = false): Promise<WebContentsView | null> {
     const project = tab.projectId ?? projectId;
     if (project === null || this.win.isDestroyed()) return null;
     tab.projectId = project;
+    let ses: Session;
+    try {
+      ses = await this.options.sessionFor(tab.chatKey, project);
+    } catch {
+      if (this.find(tab.chatKey, tab.id) !== tab) return null;
+      tab.error = NOT_ROUTED;
+      this.tell(tab);
+      return null;
+    }
+    // Closed meanwhile.
+    if (this.win.isDestroyed() || this.find(tab.chatKey, tab.id) !== tab) return null;
+    if (tab.session !== null && tab.session !== ses) {
+      if (live(tab) !== null) this.discard(tab);
+      // Its address only: what the page was given (a form, a state) stays with the machine it was for.
+      tab.saved = { ...tab.saved, history: null };
+    }
+    if (blank) tab.saved = NO_PAGE;
+    const view = this.ensureView(tab, ses);
+    if (tab.wanted !== null && !tab.attached) this.place(tab, tab.wanted);
+    return view;
+  }
+
+  private ensureView(tab: Tab, ses: Session): WebContentsView {
+    if (live(tab) !== null && tab.view !== null) return tab.view;
+    if (tab.error === NOT_ROUTED) tab.error = null;
     const view = new WebContentsView({
       webPreferences: {
-        session: browserSession(project),
+        session: ses,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -239,6 +293,7 @@ export class BrowserPanes {
     });
     view.setBounds(OFFSCREEN);
     tab.view = view;
+    tab.session = ses;
     tab.attached = false;
     this.wire(tab, view);
     const saved = tab.saved;
@@ -263,6 +318,16 @@ export class BrowserPanes {
     const wc = view.webContents;
     /** Whether `view` is still the tab's (a discarded view's late events are dropped). */
     const current = (): boolean => tab.view === view;
+    const away = isAwaySession(wc.session);
+    if (away) {
+      wireAway(wc);
+      let told = 0;
+      wc.on("input-event", (_event, input) => {
+        if (!current() || !TOUCHES.has(input.type) || Date.now() - told < USED_EVERY_MS || !ofThatMachine(wc.getURL())) return;
+        told = Date.now();
+        this.options.used?.(tab.chatKey);
+      });
+    }
     const guard = (event: { preventDefault(): void }, url: string): void => {
       if (url === "about:blank") return;
       if (!isWeb(url)) {
@@ -330,7 +395,7 @@ export class BrowserPanes {
     wc.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
       // -3 is ERR_ABORTED: a navigation replaced by another, or stopped by the guard.
       if (!isMainFrame || code === -3 || !current()) return;
-      tab.error = description || `Error ${code}`;
+      tab.error = away && code === TUNNEL_FAILED ? AWAY_REFUSED : description || `Error ${code}`;
       tell();
     });
     wc.on("render-process-gone", (_event, details) => {
@@ -367,16 +432,13 @@ export class BrowserPanes {
     // there off an op's allowlist is refused, as it would be in the opener.
     const inherited = [...opener.ops];
     for (const op of inherited) tab.ops.add(op);
-    const view = this.ensureView(tab, opener.projectId);
     for (const op of opener.ops) op.opened.push(tab.id);
-    if (inherited.length > 0) {
-      const release = (): void => {
-        for (const op of inherited) tab.ops.delete(op);
-        this.throttle(tab);
-      };
-      if (view === null) release();
-      else void this.within(tab.pageLoad ?? Promise.resolve()).then(release);
-    }
+    void this.ready(tab, opener.projectId).then(async (view) => {
+      if (inherited.length === 0) return;
+      if (view !== null) await this.within(tab.pageLoad ?? Promise.resolve());
+      for (const op of inherited) tab.ops.delete(op);
+      this.throttle(tab);
+    });
     if (foreground) chat.selected = tab.id;
     this.send({ type: "tab-opened", chatKey: tab.chatKey, tabId: tab.id, activate: foreground && opener.shown });
     if (foreground) this.send({ type: "selected", chatKey: tab.chatKey, tabId: tab.id });
@@ -517,15 +579,26 @@ export class BrowserPanes {
   show(chatKey: string, tabId: string, projectId: string, rect: BrowserRect): void {
     if (this.win.isDestroyed()) return;
     const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
-    const view = this.ensureView(tab, projectId);
-    if (view === null) return;
+    // Hot path (resize / sash drag at 60 Hz): on the window already, only its place changes.
+    const moving = tab.wanted !== null;
+    tab.wanted = rect;
+    if (live(tab) !== null) this.place(tab, rect);
+    if (moving) return;
+    // Its session is asked for once for each time it is shown; the view it has shows meanwhile.
+    void this.ready(tab, projectId);
+  }
+
+  /** Puts the tab's view on the window at `rect`. */
+  private place(tab: Tab, rect: BrowserRect): void {
+    const view = tab.view;
+    if (view === null || this.win.isDestroyed()) return;
     const bounds = {
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.max(1, Math.round(rect.width)),
       height: Math.max(1, Math.round(rect.height)),
     };
-    // Hot path (resize / sash drag at 60 Hz): the tab is already attached and visible, so only
+    // The tab is already attached and visible: only
     // update bounds when changed and skip detaching scans and redundant `tell(tab)` IPC payloads.
     if (tab.shown && tab.attached) {
       tab.lastUsed = Date.now();
@@ -543,7 +616,10 @@ export class BrowserPanes {
       return;
     }
     // One browser tab on the window at a time.
-    for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab && other.attached) this.detach(other);
+    for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab) {
+      other.wanted = null;
+      if (other.attached) this.detach(other);
+    }
     if (!tab.attached) {
       this.win.contentView.addChildView(view);
       tab.attached = true;
@@ -551,7 +627,7 @@ export class BrowserPanes {
     const wasShown = tab.shown;
     tab.shown = true;
     tab.lastUsed = Date.now();
-    this.chatOf(chatKey).selected = tabId;
+    this.chatOf(tab.chatKey).selected = tab.id;
     view.setBounds(bounds);
     tab.lastBounds = bounds;
     view.setVisible(true);
@@ -572,17 +648,29 @@ export class BrowserPanes {
 
   hide(chatKey: string, tabId: string): void {
     const tab = this.find(chatKey, tabId);
-    if (tab !== undefined) this.detach(tab);
+    if (tab === undefined) return;
+    tab.wanted = null;
+    this.detach(tab);
   }
 
   /** The owner's URL field: web URLs only (the allowlist is the agent's, never the owner's). */
-  navigate(chatKey: string, tabId: string, projectId: string, url: string): boolean {
+  async navigate(chatKey: string, tabId: string, projectId: string, url: string): Promise<boolean> {
     if (!isWeb(url)) return false;
     const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
     // The typed address replaces a saved page: never load that first.
     tab.saved = NO_PAGE;
-    const view = this.ensureView(tab, projectId);
-    if (view === null) return false;
+    tab.turn += 1;
+    const { turn } = tab;
+    const view = await this.ready(tab, projectId, true);
+    if (view === null) {
+      // "Try again" has this address to try.
+      if (tab.turn === turn && live(tab) === null) {
+        tab.saved = { ...NO_PAGE, url };
+        this.tell(tab);
+      }
+      return false;
+    }
+    if (tab.turn !== turn) return true;
     tab.error = null;
     tab.lastUsed = Date.now();
     void view.webContents.loadURL(url).catch(() => undefined);
@@ -594,20 +682,22 @@ export class BrowserPanes {
     if (tab === undefined) return;
     tab.lastUsed = Date.now();
     const wc = live(tab);
-    if (wc === null) {
-      // An unloaded tab: reload brings its page (and history) back; the rest waits for it.
-      if (action === "reload") this.ensureView(tab, null);
+    if (action === "reload") {
+      // An unloaded tab: its page (and history) comes back; so does that of one whose thread moved.
+      const had = wc === null ? null : tab.view;
+      void this.ready(tab, null).then((view) => {
+        if (view !== null && view === had) view.webContents.reload();
+      });
       return;
     }
+    // The rest waits for a page.
+    if (wc === null) return;
     switch (action) {
       case "back":
         if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
         break;
       case "forward":
         if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-        break;
-      case "reload":
-        wc.reload();
         break;
       case "stop":
         wc.stop();
@@ -712,12 +802,13 @@ export class BrowserPanes {
     }
     // `open` replaces whatever page an unloaded tab would bring back.
     if (command.op === "open") tab.saved = NO_PAGE;
-    const reloading = live(tab) === null && tab.saved.url !== "";
-    const view = this.ensureView(tab, command.projectId);
+    const had = live(tab) === null ? null : tab.view;
+    const view = await this.ready(tab, command.projectId, command.op === "open");
     if (view === null) return answer(false, BROWSER_COPY.noWindow);
     // The chat gets (or keeps) a side tab for it, in the background.
     if (fresh || !tab.shown) this.send({ type: "tab-opened", chatKey, tabId: tab.id, activate: false });
     if (newTab) this.send({ type: "selected", chatKey, tabId: tab.id });
+    const reloading = view !== had && tab.pageLoad !== null;
     const wc = view.webContents;
     const record: AgentOp = { allowlist: command.allowlist, refused: null, opened: [] };
     tab.ops.add(record);

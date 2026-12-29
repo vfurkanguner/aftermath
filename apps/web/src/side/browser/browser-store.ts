@@ -1,7 +1,7 @@
-import { clampBrowserTabCap } from "@aftermath/contracts";
-import { useSyncExternalStore } from "react";
+import { BROWSER_SERVER_NAME, clampBrowserTabCap } from "@aftermath/contracts";
+import { useMemo, useSyncExternalStore } from "react";
 import { appSettingsNow, useAppSettings } from "@/data/accounts";
-import { onWorkspace } from "@/data/store";
+import { getThreadMeta, onWorkspace, useThreadMeta } from "@/data/store";
 import { getSideLayout, toggleRight } from "../side-layout-store";
 import { SIDE_PANEL_ID } from "../ids";
 import { refocusColumn } from "../side-keys";
@@ -20,6 +20,7 @@ import {
   subscribeSideTabs,
   useSideTabs,
 } from "../side-tabs-store";
+import { isPageThere, opensHere, worksThere } from "./there-page";
 
 /*
  * The Browser tabs' state (spec 2026-12-07 §3.4; several tabs per chat, 2026-12-10): what the
@@ -38,6 +39,7 @@ import {
 export const bridge = (): BrowserBridge | undefined => window.aftermathShell?.browser;
 
 const BROWSER = "browser";
+const BROWSER_OPEN = `mcp__${BROWSER_SERVER_NAME}__browser_open`;
 export const BROWSER_TABS_STORE_KEY = "aftermath.side.panelBrowserTabs";
 /**
  * What builds before the shared strip kept: up to 40 chats' tabs, each seen only in its own chat.
@@ -450,19 +452,34 @@ export const installBrowserEvents = (): (() => void) => {
   };
 };
 
+/** Loads `url` in the chat's selected browser tab, or a new one, without bringing it to the front. */
+const loadInTab = (chatKey: string, projectId: string, url: string, newTab: boolean): string | null => {
+  const b = bridge();
+  if (b === undefined) return null;
+  const tabs = browserTabsOf(chatKey);
+  const selected = selectedOf.get(chatKey);
+  const had = newTab && canOpenBrowserTab(chatKey) ? undefined : (tabs.find((t) => t.id === selected) ?? tabs.at(-1));
+  const tabId = had?.id ?? appendBackgroundTab(chatKey, BROWSER);
+  void b.navigate(chatKey, tabId, projectId, url);
+  return tabId;
+};
+
 /**
  * "Open in browser": the chat's selected browser tab loads `url` (a Browser tab is added when the
  * chat has none), and becomes the active tab in an open column.
  */
 export const openInBrowser = (chatKey: string, projectId: string, url: string): void => {
-  const b = bridge();
-  if (b === undefined) return;
-  const tabs = browserTabsOf(chatKey);
-  const selected = selectedOf.get(chatKey);
-  const tabId = tabs.find((t) => t.id === selected)?.id ?? tabs.at(-1)?.id ?? appendBackgroundTab(chatKey, BROWSER);
-  void b.navigate(chatKey, tabId, projectId, url);
+  const tabId = loadInTab(chatKey, projectId, url, false);
+  if (tabId === null) return;
   activateTab(chatKey, tabId);
   if (!getSideLayout().rightOpen) toggleRight();
+};
+
+/** What a link to a page of the thread's machine does (`PageThereContext`); null while the thread works here. */
+export const usePageThere = (threadId: string): ((href: string) => (() => void) | null) | null => {
+  const projectId = useThreadMeta(threadId)?.projectId;
+  const there = worksThere(threadId);
+  return useMemo(() => (there && projectId !== undefined ? (href) => (isPageThere(href) ? () => openInBrowser(threadId, projectId, href) : null) : null), [there, threadId, projectId]);
 };
 
 /** The chat's current page: its selected browser tab's, else its last one's (null with none). */
@@ -480,9 +497,16 @@ const AGENT_TAB_WAIT_MS = 1500;
  * The Browser tab a browser tool's call acted on (the side-panel reveal's target, card AFT-548):
  * the chat's selected browser tab (the one the agent's tools act on), else its last one. The
  * agent's first `browser_open` adds the tab: its `tab-opened` may land just after the result, so
- * a call that shows waits for it a moment.
+ * a call that shows waits for it a moment. An agent on another machine has its tabs there: what it
+ * opens to show is loaded in a tab here, and its other calls touch none of this Mac's.
  */
-export const browserRevealTarget = async (chatKey: string, c: { readonly show: boolean }): Promise<string | null> => {
+export const browserRevealTarget = async (chatKey: string, c: { readonly show: boolean; readonly name?: string; readonly input?: unknown }): Promise<string | null> => {
+  if (worksThere(chatKey)) {
+    const { url, newTab } = (c.input ?? {}) as { readonly url?: unknown; readonly newTab?: unknown };
+    const projectId = getThreadMeta(chatKey)?.projectId;
+    if (!c.show || c.name !== BROWSER_OPEN || typeof url !== "string" || projectId === undefined || !opensHere(url.trim())) return null;
+    return loadInTab(chatKey, projectId, url.trim(), newTab === true || newTab === "true");
+  }
   const find = (): string | null => {
     const tabs = browserTabsOf(chatKey);
     const selected = selectedOf.get(chatKey);

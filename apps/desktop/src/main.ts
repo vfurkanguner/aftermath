@@ -19,6 +19,7 @@ import { installDictationIpc } from "./dictation.js";
 import { installSpeechOutIpc } from "./speech-out.js";
 import { installBackground } from "./background.js";
 import { installPowerEvents } from "./power-events.js";
+import { makeRouteAsker, sessionFor } from "./browser/away-session.js";
 import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
@@ -254,6 +255,7 @@ const installShowMainWindowIpc = (win: BrowserWindow): void => {
 
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
+const browserRoutes = makeRouteAsker((m) => server?.post(m));
 
 /** The server's messages: the browser's commands go to the window's views, the rest to the notifier. */
 const onShellMessage = (m: SERVER_TO_SHELL): void => {
@@ -286,6 +288,10 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
     void drawPage(from?.endpoint.port ?? 0, m.url, m).then((drawn) => from?.post({ type: "draw-result", id: m.id, drawn }));
     return;
   }
+  if (m.type === "browser-route") {
+    browserRoutes.answered(m);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
@@ -313,7 +319,10 @@ const installWindow = (opened: BrowserWindow): void => {
   opened.webContents.send(APP_LINK_READY_CHANNEL);
   installDictationIpc(opened);
   installSpeechOutIpc(opened);
-  browserPanes = installBrowserIpc(opened);
+  browserPanes = installBrowserIpc(opened, {
+    sessionFor: (chatKey, projectId) => sessionFor(browserRoutes.ask, chatKey, projectId),
+    used: (threadId) => server?.post({ type: "browser-used", threadId }),
+  });
   installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {
     if (window !== opened) return;
