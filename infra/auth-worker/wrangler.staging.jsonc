@@ -36,6 +36,8 @@
     "EMAIL_ENABLED": "1",
     "EMAIL_FROM": "Aftermath test <noreply@getaftermath.co>",
     "CLOUD_DEPLOYMENT": "staging",
+    // Used once `sh scripts/set-staging-dns-token.sh` has run; until then hosts are on sslip.io alone.
+    "CLOUD_OWN_DOMAIN": "hosts.staging.getaftermath.co",
     // Backups are on once `sh scripts/set-staging-backup-secrets.sh` has run.
     "BACKUP_BUCKET": "aftermath-backups-staging",
     // Here only: the owner tries their own Claude login on their own test host. Never on the live Worker without

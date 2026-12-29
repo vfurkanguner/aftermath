@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vite-plus/test";
 import { cloudInit, hetznerProvider } from "../src/cloud/hetzner.js";
+import { cloudflareNames, type HostNames } from "../src/cloud/dns.js";
 import { ProviderError, SIZES, type HostRef } from "../src/cloud/provider.js";
-import { providerFromEnv } from "../src/cloud/setup.js";
+import { hostAddresses, providerFromEnv } from "../src/cloud/setup.js";
 import type { Env } from "../src/env.js";
 import { fakeHetzner, TOKEN } from "./fake-hetzner.js";
 
@@ -10,7 +11,7 @@ const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const CONTROL = "control-token-abcdefghijklmnopqrstuvwxyz0123";
 const ENV = { AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: "c-Host_0001", AFTERMATH_AUTH_URL: "https://auth.example.test" };
 
-const setup = (o: { hostDomain?: string; serverTypes?: { standard?: string; large?: string } } = {}) => {
+const setup = (o: { hostDomain?: string; names?: HostNames; serverTypes?: { standard?: string; large?: string } } = {}) => {
   const api = fakeHetzner();
   let clock = 0;
   const provider = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async (ms) => void (clock += ms), now: () => clock, ...o });
@@ -72,11 +73,87 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     const made = await t.provider.create(t.spec);
     expect(made.publicHost).toMatch(/^203-0-113-\d+\.sslip\.io$/);
     const server = [...t.api.servers.values()][0]!;
-    expect(server.user_data).toContain(`--from '${made.publicHost}' --to aftermath:8443 &\n`);
+    expect(server.user_data).toContain(`\n${made.publicHost} {\n  reverse_proxy aftermath:8443\n}\n`);
     // A bare IP: Caddy's internal certificate.
     const bare = setup();
     await bare.provider.create(bare.spec);
-    expect([...bare.api.servers.values()][0]!.user_data).toContain("--internal-certs");
+    expect([...bare.api.servers.values()][0]!.user_data).toContain("  tls internal\n");
+  });
+
+  it("our own name comes first and sslip.io stays; without the record the host is made all the same; the record goes before the address", async () => {
+    const records = new Map<string, string>();
+    let down = false;
+    const guard = () => (down ? Promise.reject(new Error("down")) : Promise.resolve());
+    const names: HostNames = {
+      domain: "hosts.example.test",
+      ensure: (name, ip) => guard().then(() => void records.set(name, ip)),
+      remove: (name) => guard().then(() => void records.delete(name)),
+    };
+    const t = setup({ hostDomain: "sslip.io", names });
+    const made = await t.provider.create(t.spec);
+    const ip = [...t.api.ips.values()][0]!.ip;
+    const dashed = ip.replaceAll(".", "-");
+    const [own, backup] = [`${dashed}.hosts.example.test`, `${dashed}.sslip.io`];
+    expect(made.publicHost).toBe(own);
+    expect(records).toEqual(new Map([[own, ip]]));
+    expect([...t.api.servers.values()][0]!.user_data).toContain(`\n${own}, ${backup} {\n`);
+    expect(hostAddresses({ CLOUD_OWN_DOMAIN: "hosts.example.test" } as Env, own)).toEqual([own, backup]);
+    expect(hostAddresses({ CLOUD_OWN_DOMAIN: "hosts.example.test" } as Env, backup)).toEqual([backup]);
+    expect(hostAddresses({} as Env, backup)).toEqual([backup]);
+
+    down = true;
+    const ref = t.ref(made.machineId, made.volumeId);
+    await t.provider.stop(ref);
+    expect((await t.provider.start(ref, IMAGE)).publicHost).toBe(backup);
+    expect([...t.api.servers.values()][0]!.user_data).toContain(`\n${backup}, ${own} {\n`);
+    // The name still leads to the address: it is kept until the record can go.
+    await expect(t.provider.destroy(ref)).rejects.toThrow("could not be removed");
+    expect(t.api.ips.size).toBe(1);
+    down = false;
+    await t.provider.destroy(ref);
+    expect([records.size, t.api.ips.size]).toEqual([0, 0]);
+
+    // Removed while it was being made: its address is gone when the server is asked for.
+    const late = setup({
+      hostDomain: "sslip.io",
+      names: { ...names, ensure: (name, at) => names.ensure(name, at).then(() => (late.api.ips.clear(), late.api.volumes.clear())) },
+    });
+    await expect(late.provider.create(late.spec)).rejects.toThrow();
+    expect(records.size).toBe(0);
+  });
+
+  it("writes A records at Cloudflare: made once, corrected, removed; a refusal is an error", async () => {
+    const records = new Map<string, { name: string; content: string }>();
+    const calls: string[] = [];
+    const ok = (result: unknown) => Response.json({ success: true, result });
+    const names = cloudflareNames({
+      domain: "hosts.example.test",
+      zoneId: "zone",
+      token: "good",
+      fetch: (async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        calls.push(init.method!);
+        expect(url.pathname).toMatch(/^\/client\/v4\/zones\/zone\/dns_records/);
+        if ((init.headers as Record<string, string>).authorization !== "Bearer good") return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
+        const id = url.pathname.split("/")[6];
+        if (init.method === "GET") return ok([...records].filter(([, r]) => r.name === url.searchParams.get("name")).map(([key, r]) => ({ id: key, ...r })));
+        if (init.method === "DELETE") return records.delete(id!) ? ok({ id }) : Response.json({ success: false }, { status: 404 });
+        const body = JSON.parse(String(init.body)) as { name: string; content: string; proxied: boolean };
+        expect(body.proxied).toBe(false);
+        records.set(id ?? "r1", { name: body.name, content: body.content });
+        return ok({ id: id ?? "r1" });
+      }) as unknown as typeof fetch,
+    });
+    await names.ensure("a.hosts.example.test", "192.0.2.1");
+    await names.ensure("a.hosts.example.test", "192.0.2.1");
+    expect(calls).toEqual(["GET", "POST", "GET"]);
+    await names.ensure("a.hosts.example.test", "192.0.2.2");
+    expect([...records.values()]).toEqual([{ name: "a.hosts.example.test", content: "192.0.2.2" }]);
+    await names.remove("a.hosts.example.test");
+    await names.remove("a.hosts.example.test");
+    expect(records.size).toBe(0);
+    const refused = cloudflareNames({ domain: "d", zoneId: "zone", token: "bad", fetch: (async () => Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 })) as unknown as typeof fetch });
+    await expect(refused.ensure("a", "192.0.2.1")).rejects.toThrow("HTTP 403 (10000)");
   });
 
   it("tries the cheapest type first, then the next when one is sold out, retired or never sold there; none left: a clear error and nothing left behind", async () => {
@@ -229,7 +306,8 @@ describe("the boot script", () => {
     const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {} });
     const lines = script.split("\n");
     const caddy = lines.findIndex((l) => l.startsWith("docker run -d --name caddy "));
-    expect(lines[caddy]).toMatch(/ --to aftermath:8443 &$/);
+    expect(lines[caddy]).toMatch(/ caddy:2 &$/);
+    expect(lines.indexOf("cat > /etc/aftermath.caddyfile <<'CADDYFILE'")).toBeLessThan(caddy);
     expect(lines[caddy + 1]).toBe("CADDY=$!");
     expect(caddy).toBeLessThan(lines.findIndex((l) => l.includes("docker pull 'img:1'")));
     expect(caddy).toBeGreaterThan(lines.findLastIndex((l) => l.includes("iptables -I DOCKER-USER")));

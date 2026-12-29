@@ -61,7 +61,18 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       git bubblewrap socat procps tini ca-certificates openssh-client ripgrep curl \
  && rm -rf /var/lib/apt/lists/*
-# The e2e browser: Chromium headless shell and its system libraries, shared by every project.
+# GitHub's CLI, from GitHub's own packages (Debian's is years behind): private repositories, pushes and pull requests,
+# once the owner connects GitHub. The keyring's sum: cli/cli docs/install_linux.md.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+ && curl -fsSL -o /etc/apt/keyrings/githubcli.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+ && echo "6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b  /etc/apt/keyrings/githubcli.gpg" | sha256sum -c - \
+ && chmod 644 /etc/apt/keyrings/githubcli.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/*
+# Chromium headless shell, its system libraries and fonts: the agents' browser tools, PDFs and pictures
+# of pages (`headless-shell/`), and the projects' own e2e runs.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
  && rm -rf /root/.npm /var/lib/apt/lists/*

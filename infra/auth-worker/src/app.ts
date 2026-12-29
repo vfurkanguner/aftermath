@@ -9,6 +9,7 @@ import { createBoard, listBoards } from "./cloud/boards.js";
 import { createTeam, joinRoute, listTeams, memberRoute, myInviteRoute, teamInviteRoute } from "./cloud/teams.js";
 import { inviteLinkRoute, joinPage, logoRoute, useLinkRoute } from "./cloud/team-extras.js";
 import { putLimit, usage } from "./cloud/usage.js";
+import { bootHost } from "./cloud/warm.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
 import { DONE_PATH, donePage } from "./done.js";
@@ -91,6 +92,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/host/backup" && method === "POST") return backupKeys(ctx);
     if (pathname === "/cloud/host/backup/done" && method === "POST") return backupDone(ctx);
     if (pathname === "/cloud/host/backup/failed" && method === "POST") return restoreFailed(ctx);
+    if (pathname === "/cloud/host/boot" && method === "POST") return bootHost(ctx);
     if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
     if (pathname === "/cloud/usage" && get) return usage(ctx);
     if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);

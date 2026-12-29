@@ -18,6 +18,8 @@ interface Server {
   firewalls: number[];
   volumes: number[];
   public_net: { ipv4: { id: number; ip: string } | null };
+  /** Whether it was ever turned on: `user_data` runs then, and never again. */
+  booted: boolean;
 }
 interface Volume {
   id: number;
@@ -59,6 +61,8 @@ export const fakeHetzner = () => {
   const unavailable = new Set<string>();
   /** One-shot failures: `METHOD path-prefix` → error code (and status). */
   const failNext: { method: string; path: string; status: number; code: string }[] = [];
+  /** How many servers the account may have. */
+  const limits = { servers: Number.POSITIVE_INFINITY };
   const requests: { method: string; path: string; body: unknown }[] = [];
 
   const action = (error?: { code: string; message: string }) => {
@@ -127,10 +131,12 @@ export const fakeHetzner = () => {
       const location = String(body.location);
       if (retired.has(type)) return err(422, "invalid_input", "unsupported location for server type");
       if (unavailable.has(`${type}@${location}`)) return err(412, "resource_unavailable", `server type ${type} is not available in ${location}`);
-      const net = body.public_net as { ipv4?: number };
+      if (servers.size >= limits.servers) return err(403, "resource_limit_exceeded", "server limit reached");
+      const net = body.public_net as { ipv4?: number; enable_ipv4: boolean; enable_ipv6: boolean };
+      if (!net.enable_ipv4 && !net.enable_ipv6) return err(422, "invalid_input", "a server needs a network");
       const ip = net.ipv4 === undefined ? undefined : ips.get(net.ipv4);
-      if (ip === undefined) return err(422, "invalid_input", "public_net.ipv4 is required here");
-      if (ip.assignee_id !== null) return err(422, "primary_ip_assigned");
+      if (ip === undefined && net.enable_ipv4) return err(422, "invalid_input", "public_net.ipv4 is required here");
+      if (ip !== undefined && ip.assignee_id !== null) return err(422, "primary_ip_assigned");
       const vols = (body.volumes as number[]) ?? [];
       for (const vid of vols) {
         const v = volumes.get(vid);
@@ -141,23 +147,61 @@ export const fakeHetzner = () => {
       const s: Server = {
         id: nextId++,
         name: String(body.name),
-        status: "running",
+        status: body.start_after_create === false ? "off" : "running",
+        booted: body.start_after_create !== false,
         server_type: type,
         location,
         labels: body.labels as Record<string, string>,
         user_data: String(body.user_data ?? ""),
         volumes: vols,
         firewalls: ((body.firewalls as { firewall: number }[]) ?? []).map((f) => f.firewall),
-        public_net: { ipv4: { id: ip.id, ip: ip.ip } },
+        public_net: { ipv4: ip === undefined ? null : { id: ip.id, ip: ip.ip } },
       };
       servers.set(s.id, s);
-      ip.assignee_id = s.id;
+      if (ip !== undefined) ip.assignee_id = s.id;
       for (const vid of vols) {
         const v = volumes.get(vid)!;
         v.server = s.id;
         v.assignee = { id: s.id, type: "server" };
       }
       return Response.json({ server: s, action: action(), next_actions: [], root_password: null }, { status: 201 });
+    }
+    if (method === "PUT" && (m = /^\/servers\/(\d+)$/.exec(path))) {
+      const s = servers.get(Number(m[1]));
+      if (s === undefined) return err(404, "not_found");
+      if (badLabels(body.labels)) return err(422, "invalid_input");
+      if ([...servers.values()].some((o) => o !== s && o.name === body.name)) return err(409, "uniqueness_error");
+      Object.assign(s, { name: body.name, labels: body.labels });
+      return Response.json({ server: s });
+    }
+    if (method === "POST" && (m = /^\/servers\/(\d+)\/actions\/poweron$/.exec(path))) {
+      const s = servers.get(Number(m[1]));
+      if (s === undefined) return err(404, "not_found");
+      Object.assign(s, { status: "running", booted: true });
+      return Response.json({ action: action() }, { status: 201 });
+    }
+    if (method === "POST" && (m = /^\/primary_ips\/(\d+)\/actions\/assign$/.exec(path))) {
+      const p = ips.get(Number(m[1]));
+      const s = servers.get(Number(body.assignee_id));
+      if (p === undefined || s === undefined) return err(404, "not_found");
+      if (s.status !== "off") return err(422, "server_not_stopped");
+      if (p.assignee_id !== null) return err(422, "primary_ip_already_assigned");
+      if (s.public_net.ipv4 !== null) return err(422, "server_has_ipv4");
+      if (s.location !== p.location) return err(422, "invalid_input", "address in another location");
+      p.assignee_id = s.id;
+      s.public_net.ipv4 = { id: p.id, ip: p.ip };
+      return Response.json({ action: action() }, { status: 201 });
+    }
+    if (method === "POST" && (m = /^\/volumes\/(\d+)\/actions\/attach$/.exec(path))) {
+      const v = volumes.get(Number(m[1]));
+      const s = servers.get(Number(body.server));
+      if (v === undefined || s === undefined) return err(404, "not_found");
+      if (v.server !== null) return err(422, "volume_already_attached");
+      if (s.location !== v.location) return err(422, "invalid_input", "volume in another location");
+      v.server = s.id;
+      v.assignee = { id: s.id, type: "server" };
+      s.volumes.push(v.id);
+      return Response.json({ action: action() }, { status: 201 });
     }
     if (method === "POST" && (m = /^\/servers\/(\d+)\/actions\/(shutdown|create_image)$/.exec(path))) {
       const s = servers.get(Number(m[1]));
@@ -229,5 +273,5 @@ export const fakeHetzner = () => {
     return handle(method, path, url.searchParams, body);
   }) as typeof fetch;
 
-  return { fetch: fetchFn, servers, volumes, ips, images, firewalls, retired, unavailable, failNext, requests };
+  return { fetch: fetchFn, servers, volumes, ips, images, firewalls, retired, unavailable, failNext, limits, requests };
 };

@@ -13,9 +13,10 @@ import { countAllHours, countHours } from "./hours.js";
 import { notify } from "./notices.js";
 import { heldBack, heldResponse, packageOf, type PackageRow, packagesOn, termsOf } from "./packages.js";
 import { freePackages, stopPaying, tendPackages } from "./payments.js";
-import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type HostRef, type Woken } from "./provider.js";
+import { DEFAULT_SIZE, DiskGoneError, isSizeName, ProviderError, SIZES, sizeOf, type CloudProvider, type CreateSpec, type HostRef, type Woken } from "./provider.js";
 import { tendUnpaid } from "./unpaid.js";
 import { reachedLimits } from "./usage.js";
+import { claimAgain, forgetWarm, giveUpWarm, tendWarm, warmWanted } from "./warm.js";
 
 /*
  * Cloud host lifecycle (spec 2026-12-11-aftermath-cloud-design.md, phase 3; UX decision 2).
@@ -92,6 +93,8 @@ export const IDLE_MINUTES_MAX = 24 * 60;
 export const WAKE_TIMEOUT_S = 10 * 60;
 /** The same while its disk is filled from a backup, which takes as long as there is data. */
 export const RESTORE_TIMEOUT_S = 2 * 60 * 60;
+/** A ready server that has not fetched its host's script this long after it was given to it never will. */
+export const WARM_GRACE_S = 90;
 /** By then the request that began an update has ended or was cut off. */
 const UPDATE_RUN_S = 2 * 60;
 /** A host with a schedule due within this long is not put to sleep. */
@@ -166,6 +169,7 @@ export const listHosts = async (ctx: Ctx): Promise<Response> => {
   )
     .bind(who.sub, who.sub)
     .all<HostRow & { member_permissions: string | null }>();
+  retryWhileWaiting(ctx, results);
   const hosts = await Promise.all(
     results.map(async (row) => ({
       ...(await shown(ctx, row, row.member_permissions === null ? ALL : decodePermissions(row.member_permissions))),
@@ -240,22 +244,21 @@ export const insertHost = async (
   // The provider's work (a minute or more at Hetzner) goes on after the answer: the app gets the
   // host at once, waking. A run the runtime cuts off is finished or undone by the cron
   // (`reconcile`), which finds what it made by the host id.
-  ctx.defer(async () => {
-      try {
-        const made = await provider.create({
-          hostId: id,
-          region,
-          size,
-          image: img,
-          env: hostEnv(id, ctx.issuer),
-          secret: { AFTERMATH_CONTROL_TOKEN: controlToken },
-        });
-        await db.prepare("UPDATE cloud_hosts SET machine_id = ?, volume_id = ?, public_host = ? WHERE id = ?").bind(made.machineId, made.volumeId, made.publicHost, id).run();
-      } catch (error) {
-        await setState(db, id, "failed", providerMessage(error), ctx.nowS);
-      }
-  });
+  ctx.defer(() =>
+    createOn(ctx, provider, { hostId: id, region, size, image: img, env: hostEnv(id, ctx.issuer), secret: { AFTERMATH_CONTROL_TOKEN: controlToken } }),
+  );
   return id;
+};
+
+/** The provider half of a creation. */
+const createOn = async (ctx: Ctx, provider: CloudProvider, spec: CreateSpec): Promise<void> => {
+  const db = ctx.env.DB;
+  try {
+    const made = await provider.create(spec);
+    await db.prepare("UPDATE cloud_hosts SET machine_id = ?, volume_id = ?, public_host = ? WHERE id = ?").bind(made.machineId, made.volumeId, made.publicHost, spec.hostId).run();
+  } catch (error) {
+    await setState(db, spec.hostId, "failed", providerMessage(error), ctx.nowS);
+  }
 };
 
 /** The host at `id` when the caller may do `action` with it: the row and their role, or a response. */
@@ -335,6 +338,55 @@ const startOn = async (ctx: Ctx, row: HostRow, ref: HostRef, img: string, provid
 };
 
 /**
+ * Starts again, on a new server, each host whose ready server never fetched its script (its hand-over was
+ * cut off, or it did not boot). Before `reconcile`, which would take such a server for a host's own.
+ */
+const retryUnbooted = async (ctx: Ctx, provider: CloudProvider): Promise<void> => {
+  const db = ctx.env.DB;
+  if (provider.warm === undefined) return;
+  const { results } = await db
+    .prepare("SELECT id, server_id, host_id FROM cloud_warm WHERE host_id IS NOT NULL AND fetched_at IS NULL AND claimed_at <= ?")
+    .bind(ctx.nowS - WARM_GRACE_S)
+    .all<{ id: string; server_id: string; host_id: string }>();
+  for (const w of results) {
+    try {
+      // Its secret is worth nothing from here on; of two runs at once, one goes on.
+      if (!(await giveUpWarm(db, w.id, ctx.nowS))) continue;
+      try {
+        await provider.warm.drop(w.id, w.server_id);
+      } catch (error) {
+        // It holds the host's disk and label still: the next run tries again, and its secret stays dead.
+        await claimAgain(db, w.id, w.host_id);
+        throw error;
+      }
+      await forgetWarm(db, w.id);
+      const row = await hostById(db, w.host_id);
+      // Removed, up, on another server, or in a later wake, whose own run may be making one now.
+      if (row === null || row.state !== "waking" || row.state_at > ctx.nowS - WARM_GRACE_S || (await provider.find(row.id)).machineId !== null) continue;
+      const ref = refOf(row);
+      if (row.last_seen_at !== null && ref !== null) {
+        await startOn(ctx, row, { ...ref, cold: true }, row.image, provider);
+        continue;
+      }
+      // Never up: no disk has its control token, and only the hash of the first one is known.
+      const controlToken = randomToken(32);
+      await db.prepare("UPDATE cloud_hosts SET control_hash = ? WHERE id = ?").bind(await sha256b64url(controlToken), row.id).run();
+      const { hostId, region, size, env } = { ...anyRef(row), env: hostEnv(row.id, row.auth_url) };
+      await createOn(ctx, provider, { hostId, region, size, image: row.image, env, secret: { AFTERMATH_CONTROL_TOKEN: controlToken }, cold: true });
+    } catch (error) {
+      console.error(`cloud: ${w.host_id} was not started again without its ready server`, error);
+    }
+  }
+};
+
+/** The same while its owner's app waits for it: that asks every few seconds, the cron comes every 5 minutes. */
+const retryWhileWaiting = (ctx: Ctx, rows: HostRow[]): void => {
+  const provider = ctx.cloud;
+  if (provider?.warm === undefined || warmWanted(ctx.env).size === 0) return;
+  if (rows.some((r) => r.state === "waking" && r.state_at <= ctx.nowS - WARM_GRACE_S)) ctx.defer(() => retryUnbooted(ctx, provider));
+};
+
+/**
  * The hours of a host that just went down. A server that stopped must never wait on a price: when they
  * cannot be counted (a malformed `CLOUD_PACKAGES`) the host keeps `up_since`, and a later tick counts them.
  */
@@ -407,7 +459,9 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
 
   if (verb === undefined && method === "GET") {
     const auth = await authorized(ctx, id, "view");
-    return auth instanceof Response ? auth : reply(auth.permissions);
+    if (auth instanceof Response) return auth;
+    retryWhileWaiting(ctx, [auth.row]);
+    return reply(auth.permissions);
   }
   if (verb === undefined && method === "PATCH") {
     const auth = await authorized(ctx, id, "manage");
@@ -777,6 +831,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   if (provider === null) return;
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
+  // Its own trouble never keeps the hosts awake.
+  await retryUnbooted(ctx, provider).catch((error: unknown) => console.error("cloud: silent ready servers were not looked for", error));
   await reconcile(env, provider, nowS);
   await sweepOrphans(db, provider, nowS);
   // Only a schedule still ahead (within the grace) keeps an idle host up. One already past is no
@@ -874,4 +930,6 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   await tendPackages({ env, fetch: fetchFn, nowS });
   await sleepUnpaid(ctx, provider);
   await tendUnpaid(env, nowS, (row) => removeRow(env, row, provider, nowS));
+  // Last: hosts come before servers for hosts to come.
+  await tendWarm(env, provider, nowS).catch((error: unknown) => console.error("cloud: the ready servers were not tended", error));
 };

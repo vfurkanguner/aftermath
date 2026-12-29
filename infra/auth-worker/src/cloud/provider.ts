@@ -42,6 +42,8 @@ export interface CreateSpec {
    * boot, which writes them to the volume; a server made at a later wake reads them from there.
    */
   secret: Record<string, string>;
+  /** As in `HostRef`. */
+  cold?: boolean;
 }
 
 /** What the control plane keeps of a host to act on it. */
@@ -54,6 +56,8 @@ export interface HostRef {
   volumeId: string;
   /** The host's environment again (a new server at wake gets it). */
   env: Record<string, string>;
+  /** Not on a ready server: the one it was given never started. */
+  cold?: boolean;
 }
 
 export interface Created {
@@ -103,6 +107,17 @@ export interface CloudProvider {
   serverHostIds(): Promise<string[]>;
   /** Deletes everything the host has there: server, volume, address, snapshots. Idempotent. */
   destroy(host: HostRef): Promise<void>;
+  /** Ready servers (`warm.ts`); absent where they cannot be told apart from another deployment's. */
+  readonly warm?: {
+    /** What they are made from now; one made from another image is replaced. */
+    readonly osImage: string;
+    /** Makes one, never booted, that will run `userData` when a host first turns it on. Its server id. */
+    make(spec: { id: string; region: string; size: SizeName; userData: string }): Promise<string>;
+    /** Deletes a ready server, by its server id too when that is known (one given to a host is no longer found by `id`). */
+    drop(id: string, serverId: string | null): Promise<void>;
+    /** This deployment's, but for those given to a host. */
+    list(): Promise<{ id: string; off: boolean }[]>;
+  };
 }
 
 /** A provider call that failed, with a message safe to show (never a provider token or body). */

@@ -148,11 +148,24 @@ export interface Env {
    */
   CLOUD_HOST_DOMAIN?: string;
   /**
+   * Our own domain for hosts (`hosts.example.com`), their first name; `CLOUD_HOST_DOMAIN`'s stays the
+   * second. Each host gets an A record in the zone `CLOUD_DNS_ZONE_ID` with `CLOUD_DNS_TOKEN` (secret;
+   * a Cloudflare API token: DNS Edit, that zone only). All three, or none is used.
+   */
+  CLOUD_OWN_DOMAIN?: string;
+  CLOUD_DNS_ZONE_ID?: string;
+  CLOUD_DNS_TOKEN?: string;
+  /**
    * This deployment's id (`prod`, `staging`…): a label on every resource it makes at the provider.
    * The orphan sweep acts only on servers with it; unset, nothing is swept. One Hetzner project
    * serves one deployment all the same.
    */
   CLOUD_DEPLOYMENT?: string;
+  /**
+   * Servers kept ready so a wake is quicker, per region and size (`hel1/standard:1,hel1/large:1`; at most 5
+   * in all). Each is billed all month. Unset or malformed: none. Needs `CLOUD_DEPLOYMENT` and `AUTH_URL`.
+   */
+  CLOUD_WARM?: string;
   /**
    * `on`: managed hosts offer "Sign in with your Claude account" (the owner's own subscription,
    * signed in to the official Claude Code CLI on the host). Anything else, or unset: off. Turn it on
