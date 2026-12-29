@@ -53,8 +53,10 @@ export interface AgentPage {
   /** Loads `url` and waits until it stops loading; why it did not load, or null. */
   readonly open: (url: string) => Promise<string | null>;
   readonly canGo: (action: "back" | "forward") => boolean | Promise<boolean>;
-  /** Moves in the history (or reloads) and waits until the page stops loading. */
-  readonly go: (action: "back" | "forward" | "reload") => Promise<void>;
+  /** Moves in the history (or reloads) and waits until the page stops loading; why it did not load, or null. */
+  readonly go: (action: "back" | "forward" | "reload") => Promise<string | null>;
+  /** Whether what it shows is the browser's own "did not load" page. */
+  readonly dead: () => boolean;
   /** Runs an input, then waits for what it started: a load to stop, or a short beat. */
   readonly settle: (act: () => Promise<void>) => Promise<void>;
   /** What is on screen as a PNG (base64), its sides at most `BROWSER_SCREENSHOT_MAX`. */
@@ -173,6 +175,7 @@ const pageOp = async (page: AgentPage, command: BrowserCommandMessage): Promise<
   const args = command.args;
   const hasPage = (): boolean => hasPageUrl(page.url());
   const where = async (): Promise<string> => {
+    if (page.dead()) return `${page.url()} did not load.`;
     const title = await page.title();
     return `Now at ${page.url() || "about:blank"} — page title (untrusted): ${JSON.stringify(title)}.`;
   };
@@ -189,7 +192,8 @@ const pageOp = async (page: AgentPage, command: BrowserCommandMessage): Promise<
       if (!hasPage()) return { ok: false, text: BROWSER_COPY.noPage };
       const action = args["action"] === "back" || args["action"] === "forward" ? args["action"] : "reload";
       if (action !== "reload" && !(await page.canGo(action))) return { ok: false, text: `There is no page to go ${action} to.` };
-      await page.go(action);
+      const error = await page.go(action);
+      if (error !== null) return { ok: false, text: `${page.url()} did not load: ${error}` };
       return { ok: true, text: await where() };
     }
     case "snapshot": {

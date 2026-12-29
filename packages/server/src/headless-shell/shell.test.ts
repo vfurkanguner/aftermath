@@ -145,6 +145,22 @@ describe.skipIf(browserPath === undefined)("with a real Chromium", () => {
     return m[1]!;
   };
 
+  test("a reload says that the page's server is gone, and that it is back", async () => {
+    const answers = (): Server => createServer((_q, res) => void res.setHeader("content-type", "text/html").end("<title>Up</title>"));
+    const first = answers();
+    await new Promise<void>((go) => first.listen(0, "127.0.0.1", go));
+    const port = (first.address() as { port: number }).port;
+    expect((await r.op("open", { url: `http://localhost:${port}/` })).ok).toBe(true);
+    first.closeAllConnections();
+    await new Promise((go) => first.close(go));
+    expect(await r.op("navigate", { action: "reload" })).toMatchObject({ ok: false, text: `http://localhost:${port}/ did not load: it did not answer, or its address was not found.` });
+    const second = answers();
+    await new Promise<void>((go) => second.listen(port, "127.0.0.1", go));
+    expect((await r.op("navigate", { action: "reload" })).text).toContain('"Up"');
+    second.closeAllConnections();
+    second.close();
+  });
+
   test("open, snapshot, type, select, press, console, screenshot, navigate", async () => {
     expect((await r.op("snapshot")).text).toMatch(/no page yet/);
     const opened = await r.op("open", { url: `${base}/` });

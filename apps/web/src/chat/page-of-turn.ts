@@ -33,8 +33,12 @@ const isCall = (part: PartView): part is ToolPart => part.kind === "tool" && par
 
 /** `Now at <url> — page title (untrusted): "<title>"`, before anything quoted: quoted words are the page's. */
 const NOW = /^[^"]*?\bNow at (https?:\/\/\S+) — page title \(untrusted\): ("(?:[^"\\]|\\.)*")?/;
-const nowAt = (output: string): { readonly url: string; readonly title: string } | null => {
-  const found = NOW.exec(output);
+interface Place {
+  readonly url: string;
+  readonly title: string;
+}
+const nowAt = (output: string, words = NOW): Place | null => {
+  const found = words.exec(output);
   if (found === null) return null;
   try {
     return { url: found[1]!, title: found[2] === undefined ? "" : String(JSON.parse(found[2])).trim() };
@@ -43,11 +47,22 @@ const nowAt = (output: string): { readonly url: string; readonly title: string }
   }
 };
 
-const isBare = ({ url, title }: { readonly url: string; readonly title: string }): boolean =>
-  title === "" || url.includes(title) || (URL.canParse(url) && title === new URL(url).hostname);
+const DEAD = " did not load: ";
+/** The address a result says did not load, before anything quoted. */
+const deadAt = (output: string): string | undefined => /^[^"]*?(https?:\/\/\S+) did not load[.:]/.exec(output)?.[1];
+const failedWords = (output: string): string => (/REFUSED|Nothing answer/i.test(output) ? "Nothing is running there" : "It did not open");
 
 /** Calls whose result starts with where the page is; the others' text is the page's own. */
 const MOVES = new Set(["browser_navigate", "browser_click", "browser_type", "browser_press"]);
+
+/** A listing's selected tab, on a line of its own: only Aftermath's words come before the quoted title. */
+const SELECTED = /^- \S+ \(selected[^)]*\): (https?:\/\/\S+) — title ("(?:[^"\\]|\\.)*")$/;
+const selectedIn = (output: string): Place | null => {
+  const line = output.split("\n").find((l) => SELECTED.test(l));
+  return line === undefined ? null : nowAt(line, SELECTED);
+};
+const STILL = new Set(["browser_press", "browser_select_tab", "browser_close_tab"]);
+const LISTS = new Set(["browser_select_tab", "browser_close_tab"]);
 
 const NAME_MAX = 40;
 /** What the last outline the agent read calls an element. */
@@ -89,7 +104,7 @@ const doingOf = (call: ToolPart, calls: readonly ToolPart[]): string => {
 /** The page a turn opened last, or null when it opened none. */
 export const pageOfTurn = (parts: readonly PartView[], running: boolean): TurnPage | null => {
   const calls = parts.filter(isCall);
-  let page: Pick<TurnPage, "url" | "title" | "failed" | "failedCall"> | null = null;
+  let page = null as Pick<TurnPage, "url" | "title" | "failed" | "failedCall"> | null;
   let at = -1;
   const opened = new Set<string>();
   for (const call of calls) {
@@ -99,17 +114,25 @@ export const pageOfTurn = (parts: readonly PartView[], running: boolean): TurnPa
       if (!/^https?:\/\//i.test(url)) continue;
       if (call.isError) {
         // Refused or switched off: there was never a page to show.
-        if (!call.output.includes(" did not load: ")) continue;
-        page = { url, title: "", failed: /REFUSED|Nothing answers/i.test(call.output) ? "Nothing is running there" : "It did not open", failedCall: call.toolCallId };
+        if (!call.output.includes(DEAD)) continue;
+        page = { url, title: "", failed: failedWords(call.output), failedCall: call.toolCallId };
       } else {
         page = { ...(nowAt(call.output) ?? { url, title: "" }), failed: null, failedCall: null };
-        opened.add(url);
+        opened.add(URL.canParse(url) ? new URL(url).href : url);
       }
       if (at === -1) at = parts.indexOf(call);
-    } else if (page !== null && !call.isError && MOVES.has(call.name.slice(PREFIX.length))) {
-      const now = nowAt(call.output);
-      // A reload answers "Now at" for a dead page too, whose title is its bare address: only a page's own title says it came up.
-      if (now !== null && (page.failed === null || !isBare(now))) page = { ...now, failed: null, failedCall: null };
+    } else if (page !== null) {
+      const tool = call.name.slice(PREFIX.length);
+      if (call.isError) {
+        // A reload of a page whose server is gone.
+        if (tool === "browser_navigate" && call.output.includes(DEAD)) page = { url: deadAt(call.output) ?? page.url, title: "", failed: failedWords(call.output), failedCall: call.toolCallId };
+        continue;
+      }
+      const now = MOVES.has(tool) ? nowAt(call.output) : LISTS.has(tool) ? selectedIn(call.output) : null;
+      const lost = MOVES.has(tool) ? deadAt(call.output) : undefined;
+      if (lost !== undefined) page = { url: lost, title: "", failed: "It did not open", failedCall: null };
+      // A key pressed on a dead page, or its tab selected, says where it is and no more.
+      else if (now !== null && (page.failed === null || page.url !== now.url || !STILL.has(tool))) page = { ...now, failed: null, failedCall: null };
     }
   }
   if (page === null) return null;

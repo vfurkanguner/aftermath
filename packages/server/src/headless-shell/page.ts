@@ -88,6 +88,8 @@ export const attachPage = async (
   /** Finished loads and moves of the main frame since it committed its document, and moves in all. */
   let stops = 1;
   let moves = 0;
+  /** The page now shown is the browser's own "did not load" one. */
+  let dead = false;
   const loading = new Set<string>();
   const ring = makeConsoleRing();
   const waiting = new Set<() => void>();
@@ -168,6 +170,7 @@ export const attachPage = async (
       case "Page.frameNavigated": {
         const frame = p["frame"] as Frame;
         if (frame.id !== targetId) break;
+        dead = frame.unreachableUrl !== undefined;
         const at = frame.unreachableUrl ?? `${frame.url}${frame.urlFragment ?? ""}`;
         url = at === "about:blank" ? "" : at;
         title = "";
@@ -301,13 +304,15 @@ export const attachPage = async (
       if (action === "reload") await send("Page.reload");
       else {
         const entryId = await entry(action);
-        if (entryId === null) return;
+        if (entryId === null) return null;
         await send("Page.navigateToHistoryEntry", { entryId });
       }
       // It moved and stopped; or, stopped by the allowlist, it never moves.
       await sleep(BROWSER_SETTLE_MS / 4);
       await until(() => (moves > before || !loading.has(targetId)) && ready(), BROWSER_LOAD_TIMEOUT_MS);
+      return moves > before && dead ? "it did not answer, or its address was not found." : null;
     },
+    dead: () => dead,
     settle: async (act) => {
       await act();
       await sleep(BROWSER_SETTLE_MS);

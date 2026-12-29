@@ -848,12 +848,16 @@ export class BrowserPanes {
         return tab.error;
       },
       canGo: (action) => (action === "back" ? history.canGoBack() : history.canGoForward()),
-      go: (action) =>
-        this.load(wc, () => {
+      go: async (action) => {
+        tab.error = null;
+        await this.load(wc, () => {
           if (action === "back") history.goBack();
           else if (action === "forward") history.goForward();
           else wc.reload();
-        }),
+        });
+        return tab.error;
+      },
+      dead: () => tab.error !== null,
       settle: (act) => this.settle(wc, act),
       capture: async () => {
         let image = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true });

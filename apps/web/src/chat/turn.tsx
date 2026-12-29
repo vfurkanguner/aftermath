@@ -603,7 +603,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    */
   const renderBody = (): ReactNode[] => {
     // A key of its own while it runs: the card stands elsewhere then, and one that moved would move an app's view.
-    const pageCard = page === null ? null : <PageCard key={running ? "page-card:live" : "page-card"} threadId={threadId} page={page} running={running} />;
+    const pageCard = page === null ? null : <PageCard key={running ? `page-card:live:${page.at}` : "page-card"} threadId={threadId} page={page} running={running} />;
     if (!running) {
       const { work: all, threads, shown, answered, pages, artifacts } = splitTurn(segments);
       const tasks = plan === null ? null : segmentsByTask(all, plan);

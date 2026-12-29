@@ -358,6 +358,15 @@ test("browser-page-card", async () => {
   await expect(card).toHaveCount(2, { timeout: UI_MS });
   await screenshot(page, "browser-page-card", "did-not-open");
   await expect(page.getByTestId("page-card-under").last()).toHaveText(/Nothing is running there|It did not open/);
+
+  // Its server gone, a reload says so.
+  const own = createServer((_q, res) => void res.setHeader("content-type", "text/html").end("<title>Up</title>"));
+  await new Promise<void>((go) => own.listen(0, "127.0.0.1", go));
+  const address = `http://127.0.0.1:${(own.address() as { port: number }).port}/`;
+  expect((await turn(launched, thread.id, `bonly ${address}`))[0]!.output).toContain('"Up"');
+  own.closeAllConnections();
+  await new Promise((go) => own.close(go));
+  expect((await turn(launched, thread.id, "breload"))[0]).toMatchObject({ isError: true, output: `${address} did not load: ERR_CONNECTION_REFUSED` });
 });
 
 test("browser-open-reveals-panel", async () => {

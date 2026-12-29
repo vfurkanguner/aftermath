@@ -55,7 +55,7 @@ export function PageCard({ threadId, page, running }: { threadId: string; page: 
       disabled={!able}
       aria-label={[able ? `Show ${title} beside the chat` : title, under].filter(Boolean).join(", ")}
       onClick={() => {
-        if (projectId !== undefined) showPage(threadId, projectId, page.url);
+        if (projectId !== undefined) showPage(threadId, projectId, page.url, running);
       }}
       className={cn(
         "not-prose flex h-23 w-full max-w-110 shrink-0 items-center gap-4.5 overflow-hidden rounded-xl bg-s3-fill pr-5 pl-4 text-left outline-none transition-colors duration-(--motion-fast) focus-visible:ring-2 focus-visible:ring-ring",

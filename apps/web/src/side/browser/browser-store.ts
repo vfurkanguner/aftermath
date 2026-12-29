@@ -475,10 +475,14 @@ export const openInBrowser = (chatKey: string, projectId: string, url: string): 
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
-/** Shows a page the chat has open already as it is (nothing loads again); one it has not, opens. */
-export const showPage = (chatKey: string, projectId: string, url: string): void => {
+/**
+ * Shows a page the chat has open already as it is (nothing loads again); one it has not, opens.
+ * `inUse`: the agent works in its selected tab, which is shown wherever it is by now, never moved.
+ */
+export const showPage = (chatKey: string, projectId: string, url: string, inUse = false): void => {
   const showing = browserTabsOf(chatKey).filter((t) => (states.get(keyOf(chatKey, t.id))?.url ?? hints.get(t.id)?.url) === url);
-  const open = showing.find((t) => t.id === selectedOf.get(chatKey)) ?? showing[0];
+  const agents = inUse && !worksThere(chatKey) ? browserTabsOf(chatKey).find((t) => t.id === selectedOf.get(chatKey)) : undefined;
+  const open = agents ?? showing.find((t) => t.id === selectedOf.get(chatKey)) ?? showing[0];
   if (open === undefined) return openInBrowser(chatKey, projectId, url);
   activateTab(chatKey, open.id);
   if (!getSideLayout().rightOpen) toggleRight();
