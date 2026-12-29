@@ -176,6 +176,24 @@ describe("Cloud 3: the host's control client", () => {
   });
 });
 
+test("an unanswered question keeps a host up for three hours, each from when it was asked", async () => {
+  const { ASKING_MS, makeAsks } = await import("./activity.js");
+  const asks = makeAsks();
+  const view = (...open: [string, string][]) => ({ projects: [{ threads: [{ id: "busy", status: "running" }, ...open.map(([id, requestId]) => ({ id, status: "awaiting-approval", waiting: { requestId } }))] }, null] });
+  expect(asks.waitedFor(1000)).toBe(false);
+  asks.see(view(["a", "r1"]), 1000);
+  // Seen again meanwhile: still counted from the start.
+  asks.see(view(["a", "r1"]), 1000 + ASKING_MS / 2);
+  expect(asks.waitedFor(999 + ASKING_MS)).toBe(true);
+  expect(asks.waitedFor(1000 + ASKING_MS)).toBe(false);
+  // Another question of the same thread counts from its own start; answered, none is waited for.
+  asks.see(view(["a", "r2"]), 1000 + ASKING_MS);
+  expect(asks.waitedFor(1000 + ASKING_MS)).toBe(true);
+  asks.see(view(), 1000 + ASKING_MS);
+  expect(asks.waitedFor(1000 + ASKING_MS)).toBe(false);
+  asks.see(null, 1);
+});
+
 describe("Cloud 3: a host is in use while a person is connected", () => {
   test("running work, a live remote call, or a remote call in the last 5 minutes count; otherwise idle", async () => {
     const { hostActive, RECENT_USE_MS } = await import("./activity.js");

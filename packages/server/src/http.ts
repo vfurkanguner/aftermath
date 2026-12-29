@@ -41,7 +41,7 @@ import { type ControlAnswer, type ControlClient, makeControlClient, spendHooks, 
 import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
-import { hostActive } from "./cloud-host/activity.js";
+import { hostActive, makeAsks } from "./cloud-host/activity.js";
 import { cloneFolder } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
@@ -1292,7 +1292,8 @@ export const startServer = (
         setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });
-    yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
+    const asks = makeAsks();
+    yield* followLocalActivity(machines, (view) => asks.see(view, Date.now())).pipe(Effect.ignore, Effect.forkIn(scope));
     // SSH hosts (AFT-525): this Mac's SSH setup as machines; saved hosts' tunnels come back now.
     const sshHosts = makeSshHostsService({ dataDir: opts.dataDir, version: opts.version, addServer: machines.addServer, isPaired: machines.isPaired });
     sshHosts.resume();
@@ -1331,7 +1332,7 @@ export const startServer = (
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
           const receiving = await Effect.runPromise(receivingThread);
-          return { active: receiving || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          return { active: receiving || asks.waitedFor(Date.now()) || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         noisePub: () => directHost?.noisePub,
         log: (line) => console.error(line),

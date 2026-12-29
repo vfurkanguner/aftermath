@@ -806,6 +806,11 @@ export const makeMachinesService = (deps: MachinesDeps) => {
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;
 
-/** Keeps this Mac's own activity current (its workspace stream), for the list's first row. */
-export const followLocalActivity = (service: MachinesService) =>
-  Stream.runForEach(service.workspace(), (w) => Effect.sync(() => service.setLocalActivity(activityOfWorkspace(w))));
+/** Keeps this Mac's own activity current (its workspace stream), for the list's first row; `seen` is given each view too. */
+export const followLocalActivity = (service: MachinesService, seen?: (view: unknown) => void) =>
+  Stream.runForEach(service.workspace(), (w) =>
+    Effect.sync(() => {
+      service.setLocalActivity(activityOfWorkspace(w));
+      seen?.(w);
+    }),
+  );
