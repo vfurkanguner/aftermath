@@ -173,6 +173,8 @@ export interface MessageExtras {
   readonly attachmentIds?: ReadonlyArray<string>;
   /** Held back in the queue there until then (ISO). */
   readonly sendAt?: string;
+  /** The message's own: sent again with it, it is said there once. */
+  readonly key?: string;
 }
 
 export interface ThreadMoveShape {
@@ -1169,7 +1171,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
 
     /** The last message whose answer never came, by thread. */
     const unsure = new Map<string, { readonly same: string; readonly text: string; readonly key: string; readonly at: number }>();
-    const message: ThreadMoveShape["message"] = (threadId, text, { attachmentIds = [], sendAt } = {}) =>
+    const message: ThreadMoveShape["message"] = (threadId, text, { attachmentIds = [], sendAt, key: own } = {}) =>
       Effect.scoped(
         Effect.gen(function* () {
           const gone = yield* workingThere(threadId);
@@ -1189,7 +1191,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           if (base !== undefined && settingsDiff(base, settingsOf(yield* config.chat.threadNow(threadId))) !== null) return yield* Effect.fail(refused("offline"));
           // Sent again after an answer that got lost: the same key, so it is said once.
           const same = JSON.stringify([text, attachmentIds, sendAt]);
-          const key = last?.same === same && now() - last.at < UNSURE_MS ? last.key : randomUUID();
+          const key = own ?? (last?.same === same && now() - last.at < UNSURE_MS ? last.key : randomUUID());
           unsure.set(threadId, { same, text, key, at: now() });
           yield* post(p, gone, { text, attachments, key, ...(sendAt === undefined ? {} : { sendAt }) }).pipe(
             Effect.tapError((e) => Effect.sync(() => void (e.reason === "offline" ? undefined : unsure.delete(threadId)))),

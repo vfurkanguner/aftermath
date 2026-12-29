@@ -150,9 +150,21 @@ test("cloud5-composer-buy-connect-first-thread-and-back", async () => {
   await panel.getByTestId("attach-input").setInputFiles({ name: "data.json", mimeType: "application/json", buffer: Buffer.from('{ "hello": "world" }') });
   await expect(panel.locator('[data-testid="attachment-chip"][data-state="ready"]')).toHaveCount(1, { timeout: UI_MS });
   await panel.getByTestId("composer-input").fill("see-attachments");
+  // It shows at once, before that machine has it, and never twice.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { leaving: string[] }).leaving = seen;
+    new MutationObserver(() => {
+      const row = document.querySelector('[data-testid="message-leaving"]');
+      if (row !== null && seen.at(-1) !== row.textContent) seen.push(row.textContent ?? "");
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await panel.getByTestId("composer-send").click();
   await expect(panel.getByTestId("message-assistant").last()).toContainText("Received data.json application/json 20B", { timeout: HOST_MS });
   await expect(panel.getByTestId("message-file")).toHaveCount(1);
+  await expect(panel.getByTestId("message-leaving")).toHaveCount(0);
+  const leaving = await page.evaluate(() => (window as unknown as { leaving: string[] }).leaving);
+  expect(leaving.some((text) => text.includes("data.json") && text.includes("see-attachments"))).toBe(true);
   await panel.getByTestId("message-file-preview").click();
   await expect(panel.getByTestId("message-file-preview-text")).toContainText('"hello": "world"', { timeout: UI_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
@@ -226,4 +238,32 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await expect(banner).toHaveCount(0);
   await expect(panel.getByRole("log").getByText("echo Sent early", { exact: true })).toHaveCount(1);
   await shot(page, "7-answered");
+
+  // That machine is gone and does not wake: the message shows at once with its agent at work, then says it
+  // was not sent. It can be tried again, or taken back to be changed, in front of what was typed since.
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, held: "hours" });
+  await box.stop();
+  await panel.getByTestId("composer-input").fill("echo Into the void");
+  await panel.getByTestId("composer-send").click();
+  const leaving = panel.getByTestId("message-leaving");
+  await expect(leaving).toContainText("echo Into the void", { timeout: 1_000 });
+  await expect(panel.getByTestId("turn-activity")).toContainText("Thinking", { timeout: 1_000 });
+  await shot(page, "8-thinking");
+  const failed = leaving.getByTestId("message-not-sent");
+  await expect(failed).toContainText("Not sent.", { timeout: HOST_MS });
+  await expect(panel.getByTestId("turn-running")).toHaveCount(0);
+  await shot(page, "9-not-sent");
+  await failed.getByTestId("message-not-sent-retry").click();
+  await expect(panel.getByTestId("turn-running")).toHaveCount(1);
+  await expect(failed).toContainText("Not sent.", { timeout: HOST_MS });
+  // Closed and opened again: another composer takes it back.
+  await page.getByTestId("dock-tab-close").filter({ visible: true }).first().click();
+  await expect(page.getByTestId("message-not-sent")).toHaveCount(0);
+  await page.getByTestId("thread-row").filter({ hasText: "echo Sent early" }).first().click();
+  await expect(failed).toContainText("Not sent.", { timeout: UI_MS });
+  await panel.getByTestId("composer-input").fill("typed since");
+  await failed.getByTestId("message-not-sent-edit").click();
+  await expect(leaving).toHaveCount(0);
+  await expect(panel.getByTestId("composer-input")).toHaveValue("echo Into the void\n\ntyped since");
 });

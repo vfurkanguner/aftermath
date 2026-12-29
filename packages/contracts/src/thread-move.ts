@@ -617,6 +617,8 @@ export const ThreadMoveRpcs = RpcGroup.make(
       attachmentIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_ATTACHMENTS_PER_MESSAGE))),
       /** Held back there until then (ISO). */
       sendAt: Schema.optionalKey(Schema.String),
+      /** The message's own: sent again with it, it is said there once. */
+      key: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, ThreadMoveRefused, AttachmentRejected, DbError]),

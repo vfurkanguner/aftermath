@@ -934,6 +934,12 @@ moveTest("cloud: a thread there is used as one here: files, settings, commands a
   expect(Exit.isFailure(await Effect.runPromiseExit(A.moves.message("full", "only once")))).toBe(true);
   await Effect.runPromise(A.moves.message("full", "only once"));
   expect(C.sent.slice(before).map((s) => s.text)).toEqual(["only once"]);
+  // With a key of its own that holds after another message too.
+  loseAnswer = true;
+  expect(Exit.isFailure(await Effect.runPromiseExit(A.moves.message("full", "keyed", { key: "k1" })))).toBe(true);
+  await Effect.runPromise(A.moves.message("full", "in between", { key: "k2" }));
+  await Effect.runPromise(A.moves.message("full", "keyed", { key: "k1" }));
+  expect(C.sent.slice(before).map((s) => s.text)).toEqual(["only once", "keyed", "in between"]);
 
   // Left in the queue here: one with a file that is gone stays, and is this machine's to take back; the next goes.
   await Effect.runPromise(A.sql`INSERT INTO queued_messages (id, thread_id, position, text, attachments, actor, actor_is_owner, created_at) VALUES

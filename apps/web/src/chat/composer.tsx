@@ -10,6 +10,7 @@ import {
   type PermissionMode,
   type QueuedMessage,
   effortFor,
+  MAX_ATTACHMENTS_PER_MESSAGE,
 } from "@aftermath/contracts";
 import { CommandMenu, commandOptionId, commandTone } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
@@ -88,7 +89,7 @@ import {
 } from "@/data/store";
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { HistoryBanner } from "./history-banner";
-import { getQuote, setQuote, useQuote, withQuote } from "./quote";
+import { getQuote, setQuote, splitQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
 import { ThereChip } from "./there-chip";
 import type { There } from "./thread-move";
@@ -97,7 +98,8 @@ import { TURN_SCROLL_CLASS } from "./turn-list";
 import { AttachmentTray } from "./attachment-tray";
 import { liftSentText } from "./sent-text-motion";
 import { swapIn } from "@/motion/small-motion";
-import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
+import { pushNoticeToast } from "@/board/toast-store";
+import { secretWarning, TRAY_FULL_ERROR, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
 import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
@@ -115,6 +117,8 @@ import { DictationButton, DictationErrorHeader, DictationHeader, LiveWords, useD
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-mode";
 import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
+import { addLeaving, markLeaving, removeLeaving, useLeaving } from "./leaving";
+import { sendLeaving } from "./leaving-send";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 import { Icon } from "@/components/ui/icon";
@@ -492,6 +496,7 @@ export function Composer({
   const noProject = place.send === "away";
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
+  const leaving = useLeaving(target.kind === "thread" ? target.threadId : null);
   const switchesTo = threadMeta?.switchesTo;
   const pending: PendingSwitch | null =
     target.kind !== "thread"
@@ -545,9 +550,10 @@ export function Composer({
   }, [queue, queueThreadId]);
 
   // Text typed during the send wins; tags of files attached during it alone do not, they follow.
-  const restore = (words: string) => {
+  // `both`: it was on its way for long, so it comes back in front of what was typed since.
+  const restore = (words: string, both = false) => {
     const body = book.collapse(words);
-    setText((t) => (t === "" ? body : onlyTags(book.expand(t)) ? `${body} ${t.trimStart()}` : t));
+    setText((t) => (t === "" ? body : onlyTags(book.expand(t)) ? `${body} ${t.trimStart()}` : both ? `${body}\n\n${t}` : t));
   };
 
   /** The input's last selection while it had focus; `null` until it ever had one. */
@@ -941,7 +947,7 @@ export function Composer({
     if (quoted !== null && target.kind === "thread") setQuote(target.threadId, null);
     const putBack = (): void => {
       if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
-      restore(compacted.text);
+      restore(compacted.text, target.kind === "thread" && target.there !== undefined);
     };
     const attachmentIds = tray.readyIds;
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
@@ -993,17 +999,29 @@ export function Composer({
         target.onThreadCreated(result.threadId, result.projectId);
       }
     } else if (target.there !== undefined) {
+      // Seen at once: getting there takes a moment, longer when that machine has to wake.
+      const { threadId } = target;
+      const onItsWay = addLeaving(threadId, {
+        text: sent,
+        attachments: held.flatMap((item) => (item.attachmentId === null ? [] : [{ id: item.attachmentId, kind: item.kind, name: item.name, size: item.size }])),
+        queued: running,
+        turnsBefore: turnCount(threadId),
+        queueBefore: queue.map((q) => q.id),
+        sameBefore: queue.filter((q) => q.text === sent).length,
+      });
+      if (!running) announceMessageSent(threadId);
       // The agent picked on the chip goes there first.
-      if (pending !== null && switchesTo === undefined && !(await applySwitch(pending))) {
+      const switched = pending === null || switchesTo !== undefined || (await applySwitch(pending));
+      const went = switched ? await sendLeaving(threadId, onItsWay) : "refused";
+      // Back here as it was, a refused file marked. One that did not get there stays in the chat, with why.
+      if (went === "refused" && mounted.current) {
+        removeLeaving(threadId, [onItsWay]);
         putBack();
-        failed(target.threadId);
+        failed(threadId);
         return;
       }
-      if (await sendThere(target.threadId, sent, attachmentIds)) tray.release(held);
-      else {
-        putBack();
-        failed(target.threadId);
-      }
+      if (!switched) markLeaving(threadId, onItsWay, { reason: "The agent could not be switched." });
+      tray.release(held);
     } else if (running) {
       // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
       // comes when the server actually sends it (see `announceQueuedSends`).
@@ -1118,6 +1136,31 @@ export function Composer({
       return joined;
     });
   };
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Edit on a message that was not sent: back here in front of what was typed since, its files with new
+  // numbers. Whichever composer the thread has by then takes it.
+  const wanted = leaving.find((m) => m.failed?.edit === true);
+  useEffect(() => {
+    if (wanted?.failed === undefined || target.kind !== "thread") return;
+    // Both sets of files do not fit: it stays where it is, with its own.
+    if (wanted.attachments.length > 0 && tray.items.length + wanted.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      markLeaving(target.threadId, wanted.id, { reason: wanted.failed.reason });
+      pushNoticeToast(TRAY_FULL_ERROR);
+      return;
+    }
+    if (!removeLeaving(target.threadId, [wanted.id])) return;
+    const { quote, text: words } = getQuote(target.threadId) === null ? splitQuote(wanted.text) : { quote: null, text: wanted.text };
+    if (quote !== null) setQuote(target.threadId, quote);
+    restore(renameTags(words, tray.adopt(wanted.attachments.map((a) => ({ ...a, kind: a.kind ?? "file" })))), true);
+    reveal(false);
+  }, [wanted]);
 
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -1327,6 +1370,7 @@ export function Composer({
         <QueuedMessages
           threadId={target.threadId}
           queue={queue}
+          leaving={leaving}
           paused={threadMeta?.queuePaused}
           resumesAt={threadMeta?.queueResumesAt}
           canCutIn={running && threadMeta !== undefined && threadMeta.card === undefined}

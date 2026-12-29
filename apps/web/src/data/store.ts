@@ -512,7 +512,7 @@ export const send = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  if (worksThere(threadId)) return sendThere(threadId, text, attachmentIds);
+  if (isWorkingThere(threadId)) return sentThere(sendThere(threadId, text, attachmentIds));
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
@@ -525,17 +525,44 @@ export const send = async (
 };
 
 /** The thread works on another machine: nothing said to its copy here would ever be read. */
-const worksThere = (threadId: string): boolean => getThreadMeta(threadId)?.move?.state === "moved";
+export const isWorkingThere = (threadId: string): boolean => getThreadMeta(threadId)?.move?.state === "moved";
 
-/** A message for a thread that works on another machine: it goes there. True once it did. */
-export const sendThere = async (threadId: string, text: string, attachmentIds: string[] = [], sendAt?: string): Promise<boolean> => {
+/** `reason`: why not, in the person's words; null when a file was refused (`takeSendRejection`). */
+export type SentThere = { readonly ok: true } | { readonly ok: false; readonly reason: string | null };
+/** For a caller with no place of its own for the reason. */
+const sentThere = async (sent: Promise<SentThere>): Promise<boolean> => {
+  const r = await sent;
+  if (!r.ok && r.reason !== null) pushNoticeToast(r.reason);
+  return r.ok;
+};
+interface ThereExtras {
+  readonly sendAt?: string | undefined;
+  /** The message's own: sent again with it, it is said once. */
+  readonly key?: string | undefined;
+}
+/** A message for a thread that works on another machine: it goes there. */
+export const sendThere = (threadId: string, text: string, attachmentIds: string[] = [], extras: ThereExtras = {}): Promise<SentThere> => {
+  // One after another: two sent while that machine wakes arrive in the order they were written. One
+  // that waited behind a message that was not sent is not either: it may lean on it.
+  const sent = (lastThere.get(threadId) ?? Promise.resolve(SENT)).then((before) => (before.ok ? sendOneThere(threadId, text, attachmentIds, extras) : { ok: false as const, reason: before.reason ?? BEHIND }));
+  const last = sent.catch(() => SENT);
+  lastThere.set(threadId, last);
+  void last.then(() => {
+    if (lastThere.get(threadId) === last) lastThere.delete(threadId);
+  });
+  return sent;
+};
+const SENT: SentThere = { ok: true };
+const BEHIND = "The message before it was not sent.";
+const lastThere = new Map<string, Promise<SentThere>>();
+const sendOneThere = async (threadId: string, text: string, attachmentIds: string[], { sendAt, key }: ThereExtras): Promise<SentThere> => {
   rejections.delete(threadId);
-  const r = await call((c) => c.MessageMovedThread({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
-  if (r.ok) return true;
+  const r = await call((c) => c.MessageMovedThread({ threadId, text, ...withAttachments(attachmentIds), ...(key === undefined ? {} : { key }), ...(sendAt === undefined ? {} : { sendAt }) }));
+  if (r.ok) return { ok: true };
+  if (tagOf(r.error) !== "AttachmentRejected") return { ok: false, reason: refusalOf(r.error) };
   // A file it did not take is marked in the composer, as here.
-  if (tagOf(r.error) === "AttachmentRejected") fail("Could not send message", r.error, threadId);
-  else pushNoticeToast(refusalOf(r.error));
-  return false;
+  fail("Could not send message", r.error, threadId);
+  return { ok: false, reason: null };
 };
 /** Stops what a thread does on another machine. */
 export const stopThere = async (threadId: string): Promise<void> => {
@@ -556,7 +583,7 @@ export const queueMessage = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  if (worksThere(threadId)) return sendThere(threadId, text, attachmentIds, sendAt);
+  if (isWorkingThere(threadId)) return sentThere(sendThere(threadId, text, attachmentIds, { sendAt }));
   const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
@@ -652,7 +679,7 @@ export const sumUpThread = async (threadId: string): Promise<void> => {
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {
-  if (worksThere(threadId)) return stopThere(threadId);
+  if (isWorkingThere(threadId)) return stopThere(threadId);
   const r = await call((c) => c.InterruptTurn({ threadId }));
   if (!r.ok) fail("Could not stop", r.error);
 };
@@ -690,7 +717,7 @@ export const respond = async (
     ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
   };
   // It asks on another machine: the answer goes there. Its card stays until it arrived (what was typed is kept when it did not).
-  if (worksThere(threadId)) {
+  if (isWorkingThere(threadId)) {
     const there = await call((c) => c.AnswerMovedThread(payload));
     if (there.ok) set({ answeredThere: [...state.answeredThere, requestId] });
     else pushNoticeToast(refusalOf(there.error));

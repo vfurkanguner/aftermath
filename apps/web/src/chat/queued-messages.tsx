@@ -1,6 +1,8 @@
 import { type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
+import { arrivedOf, type Leaving } from "./leaving";
+import { LeavingFailed } from "./leaving-failed";
 import { StoredThumb } from "./attachment-thumb";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -51,6 +53,7 @@ const UP_NEXT_LABEL = "Up next, sent when this turn ends";
 export function QueuedMessages({
   threadId,
   queue,
+  leaving,
   paused,
   resumesAt,
   canCutIn,
@@ -59,6 +62,8 @@ export function QueuedMessages({
 }: {
   threadId: string;
   queue: ReadonlyArray<QueuedMessage>;
+  /** On their way to the queue of the machine that has the thread. */
+  leaving: ReadonlyArray<Leaving>;
   paused: QueuePauseReason | undefined;
   /** The queue waits until then (ISO). */
   resumesAt: string | undefined;
@@ -66,7 +71,9 @@ export function QueuedMessages({
   onEdit: (message: QueuedMessage) => void;
   onRemove: (message: QueuedMessage) => void;
 }) {
-  if (queue.length === 0) return null;
+  const arrived = arrivedOf(leaving, [], queue);
+  const coming = leaving.filter((m) => m.queued && !arrived.some((a) => a.id === m.id));
+  if (queue.length === 0 && coming.length === 0) return null;
   return (
     <section
       data-testid="queued-messages"
@@ -161,6 +168,20 @@ export function QueuedMessages({
             </li>
           );
         })}
+        {coming.map((message, index) => (
+          <li key={message.id} data-testid="queued-message-leaving" className="flex h-10 items-center gap-2.5 px-3.5 text-ui-base text-text">
+            <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
+              {queue.length + index + 1}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{preview(withoutNoteMarker(message.text)) || EMPTY_TEXT}</span>
+            {message.failed === undefined ? null : (
+              <div role="alert" title={message.failed.reason} className="-mr-2 flex shrink-0 items-center text-ui-sm text-danger-text">
+                <span className="pr-1">Not sent</span>
+                <LeavingFailed threadId={threadId} message={message} />
+              </div>
+            )}
+          </li>
+        ))}
       </ol>
     </section>
   );

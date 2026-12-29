@@ -250,7 +250,8 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
   const others = useOtherAccounts(threadId, id);
   const goOn = useContinueWith(threadId);
   const picked = others.find((a) => a.id === chosen) ?? others[0];
-  const agent = useAgents().find((a) => a.id === thread?.agent)?.label ?? "the agent";
+  const agentLabel = useAgents().find((a) => a.id === thread?.agent)?.label;
+  const agent = agentLabel ?? "the agent";
   /** Signed out on the machine the thread works on: this Mac's own sign-in says nothing about it. */
   const there = thread?.move?.peer?.hostId ?? null;
   const signedIn = there !== null || accounts?.find((a) => a.id === id)?.status === "ok";
@@ -270,7 +271,7 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
         testId="turn-error"
         kind="failed"
         reason={turn.failureReason ?? undefined}
-        title={`${nameOf(accounts, id)} is signed out`}
+        title={there !== null ? `${agentLabel ?? "The agent"} is signed out on ${thread?.move?.peer?.name ?? "that machine"}` : `${nameOf(accounts, id)} is signed out`}
         text={`Sign in again and ${agent} goes on ${done === 0 ? "from here" : `from step ${done + 1}`}. Nothing is lost.`}
         below={choosing && picked !== undefined ? <AccountChoices threadId={threadId} accounts={others} picked={picked.id} onPick={setChosen} /> : null}
       >
