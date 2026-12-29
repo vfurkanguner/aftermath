@@ -1199,6 +1199,7 @@ export const startServer = (
     const links = yield* Layer.buildWithScope(
       linkManagerLayer({
         mayDial: cloudGate.mayDial,
+        waking: cloudGate.waking,
         sealer: opts.secrets?.sealer,
         // AFT-546: away from the LAN and the tailnet, the host's relay room (with this account's tickets).
         // AFT-551: a direct path through the NATs first, when the room offers signalling.

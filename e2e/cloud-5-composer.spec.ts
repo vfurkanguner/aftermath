@@ -277,6 +277,17 @@ test("cloud5-composer-send-while-it-starts", async () => {
   await failed.getByTestId("message-not-sent-edit").click();
   await expect(leaving).toHaveCount(0);
   await expect(panel.getByTestId("composer-input")).toHaveValue("echo Into the void\n\ntyped since");
+
+  // Asleep, with hours again: it is woken as the next message is written, before it is sent.
+  issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, state: "asleep", held: undefined });
+  const wakes = issuer.cloudWakes().length;
+  await expect(async () => {
+    await panel.getByTestId("composer-input").fill("");
+    await panel.getByTestId("composer-input").fill("echo Wake up while I write");
+    expect(issuer.cloudWakes().slice(wakes)).toEqual([host.hostId]);
+  }).toPass({ timeout: HOST_MS });
+  await panel.getByTestId("composer-input").fill("echo Wake up while I write this");
+  expect(issuer.cloudWakes().slice(wakes)).toEqual([host.hostId]);
 });
 
 test("cloud5-composer-cancel-while-it-starts", async () => {

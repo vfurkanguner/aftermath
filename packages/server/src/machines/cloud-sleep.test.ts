@@ -10,7 +10,7 @@ import { afterEach, describe, expect, test } from "vite-plus/test";
 import { cloudHostOf, type CloudHostRow } from "../auth/account-client.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { CLOUD_EVERY_MS, makeCloudGate } from "./cloud-gate.js";
+import { CLOUD_EVERY_MS, CLOUD_WAKING_EVERY_MS, makeCloudGate } from "./cloud-gate.js";
 import { makeMachinesService } from "./machines-service.js";
 
 /*
@@ -145,6 +145,39 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
     expect(t.control.reads).toBe(reads);
     t.advance(CLOUD_EVERY_MS);
     expect(await t.gate.mayDial(HOST_ID)).toBe(true);
+  });
+
+  test("while a host starts the control plane is read every 2 s, so it is dialed as soon as it is up; not for good", async () => {
+    const t = await setup();
+    await Effect.runPromise(t.service.wake(HOST_ID));
+    expect(t.gate.waking(HOST_ID)).toBe(true);
+    expect(t.gate.waking("some-mac-host")).toBe(false);
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    expect(await t.gate.mayDial(HOST_ID)).toBe(false);
+    t.control.state = row("running");
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    expect(await t.gate.mayDial(HOST_ID)).toBe(true);
+    expect(t.gate.waking(HOST_ID)).toBe(false);
+    // Up: back to the slow pace.
+    const reads = t.control.reads;
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    await t.gate.mayDial(HOST_ID);
+    expect(t.control.reads).toBe(reads);
+    // One that never comes up is not asked about like that for ever.
+    await Effect.runPromise(t.service.wake(HOST_ID));
+    t.advance(10 * 60_000);
+    expect(t.gate.waking(HOST_ID)).toBe(false);
+  });
+
+  test("a read begun before a wake does not undo it", async () => {
+    let answer: (rows: CloudHostRow[]) => void = () => undefined;
+    const gate = makeCloudGate({ read: () => new Promise((ok) => (answer = ok)), now: () => 0 });
+    const reading = gate.hosts();
+    gate.update(row("waking"));
+    answer([row("asleep")]);
+    await reading;
+    expect(gate.known().get(HOST_ID)?.state).toBe("waking");
+    expect(gate.waking(HOST_ID)).toBe(true);
   });
 
   test("an unreadable control plane keeps the last view (a sleeping host stays held back)", async () => {

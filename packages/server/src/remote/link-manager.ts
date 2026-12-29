@@ -112,6 +112,7 @@ const HOST_ROUTES_REQUEST_ID = "3";
 /** Cloud 2: the host's memory, disk and load (`GetHostHealth`), asked when online and every `LINK_HEALTH_MS`. */
 const HOST_HEALTH_REQUEST_ID = "4";
 export const LINK_HEALTH_MS = 30 * 1000;
+const LINK_WAKING_MS = 1000;
 /** AFT-627: what the host can run (`GetHostCapabilities`), asked when online and every `CAPABILITIES_REFRESH_MS`. */
 const HOST_CAPABILITIES_REQUEST_ID = "5";
 /** `HostLink.request`'s ids count up from here. */
@@ -374,6 +375,8 @@ export interface LinkManagerConfig {
    * the link stays `reconnecting` until it is woken.
    */
   readonly mayDial?: ((hostId: string) => Promise<boolean>) | undefined;
+  /** That host is starting: `mayDial` is asked again every `LINK_WAKING_MS`. */
+  readonly waking?: ((hostId: string) => boolean) | undefined;
   /**
    * AFT-546: whether the host's relay room is tried, after every other route (this Mac is signed
    * in, so its dialer can get relay tickets). Read at each dial: signing in or out takes effect on
@@ -853,6 +856,12 @@ const makeLink = (
         attempt = 0;
         failed = 0;
         setHint(undefined);
+      }
+      // Starting: nothing was dialed, so nothing failed, and the first dials once it is up come quickly.
+      if (!outcome.wasOnline && config.waking?.(row.hostId) === true) {
+        attempt = 0;
+        await wait(LINK_WAKING_MS);
+        continue;
       }
       // A clock difference is not a host that went away: it never counts toward the reset hint.
       if (outcome.skew !== true) failed += 1;

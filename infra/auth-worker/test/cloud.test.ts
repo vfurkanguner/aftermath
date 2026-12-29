@@ -130,6 +130,18 @@ describe("cloud hosts: lifecycle", () => {
     expect((await t.host(host.hostId)).state).toBe("running");
   });
 
+  it("two wakes at once make one server", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    const answers = await Promise.all([1, 2, 3].map(() => t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")));
+    for (const a of answers) expect(((await a.json()) as { host: Host }).host.state).toBe("waking");
+    expect(t.fake.calls.filter((c) => c.op === "start")).toHaveLength(1);
+    await awake(t);
+    expect((await t.host(host.hostId)).state).toBe("running");
+  });
+
   it("a provider that bills every started hour in full: idle, it sleeps near the end of the hour already paid; asked to, at once", async () => {
     const t = await world({ billedUnitS: 3600 });
     const { host } = await t.create();

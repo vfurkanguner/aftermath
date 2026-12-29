@@ -22,6 +22,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ApprovalStack } from "./pending-approvals";
 import { ThreadEmpty } from "./thread-empty";
 import { TurnRunning } from "./turn-chrome";
+import { sleeperOf } from "./wake-early";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design). The move starts under the
@@ -114,6 +115,8 @@ export interface There {
   readonly cloud: boolean;
   readonly working: boolean;
   readonly bringing: boolean;
+  /** Its id while it is a cloud host asleep: writing to it wakes it. */
+  readonly sleeper: string | null;
   /** It has not begun there: nothing can be sent or changed yet. */
   readonly waiting: boolean;
   readonly onBringBack: () => void;
@@ -148,9 +151,10 @@ export function useCancelStart(thread: Thread | undefined): (() => void) | null 
 
 /** What a machine is called where a thread runs on it: a cloud host is Aftermath Cloud. */
 const placeOf = (machines: ReturnType<typeof useMachines>, hostId: string | null, name: string) => {
-  const kind = machines?.find((m) => m.id === hostId)?.kind;
+  const machine = machines?.find((m) => m.id === hostId);
+  const kind = machine?.kind;
   const cloud = kind !== "server" && kind !== "mac";
-  return { cloud, name: cloud ? MOVE_COPY.picker.cloud : name };
+  return { cloud, name: cloud ? MOVE_COPY.picker.cloud : name, sleeper: sleeperOf(machine) };
 };
 
 /** A thread with no turn here yet: its first message, and under it what it waits for on the machine it starts on. */

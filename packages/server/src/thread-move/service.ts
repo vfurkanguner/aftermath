@@ -117,6 +117,9 @@ const WAKE_CHECK_MS = 10_000;
 /** A first message waits longer: for its host to be made, and its agent to be signed in there. */
 const START_WAIT = "24 hours";
 const START_POLL_MS = 5_000;
+/** A host that is starting is tried again this soon (each try waits for its link itself), for as long as a start takes. */
+const STARTING_POLL_MS = 1_000;
+const STARTING_MS = 10 * 60_000;
 /** A sleeping cloud host is woken to bring finished work back at most this often. */
 const WAKE_EVERY_MS = 6 * 60 * 60_000;
 /** One upload request's bytes (well inside the LAN app's per-request time on a slow link). */
@@ -363,7 +366,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       });
 
     /** The peer's HTTP, waiting (with backoff) while the link is down; fails when unpaired. */
-    const peerOf = (hostId: string): Effect.Effect<PeerHttp, NotFound, Scope.Scope> =>
+    const peerOf = (hostId: string, maxWaitMs = BACKOFF_MAX_MS): Effect.Effect<PeerHttp, NotFound, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.gen(function* () {
           let wait = BACKOFF_START_MS;
@@ -371,7 +374,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             const p = yield* config.peer(hostId);
             if (p !== null) return p;
             yield* sleep(wait);
-            wait = Math.min(wait * 2, BACKOFF_MAX_MS);
+            wait = Math.min(wait * 2, maxWaitMs);
           }
         }),
         (p) => Effect.sync(p.release),
@@ -973,6 +976,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const hostReady = (moveId: string, hostId: string, threadId: string | null): Effect.Effect<PeerHttp, never, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.gen(function* () {
+          const began = now();
           for (;;) {
             // Not paired yet: a cloud host just made is, as soon as it answers.
             const p = yield* config.peer(hostId).pipe(Effect.orElseSucceed(() => null));
@@ -987,7 +991,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               waiting.set(moveId, waits);
               yield* publish;
             }
-            yield* sleep(START_POLL_MS);
+            yield* sleep(waits === "host" && now() - began < STARTING_MS ? STARTING_POLL_MS : START_POLL_MS);
           }
         }).pipe(Effect.onExit(() => Effect.sync(() => waiting.delete(moveId)))),
         (p) => Effect.sync(p.release),
@@ -1012,7 +1016,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             ? hostReady(moveId, hostId, claimed.threadId).pipe(Effect.timeoutOption(START_WAIT))
             : start === null || claimed.manifest !== null
               ? Effect.map(peerOf(hostId), Option.some)
-              : peerOf(hostId).pipe(Effect.timeoutOption(HOST_WAIT));
+              : peerOf(hostId, STARTING_POLL_MS).pipe(Effect.timeoutOption(HOST_WAIT));
           if (Option.isNone(waited)) return yield* giveUp("offline");
           const peer = waited.value;
           if (claimed.state === "moving" && claimed.manifest === null) {
@@ -1309,7 +1313,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                 while (!(yield* wakeFailed(hostId)));
                 return yield* Effect.fail(refused("no-wake"));
               });
-        const woken = yield* peerOf(hostId).pipe(Effect.raceFirst(gaveUp), Effect.timeoutOption(WAKE_WAIT));
+        const woken = yield* peerOf(hostId, STARTING_POLL_MS).pipe(Effect.raceFirst(gaveUp), Effect.timeoutOption(WAKE_WAIT));
         return Option.isNone(woken) ? yield* Effect.fail(refused("offline")) : woken.value;
       });
 

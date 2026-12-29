@@ -282,7 +282,15 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   await countHours(ctx.env, row.id, row.state_at, true);
   await countAsleep(db, row, ctx.nowS);
   // The image now, not once the server is made: that write is lost when the runtime cuts the wake off.
-  await setState(db, row.id, "waking", null, ctx.nowS, ", image = ?, last_active_at = ?, server_started_at = ?, server_size = size, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [img, ctx.nowS, ctx.nowS]);
+  // Only one of two wakes at once makes the server: the other's would fail, and its cleanup delete the first's.
+  const claimed = await db
+    .prepare(
+      `UPDATE cloud_hosts SET state = 'waking', state_detail = NULL, state_at = ?, image = ?, last_active_at = ?, server_started_at = ?, server_size = size,
+       asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL WHERE id = ? AND state IN ('asleep', 'wake_failed')`,
+    )
+    .bind(ctx.nowS, img, ctx.nowS, ctx.nowS, row.id)
+    .run();
+  if (claimed.meta.changes === 0) return;
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 

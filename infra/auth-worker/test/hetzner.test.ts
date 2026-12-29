@@ -72,7 +72,7 @@ describe("Hetzner Cloud: a host is a volume, an address and (while awake) a serv
     const made = await t.provider.create(t.spec);
     expect(made.publicHost).toMatch(/^203-0-113-\d+\.sslip\.io$/);
     const server = [...t.api.servers.values()][0]!;
-    expect(server.user_data).toContain(`--from '${made.publicHost}' --to aftermath:8443\n`);
+    expect(server.user_data).toContain(`--from '${made.publicHost}' --to aftermath:8443 &\n`);
     // A bare IP: Caddy's internal certificate.
     const bare = setup();
     await bare.provider.create(bare.spec);
@@ -223,6 +223,17 @@ describe("the boot script", () => {
     expect(script).toContain("systemctl disable --now ssh.socket ssh.service");
     expect(script).toContain("docker image inspect 'img:1' >/dev/null 2>&1 || docker pull 'img:1'");
     expect(spawnSync("bash", ["-n"], { input: script, encoding: "utf8" })).toMatchObject({ status: 0, stderr: "" });
+  });
+
+  it("starts Caddy beside the image's pull, and still fails when Caddy does not start", () => {
+    const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {} });
+    const lines = script.split("\n");
+    const caddy = lines.findIndex((l) => l.startsWith("docker run -d --name caddy "));
+    expect(lines[caddy]).toMatch(/ --to aftermath:8443 &$/);
+    expect(lines[caddy + 1]).toBe("CADDY=$!");
+    expect(caddy).toBeLessThan(lines.findIndex((l) => l.includes("docker pull 'img:1'")));
+    expect(caddy).toBeGreaterThan(lines.findLastIndex((l) => l.includes("iptables -I DOCKER-USER")));
+    expect(lines).toContain('wait "$CADDY"');
   });
 
   it("mounts the volume at every boot and starts Docker only once it is mounted", () => {

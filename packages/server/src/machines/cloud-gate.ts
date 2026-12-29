@@ -12,6 +12,9 @@ import type { CloudHostRow } from "../auth/account-client.js";
 
 /** The control plane is read at most this often (it is the Worker, never the host). */
 export const CLOUD_EVERY_MS = 15 * 1000;
+/** While a host starts, so it is dialed as soon as it is up; not for one that never comes up. */
+export const CLOUD_WAKING_EVERY_MS = 2 * 1000;
+const WAKING_MAX_MS = 10 * 60 * 1000;
 
 export interface CloudGate {
   /** The control plane's view, read again when older than `CLOUD_EVERY_MS` (or `force`). */
@@ -20,6 +23,8 @@ export interface CloudGate {
   readonly known: () => ReadonlyMap<string, CloudHostRow>;
   /** False for a cloud host the control plane reports not running: do not dial it. */
   readonly mayDial: (hostId: string) => Promise<boolean>;
+  /** That host is starting, as last read: worth asking `mayDial` again soon. */
+  readonly waking: (hostId: string) => boolean;
   /** A fresh state for one host (after a wake). */
   readonly update: (row: CloudHostRow) => void;
 }
@@ -29,15 +34,28 @@ export const makeCloudGate = (opts: { readonly read: () => Promise<readonly Clou
   let view = new Map<string, CloudHostRow>();
   let at: number | undefined;
   let reading: Promise<ReadonlyMap<string, CloudHostRow>> | undefined;
+  /** Grows with each `update`: a read begun before one is older than it. */
+  let updates = 0;
+  /** Since when each starting host has been seen to. */
+  const since = new Map<string, number>();
+  const see = (next: Map<string, CloudHostRow>) => {
+    view = next;
+    for (const id of since.keys()) if (next.get(id)?.state !== "waking") since.delete(id);
+    for (const [id, row] of next) if (row.state === "waking" && !since.has(id)) since.set(id, now());
+  };
+  const waking = (hostId: string) => now() - (since.get(hostId) ?? Number.NEGATIVE_INFINITY) < WAKING_MAX_MS;
+  const every = () => ([...since.keys()].some(waking) ? CLOUD_WAKING_EVERY_MS : CLOUD_EVERY_MS);
 
   const hosts = (force = false): Promise<ReadonlyMap<string, CloudHostRow>> => {
-    if (!force && at !== undefined && now() - at < CLOUD_EVERY_MS) return Promise.resolve(view);
+    if (!force && at !== undefined && now() - at < every()) return Promise.resolve(view);
+    const before = updates;
     reading ??= opts
       .read()
       .catch(() => undefined)
       .then((rows) => {
         // Unreadable: keep the last view (a sleeping host stays asleep until we hear otherwise).
-        if (rows !== undefined) view = new Map(rows.map((r) => [r.hostId, r]));
+        if (updates !== before) return view;
+        if (rows !== undefined) see(new Map(rows.map((r) => [r.hostId, r])));
         at = now();
         return view;
       })
@@ -50,12 +68,14 @@ export const makeCloudGate = (opts: { readonly read: () => Promise<readonly Clou
   return {
     hosts,
     known: () => view,
+    waking,
     mayDial: async (hostId) => {
       const row = (await hosts()).get(hostId);
       return row === undefined || row.state === "running";
     },
     update: (row) => {
-      view = new Map(view).set(row.hostId, row);
+      updates += 1;
+      see(new Map(view).set(row.hostId, row));
     },
   };
 };

@@ -119,6 +119,7 @@ import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-
 import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
 import { addLeaving, markLeaving, removeLeaving, useLeaving } from "./leaving";
 import { sendLeaving } from "./leaving-send";
+import { earlyWaker, sleeperOf } from "./wake-early";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 import { Icon } from "@/components/ui/icon";
@@ -496,6 +497,8 @@ export function Composer({
   // begun there yet (its first message says so): what is typed waits here.
   const waitsThere = target.kind === "thread" && target.there?.waiting === true;
   const noProject = place.send === "away" || waitsThere;
+  const sleeper = target.kind === "thread" ? (target.there?.sleeper ?? null) : place.send === "there" ? sleeperOf(place.machine) : null;
+  const [wakeEarly] = useState(() => earlyWaker());
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
   const leaving = useLeaving(target.kind === "thread" ? target.threadId : null);
@@ -1511,6 +1514,7 @@ export function Composer({
                 caret.current = { start: left.caret, end: left.text === input.value ? input.selectionEnd : left.caret };
                 setWalk(null);
                 setText(left.text);
+                wakeEarly(sleeper, text, left.text);
               }}
               onSelect={(e) => {
                 // The words land where the caret was when the dictation began.

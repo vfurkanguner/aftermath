@@ -159,7 +159,7 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     "if [ ! -e /swapfile ]; then fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap -q /swapfile && swapon /swapfile || true; fi",
     `DEV=/dev/disk/by-id/scsi-0HC_Volume_${o.volumeId}`,
     "MNT=/mnt/aftermath",
-    'for i in $(seq 90); do [ -e "$DEV" ] && break; sleep 2; done',
+    'for i in $(seq 360); do [ -e "$DEV" ] && break; sleep 0.5; done',
     // A new volume has no filesystem yet: make one (never on a volume that has one).
     'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"',
     // Mounted at every boot (fstab), not only this once; `nofail` lets the server boot without it.
@@ -190,14 +190,17 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     // The server's own access token (the headless entry needs one): made once, kept on the volume.
     '[ -e "$SECRETS/token" ] || ( umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token" )',
     "docker network create aftermath >/dev/null 2>&1 || true",
+    // TLS in front (Let's Encrypt for the public name); its state lives on the volume too. Beside the
+    // image's pull, not after it: its certificate is ready by the time the server answers.
+    // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
+    // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
+    `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""} &`,
+    "CADDY=$!",
     // A baked OS image (`bake-image.sh`) already has it.
     `docker image inspect ${sq(o.image)} >/dev/null 2>&1 || docker pull ${sq(o.image)}`,
     `docker run -d --name aftermath --restart unless-stopped --network aftermath ${SANDBOX_FLAGS} -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
-    // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
-    // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
-    // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
     "systemctl enable --now aftermath-backup.timer",
-    `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""}`,
+    'wait "$CADDY"',
     "",
   ].join("\n");
 };
