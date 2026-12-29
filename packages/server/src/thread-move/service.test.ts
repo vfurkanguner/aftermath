@@ -587,6 +587,18 @@ test("an imported move is not cancelled on the target: only the source may undo 
   expect(Option.isSome(await run(B, Threads.get("t-imported")))).toBe(true);
 });
 
+test("a thread another machine fetches keeps this one awake, until no byte moved for a while", async () => {
+  const moveId = "1a2b3c4d-4b5a-4968-8776-655443322110";
+  const { threadId } = await worktreeChat("awake-a");
+  expect(await Effect.runPromise(A.moves.receiving)).toBe(false);
+  await run(A, Moves.insert({ moveId, direction: "out", mode: "pull", threadId, sourceThreadId: threadId, title: "Awake", peer: { name: "B", hostId: null }, state: "moving", bytesTotal: 0, manifest: null, now: Date.now() }));
+  expect(await Effect.runPromise(A.moves.receiving)).toBe(true);
+  await run(A, Moves.update(moveId, "out", {}, Date.now() - 11 * 60_000));
+  expect(await Effect.runPromise(A.moves.receiving)).toBe(false);
+  await run(A, Moves.update(moveId, "out", { state: "aborted" }, Date.now()));
+  expect(await Effect.runPromise(A.moves.receiving)).toBe(false);
+});
+
 test("a busy thread is refused and nothing changes on either side", async () => {
   const { threadId } = await worktreeChat("busy-a");
   A.busy.add(threadId);

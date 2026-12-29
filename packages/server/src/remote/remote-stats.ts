@@ -36,6 +36,13 @@ export const remoteCallClosed = (now: number = Date.now()): void => {
   liveCalls = Math.max(0, liveCalls - 1);
   lastCallAt = now;
 };
+/**
+ * On what a paired Mac's link asks by itself (its health, its workspace, for as long as the link is
+ * up): no sign of a person, or a host whose thread a Mac follows would never sleep.
+ */
+export const BACKGROUND_CALL: ReadonlyArray<readonly [string, string]> = [["aftermath-background", "1"]];
+export const isBackgroundCall = (headers: Readonly<Record<string, string | undefined>>): boolean => headers[BACKGROUND_CALL[0]![0]] !== undefined;
+
 /** Remote calls live now, and when one last started or ended (ms; 0: never). */
 export const remotePresence = (): { readonly liveCalls: number; readonly lastCallAt: number } => ({ liveCalls, lastCallAt });
 

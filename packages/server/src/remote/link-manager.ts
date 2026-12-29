@@ -54,6 +54,7 @@ import { isDirectPath } from "./direct/punch.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { makeFailover } from "../machines/failover.js";
 import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
+import { BACKGROUND_CALL } from "./remote-stats.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
@@ -388,7 +389,7 @@ const NOISE_ANSWER_MAX = 1024;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const askCapabilities = (ws: WebSocket): void => {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_CAPABILITIES_REQUEST_ID, tag: "GetHostCapabilities", payload: {}, headers: [] }));
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_CAPABILITIES_REQUEST_ID, tag: "GetHostCapabilities", payload: {}, headers: BACKGROUND_CALL }));
 };
 /** `ms` spread by up to `RECONNECT_JITTER` either way. */
 const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
@@ -718,7 +719,7 @@ const makeLink = (
       let healthPoll: ReturnType<typeof setInterval> | undefined;
       let capabilitiesPoll: ReturnType<typeof setInterval> | undefined;
       const askHealth = () => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: [] }));
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: BACKGROUND_CALL }));
       };
       let dead: ReturnType<typeof setTimeout> | undefined;
       const alive = () => {
@@ -756,7 +757,7 @@ const makeLink = (
         pinger = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.ping();
         }, LINK_PING_MS);
-        ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: [] }));
+        ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: BACKGROUND_CALL }));
       });
       ws.on("message", (data) => {
         alive();
@@ -799,7 +800,7 @@ const makeLink = (
             // AFT-551: a relay route that punched through the NATs runs on the direct path: "Direct".
             via = route.kind === "relay" && isDirectPath(socket) ? "direct" : route.kind;
             setState("online");
-            ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
+            ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: BACKGROUND_CALL }));
             // Cloud 2: the Machines list's health notices for this host.
             askHealth();
             healthPoll = setInterval(askHealth, LINK_HEALTH_MS);
@@ -807,7 +808,7 @@ const makeLink = (
             askCapabilities(ws);
             capabilitiesPoll = setInterval(() => askCapabilities(ws), CAPABILITIES_REFRESH_MS);
             if (config.onHostActivity !== undefined)
-              ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
+              ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: BACKGROUND_CALL }));
           } else {
             ws.close(NORMAL_CLOSE);
             finish({ kind: "final", state: "version-mismatch" });

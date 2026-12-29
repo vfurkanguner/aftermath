@@ -196,7 +196,7 @@ export interface ThreadMoveShape {
   readonly cancel: (moveId: string, fromHost?: string) => Effect.Effect<void, NotFound>;
   readonly watch: Stream.Stream<ReadonlyArray<ThreadMoveView>>;
   readonly routes: MoveRoutes;
-  /** A thread is on its way in: a cloud host counts as in use until it is here. */
+  /** A thread is on its way in, or another machine fetches one from here: a cloud host counts as in use until it is done. */
   readonly receiving: Effect.Effect<boolean>;
   /** AFT-645: a paired host's agent sign-in, from here (a failure to reach it is a `failed` state). `threadId`: the account this chat would arrive on, not the default one. */
   readonly startSignIn: (hostId: string, agent: SignInAgent, threadId?: string) => Effect.Effect<RemoteSignIn, NotFound>;
@@ -1906,7 +1906,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       routes,
       receiving: Moves.list().pipe(
         withSql,
-        Effect.map((rows) => rows.some((r) => r.direction === "in" && (r.state === "fetching" || r.state === "imported") && now() - r.updatedAt < RECEIVING_MS)),
+        Effect.map((rows) => rows.some((r) => (r.direction === "in" ? r.state === "fetching" || r.state === "imported" : r.mode === "pull" && r.state === "moving") && now() - r.updatedAt < RECEIVING_MS)),
         Effect.catchCause(() => Effect.succeed(false)),
       ),
       startSignIn,

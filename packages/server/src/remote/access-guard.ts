@@ -17,7 +17,7 @@ import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
-import { recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
+import { isBackgroundCall, recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
 import { isHiddenFrom } from "../db/remote-grants.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
@@ -104,7 +104,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
       granted: (caller, projectId, need) => registry.isGranted(caller.accountId, caller.isOwner, projectId, need),
     };
 
-    return AccessGuard.of((handler, { rpc, payload }) =>
+    return AccessGuard.of((handler, { rpc, payload, headers }) =>
       Effect.gen(function* () {
         const caller = yield* Effect.serviceOption(Caller);
         if (Option.isNone(caller)) return yield* Effect.die(new Error(NO_CALLER));
@@ -133,7 +133,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
           Effect.scoped(
             Effect.gen(function* () {
               // Cloud 3: a person using this host remotely (the heartbeat's `active`).
-              yield* Effect.acquireRelease(Effect.sync(() => remoteCallOpened()), () => Effect.sync(() => remoteCallClosed()));
+              if (!isBackgroundCall(headers)) yield* Effect.acquireRelease(Effect.sync(() => remoteCallOpened()), () => Effect.sync(() => remoteCallClosed()));
               const removed = yield* Deferred.make<void>();
               yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId, about?.threadId);
               const accessRemoved = new AccessRemoved({ projectId: scope });
