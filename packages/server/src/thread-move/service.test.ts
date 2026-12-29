@@ -20,6 +20,7 @@ import * as Moves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { type ArtifactsShape, makeArtifacts } from "../artifacts/service.js";
+import { remotePresence } from "../remote/remote-stats.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { cliProjectFolderName } from "../sandbox/policy.js";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -820,7 +821,9 @@ moveTest("cloud: a thread's first message starts on a host without the project, 
     expect((await run(A, Events.after("first", 0, 100))).filter((e) => e.body.type === "user-message")).toHaveLength(1);
 
     // A message written on the copy goes to it.
+    const before = Date.now();
     await Effect.runPromise(A.moves.message("first", "and this"));
+    expect(remotePresence().lastCallAt).toBeGreaterThanOrEqual(before);
     expect(C.sent.at(-1)).toMatchObject({ threadId: there, text: "and this" });
     expect(C.released).toEqual([]);
     // It never waits behind a queue that a failed turn paused there, and the same words waiting are not said twice.

@@ -44,6 +44,7 @@ import * as Threads from "../db/threads.js";
 import { repoTips } from "../git/move.js";
 import { appendAudit } from "../remote/audit.js";
 import type { Elsewhere } from "../remote/access-guard.js";
+import { remoteCallClosed, remoteCallOpened } from "../remote/remote-stats.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { type ArtifactCopies, decodePost, encodeCopy, marksOf, syncArtifacts } from "./artifact-sync.js";
 import type { PeerHttp } from "./client.js";
@@ -1331,6 +1332,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const notFound: MoveRouteAnswer = { status: 404 };
     const conflict = (reason: MoveRefusal, extra: Record<string, unknown> = {}): MoveRouteAnswer => ({ status: 409, body: { reason, ...extra } });
     const owner = (caller: RemoteCaller, run: Effect.Effect<MoveRouteAnswer>) => (caller.isOwner ? run : Effect.succeed(notFound));
+    /** What a person did over there (a message, an answer, a sign-in): it keeps a cloud host awake a while. */
+    const byPerson = (caller: RemoteCaller, run: Effect.Effect<MoveRouteAnswer>) =>
+      owner(caller, Effect.acquireUseRelease(Effect.sync(() => remoteCallOpened()), () => run, () => Effect.sync(() => remoteCallClosed())));
     const touch = (moveId: string, direction: Moves.MoveDirection) => Moves.update(moveId, direction, {}, now()).pipe(withSql);
     const peerFromBody = (body: unknown, fallback: string): MovePeer => {
       const target = typeof body === "object" && body !== null ? (body as { target?: unknown }).target : undefined;
@@ -1469,7 +1473,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           return done ? ok() : notFound;
         }),
       signInStart: (caller, body) =>
-        owner(
+        byPerson(
           caller,
           Effect.gen(function* () {
             const agent = typeof body === "object" && body !== null ? (body as { agent?: unknown }).agent : undefined;
@@ -1480,7 +1484,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         ),
       signInGet: (caller, id) => owner(caller, signIn.get(id).pipe(Effect.map((v) => (v === null ? notFound : ok(v))))),
       signInCode: (caller, id, body) =>
-        owner(
+        byPerson(
           caller,
           Effect.gen(function* () {
             const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
@@ -1647,7 +1651,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           }),
         ),
       inMessage: (caller, moveId, body) =>
-        owner(
+        byPerson(
           caller,
           Effect.gen(function* () {
             const { text, stop: stopping, answer: given, late, attachments, sendAt, settings, key } = (body ?? {}) as Record<string, unknown>;
