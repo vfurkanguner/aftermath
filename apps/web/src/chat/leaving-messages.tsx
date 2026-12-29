@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Icon } from "@/components/ui/icon";
 import { useThreadMeta } from "@/data/store";
-import { turnCount, useThread } from "@/data/use-thread";
+import type { TurnView } from "@/data/thread-view";
+import { trimmedTurns } from "@/data/use-thread";
 import { fileIconOf } from "./attachment-kind";
 import { StoredThumb } from "./attachment-thumb";
 import { arrivedOf, type Leaving, settleLeaving, useLeaving } from "./leaving";
@@ -18,21 +19,21 @@ const THINKING = "Thinking";
 const SLOW_MS = 10_000;
 const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 
-/** Messages on their way to the thread's machine, under its last turn; those for the queue show there. */
-export function LeavingMessages({ threadId }: { threadId: string }) {
+/**
+ * Messages on their way to the thread's machine, under its last turn; those for the queue show there.
+ * `turns`: the ones the list shows, not the newest there are: one that went before its turn is drawn
+ * would leave the chat shorter for a moment, and the view jumps up.
+ */
+export function LeavingMessages({ threadId, turns }: { threadId: string; turns: ReadonlyArray<TurnView> }) {
   const messages = useLeaving(threadId);
-  return messages.length === 0 ? null : <OnTheirWay threadId={threadId} messages={messages} />;
+  return messages.length === 0 ? null : <OnTheirWay threadId={threadId} messages={messages} turns={turns} />;
 }
 
-function OnTheirWay({ threadId, messages }: { threadId: string; messages: ReadonlyArray<Leaving> }) {
-  const { view } = useThread(threadId);
+function OnTheirWay({ threadId, messages, turns }: { threadId: string; messages: ReadonlyArray<Leaving>; turns: ReadonlyArray<TurnView> }) {
   const meta = useThreadMeta(threadId);
   const queue = meta?.queue ?? NO_QUEUE;
-  const arrived = useMemo(() => {
-    // `turnsBefore` counts the turns a trimmed view lacks too.
-    const trimmed = Math.max(0, turnCount(threadId) - view.turns.length);
-    return arrivedOf(messages, [...Array<string>(trimmed).fill(""), ...view.turns.map((t) => t.userText)], queue);
-  }, [threadId, messages, view, queue]);
+  // `turnsBefore` counts the turns a trimmed view lacks too.
+  const arrived = useMemo(() => arrivedOf(messages, [...Array<string>(trimmedTurns(threadId)).fill(""), ...turns.map((t) => t.userText)], queue), [threadId, messages, turns, queue]);
   useEffect(() => {
     if (arrived.length > 0) settleLeaving(threadId, arrived);
   }, [threadId, arrived]);
@@ -43,7 +44,7 @@ function OnTheirWay({ threadId, messages }: { threadId: string; messages: Readon
       {shown.map((m) => (
         <LeavingMessage key={m.id} threadId={threadId} message={m} />
       ))}
-      {last === undefined || meta === undefined || view.turns.at(-1)?.state === "running" ? null : <Thinking key={last.id} id={last.id} agent={meta.agent} hostId={meta.move?.peer?.hostId ?? null} />}
+      {last === undefined || meta === undefined || turns.at(-1)?.state === "running" ? null : <Thinking key={last.id} id={last.id} agent={meta.agent} hostId={meta.move?.peer?.hostId ?? null} />}
     </>
   );
 }

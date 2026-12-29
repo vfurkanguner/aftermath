@@ -22,7 +22,6 @@ import { QuoteMenu } from "./quote-menu";
 import { ThreadFind } from "./thread-find";
 import { MoveComposer, ThreadStart, useCancelStart } from "./thread-move";
 import { ThreadReturn, ThreadSummaryCard } from "./thread-return";
-import { LeavingMessages } from "./leaving-messages";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
 
@@ -296,7 +295,6 @@ export function ThreadConversation({
         )}
       >
         <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
-        <LeavingMessages threadId={threadId} />
         <ThreadSummaryCard threadId={threadId} />
       </ConversationContent>
     ),

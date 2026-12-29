@@ -9,6 +9,7 @@ import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } f
 import { memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
+import { LeavingMessages } from "./leaving-messages";
 import { onMessageSent } from "./sent-signal";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
@@ -1273,6 +1274,7 @@ export function TurnList({
       {turns.length === 0 && view.lastSeq === 0 && !dropped ? empty : null}
       {skeleton ? <TurnsSkeleton /> : null}
       <Turns {...props} />
+      <LeavingMessages threadId={threadId} turns={turns} />
     </>
   );
 }
