@@ -20,6 +20,7 @@ import { makeGitRepo } from "./helpers/project";
  *    outline (`browser_snapshot`, marked untrusted, with refs), then reads the console, clicks the
  *    button and types into the field by ref (the fixture server sees both); the chat got a Browser
  *    tab in the background; `browser_screenshot` hands the agent a PNG.
+ *  - browser-page-card: the opened page is one card in the reply; a click shows it in its tab.
  *  - browser-open-reveals-panel (card AFT-548): `browser_open` opens the closed column on the
  *    chat's Browser tab, switches to it from a Terminal tab; `show: false` leaves the column
  *    alone; run while the owner is in another chat, only a hint shows: on the owner's toggle
@@ -332,6 +333,32 @@ const closeColumn = async (page: Page): Promise<void> => {
 
 /** The kind of the column's selected tab. */
 const selectedKind = async (page: Page): Promise<string | null> => (await sideTabsOf(page)).find((t) => t.selected)?.kind ?? null;
+
+test("browser-page-card", async () => {
+  // The page a turn opened stays on show as one card in its reply; a click shows it beside the chat.
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Browser card");
+  await openThreadPanel(page, thread);
+  await turn(launched, thread.id, `bonly ${siteUrl("/")}`);
+  const card = page.getByTestId("page-card");
+  await expect(card).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("page-card-title")).toHaveText("Browser fixture");
+  await expect(page.getByTestId("page-card-under")).toHaveText(new URL(siteUrl("/")).host);
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await closeColumn(page);
+  await screenshot(page, "browser-page-card", "opened");
+  await card.click();
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await expect(page.locator('[data-testid="browser-tab"]')).toHaveCount(1);
+
+  // Nothing answers on this port: the card says so.
+  await turn(launched, thread.id, "bonly http://127.0.0.1:1/");
+  await expect(card).toHaveCount(2, { timeout: UI_MS });
+  await screenshot(page, "browser-page-card", "did-not-open");
+  await expect(page.getByTestId("page-card-under").last()).toHaveText(/Nothing is running there|It did not open/);
+});
 
 test("browser-open-reveals-panel", async () => {
   // Card AFT-548: on 2026-12-16 browser_open put a sign-in page in a Browser tab the owner could

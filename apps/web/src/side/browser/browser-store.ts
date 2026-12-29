@@ -475,6 +475,15 @@ export const openInBrowser = (chatKey: string, projectId: string, url: string): 
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
+/** Shows a page the chat has open already as it is (nothing loads again); one it has not, opens. */
+export const showPage = (chatKey: string, projectId: string, url: string): void => {
+  const showing = browserTabsOf(chatKey).filter((t) => (states.get(keyOf(chatKey, t.id))?.url ?? hints.get(t.id)?.url) === url);
+  const open = showing.find((t) => t.id === selectedOf.get(chatKey)) ?? showing[0];
+  if (open === undefined) return openInBrowser(chatKey, projectId, url);
+  activateTab(chatKey, open.id);
+  if (!getSideLayout().rightOpen) toggleRight();
+};
+
 /** What a link to a page of the thread's machine does (`PageThereContext`); null while the thread works here. */
 export const usePageThere = (threadId: string): ((href: string) => (() => void) | null) | null => {
   const projectId = useThreadMeta(threadId)?.projectId;

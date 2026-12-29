@@ -37,6 +37,8 @@ import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
 import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
+import { PageCard } from "./page-card";
+import { inPageCard, pageOfTurn } from "./page-of-turn";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
 import { activityLine } from "./step-line";
@@ -592,6 +594,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const arrived = useArrivals(running, rowIds);
   const doing = activityLine(turn.parts);
   const waiting = awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined;
+  const page = useMemo(() => pageOfTurn(turn.parts, running), [turn.parts, running]);
   const byTask = useMemo(() => (plan === null ? null : segmentsByTask(segments, plan)), [segments, plan]);
   const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   /**
@@ -599,6 +602,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    * turn's work folds away above it.
    */
   const renderBody = (): ReactNode[] => {
+    // A key of its own while it runs: the card stands elsewhere then, and one that moved would move an app's view.
+    const pageCard = page === null ? null : <PageCard key={running ? "page-card:live" : "page-card"} threadId={threadId} page={page} running={running} />;
     if (!running) {
       const { work: all, threads, shown, answered, pages, artifacts } = splitTurn(segments);
       const tasks = plan === null ? null : segmentsByTask(all, plan);
@@ -620,6 +625,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ),
         <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
         ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
+        pageCard,
         ...artifacts.map((p) => <ArtifactCard key={`artifact:${p.toolCallId}`} threadId={threadId} part={p} />),
         ...(renderSegments(shown) as ReactNode[]),
         // Threads of their own work on after the turn: they follow what it said about them.
@@ -679,6 +685,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     // Every task done: what the agent says next follows the card.
     const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((_, i) => plan.wrote(i)) : null;
     let drawn = card === null;
+    let pageDrawn = pageCard === null;
     for (const s of byTask?.rest ?? segments) {
       if (!drawn && closed !== null && s.index > closed) {
         flush();
@@ -688,6 +695,16 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       }
       // An open request is drawn above the composer, not here: it never breaks a run of steps.
       if (s.kind === "part" && s.part.kind === "approval" && s.part.decision === null) continue;
+      // The page's card stands where the first one opened, and speaks for what the agent does there.
+      if (page !== null && s.kind === "part" && s.index >= page.at && inPageCard(s.part, page)) {
+        if (!pageDrawn) {
+          flush();
+          flushThreads();
+          out.push(pageCard);
+          pageDrawn = true;
+        }
+        continue;
+      }
       if (s.kind === "subagent") {
         flush();
         started.push(s);
@@ -702,6 +719,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     }
     flush();
     flushThreads();
+    // Opened as part of a task, whose steps are in the task's card.
+    if (!pageDrawn) out.push(pageCard);
     // The keys keep their order once the turn ends: a row that jumps ahead makes React move an app's
     // view (mcp-app-view.tsx), and a moved iframe loads again, empty.
     out.push(<SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
