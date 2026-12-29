@@ -40,6 +40,10 @@ const makeBridge = () => {
     revealDownload: vi.fn(),
     state: vi.fn(async () => null),
     tabs: vi.fn(),
+    pick: vi.fn(),
+    keepPicks: vi.fn(),
+    region: vi.fn(() => Promise.resolve(null)),
+    pill: vi.fn(),
     onEvent: (l: (e: BrowserEvent) => void) => {
       listeners.push(l);
       return () => undefined;
@@ -72,6 +76,8 @@ const state = (chatKey: string, tabId: string, url: string, title: string): Brow
   error: null,
   favicon: null,
   discarded: false,
+  picking: false,
+  agent: null,
 });
 
 let storage = memoryStorage();

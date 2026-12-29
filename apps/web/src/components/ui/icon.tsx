@@ -70,6 +70,7 @@ import { ChatCenteredTextIcon } from "@phosphor-icons/react/ChatCenteredText";
 import { ChatIcon } from "@phosphor-icons/react/Chat";
 import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
 import { CheckIcon } from "@phosphor-icons/react/Check";
+import { PlugsIcon } from "@phosphor-icons/react/Plugs";
 import { ChatTextIcon } from "@phosphor-icons/react/ChatText";
 import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
 import { CircleIcon } from "@phosphor-icons/react/Circle";
@@ -226,6 +227,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   chatCircle: ChatCircleIcon,
   // Comments on changed lines.
   lineComment: ChatTextIcon,
+  unplugged: PlugsIcon,
   worktrees: TreeStructureIcon,
   issue: CircleDashedIcon,
   settings: GearIcon,

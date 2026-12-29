@@ -12,6 +12,8 @@ import {
   effortFor,
   lineCommentsOf,
   lineCommentsText,
+  pagePicksOf,
+  pagePicksText,
 } from "@aftermath/contracts";
 import { CommandMenu, commandOptionId, commandTone } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
@@ -102,6 +104,8 @@ import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
 import { CommentsAbove, CommentsChip } from "@/comments/composer-comments";
 import { addDrafts, clearDrafts, draftsNotSent, draftsOf, saveWriting, useDrafts } from "@/comments/drafts";
+import { PickChips, PicksChanged } from "@/picks/picks-view";
+import { pickedForMessage, picksBack, picksSent, putPicksBack, takePicks, usePicks } from "@/picks/picks";
 import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
 import { ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
@@ -420,9 +424,16 @@ export function Composer({
   /** Comments on changed lines that wait for the next message; it may be sent with them alone. */
   const lineComments = useDrafts(target.kind === "thread" ? target.threadId : null);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  /** The dock panel this composer sits in (read from the DOM once mounted). */
+  const [panelId, setPanelId] = useState<string | null>(null);
+  /** The side panel's key of this chat: what is selected on its browser's pages waits here. */
+  const chatKey = target.kind === "thread" ? target.threadId : panelId === null ? "" : draftKey(panelId);
+  const picks = usePicks(chatKey);
+  /** What goes with the next message besides its words and files. */
+  const along = lineComments.length + picks.length;
   /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
-  const ghost = suggestion !== null && text === "" && lineComments.length === 0 && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
+  const ghost = suggestion !== null && text === "" && along === 0 && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
   const hasText = text !== "";
   useEffect(() => {
     if (!hasText) return;
@@ -441,8 +452,7 @@ export function Composer({
    * added now would be dropped with the draft. Attaching waits until the send ends.
    */
   const [starting, setStarting] = useState(false);
-  /** The dock panel this composer sits in (read from the DOM once mounted). */
-  const [panelId, setPanelId] = useState<string | null>(null);
+
   // UI v3 P8d: voice mode on this chat puts its overlay where the input was.
   const voiceMode = useVoiceMode();
   const voiceHere = target.kind === "thread" && panelId !== null && voiceMode.active && voiceMode.panelId === panelId;
@@ -799,6 +809,13 @@ export function Composer({
     input.setSelectionRange(at, at);
     caret.current = { start: at, end: at };
   }, [text, hidden]);
+  // Something was selected on a page: what to do with it is typed next.
+  const picksSeen = useRef(picks.length);
+  useEffect(() => {
+    const more = picks.length > picksSeen.current;
+    picksSeen.current = picks.length;
+    if (more) reveal(true);
+  }, [picks.length]);
   // Focus follows a fold: into the input once shown, onto the floating button once folded (the
   // hide button itself is gone, and focus must not fall to the page).
   useLayoutEffect(() => {
@@ -863,7 +880,7 @@ export function Composer({
   // another tab of its group unmounts but is still there; a closed one is no longer in the dock.
   // Not while its first message is on its way: the text and tray are cleared before the send.
   const draftUntouched =
-    target.kind === "draft" && !starting && text.trim() === "" && tray.items.length === 0;
+    target.kind === "draft" && !starting && text.trim() === "" && tray.items.length === 0 && picks.length === 0;
   /** Unsent text or attachments wait in the composer: the folded button marks it. */
   const draftKept = text.trim() !== "" || tray.items.length > 0;
   useEffect(() => {
@@ -924,7 +941,7 @@ export function Composer({
     }
     const body = book.expand(text).trim();
     // A running turn no longer blocks: the message is queued instead (below).
-    if ((body === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject) return;
+    if ((body === "" && tray.readyIds.length === 0 && along === 0) || tray.blocking || noProject) return;
     // A text file that will be inlined and looks like it holds a secret: the first send only warns,
     // the next one (with the same files) sends it.
     if (secretKey !== "" && secretAsked !== secretKey) {
@@ -947,14 +964,16 @@ export function Composer({
     // So do comments on changed lines, one still being written included.
     if (target.kind === "thread" && !body.startsWith("/")) saveWriting(target.threadId);
     const said = target.kind === "thread" && !body.startsWith("/") ? draftsOf(target.threadId) : [];
-    const sent = said.length === 0 ? words : lineCommentsText(said, words);
+    const spoken = said.length === 0 ? words : lineCommentsText(said, words);
+    let chosen = body.startsWith("/") ? [] : takePicks(chatKey);
     if (said.length > 0 && target.kind === "thread") clearDrafts(target.threadId);
     const putBack = (): void => {
       if (target.kind === "thread") draftsNotSent(target.threadId, said);
       if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
+      putPicksBack(chatKey, chosen);
       restore(compacted.text);
     };
-    const attachmentIds = tray.readyIds;
+    const attachmentIds = [...tray.readyIds];
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
     if (body !== "" && !onlyTags(body)) recordPrompt(body);
@@ -965,6 +984,28 @@ export function Composer({
     // On a failed send the held items return to the tray, the refused one marked.
     const failed = (threadId: string | null) =>
       tray.restore(held, threadId === null ? null : takeSendRejection(threadId));
+    let sent = spoken;
+    if (chosen.length > 0) {
+      if (target.kind === "draft") {
+        startingRef.current = true;
+        setStarting(true);
+      }
+      // Another machine takes the words alone.
+      const away = target.kind === "thread" && target.there !== undefined;
+      const up = await pickedForMessage(away ? chosen.map((p) => ({ ...p, picture: null })) : chosen, attachmentIds.length + 1);
+      if (!up.ok) {
+        startingRef.current = false;
+        setStarting(false);
+        chosen = up.held;
+        putBack();
+        failed(null);
+        return;
+      }
+      if (!away) chosen = up.held;
+      attachmentIds.push(...up.ids);
+      sent = pagePicksText(up.picks, spoken);
+      picksSent(sent, chosen);
+    }
     if (target.kind === "draft") {
       // A non-null id does not mean the message was sent: a failed first send
       // still creates the thread, and the store reports it through `error`.
@@ -987,7 +1028,7 @@ export function Composer({
         text: sent,
         attachmentIds,
         // Kept only if the send fails, so the refilled tray labels and names each file as sent.
-        attachmentMeta: held.map((item) => ({ kind: item.kind, name: item.name })),
+        attachmentMeta: attachmentIds.map((_, i) => ({ kind: held[i] === undefined ? ("image" as const) : held[i].kind, name: held[i]?.name ?? "" })),
         // On another machine it works on a branch of its own there.
         ...(hostId !== null ? { host: { id: hostId, name: place.machine?.name ?? CLOUD_HOST } } : target.worktree && target.projectId !== null ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
@@ -1045,7 +1086,7 @@ export function Composer({
     threadId: target.kind === "thread" ? target.threadId : null,
     running,
     // The send button's own rule.
-    canSend: !((text.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject || starting),
+    canSend: !((text.trim() === "" && tray.readyIds.length === 0 && along === 0) || tray.blocking || noProject || starting),
     hasText: text !== "",
     text: book.expand(text),
     send: () => void submit(),
@@ -1115,9 +1156,13 @@ export function Composer({
     }
     // Its attachments join the draft's with new numbers; its text's tags follow them.
     // Its comments go back under their lines.
+    // What was selected on a page comes back as chips; its pictures were the last of the files.
+    const picked = pagePicksOf(taken.text);
+    if (picked !== null) putPicksBack(target.threadId, picksBack(picked.picks, taken.attachments));
+    const pictures = new Set(picked?.picks.map((p) => (p.image ?? 0) - 1));
     const read = lineCommentsOf(taken.text);
     if (read !== null) addDrafts(target.threadId, read.comments);
-    const back = book.collapse(renameTags(read?.text ?? taken.text, tray.adopt(taken.attachments)));
+    const back = book.collapse(renameTags(read?.text ?? picked?.text ?? taken.text, tray.adopt(taken.attachments.filter((_, i) => !pictures.has(i)))));
     // The queue shows while folded: an edited message must come back into a visible input.
     reveal(false);
     setText((t) => {
@@ -1413,6 +1458,7 @@ export function Composer({
           notice={secretNotice}
         />
         {target.kind === "thread" ? <CommentsAbove threadId={target.threadId} agent={answers?.label ?? "Claude"} open={commentsOpen} onRetry={() => void submit()} /> : null}
+        <PicksChanged chatKey={chatKey} agent={answers?.label ?? "Claude"} />
         <ComposerTray tone={trayTone} left={dictation?.kind === "listening" ? (dictation.left ?? 1) : 1} header={trayHeader}>
         <PromptInput
           maxFiles={0}
@@ -1420,6 +1466,7 @@ export function Composer({
           // UI v3 (ComposerSlack): the panel's own background, 14 px round, the text at 16 % as its edge.
           className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
+          <PickChips chatKey={chatKey} />
           {target.kind === "thread" ? <CommentsChip threadId={target.threadId} agent={answers?.label ?? "Claude"} open={commentsOpen} onOpen={setCommentsOpen} /> : null}
           {quote === null || target.kind !== "thread" ? null : <QuoteRow threadId={target.threadId} quote={quote} />}
           <PromptInputBody>
@@ -1447,7 +1494,7 @@ export function Composer({
               // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
               className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11", live !== null && "text-transparent caret-transparent")}
               style={{ anchorName: inputAnchor } as CSSProperties}
-              placeholder={ghost !== null ? "" : lineComments.length > 0 ? "Add a message, or just send" : `Message ${answers?.label ?? "Claude"}`}
+              placeholder={ghost !== null ? "" : picks.length > 0 ? "What should change?" : lineComments.length > 0 ? "Add a message, or just send" : `Message ${answers?.label ?? "Claude"}`}
               // AFT-530: the ghost text is a description, never the field's value or name.
               aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
               value={shown}
@@ -1622,7 +1669,7 @@ export function Composer({
                       data-testid="composer-send"
                       data-queue="true"
                       aria-label={QUEUE_LABEL}
-                      disabled={(shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking}
+                      disabled={(shown.trim() === "" && tray.readyIds.length === 0 && along === 0) || tray.blocking}
                       className="shrink-0 rounded-md"
                       variant="ghost"
                     >
@@ -1659,7 +1706,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0 && target.there === undefined && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && along === 0 && target.there === undefined && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1678,7 +1725,7 @@ export function Composer({
                 ) : null}
                 <PromptInputSubmit
                   data-testid="composer-send"
-                  disabled={(shown.trim() === "" && tray.readyIds.length === 0 && lineComments.length === 0) || tray.blocking || noProject}
+                  disabled={(shown.trim() === "" && tray.readyIds.length === 0 && along === 0) || tray.blocking || noProject}
                   // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
                   className={SEND_CLASS}
                 />

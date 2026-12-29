@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_open", "input": {"url": "{{promptWord.1}}"}},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-0", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-1", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-2", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-3", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-4", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "barrier", "name": "page-picks-look-5", "count": 1000, "timeoutMs": 3000},
+    {"type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {}},
+    {"type": "text", "text": "I looked at it."}
+  ]
+}

@@ -1,4 +1,4 @@
-import { lineCommentsOf, type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
+import { lineCommentsOf, type QueuedAttachment, type QueuedMessage, type QueuePauseReason, pagePicksOf, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
 import { StoredThumb } from "./attachment-thumb";
@@ -109,7 +109,9 @@ export function QueuedMessages({
               <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
                 {index + 1}
               </span>
-              {lineCommentsOf(message.text) === null ? null : <Icon name="lineComment" size="sm" aria-hidden="true" className="-mr-1 shrink-0 text-text-muted" />}
+              {pagePicksOf(message.text) !== null ? (
+                <Icon name="select" size="sm" aria-hidden="true" className="-mr-1 shrink-0 text-text-muted" />
+              ) : lineCommentsOf(message.text) === null ? null : <Icon name="lineComment" size="sm" aria-hidden="true" className="-mr-1 shrink-0 text-text-muted" />}
               <span data-testid="queued-message-text" title={withoutNoteMarker(message.text)} className={cn("min-w-0 flex-1 truncate", line === "" && "text-text-muted")}>
                 {line === "" ? EMPTY_TEXT : line}
               </span>

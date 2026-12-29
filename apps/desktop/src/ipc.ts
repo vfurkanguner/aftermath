@@ -231,10 +231,18 @@ export const BROWSER_STATE_CHANNEL = "aftermath:browser-state";
 export const BROWSER_TABS_CHANNEL = "aftermath:browser-tabs";
 /** Send: `{ id }`: reveal a finished browser download in Finder (an id the main sent; never opens it). */
 export const BROWSER_REVEAL_DOWNLOAD_CHANNEL = "aftermath:browser-reveal-download";
+/** Send: `{ chatKey, tabId, on, says }`: select elements on the tab's page, or stop; `says`: the line at the page's bottom, null for its own. */
+export const BROWSER_PICK_CHANNEL = "aftermath:browser-pick";
+/** Send: `{ chatKey, tabId, ids, mark }`: which selected elements stay, and what they say of themselves (`null`: selected). */
+export const BROWSER_KEEP_PICKS_CHANNEL = "aftermath:browser-keep-picks";
+/** Invoke: `{ chatKey, tabId, rect }`: that place of the page as it looks now (a `data:` JPEG), or `null`. */
+export const BROWSER_REGION_CHANNEL = "aftermath:browser-region";
+/** Send: `{ chatKey, tabId, text, button }`: the line over a page the agent is using; `text: null` takes it away. */
+export const BROWSER_PILL_CHANNEL = "aftermath:browser-pill";
 /** Main → renderer: a `BrowserEvent`. */
 export const BROWSER_EVENT_CHANNEL = "aftermath:browser-event";
 
-export const BROWSER_ACTIONS = ["back", "forward", "reload", "stop", "devtools"] as const;
+export const BROWSER_ACTIONS = ["back", "forward", "reload", "stop", "devtools", "take-over", "give-back"] as const;
 export type BrowserAction = (typeof BROWSER_ACTIONS)[number];
 
 export interface BrowserRect {
@@ -259,6 +267,26 @@ export interface BrowserState {
   readonly favicon: string | null;
   /** Unloaded (unused too long, or restored at launch): it loads again when shown or used. */
   readonly discarded: boolean;
+  /** The owner is selecting elements on it. */
+  readonly picking: boolean;
+  /** Who has the page: the agent uses it now, or the owner took it from the agent. */
+  readonly agent: "using" | "taken" | null;
+}
+
+/** What the owner selected on a page. All its words are the page's (untrusted text). */
+export interface BrowserPick {
+  readonly id: string;
+  readonly kind: "button" | "link" | "field" | "heading" | "image" | "text" | "area";
+  readonly label: string;
+  readonly selector: string;
+  readonly html: string;
+  readonly url: string;
+  readonly title: string;
+  /** It alone, as a `data:` PNG; null when it could not be taken. */
+  readonly picture: string | null;
+  /** The part of the page around it, in the whole page's CSS px, and what it looked like. */
+  readonly region: BrowserRect;
+  readonly before: string | null;
 }
 
 /** A browser tab as the renderer registers it (`BROWSER_TABS_CHANNEL`). */
@@ -282,6 +310,9 @@ export type BrowserEvent =
   | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
   /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
   | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
+  | { readonly type: "picked"; readonly chatKey: string; readonly tabId: string; readonly pick: BrowserPick }
+  /** A selected element is not on the page any more, or is again. */
+  | { readonly type: "pick-gone"; readonly chatKey: string; readonly tabId: string; readonly id: string; readonly gone: boolean }
   /** A page of the tab downloaded a file into ~/Downloads: sent when it starts and when it ends. */
   | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
 

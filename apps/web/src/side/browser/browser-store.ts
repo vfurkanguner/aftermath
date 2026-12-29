@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { appSettingsNow, useAppSettings } from "@/data/accounts";
 import { onWorkspace } from "@/data/store";
 import { getSideLayout, toggleRight } from "../side-layout-store";
+import { addPick, dropPicks, pickGone, picksOf, rekeyPicks } from "@/picks/picks";
 import { SIDE_PANEL_ID } from "../ids";
 import { refocusColumn } from "../side-keys";
 import {
@@ -302,6 +303,8 @@ const restore = (): void => {
         error: null,
         favicon: null,
         discarded: tab.url !== "",
+        picking: false,
+        agent: null,
       });
       appendBackgroundTab(chatKey, BROWSER, tab.id);
     }
@@ -369,6 +372,14 @@ const onEvent = (event: BrowserEvent): void => {
       scheduleSave();
       return;
     }
+    case "picked": {
+      addPick(event.chatKey, event.tabId, event.pick);
+      return;
+    }
+    case "pick-gone": {
+      pickGone(event.chatKey, event.id, event.gone);
+      return;
+    }
     case "download": {
       downloads.set(keyOf(event.chatKey, event.tabId), event.download);
       emit();
@@ -407,6 +418,8 @@ export const installBrowserEvents = (): (() => void) => {
     states.delete(keyOf(chatKey, tab.id));
     downloads.delete(keyOf(chatKey, tab.id));
     hints.delete(tab.id);
+    // Its page is closed: their pictures still go, without one there is nothing to send.
+    dropPicks(chatKey, picksOf(chatKey).filter((p) => p.tabId === tab.id && p.picture === null).map((p) => p.id));
     if (selectedOf.get(chatKey) === tab.id) selectedOf.delete(chatKey);
     emit();
     scheduleSave();
@@ -414,6 +427,7 @@ export const installBrowserEvents = (): (() => void) => {
   // A draft became a thread: its Browser tabs moved to the thread's key, so their pages move with
   // them (the main keys views by chat key; without this they would be orphaned under the draft's).
   const offRekeyed = onTabsRekeyed((from, to, moved) => {
+    rekeyPicks(from, to);
     const browsers = moved.filter((t) => t.kind === BROWSER);
     if (browsers.length === 0) return;
     b.rekey(from, to);
@@ -432,9 +446,13 @@ export const installBrowserEvents = (): (() => void) => {
   restore();
   syncAll(b);
   // A deleted or archived thread's tabs are dropped (closed in the main, and no longer saved).
-  const offWorkspace = onWorkspace((workspace) =>
-    pruneGoneChats(new Set(workspace.projects.flatMap((p) => p.threads.map((t) => t.id)))),
-  );
+  const offWorkspace = onWorkspace((workspace) => {
+    const threads = workspace.projects.flatMap((p) => p.threads);
+    pruneGoneChats(new Set(threads.map((t) => t.id)));
+    // A page taken over from the agent is its to use again once its turn has ended.
+    const idle = new Set(threads.flatMap((t) => (t.status === "idle" ? [t.id] : [])));
+    for (const s of states.values()) if (s.agent === "taken" && idle.has(s.chatKey)) b.action(s.chatKey, s.tabId, "give-back");
+  });
   // Quitting (⌘Q) or closing the window never runs the stop below: save what is waiting now.
   window.addEventListener("pagehide", flushSave);
   window.addEventListener("beforeunload", flushSave);

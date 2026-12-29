@@ -1,3 +1,4 @@
+import { pagePicksOf } from "./page-picks.js";
 import { parsePatch, type RenderedSide } from "./scm-patch.js";
 
 /*
@@ -43,10 +44,12 @@ export const lineCommentsText = (comments: ReadonlyArray<LineComment>, text: str
 
 /** A message's comments and the words after them; null: it carries none. */
 export const lineCommentsOf = (message: string): { readonly comments: ReadonlyArray<LineComment>; readonly text: string } | null => {
-  const head = HEAD.exec(message);
+  // Something selected on a page may come before them.
+  const own = pagePicksOf(message)?.text ?? message;
+  const head = HEAD.exec(own);
   if (head === null) return null;
   const count = Number(head[1]);
-  const lines = message.slice(head[0].length).split("\n");
+  const lines = own.slice(head[0].length).split("\n");
   const comments: LineComment[] = [];
   let i = 0;
   for (; comments.length < count; ) {

@@ -22,6 +22,8 @@ import {
   SELECT_OPTION_FN,
   type SelectOutcome,
 } from "./ax-outline.js";
+import { PagePicker } from "./picker.js";
+import { Pill } from "./pill.js";
 import { browserSession, onBrowserDownload } from "./session.js";
 
 /*
@@ -66,6 +68,8 @@ const FAVICON_TYPES = new Set([
   "image/webp",
 ]);
 const TITLE_MAX = 300;
+/** A page counts as the agent's this long after its last op there: its ops come one after another. */
+const AGENT_LINGER_MS = 5_000;
 /** Ids the main makes for the tabs it opens (the renderer's own have the same shape). */
 const TAB_ID_PREFIX = "st-";
 
@@ -82,6 +86,7 @@ export const BROWSER_COPY = {
   atCap: (cap: number) =>
     `This chat already has ${cap} browser tabs, the most it may hold (Settings › Browser). Close one with browser_close_tab, or open the page in the selected tab.`,
   noTab: (id: string) => `This chat has no browser tab ${id}. Use browser_tabs to list them.`,
+  taken: "The owner took this page over and is using it. Leave this browser tab alone until their next message; go on with what does not need it, or say what you still need.",
   noTabs: "This chat has no browser tabs.",
 } as const;
 
@@ -139,6 +144,12 @@ interface Tab {
   readonly ops: Set<AgentOp>;
   /** The saved page's load an unloaded tab started when its view was made (settles once it stops). */
   pageLoad: Promise<void> | null;
+  /** Selecting on its page; made with its view, on the first use. */
+  picker: PagePicker | null;
+  agent: "using" | "taken" | null;
+  /** The line asked for over its page. */
+  pill: { readonly text: string; readonly button: string } | null;
+  agentTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface Chat {
@@ -147,6 +158,9 @@ interface Chat {
   /** The tab the agent's ops act on: the one the owner last showed, or the agent selected. */
   selected: string | null;
 }
+
+/** Read again after a wait: the owner may have pressed Take over meanwhile. */
+const taken = (tab: Tab): boolean => tab.agent === "taken";
 
 /** The first op whose allowlist refuses `url`, or none. */
 const refusingOp = (tab: Tab, url: string): AgentOp | undefined => {
@@ -177,11 +191,16 @@ export class BrowserPanes {
   /** This window's downloads, by id, that the owner may reveal in Finder (the main's own paths only). */
   private readonly downloads = new Map<string, string>();
 
+  /** Over the shown page while the agent uses it. */
+  private readonly pillView: Pill;
+  private pillOn: Tab | null = null;
+
   constructor(
     private readonly win: BrowserWindow,
     private readonly send: (event: BrowserEvent) => void,
     options: BrowserPanesOptions = {},
   ) {
+    this.pillView = new Pill(win);
     this.discardAfterMs = options.discardAfterMs ?? DISCARD_AFTER_MS;
     const sweepMs = options.sweepMs ?? Math.min(SWEEP_MS, Math.max(250, Math.floor(this.discardAfterMs / 4)));
     this.sweeper = setInterval(() => this.sweep(), sweepMs);
@@ -248,6 +267,10 @@ export class BrowserPanes {
       console: makeConsoleRing(),
       ops: new Set(),
       pageLoad: null,
+      picker: null,
+      agent: null,
+      agentTimer: null,
+      pill: null,
     };
     chat.tabs.push(tab);
     chat.selected ??= id;
@@ -327,6 +350,11 @@ export class BrowserPanes {
     // ⌘T / ⌘W in a page are the tab strip's, as they are everywhere else in the column; ⌘L is the
     // address, and ⌘R, ⌘[ and ⌘] are the browser's own.
     wc.on("before-input-event", (event, input) => {
+      if (input.type === "keyDown" && input.key === "Escape" && current() && tab.picker?.selecting === true) {
+        event.preventDefault();
+        this.pick(tab.chatKey, tab.id, false, null);
+        return;
+      }
       if (input.type !== "keyDown" || input.alt || input.shift) return;
       const mod = process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
       const key = input.key.toLowerCase();
@@ -358,6 +386,9 @@ export class BrowserPanes {
       tab.faviconUrl = null;
       tab.console.clear();
       tell();
+    });
+    wc.on("did-stop-loading", () => {
+      if (current()) tab.picker?.loaded();
     });
     wc.on("did-navigate-in-page", tell);
     wc.on("page-title-updated", tell);
@@ -462,7 +493,7 @@ export class BrowserPanes {
 
   private stateOf(tab: Tab): BrowserState {
     const wc = live(tab);
-    const base = { chatKey: tab.chatKey, tabId: tab.id, error: tab.error, favicon: tab.favicon };
+    const base = { chatKey: tab.chatKey, tabId: tab.id, error: tab.error, favicon: tab.favicon, picking: tab.picker?.selecting === true, agent: tab.agent };
     if (wc === null) {
       const h = tab.saved.history;
       return {
@@ -521,6 +552,8 @@ export class BrowserPanes {
     this.detach(tab);
     const wc = live(tab);
     tab.view = null;
+    tab.picker = null;
+    if (tab.agentTimer !== null) clearTimeout(tab.agentTimer);
     if (wc !== null) wc.close();
   }
 
@@ -577,6 +610,7 @@ export class BrowserPanes {
       ) {
         view.setBounds(bounds);
         tab.lastBounds = bounds;
+        this.layPill(tab);
       }
       return;
     }
@@ -593,6 +627,7 @@ export class BrowserPanes {
     view.setBounds(bounds);
     tab.lastBounds = bounds;
     view.setVisible(true);
+    this.layPill(tab);
     if (!wasShown) this.throttle(tab);
     this.tell(tab);
   }
@@ -600,6 +635,7 @@ export class BrowserPanes {
   private detach(tab: Tab): void {
     if (tab.shown) tab.lastUsed = Date.now();
     tab.shown = false;
+    if (this.pillOn === tab) this.unpill();
     tab.lastBounds = undefined;
     this.throttle(tab);
     if (!tab.attached) return;
@@ -627,9 +663,87 @@ export class BrowserPanes {
     return true;
   }
 
+  /** Selecting on the tab's page (`says`: the line at its bottom instead of its own), or no more. */
+  pick(chatKey: string, tabId: string, on: boolean, says: string | null): void {
+    const tab = this.find(chatKey, tabId);
+    const picker = tab === undefined ? null : this.pickerOf(tab);
+    if (tab === undefined || picker === null) return;
+    picker.select(on && tab.agent !== "using", says);
+    this.tell(tab);
+  }
+
+  keepPicks(chatKey: string, tabId: string, ids: ReadonlyArray<string>, mark: string | null): void {
+    this.find(chatKey, tabId)?.picker?.keep(ids, mark);
+  }
+
+  region(chatKey: string, tabId: string, rect: BrowserRect): Promise<string | null> {
+    return this.find(chatKey, tabId)?.picker?.region(rect) ?? Promise.resolve(null);
+  }
+
+  private pickerOf(tab: Tab): PagePicker | null {
+    const wc = live(tab);
+    if (wc === null) return null;
+    tab.picker ??= new PagePicker(wc, (event) => {
+      if (live(tab) !== wc) return;
+      const { chatKey, id: tabId } = tab;
+      // What to do with it is typed next, in the app.
+      if (event.type === "picked" && tab.shown && !this.win.isDestroyed()) this.win.webContents.focus();
+      this.send(event.type === "picked" ? { type: "picked", chatKey, tabId, pick: event.pick } : { type: "pick-gone", chatKey, tabId, id: event.id, gone: event.gone });
+    });
+    return tab.picker;
+  }
+
+  /** The line over the page (`null`: none), and the button that takes the page from the agent. */
+  pill(chatKey: string, tabId: string, text: string | null, button: string): void {
+    const tab = this.find(chatKey, tabId);
+    if (tab === undefined) return;
+    tab.pill = text === null ? null : { text, button };
+    if (tab.pill === null && this.pillOn === tab) this.unpill();
+    this.layPill(tab);
+  }
+
+  /** It may be asked for before the page has its place, and shows as soon as it has. */
+  private layPill(tab: Tab): void {
+    if (tab.pill === null || !tab.shown || tab.lastBounds === undefined) return;
+    this.pillOn = tab;
+    this.pillView.show(tab.lastBounds, tab.pill.text, tab.pill.button, () => this.action(tab.chatKey, tab.id, "take-over"));
+  }
+
+  private unpill(): void {
+    this.pillOn = null;
+    this.pillView.hide();
+  }
+
+  /** The agent's op on this page starts or has ended. */
+  private agentUses(tab: Tab, now: boolean): void {
+    if (tab.agentTimer !== null) clearTimeout(tab.agentTimer);
+    tab.agentTimer = null;
+    if (now) {
+      // What the owner selects with lies over the page: the agent's clicks would land on it.
+      if (tab.picker?.selecting === true) tab.picker.select(false, null);
+      if (tab.agent === "using") return;
+      tab.agent = "using";
+      this.tell(tab);
+    } else if (tab.agent === "using" && tab.ops.size === 0) {
+      tab.agentTimer = setTimeout(() => {
+        tab.agentTimer = null;
+        if (tab.agent !== "using") return;
+        tab.agent = null;
+        this.tell(tab);
+      }, AGENT_LINGER_MS);
+    }
+  }
+
   action(chatKey: string, tabId: string, action: BrowserAction): void {
     const tab = this.find(chatKey, tabId);
     if (tab === undefined) return;
+    if (action === "take-over" || action === "give-back") {
+      const next = action === "take-over" ? "taken" : null;
+      if (tab.agent === next) return;
+      tab.agent = next;
+      this.tell(tab);
+      return;
+    }
     tab.lastUsed = Date.now();
     const wc = live(tab);
     if (wc === null) {
@@ -698,6 +812,7 @@ export class BrowserPanes {
 
   destroyAll(): void {
     clearInterval(this.sweeper);
+    this.unpill();
     for (const chat of this.chats.values()) for (const tab of chat.tabs) this.destroyView(tab);
     this.chats.clear();
   }
@@ -765,6 +880,7 @@ export class BrowserPanes {
       tab = this.addTab(chatKey, `${TAB_ID_PREFIX}${randomUUID()}`, command.projectId);
       chat.selected = tab.id;
     }
+    if (tab.agent === "taken") return answer(false, BROWSER_COPY.taken);
     // `open` replaces whatever page an unloaded tab would bring back.
     if (command.op === "open") tab.saved = NO_PAGE;
     const reloading = live(tab) === null && tab.saved.url !== "";
@@ -778,6 +894,7 @@ export class BrowserPanes {
     tab.ops.add(record);
     tab.lastUsed = Date.now();
     this.throttle(tab);
+    this.agentUses(tab, true);
     // A page off the allowlist (reached by the owner, by history, or by a page's own later
     // navigation) is never read or driven by the agent: only `open` may leave it.
     const offList = (): boolean => {
@@ -801,7 +918,9 @@ export class BrowserPanes {
       if (command.op !== "open" && command.op !== "navigate" && offList()) {
         return answer(false, BROWSER_COPY.offList(wc.getURL()), { url: wc.getURL() });
       }
-      const done = await this.op(tab, wc, command);
+      const work = (): Promise<{ ok: boolean; text: string; image?: string }> => this.op(tab, wc, command);
+      const done = await (tab.picker !== null && command.op === "screenshot" ? tab.picker.without(work) : work());
+      if (taken(tab)) return answer(false, BROWSER_COPY.taken);
       const url = wc.getURL();
       if (record.refused !== null) return answer(false, BROWSER_COPY.notAllowed(record.refused), { url });
       if (offList()) return answer(false, BROWSER_COPY.offList(url), { url });
@@ -815,6 +934,7 @@ export class BrowserPanes {
       tab.ops.delete(record);
       tab.lastUsed = Date.now();
       this.throttle(tab);
+      this.agentUses(tab, false);
     }
   }
 

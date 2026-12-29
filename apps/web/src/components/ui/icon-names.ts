@@ -16,6 +16,8 @@ export const ICON_NAMES = [
   "chat",
   "chatCircle",
   "lineComment",
+  // Nothing answers at an address.
+  "unplugged",
   "worktrees",
   "issue",
   "settings",

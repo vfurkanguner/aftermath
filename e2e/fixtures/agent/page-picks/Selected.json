@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "type": "text", "text": "Looking for the button." },
+    { "type": "barrier", "name": "page-picks-never-met", "count": 1000, "timeoutMs": 5000 },
+    { "type": "tool", "name": "Write", "input": { "file_path": "size.txt" }, "output": "ok", "apply": [{ "op": "write", "path": "size.txt", "text": "small" }] },
+    { "type": "text", "text": " The button is smaller and sits on the right." }
+  ]
+}

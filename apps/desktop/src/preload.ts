@@ -7,7 +7,11 @@ import {
   BROWSER_CLOSE_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   BROWSER_HIDE_CHANNEL,
+  BROWSER_KEEP_PICKS_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_PICK_CHANNEL,
+  BROWSER_PILL_CHANNEL,
+  BROWSER_REGION_CHANNEL,
   BROWSER_REKEY_CHANNEL,
   BROWSER_REVEAL_DOWNLOAD_CHANNEL,
   BROWSER_SHOW_CHANNEL,
@@ -201,6 +205,12 @@ contextBridge.exposeInMainWorld("aftermathShell", {
               active,
               cap,
             }),
+          pick: (chatKey: string, tabId: string, on: boolean, says: string | null): void => ipcRenderer.send(BROWSER_PICK_CHANNEL, { chatKey, tabId, on, says }),
+          keepPicks: (chatKey: string, tabId: string, ids: readonly string[], mark: string | null): void =>
+            ipcRenderer.send(BROWSER_KEEP_PICKS_CHANNEL, { chatKey, tabId, ids: [...ids], mark }),
+          region: (chatKey: string, tabId: string, rect: BrowserRect): Promise<string | null> =>
+            ipcRenderer.invoke(BROWSER_REGION_CHANNEL, { chatKey, tabId, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }),
+          pill: (chatKey: string, tabId: string, text: string | null, button: string): void => ipcRenderer.send(BROWSER_PILL_CHANNEL, { chatKey, tabId, text, button }),
           onEvent: (listener: (event: BrowserEvent) => void): (() => void) => {
             const handler = (_event: unknown, payload: BrowserEvent): void => listener(payload);
             ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);

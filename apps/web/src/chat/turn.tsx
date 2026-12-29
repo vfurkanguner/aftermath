@@ -2,9 +2,10 @@ import { ArtifactCard } from "./artifact-card";
 import { DesignBuildCard } from "./design-build-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
+import { PickChanges, SentPicks } from "@/picks/picks-view";
 import { SentLineComments } from "@/comments/composer-comments";
 import { commentsProgress } from "@/comments/sent-comments";
-import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, pagePicksOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -725,9 +726,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const note = useMemo(() => designNoteOf(turn.userText), [turn.userText]);
   // A design handed to the agent: its card, over the owner's own note.
   const build = useMemo(() => designBuildOf(turn.userText), [turn.userText]);
+  // What was selected on a page, with its pictures (not shown again with the files).
+  const picked = useMemo(() => pagePicksOf(turn.userText), [turn.userText]);
+  const pictures = useMemo(() => new Set(picked?.picks.map((p) => (p.image ?? 0) - 1)), [picked]);
   // Comments on changed lines, over what the owner said with them.
   const commented = useMemo(() => lineCommentsOf(turn.userText), [turn.userText]);
-  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? commented?.text ?? turn.userText), [build, note, commented, turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? commented?.text ?? picked?.text ?? turn.userText), [build, note, commented, picked, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -752,10 +756,11 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
           {build === null ? null : <DesignBuildCard threadId={threadId} build={build} />}
-          {turn.userAttachments.length > 0 ? (
+          {picked === null ? null : <SentPicks picks={picked.picks} attachments={turn.userAttachments} />}
+          {turn.userAttachments.length > pictures.size ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
               {turn.userAttachments.map((a, i) =>
-                a.kind === "image" || a.kind === "video" ? (
+                pictures.has(i) ? null : a.kind === "image" || a.kind === "video" ? (
                   <div key={a.id} className="relative min-w-0">
                     <UserAttachment attachment={a} />
                     <AttachmentTag tag={tags[i] ?? ""} className="pointer-events-none absolute left-1.5 top-1.5" />
@@ -820,6 +825,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
                 waiting={waiting}
               />
             ) : null}
+            {picked === null ? null : <PickChanges turnId={turn.turnId} text={turn.userText} running={running} agent={agentLabel} />}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
             {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}

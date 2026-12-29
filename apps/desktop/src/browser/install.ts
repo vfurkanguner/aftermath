@@ -1,12 +1,16 @@
 import { app, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
-import { BROWSER_TAB_CAP_MAX, BROWSER_URL_MAX } from "@aftermath/contracts";
+import { PAGE_PICKS_MAX, BROWSER_TAB_CAP_MAX, BROWSER_URL_MAX } from "@aftermath/contracts";
 import {
   BROWSER_ACTION_CHANNEL,
   BROWSER_ACTIONS,
   BROWSER_CLOSE_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   BROWSER_HIDE_CHANNEL,
+  BROWSER_KEEP_PICKS_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_PICK_CHANNEL,
+  BROWSER_PILL_CHANNEL,
+  BROWSER_REGION_CHANNEL,
   BROWSER_REKEY_CHANNEL,
   BROWSER_REVEAL_DOWNLOAD_CHANNEL,
   BROWSER_SHOW_CHANNEL,
@@ -31,6 +35,8 @@ const RECT_MAX = 100_000;
 /** The most tabs one registration lists (above any cap the settings allow). */
 const TABS_MAX = BROWSER_TAB_CAP_MAX * 4;
 const TITLE_MAX = 300;
+/** The longest line the app writes over a page. */
+const LINE_MAX = 120;
 /** Unpackaged test runs only: how soon an unused tab is unloaded (ms), instead of 30 min. */
 const DISCARD_ENV = "AFTERMATH_TEST_BROWSER_DISCARD_MS";
 
@@ -51,6 +57,9 @@ const rect = (value: unknown): BrowserRect | null => {
   if (!nums.every((n) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= RECT_MAX)) return null;
   return { x: r["x"] as number, y: r["y"] as number, width: r["width"] as number, height: r["height"] as number };
 };
+
+/** One line of the app's own words, `null`, or `undefined` for anything else. */
+const line = (value: unknown): string | null | undefined => (value === null || (typeof value === "string" && value.length <= LINE_MAX) ? value : undefined);
 
 const hint = (value: unknown): BrowserTabHint | null => {
   const r = record(value);
@@ -134,6 +143,33 @@ export const installBrowserIpc = (win: BrowserWindow): BrowserPanes => {
     const url = p?.["url"];
     if (t === null || projectId === null || typeof url !== "string" || url.length > BROWSER_URL_MAX) return false;
     return panes.navigate(t.chatKey, t.tabId, projectId, url);
+  });
+  ipc.on(BROWSER_PICK_CHANNEL, (event, payload: unknown) => {
+    const p = record(payload);
+    const t = target(event, p);
+    const says = line(p?.["says"]);
+    if (t !== null && says !== undefined) panes.pick(t.chatKey, t.tabId, p?.["on"] === true, says);
+  });
+  ipc.on(BROWSER_KEEP_PICKS_CHANNEL, (event, payload: unknown) => {
+    const p = record(payload);
+    const t = target(event, p);
+    const ids = p?.["ids"];
+    const mark = line(p?.["mark"]);
+    if (t === null || mark === undefined || !Array.isArray(ids) || ids.length > PAGE_PICKS_MAX || !ids.every((id) => key(id) !== null)) return;
+    panes.keepPicks(t.chatKey, t.tabId, ids as string[], mark);
+  });
+  ipc.handle(BROWSER_REGION_CHANNEL, (event, payload: unknown): Promise<string | null> | null => {
+    const p = record(payload);
+    const t = target(event, p);
+    const at = rect(p?.["rect"]);
+    return t === null || at === null ? null : panes.region(t.chatKey, t.tabId, at);
+  });
+  ipc.on(BROWSER_PILL_CHANNEL, (event, payload: unknown) => {
+    const p = record(payload);
+    const t = target(event, p);
+    const text = line(p?.["text"]);
+    const button = line(p?.["button"]);
+    if (t !== null && text !== undefined && typeof button === "string") panes.pill(t.chatKey, t.tabId, text, button);
   });
   ipc.on(BROWSER_REVEAL_DOWNLOAD_CHANNEL, (event, payload: unknown) => {
     const id = key(record(payload)?.["id"]);

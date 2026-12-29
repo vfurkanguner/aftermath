@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
-import { cleanTarget, designBuildOf, designBuildPrompt, designCopyPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, pageOfPlace, placeOnPage, withoutNoteMarker } from "./design-notes.js";
+import { cleanTarget } from "./design-target.js";
+import { designBuildOf, designBuildPrompt, designCopyPrompt, type DesignNote, designNoteOf, designNotePrompt, designNoteText, pageOfPlace, placeOnPage, withoutNoteMarker } from "./design-notes.js";
 
 const note: DesignNote = { artifactId: "a-1", screenId: "payment", selector: "main > button:nth-of-type(2)", commentId: "c-1", label: "Comment 2 on Payment", text: "Shorter\n\nplease" };
 

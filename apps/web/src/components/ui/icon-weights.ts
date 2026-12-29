@@ -29,6 +29,7 @@ export const DUOTONE_GLYPHS: ReadonlySet<string> = new Set([
   "BookOpenText",
   "Browsers",
   "Palette",
+  "Plugs",
   "BookmarkSimple",
   "CalendarDots",
   "ChartBar",
