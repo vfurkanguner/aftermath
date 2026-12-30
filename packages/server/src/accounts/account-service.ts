@@ -29,7 +29,12 @@ import {
   SANDBOX_SETTINGS_KEY,
   SHARED_SETUP_ENTRIES,
   type SharedSetupEntry,
+  isMoreAgent,
+  MORE_AGENTS,
+  moreAgentAccountId,
+  type MoreAgent,
 } from "@aftermath/contracts";
+import { agentOffered, detectInstalledAgents, onAgentsOffered } from "./detect-agents.js";
 import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
@@ -71,6 +76,7 @@ const SEEDED_DEFAULT: Record<AccountKind, string> = {
   codex: DEFAULT_CODEX_ACCOUNT_ID,
   antigravity: DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
   muse: DEFAULT_MUSE_ACCOUNT_ID,
+  ...(Object.fromEntries(MORE_AGENTS.map((kind) => [kind, moreAgentAccountId(kind)])) as Record<MoreAgent, string>),
 };
 const ROOT = "/";
 
@@ -279,7 +285,10 @@ export const accountServiceLayer = (
         createdAt: row.createdAt,
       });
 
-      const liveList = (): ReadonlyArray<Account> => [...rows.values()].filter(isLive).map(toAccount);
+      const liveList = (): ReadonlyArray<Account> => [...rows.values()]
+          // One of the further agents shows once its CLI is here, or while an account of it is in use.
+          .filter((row): row is NonNullable<typeof row> => isLive(row) && (agentOffered(row.kind) || row.status === "ok"))
+          .map(toAccount);
 
       /** `lstat` only, through `linkStates`; accounts that share nothing have no links. */
       const refreshLinks = (only?: string) =>
@@ -602,6 +611,7 @@ export const accountServiceLayer = (
               status !== "ok" ||
               !isLive(row) ||
               row.kind === "muse" ||
+              isMoreAgent(row.kind) ||
               identities.has(id) ||
               inFlightIdentity.has(id) ||
               identityCheckedEpoch.get(id) === epoch
@@ -757,6 +767,10 @@ export const accountServiceLayer = (
         mcpShares.set(accountId, share);
         Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList())));
       });
+
+      const stopOffered = onAgentsOffered(() => void Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList()))));
+      yield* Effect.addFinalizer(() => Effect.sync(stopOffered));
+      yield* Effect.forkDetach(Effect.promise(() => detectInstalledAgents()).pipe(Effect.ignore));
 
       // Boot: the link states once, so the first reads are complete.
       yield* refreshLinks();

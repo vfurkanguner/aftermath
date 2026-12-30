@@ -1,4 +1,4 @@
-import type { AgentId, CardComment, CardCommentAuthor } from "@aftermath/contracts";
+import { AGENT_NAMES, type AgentId, type CardComment, type CardCommentAuthor } from "@aftermath/contracts";
 
 /*
  * Comments on cards (UI v2, Goal 4): what the Comments tab draws, as plain data. Threads (a top
@@ -6,7 +6,7 @@ import type { AgentId, CardComment, CardCommentAuthor } from "@aftermath/contrac
  * the people and agents it can name, and a body split into text and mentions.
  */
 
-export const AGENT_NAME: Readonly<Record<AgentId, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
+export const AGENT_NAME: Readonly<Record<AgentId, string>> = AGENT_NAMES;
 
 export interface CommentThread {
   readonly comment: CardComment;

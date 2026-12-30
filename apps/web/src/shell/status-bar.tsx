@@ -46,6 +46,7 @@ import {
   usageHint,
   usageUpdatedAt,
 } from "./status-bar-words";
+import { noPlanCopy, reportsNoPlan } from "@/usage/plan-left";
 
 /*
  * The status bar (UI v3, StatusBarSlack.dc.html): 32 px of muted 12 px Inter on the window's
@@ -261,7 +262,7 @@ function UsagePopover({
               </div>
               {a.meters.length === 0 ? (
                 <div data-testid="status-usage-no-reading" className="text-ui-xs text-text-muted">
-                  {a.kind === "muse" ? "Muse does not report plan limits" : "No usage reading yet"}
+                  {reportsNoPlan(a.kind) ? noPlanCopy(a.kind) : "No usage reading yet"}
                 </div>
               ) : (
                 a.meters.map((m) => <UsageMeterRow key={m.window} meter={m} />)

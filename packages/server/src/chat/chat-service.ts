@@ -103,7 +103,7 @@ import {
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
-import { agentCliInstalled } from "../accounts/detect-agents.js";
+import { agentCliInstalled, agentOffered } from "../accounts/detect-agents.js";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
@@ -2247,7 +2247,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // AFT-642: only an effort the thread's model offers (a board column's or an RPC's may not).
               ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
-              ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
+              ...(thread.permissionMode === "plan" ? { planMode: true } : thread.permissionMode === "ask" ? { askMode: true } : {}),
               resumeSessionId,
               usageBaseline,
               input: turnInput,
@@ -3914,7 +3914,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }),
       getAgents: () => {
         const allowed = modelAllowed;
-        return allowed === null ? registry.list() : registry.list().map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
+        const offered = registry.list().filter((a) => agentOffered(a.id));
+        return allowed === null ? offered : offered.map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
       },
       watchWorkspace: () =>
         hub

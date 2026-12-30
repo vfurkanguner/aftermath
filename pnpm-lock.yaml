@@ -450,6 +450,22 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  packages/agent-cli:
+    dependencies:
+      '@aftermath/agent-acp':
+        specifier: workspace:*
+        version: link:../agent-acp
+      '@aftermath/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
   packages/agent-codex:
     dependencies:
       '@aftermath/contracts':
@@ -540,6 +556,9 @@ importers:
       '@aftermath/agent-claude':
         specifier: workspace:*
         version: link:../agent-claude
+      '@aftermath/agent-cli':
+        specifier: workspace:*
+        version: link:../agent-cli
       '@aftermath/agent-codex':
         specifier: workspace:*
         version: link:../agent-codex

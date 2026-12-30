@@ -519,6 +519,12 @@ public func agentSwitchedText(from: String, fromModel: String, to: String, toMod
         case "codex": return "Codex"
         case "antigravity": return "Antigravity"
         case "muse": return "Muse"
+        case "opencode": return "OpenCode"
+        case "copilot": return "GitHub Copilot"
+        case "cursor": return "Cursor"
+        case "grok": return "Grok"
+        case "kiro": return "Kiro"
+        case "pi": return "Pi"
         default: return id
         }
     }

@@ -190,6 +190,8 @@ export interface TurnContext {
   readonly effort?: string;
   /** The thread is in plan mode: the agent plans (no changes) until its plan is approved. */
   readonly planMode?: boolean;
+  /** The thread's mode is "ask": the owner approves changes first. For an agent that never asks. */
+  readonly askMode?: boolean;
   readonly resumeSessionId: string | null;
   /** The last snapshot stored for this thread whose `sessionId` equals `resumeSessionId`, or null. */
   readonly usageBaseline: UsageSnapshot | null;

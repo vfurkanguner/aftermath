@@ -1,4 +1,4 @@
-import { AccountRpcs, TerminalUnavailable } from "@aftermath/contracts";
+import { AccountRpcs, isMoreAgent, TerminalUnavailable } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { dbBoundary, dbBoundaryStream } from "../handlers/chat.js";
 import { loginPathReady } from "../login-path.js";
@@ -32,7 +32,10 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
           .pipe(Effect.tap(() => usage.clearAccountLimits(accountId)), dbBoundary("RemoveAccount")),
       RelinkAccountSetup: ({ accountId, entry }) =>
         accounts.relink(accountId, entry).pipe(dbBoundary("RelinkAccountSetup")),
-      CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
+      CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(
+          // An install terminal of a further agent ended: it is offered from now on.
+          Effect.tap((a) => (isMoreAgent(a.kind) ? Effect.promise(() => detectInstalledAgents({ refresh: true })) : Effect.void)),
+          dbBoundary("CheckAccountLogin")),
       SetAccountApiKey: ({ accountId, apiKey }) => codexKeys.set(accountId, apiKey).pipe(dbBoundary("SetAccountApiKey")),
       GetAccountApiKey: ({ accountId }) => codexKeys.state(accountId).pipe(dbBoundary("GetAccountApiKey")),
       SetAntigravitySignIn: ({ accountId, method, apiKey, project, location }) =>

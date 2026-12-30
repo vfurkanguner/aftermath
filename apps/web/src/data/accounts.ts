@@ -2,6 +2,7 @@ import type { Account, AppSettings } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { useSyncExternalStore } from "react";
 import { call, onConnected } from "./connection";
+import { refreshAgents } from "./store";
 
 /*
  * The accounts list and the app settings (phase 9): one shared `WatchAccounts` and one shared
@@ -97,7 +98,12 @@ const subscribeTo =
 const subscribeAccounts = subscribeTo(accounts, () =>
   onConnected((client) =>
     Stream.runForEach(client.WatchAccounts({}), (next) =>
-      Effect.sync(() => publish(accounts, shareAccounts(accounts.value, applyPendingDefaults(next)))),
+      Effect.sync(() => {
+        const kinds = (list: ReadonlyArray<Account>) => [...new Set(list.map((a) => a.kind))].sort().join();
+        // An agent was installed: the model picker offers it from now on.
+        if (accounts.value !== null && kinds(accounts.value) !== kinds(next)) void refreshAgents();
+        publish(accounts, shareAccounts(accounts.value, applyPendingDefaults(next)));
+      }),
     ),
   ),
 );

@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, type Account, accountName, API_KEY_MAX, GCP_FIELD_MAX } from "@aftermath/contracts";
+import { type Account, ACCOUNT_KIND_INFO, accountName, API_KEY_MAX, type DetectedAgent, GCP_FIELD_MAX, isMoreAgent, moreAgentAccountId } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -78,9 +78,12 @@ function KeyInput({ label, testId, ...props }: { readonly label: string; readonl
 export function AccountSignInDialog({
   target,
   accounts,
+  found,
   onClose,
 }: {
   readonly target: SignInTarget;
+  /** The agents this Mac has. */
+  readonly found: ReadonlyArray<DetectedAgent>;
   readonly accounts: ReadonlyArray<Account>;
   readonly onClose: () => void;
 }) {
@@ -94,6 +97,10 @@ export function AccountSignInDialog({
   const [method, setMethod] = useState<SignInMethodId>(
     () => (target.kind === "account" && target.step === "key" ? provider.methods.find((m) => m.id === "api-key")?.id : undefined) ?? provider.methods[0]!.id,
   );
+  const [showMore, setShowMore] = useState(false);
+  // One login per CLI: a further agent's account is always its seeded one, never a new one.
+  const missing = isMoreAgent(kind) && found.find((d) => d.id === kind)?.found !== true;
+  const installUrl = ACCOUNT_KIND_INFO[kind].installUrl;
   const adder = useAddAccount(kind, accounts);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +116,10 @@ export function AccountSignInDialog({
   const next = async (): Promise<void> => {
     if (step === "agent") return setStep("method");
     if (method === "api-key" || method === "vertex") return setStep("key");
+    if (isMoreAgent(kind)) {
+      onClose();
+      return openAccountTerminal(moreAgentAccountId(kind), missing ? "install" : method === "code" ? "login-code" : "login");
+    }
     setBusy(true);
     const signing = await ensure();
     setBusy(false);
@@ -120,7 +131,7 @@ export function AccountSignInDialog({
     openAccountTerminal(signing.id, method === "code" ? "login-code" : "login");
   };
 
-  const title = step === "agent" ? "Add account" : `Sign in to ${provider.label}`;
+  const title = step === "agent" ? "Add account" : missing ? `Add ${provider.label}` : `Sign in to ${provider.label}`;
   const under =
     step === "agent"
       ? "Which agent is it for?"
@@ -130,11 +141,21 @@ export function AccountSignInDialog({
           ? `${accountName(account)} · replaces the login it has now`
           : accountName(account);
   const shownError = error ?? adder.error;
+  const pick = (p: AgentProvider): void => {
+    setProvider(p);
+    setMethod(p.methods[0]!.id);
+  };
+  /** The first agents, or the further ones; the first of the list is picked. */
+  const list = (more: boolean): void => {
+    setShowMore(more);
+    pick(AGENT_PROVIDERS.find((p) => isMoreAgent(p.id) === more)!);
+  };
   const back = (): void => {
     setError(null);
+    if (step === "agent") return list(false);
     setStep(step === "key" ? "method" : "agent");
   };
-  const footer = (primary: ReactNode, backable = step === "key" || (step === "method" && target.kind === "new")): ReactNode => (
+  const footer = (primary: ReactNode, backable = step === "key" || (step === "agent" ? showMore : target.kind === "new")): ReactNode => (
     <div className="mt-5 flex justify-end gap-2">
       {backable ? (
         <Button data-testid="account-add-back" variant="secondary" size="sm" className={dialogFooterButton.secondary} onClick={back}>
@@ -176,7 +197,7 @@ export function AccountSignInDialog({
           <>
             <div role="radiogroup" aria-label={step === "agent" ? "Agent" : "How to sign in"} className="mt-5 flex flex-col gap-2">
               {step === "agent"
-                ? AGENT_PROVIDERS.map((p) => (
+                ? AGENT_PROVIDERS.filter((p) => isMoreAgent(p.id) === showMore).map((p) => (
                     <Choice
                       key={p.id}
                       testId={`account-provider-${p.id}`}
@@ -184,13 +205,10 @@ export function AccountSignInDialog({
                       icon={<AgentMark kind={p.id} className="size-9 rounded-lg" />}
                       title={p.label}
                       meta={p.description}
-                      onSelect={() => {
-                        setProvider(p);
-                        setMethod(p.methods[0]!.id);
-                      }}
+                      onSelect={() => pick(p)}
                     />
                   ))
-                : provider.methods.map((m) => (
+                : missing ? null : provider.methods.map((m) => (
                     <Choice
                       key={m.id}
                       testId={`account-method-${m.id}`}
@@ -206,8 +224,26 @@ export function AccountSignInDialog({
                     />
                   ))}
             </div>
+            {step === "agent" && !showMore ? (
+              <Button data-testid="account-more-agents" variant="ghost" size="sm" className="mt-2 self-start text-text-muted" onClick={() => list(true)}>
+                More agents
+                <Icon name="chevronRight" size="sm" />
+              </Button>
+            ) : null}
+            {step === "method" && missing ? (
+              <p data-testid="account-agent-missing" className="text-ui-base text-text">
+                {provider.label} is not on this Mac yet. {installUrl === undefined ? "Install it, then sign in." : "Get it from its own page, then add it here."}
+              </p>
+            ) : null}
             {step === "method" ? <Stays>{provider.note ?? "Stays on this Mac"}</Stays> : null}
             {footer(
+              step === "method" && missing && installUrl !== undefined ? (
+                <Button data-testid="account-add-get" asChild size="sm" className={dialogFooterButton.primary}>
+                  <a href={installUrl} target="_blank" rel="noreferrer" onClick={onClose}>
+                    Get {provider.label}
+                  </a>
+                </Button>
+              ) : (
               <Button
                 data-testid={step === "agent" ? "account-add-next" : "account-add-start"}
                 size="sm"
@@ -215,8 +251,9 @@ export function AccountSignInDialog({
                 disabled={busy || adder.busy}
                 onClick={() => void next()}
               >
-                Continue
-              </Button>,
+                {step === "method" && missing ? "Install" : "Continue"}
+              </Button>
+              ),
             )}
           </>
         )}

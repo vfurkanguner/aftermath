@@ -16,6 +16,7 @@ import {
   type AgentInfo,
   type SandboxPolicy,
   type TurnContext,
+  AGENT_NAMES,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -650,7 +651,7 @@ const TURN: PeerConsultTurnInfo = {
   cardTurn: false,
   unattended: false,
 };
-const LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" } as const;
+const LABELS = AGENT_NAMES;
 
 /** One turn's tools over agents that answer `ok` (or `startTurn`), each with a signed-in account. */
 const toolsWith = (over: Partial<PeerConsultDeps> = {}, startTurn?: AgentAdapter["startTurn"]) => {

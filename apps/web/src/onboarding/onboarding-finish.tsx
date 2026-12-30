@@ -1,4 +1,4 @@
-import { type AppSettings, type OnboardingPrefs, type RemoteHostState, type SignInOptions } from "@aftermath/contracts";
+import { type AccountKind, AGENT_NAMES, type AppSettings, MORE_AGENTS, type OnboardingPrefs, type RemoteHostState, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -347,12 +347,13 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   const listed = visibleSteps(accountSignIn).filter((s) => s !== "welcome" && s !== "sign-in");
   const projects = workspace?.projects ?? [];
   const first = projects[0]?.project ?? null;
-  const readyOf = (kind: "claude" | "codex" | "antigravity" | "muse") => (accounts ?? []).some((a) => a.kind === kind && a.status === "ok");
+  const readyOf = (kind: AccountKind) => (accounts ?? []).some((a) => a.kind === kind && a.status === "ok");
   const agents = [
     ...(readyOf("claude") ? ["Claude Code"] : []),
     ...(readyOf("codex") ? ["Codex"] : []),
     ...(readyOf("antigravity") ? ["Antigravity"] : []),
     ...(readyOf("muse") ? ["Muse"] : []),
+    ...MORE_AGENTS.filter(readyOf).map((kind) => AGENT_NAMES[kind]),
   ];
   const { others, cloud } = machineGroups(machines ?? []);
   const where = [COPY_THIS_MAC, ...others.filter((m) => m.connected).map((m) => m.name), ...(cloud.length > 0 ? [COPY_CLOUD] : [])];

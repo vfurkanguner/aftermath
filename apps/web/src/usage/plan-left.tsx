@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountLabel, accountSignedIn } from "@aftermath/contracts";
+import { type Account, ACCOUNT_KIND_INFO, ACCOUNT_KINDS, type AccountKind, accountLabel, accountSignedIn, type ExtraUsage, isMoreAgent, type RateLimitStatus } from "@aftermath/contracts";
 import { useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -40,19 +40,20 @@ export const CODEX_NOT_A_PLAN = "Codex reports plan limits for ChatGPT sign-ins 
 /** Antigravity's allowances come from `agy usage` for a Google sign-in; a key or Vertex AI has none. */
 export const ANTIGRAVITY_NO_DATA_REASON = "Check now reads what `agy usage` reports (Antigravity 1.5.22 or later). Not available with an API key or Vertex AI.";
 export const ANTIGRAVITY_NOT_A_PLAN = "Antigravity reports plan allowances for Google sign-ins only; with an API key or Vertex AI they are not available.";
-/** Muse reports no plan windows at all. */
-export const MUSE_NO_PLAN = "Muse does not report plan limits.";
+/** Muse and the further agents report no plan windows at all. */
+export const reportsNoPlan = (kind: AccountKind | undefined): boolean => kind === "muse" || (kind !== undefined && isMoreAgent(kind));
+export const noPlanCopy = (kind: AccountKind): string => `${ACCOUNT_KIND_INFO[kind].label} does not report plan limits`;
 /** The empty and no-plan copy of an account's kind. */
 export const planCopy = (kind: AccountKind | undefined): { readonly noData: string; readonly notAPlan: string } =>
-  kind === "muse"
-    ? { noData: MUSE_NO_PLAN, notAPlan: MUSE_NO_PLAN }
+  kind !== undefined && reportsNoPlan(kind)
+    ? { noData: `${noPlanCopy(kind)}.`, notAPlan: `${noPlanCopy(kind)}.` }
     : kind === "codex"
     ? { noData: CODEX_NO_DATA_REASON, notAPlan: CODEX_NOT_A_PLAN }
     : kind === "antigravity"
       ? { noData: ANTIGRAVITY_NO_DATA_REASON, notAPlan: ANTIGRAVITY_NOT_A_PLAN }
       : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
-/** The rows' order: Claude's, then Codex's, Antigravity's, then Muse's. */
-const KIND_ORDER: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity", "muse"];
+/** The rows' order: Claude's, then Codex's, Antigravity's, Muse's, then the further agents'. */
+const KIND_ORDER: ReadonlyArray<AccountKind> = ACCOUNT_KINDS;
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
   warning: "Warning",
@@ -205,7 +206,7 @@ export function usePlanChecks(): PlanChecks {
     of: (id) => states[id] ?? IDLE,
     run,
     runAll: () => {
-      for (const a of accounts ?? []) if (a.kind !== "muse" && accountSignedIn(a) && !usesApiKey(a)) run(a);
+      for (const a of accounts ?? []) if (!reportsNoPlan(a.kind) && accountSignedIn(a) && !usesApiKey(a)) run(a);
     },
     running: Object.values(states).some((s) => s.kind === "running"),
   };
@@ -294,8 +295,8 @@ function AccountRow({
           </div>
         ) : (
           <div data-testid="usage-plan-empty" title={apiKey ? undefined : copy.noData} className="order-last flex w-full min-w-0 flex-1 items-center gap-3 text-ui-base text-s3-muted @3xl/usage:order-none">
-            <span className="min-w-0 flex-1">{kind === "muse" || apiKey ? copy.notAPlan : NO_DATA}</span>
-            {account === undefined || apiKey || kind === "muse" ? null : (
+            <span className="min-w-0 flex-1">{reportsNoPlan(kind) || apiKey ? copy.notAPlan : NO_DATA}</span>
+            {account === undefined || apiKey || reportsNoPlan(kind) ? null : (
               <Button data-testid={`usage-check-now-${view.accountId}`} variant="outline" className={USAGE_BUTTON} disabled={check.kind === "running"} onClick={() => checks.run(account)}>
                 <Icon name="refresh" size="sm" className={check.kind === "running" ? "animate-spin" : undefined} />
                 {check.kind === "running" ? "Checking…" : "Check now"}

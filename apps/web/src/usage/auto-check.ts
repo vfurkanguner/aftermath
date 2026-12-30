@@ -1,4 +1,4 @@
-import { type Account, type AccountKind, accountSignedIn, type RateLimitStatus } from "@aftermath/contracts";
+import { ACCOUNT_KINDS, type Account, type AccountKind, accountSignedIn, type RateLimitStatus } from "@aftermath/contracts";
 import { selectedAccountOf } from "./selected-account";
 
 /*
@@ -7,15 +7,17 @@ import { selectedAccountOf } from "./selected-account";
  */
 
 const MINUTE = 60_000;
+/** The agents that report plan limits. */
+const KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
+const NEVER = Object.fromEntries(ACCOUNT_KINDS.map((kind) => [kind, Number.POSITIVE_INFINITY])) as Record<AccountKind, number>;
 /** A reading older than this is asked again. Claude's check is light; the others start a CLI. */
-const STALE_AFTER_MS: Readonly<Record<AccountKind, number>> = { claude: 5 * MINUTE, codex: 30 * MINUTE, antigravity: 30 * MINUTE, muse: Number.POSITIVE_INFINITY };
+const STALE_AFTER_MS: Readonly<Record<AccountKind, number>> = { ...NEVER, claude: 5 * MINUTE, codex: 30 * MINUTE, antigravity: 30 * MINUTE };
 /** The least time between two checks the app starts by itself for one account. */
-export const AUTO_CHECK_EVERY_MS: Readonly<Record<AccountKind, number>> = { claude: 2 * MINUTE, codex: 10 * MINUTE, antigravity: 10 * MINUTE, muse: Number.POSITIVE_INFINITY };
+export const AUTO_CHECK_EVERY_MS: Readonly<Record<AccountKind, number>> = { ...NEVER, claude: 2 * MINUTE, codex: 10 * MINUTE, antigravity: 10 * MINUTE };
 
 /** After a check that found no plan limits (an API key): the login may be another one by then. */
 export const NO_PLAN_RECHECK_MS = 60 * MINUTE;
 
-const KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
 
 /** The accounts Refresh asks: each agent's selected account, when it is signed in. */
 export const checkableAccounts = (accounts: ReadonlyArray<Account> | null): ReadonlyArray<Account> =>

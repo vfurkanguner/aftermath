@@ -105,6 +105,13 @@ export interface AcpAgentSpec {
    */
   readonly ownRulesBypassGate?: boolean;
   /**
+   * The agent never asks before it acts (Pi), so the gate sees none of its calls: it runs only
+   * sandboxed, and refuses a turn that must ask first or change nothing (ask, plan, a review).
+   */
+  readonly neverAsks?: boolean;
+  /** An owner's chat runs without Aftermath's tools when the agent takes no HTTP MCP server. */
+  readonly worksWithoutTools?: boolean;
+  /**
    * The ACP auth method an account signs in with when the agent asks (`AUTH_REQUIRED`), or null
    * when the agent's own cached login is the account's (a browser sign-in done outside ACP).
    */
@@ -153,6 +160,12 @@ export const UNWATCHED_UNSANDBOXED_MESSAGE = (label: string): string =>
 
 export const SANDBOX_UNAVAILABLE_MESSAGE = (label: string): string =>
   `${label} cannot run a sandboxed turn on this computer (its process could not be confined). Turn the sandbox off for this chat, or use another agent.`;
+
+export const NEVER_ASKS_UNSANDBOXED_MESSAGE = (label: string): string =>
+  `${label} never asks before it acts, so it runs only with the sandbox on. Turn the sandbox on for this thread, or use another agent.`;
+
+export const NEVER_ASKS_MODE_MESSAGE = (label: string): string =>
+  `${label} never asks before it acts, so it cannot run in Ask or Plan mode. Choose Auto, or use another agent.`;
 
 const defaultSpawn =
   (missing: string) =>
@@ -238,6 +251,8 @@ interface Session {
   currentMode: string | null;
   /** The session offers `model` as a config option (else `session/set_model` when it listed models). */
   modelOption: boolean;
+  /** The session offers its modes as a config option (`mode`), not as ACP session modes. */
+  modeOption: boolean;
   modes: ReadonlyArray<string>;
   /**
    * AFT-587: the commands each ACP session last announced (`available_commands_update`), by its
@@ -273,14 +288,20 @@ export const promptBlocks = async (
   return blocks;
 };
 
+type Choice = { readonly value: string; readonly name?: string };
+
+/** The values of a session's config option `id`, whichever group each is in. */
+const optionValues = (result: LoadSessionResult, id: string): ReadonlyArray<Choice> | null => {
+  const option = result.configOptions?.find((o) => isRecord(o) && o.id === id);
+  if (option === undefined || !Array.isArray(option.options)) return null;
+  const flat = option.options.flatMap((o: unknown) => (isRecord(o) && Array.isArray(o["options"]) ? (o["options"] as unknown[]) : [o]));
+  return flat.flatMap((o) => (isRecord(o) && typeof o["value"] === "string" ? [{ value: o["value"], ...(typeof o["name"] === "string" ? { name: o["name"] } : {}) }] : []));
+};
+
 /** The models a session offers: its `model` config option's values, else its model list. */
 export const sessionModels = (result: LoadSessionResult): ReadonlyArray<{ id: string; label: string }> => {
-  const option = result.configOptions?.find((o) => isRecord(o) && o.id === "model");
-  if (option !== undefined && Array.isArray(option.options)) {
-    return option.options.flatMap((o) =>
-      isRecord(o) && typeof o.value === "string" ? [{ id: o.value, label: typeof o.name === "string" ? o.name : o.value }] : [],
-    );
-  }
+  const offered = optionValues(result, "model");
+  if (offered !== null) return offered.map((o) => ({ id: o.value, label: o.name ?? o.value }));
   return (result.models?.availableModels ?? []).flatMap((m) =>
     isRecord(m) && typeof m.modelId === "string" ? [{ id: m.modelId, label: typeof m.name === "string" ? m.name : m.modelId }] : [],
   );
@@ -417,8 +438,12 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     session.modelOption = result.configOptions?.some((o) => isRecord(o) && o.id === "model") === true;
     session.currentModel =
       result.configOptions?.find((o) => isRecord(o) && o.id === "model")?.currentValue ?? result.models?.currentModelId ?? null;
-    session.modes = (result.modes?.availableModes ?? []).flatMap((m) => (isRecord(m) && typeof m.id === "string" ? [m.id] : []));
-    session.currentMode = result.modes?.currentModeId ?? null;
+    const modes = (result.modes?.availableModes ?? []).flatMap((m) => (isRecord(m) && typeof m.id === "string" ? [m.id] : []));
+    const offered = modes.length > 0 ? null : optionValues(result, "mode");
+    session.modeOption = offered !== null;
+    session.modes = offered?.map((o) => o.value) ?? modes;
+    session.currentMode =
+      (offered === null ? result.modes?.currentModeId : result.configOptions?.find((o) => isRecord(o) && o.id === "mode")?.currentValue) ?? null;
   };
 
   const runTurn = (ctx: TurnContext): AsyncIterable<AgentEvent> => {
@@ -428,6 +453,10 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     starting.add(ctx.threadId);
     void (async () => {
       // Its own rules could let a call past the gate: on a turn no owner watches, only confined.
+      if (spec.neverAsks === true) {
+        if (ctx.sandbox === null) throw new AgentError({ message: NEVER_ASKS_UNSANDBOXED_MESSAGE(spec.info.label), reason: "sandbox-unavailable" });
+        if (ctx.askMode === true || readOnlyTurn(ctx)) throw new AgentError({ message: NEVER_ASKS_MODE_MESSAGE(spec.info.label) });
+      }
       if (spec.ownRulesBypassGate === true && unwatchedTurn(ctx) && ctx.sandbox === null) {
         throw new AgentError({ message: UNWATCHED_UNSANDBOXED_MESSAGE(spec.info.label), reason: "sandbox-unavailable" });
       }
@@ -449,7 +478,8 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       if (session === undefined) {
         const { client, init } = await connect(ctx, env);
         const http = init.agentCapabilities?.mcpCapabilities?.http === true;
-        if (toolNames.length > 0 && !http) {
+        // An owner's chat goes on without Aftermath's tools; a card's turn needs them.
+        if (toolNames.length > 0 && !http && (unwatchedTurn(ctx) || spec.worksWithoutTools !== true)) {
           client.close();
           throw new AgentError({ message: NO_HTTP_MCP_MESSAGE(spec.info.label) });
         }
@@ -469,7 +499,9 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
               },
             )
           : { upstreams: [] as ReadonlyArray<BridgeUpstream> };
-        const names = [...new Set([...toolNames, ...upstreams.map((u) => u.name)])];
+        const names = http ? [...new Set([...toolNames, ...upstreams.map((u) => u.name)])] : [];
+        const listed = sessionModels({ models: init._meta?.modelState ?? null });
+        if (listed.length > 0) models = listed;
         let holder: Session | undefined;
         const bridge =
           names.length === 0
@@ -497,6 +529,7 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
           currentModel: null,
           currentMode: null,
           modelOption: false,
+          modeOption: false,
           modes: [],
           commands: new Map(),
           bridge,
@@ -540,7 +573,8 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       // The turn's mode (ask first, or plan) and model, when the agent offers them.
       const mode = spec.modeFor?.(ctx) ?? null;
       if (mode !== null && s.modes.includes(mode) && s.currentMode !== mode) {
-        await s.client.request(METHODS.setMode, { sessionId, modeId: mode });
+        if (s.modeOption) await s.client.request(METHODS.setConfigOption, { sessionId, configId: "mode", value: mode });
+        else await s.client.request(METHODS.setMode, { sessionId, modeId: mode });
         s.currentMode = mode;
       }
       if (ctx.model !== DEFAULT_MODEL_ID && s.currentModel !== ctx.model) {

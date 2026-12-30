@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { claudeExecutablePath } from "@aftermath/agent-claude";
-import type { AccountContext, AccountIdentity, AccountKind, AccountRecipe } from "@aftermath/contracts";
+import { type AccountContext, type AccountIdentity, type AccountKind, type AccountRecipe, isMoreAgent } from "@aftermath/contracts";
+import { MORE_AGENT_SPECS } from "@aftermath/agent-cli";
 import { agentChildHooks } from "../agents/agent-pids.js";
 import type { ServerConfig } from "../config.js";
 import { shellEnv, withoutCredentials } from "../terminal/env.js";
@@ -43,6 +44,12 @@ const INSTALL_COMMANDS: Partial<Record<AccountKind, { readonly file: string; rea
   // Google's own installer (https://antigravity.google/docs/getting-started?tab=cli): the
   // unmodified runtime into `~/.local/bin/agy`; Aftermath never ships or repackages it.
   antigravity: { file: "/bin/sh", args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] },
+};
+
+const installCommand = (kind: AccountKind): { readonly file: string; readonly args: ReadonlyArray<string> } | undefined => {
+  if (!isMoreAgent(kind)) return INSTALL_COMMANDS[kind];
+  const { npm } = MORE_AGENT_SPECS[kind];
+  return npm === undefined ? undefined : { file: "npm", args: ["install", "-g", ...npm] };
 };
 
 type CliConfig = Pick<ServerConfig, "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli">;
@@ -105,6 +112,7 @@ const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
     if (testSwitchesActive(config)) return scratch ? (config.testAccountCli ?? null) : null;
     if (scratch) return null;
   }
+  if (isMoreAgent(kind)) return MORE_AGENT_SPECS[kind].command;
   switch (kind) {
     case "claude":
       return claudeExecutablePath() ?? PATH_CLAUDE;
@@ -131,7 +139,7 @@ export const authCommand = (
 ): AccountCommand | null => {
   const file = cliFile(account.kind, config);
   if (action === "install") {
-    const install = INSTALL_COMMANDS[account.kind];
+    const install = installCommand(account.kind);
     // A test run (no CLI may run, or only the stand-in) never installs anything.
     if (install === undefined || file === null || testSwitchesActive(config)) return null;
     return { file: install.file, args: [...install.args], env: withoutCredentials(shellEnv(process.env)) };

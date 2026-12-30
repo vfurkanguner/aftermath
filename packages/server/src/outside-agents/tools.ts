@@ -1,4 +1,4 @@
-import type { AgentId, BoardCard, OutsideAgent, PermissionMode, Project, Thread, ThreadEvent } from "@aftermath/contracts";
+import { ACCOUNT_KINDS, type AgentId, type BoardCard, type OutsideAgent, type PermissionMode, type Project, type Thread, type ThreadEvent } from "@aftermath/contracts";
 import { type McpAnswer, type McpTool } from "./mcp.js";
 
 /*
@@ -57,7 +57,7 @@ export const OUTSIDE_TOOLS: ReadonlyArray<McpTool> = [
       project: { ...PROJECT, required: true },
       message: { type: "string", description: "What to do, with everything the agent needs to know: it does not see your conversation.", required: true },
       title: { type: "string", description: "A few words for the thread's name." },
-      agent: { type: "string", description: "Which agent works on it. Leave out for the owner's usual one.", values: ["claude", "codex", "antigravity", "muse"] },
+      agent: { type: "string", description: "Which agent works on it. Leave out for the owner's usual one.", values: ACCOUNT_KINDS },
     },
   },
   { name: "send_message", description: "Say something more in a thread you started, once it has answered.", writes: true, params: { thread: THREAD, message: { type: "string", description: "The message.", required: true } } },

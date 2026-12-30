@@ -1,5 +1,6 @@
 import { bundledClaudePath } from "@aftermath/agent-claude";
-import { type AgentId, DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent } from "@aftermath/contracts";
+import { MORE_AGENT_SPECS } from "@aftermath/agent-cli";
+import { type AgentId, DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent, isMoreAgent, MORE_AGENTS } from "@aftermath/contracts";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ const COMMANDS: Readonly<Record<DetectableAgent, ReadonlyArray<string>>> = {
   gemini: ["gemini"],
   antigravity: ["agy", "antigravity"],
   muse: ["muse"],
+  ...(Object.fromEntries(MORE_AGENTS.map((id) => [id, [MORE_AGENT_SPECS[id].command]])) as unknown as Record<(typeof MORE_AGENTS)[number], ReadonlyArray<string>>),
 };
 
 /** Where an app bundle may sit, besides the PATH (`~` is the owner's home). */
@@ -72,13 +74,30 @@ const isDir = (path: string): boolean => {
 export const detectInstalledAgents = async (opts?: { readonly refresh?: boolean }): Promise<DetectedAgent[]> => {
   if (opts?.refresh) await refreshLoginPath();
   else await loginPathReady();
-  return detectAgents({
+  const detected = detectAgents({
     pathDirs: childPathDirs(),
     home: homedir(),
     isExecutable,
     isDir,
     bundled: { claude: bundledClaudePath() },
   });
+  const now = detected.filter((d) => d.found && isMoreAgent(d.id)).map((d) => d.id);
+  if (now.length !== offered.size || now.some((id) => !offered.has(id))) {
+    offered = new Set(now);
+    for (const listener of offeredListeners) listener();
+  }
+  return detected;
+};
+
+/** Which of `MORE_AGENTS` the last look found on this Mac. */
+let offered: ReadonlySet<string> = new Set();
+const offeredListeners = new Set<() => void>();
+/** Whether `agent` is offered (the model picker, the accounts): one of `MORE_AGENTS` only once its CLI is here. */
+export const agentOffered = (agent: AgentId): boolean => !isMoreAgent(agent) || offered.has(agent);
+/** Called when an install or a removal changed what `agentOffered` says; returns the unsubscribe. */
+export const onAgentsOffered = (listener: () => void): (() => void) => {
+  offeredListeners.add(listener);
+  return () => void offeredListeners.delete(listener);
 };
 
 /** Whether the command Aftermath runs `agent` with is here to run (Claude's ships with the app; an app bundle alone is not enough). */

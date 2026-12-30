@@ -19,6 +19,7 @@
     "@aftermath/agent-acp": "workspace:*",
     "@aftermath/agent-antigravity": "workspace:*",
     "@aftermath/agent-claude": "workspace:*",
+    "@aftermath/agent-cli": "workspace:*",
     "@aftermath/agent-codex": "workspace:*",
     "@aftermath/agent-muse": "workspace:*",
     "@aftermath/agent-scripted": "workspace:*",

@@ -324,6 +324,26 @@ const museDefaultAccountMigration = Effect.gen(function* () {
     ON CONFLICT(key) DO NOTHING`;
 });
 
+/** The further agents (OpenCode, Copilot, Cursor, Grok, Kiro, Pi): each CLI's own login, as Muse's. */
+const moreAgentsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  for (const [kind, label] of [
+    ["opencode", "OpenCode"],
+    ["copilot", "GitHub Copilot"],
+    ["cursor", "Cursor"],
+    ["grok", "Grok"],
+    ["kiro", "Kiro"],
+    ["pi", "Pi"],
+  ] as const) {
+    const id = `${kind}-default`;
+    yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+      VALUES (${id}, ${kind}, ${`${label} (default)`}, NULL, 0, 0, ${now})`;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${`accounts.default.${kind}`}, ${id})
+      ON CONFLICT(key) DO NOTHING`;
+  }
+});
+
 /**
  * Spotlight search (phase 10): the FTS5 index over threads, turns and cards, its triggers, the
  * per-project file-path index, and the back-fill. Creates tables and enqueues only (threads and
@@ -1876,4 +1896,5 @@ export const migrations = {
   "0110_project_repos": projectReposMigration,
   "0111_thread_pulls": threadPullsMigration,
   "0112_push_live": pushLiveMigration,
+  "0113_more_agents": moreAgentsMigration,
 };

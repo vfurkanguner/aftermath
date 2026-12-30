@@ -1,3 +1,4 @@
+import { MORE_AGENT_SECRET_PATHS } from "@aftermath/agent-cli";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -411,6 +412,7 @@ export const READ_DENIED_HOME_PATHS = [
   CLAUDE_STATE_FILE,
   CODEX_DIR,
   GEMINI_DIR,
+  ...MORE_AGENT_SECRET_PATHS,
 ] as const;
 
 /**

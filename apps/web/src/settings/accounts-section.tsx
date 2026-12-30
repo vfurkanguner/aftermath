@@ -77,7 +77,7 @@ export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray
           </p>
         ) : null}
       </div>
-      {target === null ? null : <AccountSignInDialog target={target} accounts={accounts ?? []} onClose={() => setTarget(null)} />}
+      {target === null ? null : <AccountSignInDialog target={target} accounts={accounts ?? []} found={found} onClose={() => setTarget(null)} />}
     </Section>
   );
 }

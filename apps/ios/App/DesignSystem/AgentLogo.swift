@@ -19,6 +19,8 @@ struct AgentLogo: View {
                 Image("AgentGemini").resizable()
             case "muse":
                 Image("AgentMuse").resizable()
+            case "opencode", "copilot", "cursor", "grok", "kiro", "pi":
+                Image("Agent\((agent ?? "").capitalized)").resizable().renderingMode(.template).foregroundStyle(Theme.text)
             default:
                 Icon(.agent).foregroundStyle(Theme.textSecondary)
             }
