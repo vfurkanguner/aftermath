@@ -457,15 +457,16 @@ test("command-group-and-copy", async () => {
   await screenshot(page, "command-group-and-copy", "running");
   await expect(page.getByText("Two folders:")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
-  // Two consecutive commands fold into one group, each line reading its own description.
+  // The commands are one row of the turn's work, which opens to each command and how it ended.
   const group = page.getByTestId("command-group");
   await expect(group).toHaveCount(1);
   await expect(group).toContainText("Ran 2 commands");
   const rows = group.getByTestId("tool-row");
   await expect(rows).toHaveCount(2);
-  await expect(rows.nth(0)).toContainText("Found folders whose name starts with posely-f");
+  await expect(rows.nth(0)).toContainText("ls -d posely-f*");
+  await expect(rows.nth(0)).toContainText("posely-fn");
   await expect(rows.nth(0).getByRole("button").first()).toHaveAttribute("title", "ls -d posely-f*");
-  await expect(rows.nth(1)).toContainText("Counted top-level files in each folder");
+  await expect(rows.nth(1)).toContainText("wc -l");
   await screenshot(page, "command-group-and-copy", "group-open");
   // The group folds and unfolds.
   await group.getByRole("button", { name: /Ran 2 commands/ }).click();
@@ -585,7 +586,9 @@ test("ask-mode-deny", async () => {
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
   await completed(page);
-  // A step that failed is open on why.
+  // Nothing opens by itself: the row says it, and opens on why.
+  await expect(row).toContainText("Could not edit app.ts");
+  await expand(row);
   await expect(row).toContainText("Denied by the user.");
   await screenshot(page, "ask-mode-deny", "denied");
 });

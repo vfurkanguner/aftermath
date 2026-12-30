@@ -3,7 +3,8 @@ import { doneCount, latestTaskList, parseTodos, TODO_WRITE_TOOL } from "@/data/t
 import type { PartView, ThreadView, TurnView } from "@/data/thread-view";
 import { askWords } from "./approval-copy";
 import type { PartSegment } from "./segments";
-import { activityLabel, spentTime, stringField, type ToolPart } from "./steps";
+import { activityLabel } from "./step-line";
+import { spentTime, stringField, type ToolPart } from "./steps";
 import { plainText } from "./turn-rail/preview-text";
 
 /*

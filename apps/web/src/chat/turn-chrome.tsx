@@ -1,18 +1,12 @@
-import type { AgentId } from "@aftermath/contracts";
-import { agentLogoId } from "@/components/agent-logo";
-import { BrandLogo } from "@/components/brand-logo";
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
 import { useNow } from "@/lib/use-now";
-import { Kbd } from "@/components/ui/kbd";
-import { Elapsed, LiveWords } from "./live-words";
 import { SwapIcon } from "@/components/ui/swap-icon";
 
 /*
- * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
- * agent is doing, for how long), when it ended, and the copy action under each message.
+ * The turn's chrome around its parts: the one line its work is while it runs, when it ended, and the copy action under each message.
  */
 
 /**
@@ -40,49 +34,6 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
     return () => clearInterval(timer);
   }, []);
   return now - (startedAt ?? seen);
-}
-
-/**
- * The running turn's one live line, the last row of its work: the agent's logo, breathing, what it is doing now
- * (`label`, `detail`), how long the turn has run and, at the far end, the way to stop it (`onStop`;
- * Esc does the same). While it waits for the owner (`waiting`) it says for what, in amber, and the logo is still.
- * Testids `turn-running` / `turn-activity` are the ones e2e reads.
- */
-export function TurnRunning({ turnId, agent, startedAt, label, detail, waiting, onStop }: { turnId: string; agent: AgentId; startedAt?: number; label: string; detail?: string | undefined; waiting?: string; onStop?: () => void }) {
-  const elapsed = useElapsed(turnId, startedAt);
-  return (
-    <div data-testid="turn-running" className="flex h-7 min-w-0 items-center gap-2.5 text-ui-md text-text">
-      <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
-        <BrandLogo id={agentLogoId(agent)} size="md" className={waiting === undefined ? "am-breathe" : "opacity-55"} />
-      </span>
-      <span data-testid={waiting === undefined ? "turn-activity" : "turn-awaiting-approval"} className={cn("flex min-w-0 items-center gap-1.5", waiting !== undefined && "text-status-waiting")}>
-        <LiveWords label={waiting ?? label} detail={waiting === undefined ? detail : undefined} />
-      </span>
-      {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
-          re-rendered every second would be announced every second. The activity label speaks. */}
-      <span data-testid="turn-elapsed" aria-hidden="true" className="-ml-0.5 shrink-0 text-ui-sm text-text-muted tabular-nums">
-        <Elapsed ms={elapsed} />
-      </span>
-      {onStop === undefined ? null : <StopTurn onStop={onStop} />}
-    </div>
-  );
-}
-
-/** The way to stop the turn (Esc does the same). */
-export function StopTurn({ onStop }: { onStop: () => void }) {
-  return (
-    <button
-      type="button"
-      data-testid="turn-stop"
-      className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
-      onClick={onStop}
-    >
-      <Kbd aria-hidden="true" className="h-4 border-0 bg-s3-fill px-1.25 text-inherit">
-        esc
-      </Kbd>
-      Stop
-    </button>
-  );
 }
 
 const MINUTE_MS = 60_000;

@@ -1,5 +1,6 @@
 import "./steps.css";
 import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
 import { spentTime } from "./steps";
 
 /*
@@ -13,43 +14,32 @@ const LETTERS = 28;
 /** Letter by letter until the last one has landed. */
 const LANDED_MS = LETTER_MS * LETTERS + 300;
 
-const lettersOf = (text: string, from: number) => [...text].map((c, i) => (
-  <span key={i} className="am-letter" style={{ animationDelay: `${Math.min(from + i, LETTERS) * LETTER_MS}ms` }}>
+const lettersOf = (text: string) => [...text].map((c, i) => (
+  <span key={i} className="am-letter" style={{ animationDelay: `${Math.min(i, LETTERS) * LETTER_MS}ms` }}>
     {c}
   </span>
 ));
 
-export function LiveWords({ label, detail }: { label: string; detail?: string | undefined }) {
-  const now = detail === undefined || detail === "" ? label : `${label} ${detail}`;
-  const [shown, setShown] = useState(now);
+export function LiveWords({ label, still = false }: { label: string; /** Nothing is at work: no light runs over it. */ still?: boolean }) {
+  const [shown, setShown] = useState(label);
   const [was, setWas] = useState<string | null>(null);
-  if (shown !== now) {
+  if (shown !== label) {
     setWas(shown);
-    setShown(now);
+    setShown(label);
   }
   useEffect(() => {
     if (was === null) return;
     const timer = setTimeout(() => setWas(null), LANDED_MS);
     return () => clearTimeout(timer);
-  }, [was, now]);
+  }, [was, label]);
   const moving = was !== null;
   return (
     <span className="relative flex min-w-0">
-    {/* Said once and whole: the letters are for the eye. */}
-    {moving ? <span className="sr-only">{now}</span> : null}
-    <span key={moving ? now : "still"} aria-hidden={moving || undefined} data-was={was ?? undefined} className="am-words flex min-w-0 items-center gap-1.5">
-      <span data-slot="step-label" className="min-w-0 truncate">
-        {moving ? lettersOf(label, 0) : label}
+      {/* Said once and whole: the letters are for the eye. */}
+      {moving ? <span className="sr-only">{label}</span> : null}
+      <span key={moving ? label : "still"} aria-hidden={moving || undefined} data-was={was ?? undefined} data-slot="step-label" className={cn("am-words min-w-0 truncate", !moving && !still && "am-shimmer")}>
+        {moving ? lettersOf(label) : label}
       </span>
-      {detail === undefined || detail === "" ? null : (
-        <>
-          {" "}
-          <span data-slot="step-detail" className="ml-0.5 min-w-0 shrink-[999] truncate text-text-muted">
-            {moving ? lettersOf(detail, label.length) : detail}
-          </span>
-        </>
-      )}
-    </span>
     </span>
   );
 }

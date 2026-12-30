@@ -1,0 +1,155 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": {
+        "todos": [
+          {
+            "content": "Read how invoices are made",
+            "activeForm": "Reading how invoices are made",
+            "status": "in_progress"
+          },
+          {
+            "content": "Add the tax line",
+            "activeForm": "Adding the tax line",
+            "status": "pending"
+          },
+          {
+            "content": "Update the checks",
+            "activeForm": "Updating the checks",
+            "status": "pending"
+          },
+          {
+            "content": "Run everything once",
+            "activeForm": "Running everything once",
+            "status": "pending"
+          }
+        ]
+      },
+      "output": "ok"
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/invoice.ts"
+      },
+      "output": "a"
+    },
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": {
+        "todos": [
+          {
+            "content": "Read how invoices are made",
+            "activeForm": "Reading how invoices are made",
+            "status": "completed"
+          },
+          {
+            "content": "Add the tax line",
+            "activeForm": "Adding the tax line",
+            "status": "in_progress"
+          },
+          {
+            "content": "Update the checks",
+            "activeForm": "Updating the checks",
+            "status": "pending"
+          },
+          {
+            "content": "Run everything once",
+            "activeForm": "Running everything once",
+            "status": "pending"
+          }
+        ]
+      },
+      "output": "ok"
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": {
+        "file_path": "src/invoice.ts",
+        "old_string": "a",
+        "new_string": "b"
+      },
+      "output": "ok"
+    },
+    {
+      "type": "text",
+      "text": "The tax line is in."
+    },
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": {
+        "todos": [
+          {
+            "content": "Read how invoices are made",
+            "activeForm": "Reading how invoices are made",
+            "status": "completed"
+          },
+          {
+            "content": "Add the tax line",
+            "activeForm": "Adding the tax line",
+            "status": "completed"
+          },
+          {
+            "content": "Update the checks",
+            "activeForm": "Updating the checks",
+            "status": "in_progress"
+          },
+          {
+            "content": "Run everything once",
+            "activeForm": "Running everything once",
+            "status": "pending"
+          }
+        ]
+      },
+      "output": "ok"
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/invoice.test.ts"
+      },
+      "output": "a",
+      "holdMs": 12000
+    },
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": {
+        "todos": [
+          {
+            "content": "Read how invoices are made",
+            "activeForm": "Reading how invoices are made",
+            "status": "completed"
+          },
+          {
+            "content": "Add the tax line",
+            "activeForm": "Adding the tax line",
+            "status": "completed"
+          },
+          {
+            "content": "Update the checks",
+            "activeForm": "Updating the checks",
+            "status": "completed"
+          },
+          {
+            "content": "Run everything once",
+            "activeForm": "Running everything once",
+            "status": "completed"
+          }
+        ]
+      },
+      "output": "ok"
+    },
+    {
+      "type": "text",
+      "text": "Invoices show the tax now."
+    }
+  ]
+}

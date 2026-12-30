@@ -3,7 +3,7 @@ import { kindIcon, kindLabel } from "@/artifacts/gallery-view";
 import { Icon } from "@/components/ui/icon";
 import { useArtifact } from "@/data/artifacts";
 import { openArtifact } from "@/side/artifacts/artifact-reveal";
-import type { ToolPart } from "./tool-row";
+import type { ToolPart } from "./steps";
 
 /** Under the tool call that published an artifact: what it made, and the way to it. Nothing for any other call. */
 export function ArtifactCard({ threadId, part }: { threadId: string; part: ToolPart }) {

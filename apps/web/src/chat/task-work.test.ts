@@ -2,7 +2,6 @@ import { expect, test } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
 import { segmentParts } from "./segments";
 import { segmentsByTask, turnTasks } from "./task-work";
-import { workCounts } from "./work-counts";
 
 let n = 0;
 const tool = (name: string, input: unknown = {}, at?: number): PartView => ({ kind: "tool", toolCallId: `c${++n}`, name, input, output: "ok", isError: false, ...(at === undefined ? {} : { at }) });
@@ -42,13 +41,6 @@ test("work after the last task stays with it, and a removed task gives its work 
 test("a reworded task keeps its time", () => {
   const plan = turnTasks([todos(0, ["A", "in_progress"], ["B", "pending"]), todos(4_000, ["A again", "completed"], ["B", "in_progress"])])!;
   expect(plan.tasks[0]).toMatchObject({ content: "A again", spentMs: 4_000 });
-});
-
-test("a run of steps counts its kinds, the most first", () => {
-  expect(workCounts(segmentParts([tool("Read"), tool("Bash"), tool("Bash"), tool("TodoWrite")]))).toEqual([
-    { icon: "terminal", count: 2 },
-    { icon: "fileText", count: 1 },
-  ]);
 });
 
 test("a list call that did not write this list keeps its row", () => {

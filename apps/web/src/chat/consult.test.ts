@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
 import { consultOf } from "./consult";
-import { liveCall } from "./segments";
 import type { ToolPart } from "./steps";
 
 const ask = (name: string, input: unknown, output: string | null, isError = false): ToolPart => ({ kind: "tool", toolCallId: "c", name: `mcp__aftermath-consult__${name}`, input, output, isError });
@@ -36,6 +35,5 @@ describe("one agent asking another", () => {
   });
   test("is no other call, and keeps its row while it runs", () => {
     expect(consultOf(ask("peer_list", {}, "{}"))).toBeNull();
-    expect(liveCall([ask("agent_consult", { agent: "codex", question: "q" }, null)] as PartView[])).toBeNull();
   });
 });

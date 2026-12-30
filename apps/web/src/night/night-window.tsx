@@ -5,7 +5,7 @@ import { isSignInAgent } from "@/chat/draft-machine";
 import { fill, isLiveMove } from "@/chat/moves";
 import { useMachines } from "@/chat/move-targets";
 import { blockedBy } from "@/chat/machine-groups";
-import { activityLabel } from "@/chat/steps";
+import { activityLabel } from "@/chat/step-line";
 import { useMoves } from "@/chat/use-moves";
 import { Button } from "@/components/ui/button";
 import { CheckBox } from "@/components/ui/check-box";
