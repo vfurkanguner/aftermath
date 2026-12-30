@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "plan_job",
+      "input": {
+        "role": "Payments",
+        "personality": "Careful with money.",
+        "at_time": "every weekday at 9:00"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Got it. This is how I will work."
+    }
+  ]
+}

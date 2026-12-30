@@ -8,7 +8,7 @@ import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
 import { BotAvatar } from "./bot-avatar";
 import { BotItems, FixBugs } from "./bot-items";
-import { botName, CAUSE_ICON, type SetupPlace, setupPlaceOf } from "./bot-words";
+import { botName, CAUSE_ICON, keysUsed, type SetupPlace, setupPlaceOf } from "./bot-words";
 import { useBot, useBots } from "./bots-store";
 
 /* A bot's turn, where it differs from a thread's: what started it, the list it shows, who it gave something to. */
@@ -55,6 +55,17 @@ export function BotCauseLine({ cause, at }: { readonly cause: BotCause; readonly
 
 const toolsOf = (turn: TurnView, name: string): ReadonlyArray<Extract<PartView, { kind: "tool" }>> =>
   turn.parts.filter((p): p is Extract<PartView, { kind: "tool" }> => p.kind === "tool" && p.name === botTool(name) && p.output !== null && !p.isError);
+
+/** Beside how long it worked: "Used Stripe". */
+export function KeysUsed({ turn }: { readonly turn: TurnView }) {
+  const keys = keysUsed(turn.parts);
+  return keys.length === 0 ? null : (
+    <span data-testid="bot-keys-used" className="ml-4 flex min-w-0 items-center gap-1.5 text-ui-base text-text-muted">
+      <Icon name="key" size="sm" className="shrink-0" aria-hidden="true" />
+      <span className="truncate">{`Used ${keys.join(", ")}`}</span>
+    </span>
+  );
+}
 
 /** After what it said: its list, and what it gave to another bot. */
 export function BotShown({ bot, turn, last }: { readonly bot: Bot; readonly turn: TurnView; readonly last: boolean }) {

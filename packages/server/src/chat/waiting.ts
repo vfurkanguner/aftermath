@@ -45,6 +45,8 @@ const botWants = (toolName: string, input: unknown): string | undefined => {
       return title === undefined ? "start on something" : `start on “${oneLine(title)}”`;
     case botTool(BOT_TOOLS.handOver):
       return title === undefined ? "hand something over" : `hand over “${oneLine(title)}”`;
+    case botTool(BOT_TOOLS.useKey):
+      return `use your ${oneLine(field(input, "key") ?? "")} key: ${oneLine(field(input, "what") ?? `${String((input as { readonly method?: unknown }).method)} ${field(input, "path") ?? ""}`)}`;
     default:
       return undefined;
   }

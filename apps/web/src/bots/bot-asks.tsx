@@ -9,6 +9,7 @@ const ROWS: ReadonlyArray<{ readonly ask: BotAsk; readonly icon: IconName; reado
   { ask: "code", icon: "code", label: "Change code" },
   { ask: "issues", icon: "tag", label: "Label and close issues" },
   { ask: "people", icon: "chat", label: "Write to people" },
+  { ask: "keys", icon: "key", label: "Change things with a key" },
 ];
 
 /** What it does by itself, and what it asks about first. */

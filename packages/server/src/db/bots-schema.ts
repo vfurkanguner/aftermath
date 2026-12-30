@@ -66,6 +66,27 @@ export const botPeopleMigration = Effect.gen(function* () {
   )`);
 });
 
+/** Migration `0118_bot_keys`: the owner's sealed keys, the bots each is on for, and what else a bot may use. Idempotent. */
+export const botKeysMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS vault_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    sealed TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER
+  )`);
+  yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS bot_keys (
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    key_id TEXT NOT NULL REFERENCES vault_keys(id) ON DELETE CASCADE,
+    PRIMARY KEY (bot_id, key_id)
+  )`);
+  const columns = yield* sql.unsafe<{ name: string }>("PRAGMA table_info(bots)");
+  if (!columns.some((c) => c.name === "github")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN github INTEGER NOT NULL DEFAULT 1");
+  if (!columns.some((c) => c.name === "key_wish")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN key_wish TEXT");
+});
+
 /** Migration `0116_bots`. Idempotent. */
 export const botsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

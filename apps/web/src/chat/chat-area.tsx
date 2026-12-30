@@ -16,6 +16,7 @@ import { lazyComponent } from "@/lib/lazy-component";
 import { focusComposerIn } from "@/dock/dock-store";
 import { HomeScreen } from "@/shell/home-screen";
 import { BotHeader } from "@/bots/bot-header";
+import { NeedsKey } from "@/bots/bot-key-asks";
 import { BotRemember } from "@/bots/bot-remember";
 import { botComposer } from "@/bots/bot-setup";
 import { isSetUp } from "@/bots/bot-words";
@@ -189,6 +190,7 @@ export function ChatArea({
                     <>
                       <ThreadReturn threadId={threadId} />
                       <PendingApprovals threadId={threadId} agentLabel={bot !== undefined && bot.name !== "" ? bot.name : (agents.find((a) => a.id === agentId)?.label ?? "The agent")} />
+                      {bot === undefined ? null : <NeedsKey key={bot.keyWish?.host ?? ""} bot={bot} />}
                       {bot === undefined ? null : <BotRemember key={bot.memory.find((m) => m.proposed)?.id ?? ""} bot={bot} />}
                     </>
                   )

@@ -27,11 +27,17 @@ import {
   type EventSources,
   isGeneralProject,
   isTimeZone,
+  KEY_NAME_MAX,
+  KEYS_MAX,
+  keyHostOf,
+  keyOnlyReads,
+  keySecretProblem,
   parseSchedule,
   SCHEDULE_DAILY_CAP_MAX,
   type ScheduledTaskInput,
   type Thread,
   TITLE_MAX,
+  type VaultKey,
 } from "@aftermath/contracts";
 import { Context, Effect, Option, PubSub, type Scope, Semaphore, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -46,7 +52,9 @@ import { ok, refused } from "../panel/tool-input.js";
 import type { BotStarted, SchedulerShape } from "../scheduled/scheduler.js";
 import * as Tasks from "../scheduled/store.js";
 import type { CreateWorktreeChat } from "../worktree-chats/service.js";
+import type { Sealer } from "../auth/sealed.js";
 import * as Issues from "./issues.js";
+import * as Keys from "./keys.js";
 import * as Prompt from "./prompt.js";
 import * as Store from "./store.js";
 import { botToolServer, type Plan } from "./tools.js";
@@ -81,6 +89,7 @@ export interface UpdateBot {
   readonly personality?: string | undefined;
   readonly asks?: BotAsks | undefined;
   readonly on?: boolean | undefined;
+  readonly github?: boolean | undefined;
 }
 type Done<A = Bot> = Effect.Effect<A, BotFailed>;
 export interface BotsShape {
@@ -104,6 +113,12 @@ export interface BotsShape {
   readonly remove: (botId: string) => Done<void>;
   readonly people: (botId: string) => Done<ReadonlyArray<BotCandidate>>;
   readonly setPerson: (botId: string, accountId: string, can: BotCan | null) => Done;
+  readonly watchKeys: Stream.Stream<ReadonlyArray<VaultKey>>;
+  readonly addKey: (k: { readonly name: string; readonly host: string; readonly secret: string; readonly botId?: string | undefined }) => Done<{ readonly id: string }>;
+  readonly replaceKey: (keyId: string, secret: string) => Done<void>;
+  readonly removeKey: (keyId: string) => Done<void>;
+  readonly setKey: (botId: string, keyId: string, on: boolean) => Done;
+  readonly dropWish: (botId: string) => Done;
   /** `guest`: the account that wrote, when it is not the owner's. */
   readonly rules: (threadId: string, guest: string | null) => Effect.Effect<BotRules | null>;
   readonly turnTools: TurnToolsProvider;
@@ -123,6 +138,11 @@ export interface BotsDeps {
   readonly sources: (projectId: string) => Effect.Effect<EventSources, unknown>;
   readonly resolveAccount: (agent: AgentId, accountId?: string) => Effect.Effect<string, unknown>;
   readonly log: (line: string) => Effect.Effect<void>;
+  /** Seals the owner's keys; without one none can be kept. */
+  readonly sealer?: Sealer | undefined;
+  readonly fetch?: typeof fetch;
+  /** E2E only: a loopback stand-in for every service a key is for. */
+  readonly keyOrigin?: string | undefined;
 }
 
 /** A turn of a bot that this started, until it ends. */
@@ -147,6 +167,7 @@ const ASKS_OF: ReadonlyMap<string, keyof BotAsks> = new Map([
   [botTool(BOT_TOOLS.label), "issues"],
   [botTool(BOT_TOOLS.close), "issues"],
   [botTool(BOT_TOOLS.comment), "people"],
+  [botTool(BOT_TOOLS.useKey), "keys"],
 ]);
 
 /** Everything of its own that changes something outside its conversation. */
@@ -331,7 +352,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const mates = (bot: Pick<Store.BotRow, "id" | "projectId">) =>
       Store.list().pipe(withDb, Effect.map((all) => all.filter((b) => b.id !== bot.id && b.projectId === bot.projectId && b.on && b.name !== "")));
     /** By thread, read as its turn starts: `rules` is asked for before the tools are. */
-    const known = new Map<string, { readonly bot: Store.BotRow; readonly mates: ReadonlyArray<Store.BotRow>; readonly guest: Guest | null }>();
+    const known = new Map<string, { readonly bot: Store.BotRow; readonly mates: ReadonlyArray<Store.BotRow>; readonly guest: Guest | null; readonly keys: ReadonlyArray<string> }>();
 
     const handOver = (bot: Store.BotRow, chain: ReadonlyArray<string>, to: string, title: string, task: string) =>
       Effect.gen(function* () {
@@ -343,6 +364,33 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         yield* Effect.forkDetach(flush(target.id));
         return ok(`${to} has it.`);
       });
+
+    const keyDeps: Keys.KeyDeps = { sealer: deps.sealer, now: deps.now, ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }), origin: deps.keyOrigin };
+    const needKey = (bot: Store.BotRow, wish: Store.StoredWish) =>
+      Effect.gen(function* () {
+        const mine = (yield* Keys.keysOfBot(bot.id).pipe(withDb)).find((k) => k.host === wish.host);
+        if (mine !== undefined) return refused(`You have a key for ${wish.host}: ${mine.name}.`);
+        yield* patch(bot.id, { keyWish: { name: flat(wish.name).slice(0, KEY_NAME_MAX), host: wish.host, why: flat(wish.why).slice(0, 200), task: wish.task.slice(0, 8_000) } });
+        return ok("The owner is asked. Finish now: you are started again when you have it.");
+      });
+    /** On for the bot; one it asked for has it go on. */
+    const giveKey = (bot: Store.BotRow, key: Pick<VaultKey, "id" | "host" | "name">) =>
+      Effect.gen(function* () {
+        yield* Keys.setBotKey(bot.id, key.id, true).pipe(withDb);
+        const wish = bot.keyWish;
+        if (wish === null || wish.host !== key.host) return;
+        yield* patch(bot.id, { keyWish: null });
+        const title = `The ${key.name} key is here`;
+        yield* Store.addWaiting(bot.id, { cause: { kind: "key", title }, prompt: Prompt.keyGivenPrompt(key.name, key.host, wish.task), chain: [bot.id] }, deps.now()).pipe(withDb);
+        yield* Effect.forkDetach(flush(bot.id));
+      });
+    const keyOf = (keyId: string) => Keys.listKeys().pipe(withDb, Effect.flatMap((all) => Effect.suspend(() => { const k = all.find((x) => x.id === keyId); return k === undefined ? Effect.fail(failed("not-found", "This key is not there any more.")) : Effect.succeed(k); })));
+    const secretOk = (raw: string) => {
+      const secret = raw.trim();
+      const why = keySecretProblem(secret);
+      if (why !== null) return Effect.fail(failed("invalid", why));
+      return deps.sealer === undefined ? Effect.fail(failed("vault", "Keys cannot be kept safe on this machine.")) : Effect.succeed({ secret, sealer: deps.sealer });
+    };
 
     const turnTools: TurnToolsProvider = ({ threadId, caller }) => {
       const at = known.get(threadId);
@@ -358,6 +406,10 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           plan: (plan) => void (turn === undefined || (turn.plan = plan)),
           shown: (items) => void (turn === undefined || (turn.items = items)),
           done: (words) => void (turn === undefined || (turn.done = flat(words).slice(0, 60))),
+          github: bot.github,
+          keys: at.keys,
+          useKey: (call) => Keys.callWithKey(keyDeps, bot.id, call).pipe(withDb, Effect.tap(() => told)),
+          needKey: guest == null ? (wish) => needKey(bot, wish) : null,
           mates: at.mates.map((m) => m.name),
           handOver: (to, title, task) => handOver(bot, turn?.chain ?? [bot.id], to, title, task),
           remember: (text, replaces) =>
@@ -395,7 +447,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         const others = yield* mates(bot);
         if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.SETUP_PROMPT, disallowedTools: NOT_ITS };
         const guest = known.get(threadId)?.guest;
-        const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others);
+        const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others, yield* Keys.keysOfBot(bot.id).pipe(withDb));
         return { systemPromptAppend: guest == null ? about : `${about}\n\n${Prompt.guestPrompt(guest.name, guest.can ?? "ask")}`, disallowedTools: NOT_ITS };
       });
     const guestOf = (threadId: string, accountId: string): Effect.Effect<Guest> =>
@@ -409,7 +461,9 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         Effect.tap((bot) =>
           bot === null
             ? Effect.void
-            : Effect.all([mates(bot), asking === null ? Effect.succeed(null) : guestOf(threadId, asking)]).pipe(Effect.map(([others, guest]) => void known.set(threadId, { bot, mates: others, guest }))),
+            : Effect.all([mates(bot), asking === null ? Effect.succeed(null) : guestOf(threadId, asking), Keys.keysOfBot(bot.id).pipe(withDb)]).pipe(
+                Effect.map(([others, guest, keys]) => void known.set(threadId, { bot, mates: others, guest, keys: keys.map((k) => k.name) })),
+              ),
         ),
         Effect.map((bot): BotRules | null =>
           bot === null
@@ -417,7 +471,9 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             : {
                 ...(asking === null ? {} : { guest: { name: known.get(threadId)?.guest?.name ?? "Someone" } }),
                 own: (tool) => tool.startsWith(botTool("")),
-                asks: (tool) => {
+                asks: (tool, input) => {
+                  // A key of the owner's: someone else reads with it only by their yes.
+                  if (asking === null && tool === botTool(BOT_TOOLS.useKey) && keyOnlyReads(input)) return false;
                   // For someone else, whatever changes something waits for the owner.
                   if (asking !== null) return CHANGES.has(tool);
                   const ask = ASKS_OF.get(tool);
@@ -575,7 +631,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             const name = p.name === undefined ? undefined : yield* freeName(bot, p.name);
             const job = p.job === undefined ? undefined : yield* said(p.job, BOT_JOB_MAX);
             if (p.personality !== undefined && p.personality.length > BOT_PERSONALITY_MAX) return yield* failed("invalid", `At most ${BOT_PERSONALITY_MAX} characters.`);
-            yield* patch(id, { ...(name === undefined ? {} : { name }), ...(job === undefined ? {} : { job }), ...(p.personality === undefined ? {} : { personality: p.personality.trim() }), ...(p.asks === undefined ? {} : { asks: p.asks }) });
+            yield* patch(id, { ...(name === undefined ? {} : { name }), ...(job === undefined ? {} : { job }), ...(p.personality === undefined ? {} : { personality: p.personality.trim() }), ...(p.asks === undefined ? {} : { asks: p.asks }), ...(p.github === undefined ? {} : { github: p.github }) });
             if (p.on !== undefined && p.on !== bot.on) {
               yield* inStep(bot, "hello", "done");
               yield* setOn(bot, p.on);
@@ -619,6 +675,41 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             yield* deps.chat.workspaceChanged;
           }),
         ),
+      watchKeys: Stream.unwrap(
+        Effect.gen(function* () {
+          const changes = yield* PubSub.subscribe(signals);
+          const read = Keys.listKeys().pipe(withDb);
+          return Stream.concat(Stream.fromEffect(read), Stream.fromSubscription(changes).pipe(Stream.debounce(30), Stream.mapEffect(() => read)));
+        }),
+      ),
+      addKey: (k) =>
+        one.withPermits(1)(
+          Effect.gen(function* () {
+            const name = yield* said(flat(k.name), KEY_NAME_MAX);
+            const host = keyHostOf(k.host);
+            if (host === null) return yield* failed("invalid", "Write the address alone, such as api.stripe.com.");
+            const { secret, sealer } = yield* secretOk(k.secret);
+            const all = yield* Keys.listKeys().pipe(withDb);
+            if (all.length >= KEYS_MAX) return yield* failed("full", `There is room for ${KEYS_MAX} keys. Remove one first.`);
+            // A bot names a key: two of one name could not be told apart.
+            if (all.some((x) => x.name.toLowerCase() === name.toLowerCase())) return yield* failed("invalid", `You have a key called ${name} already.`);
+            const bot = k.botId === undefined ? null : yield* need(k.botId);
+            const id = yield* Keys.insertKey(sealer, { name, host, secret }, deps.now()).pipe(withDb);
+            if (bot !== null) yield* giveKey(bot, { id, host, name });
+            yield* told;
+            return { id };
+          }),
+        ),
+      replaceKey: (keyId, raw) =>
+        Effect.gen(function* () {
+          const key = yield* keyOf(keyId);
+          const { secret, sealer } = yield* secretOk(raw);
+          yield* Keys.replaceSecret(sealer, key, secret).pipe(withDb);
+          yield* told;
+        }),
+      removeKey: (keyId) => keyOf(keyId).pipe(Effect.andThen(Keys.removeKey(keyId).pipe(withDb)), Effect.andThen(told)),
+      setKey: (id, keyId, on) => change(id, (bot) => keyOf(keyId).pipe(Effect.flatMap((key) => (on ? giveKey(bot, key) : Keys.setBotKey(id, keyId, false).pipe(withDb))))),
+      dropWish: (id) => change(id, () => patch(id, { keyWish: null })),
       usage: (id, timezone) =>
         need(id).pipe(
           Effect.flatMap((bot) => (isTimeZone(timezone) ? Store.usage(bot.threadId, timezone, deps.now()).pipe(withDb) : Effect.fail(failed("invalid", "The time zone is not known.")))),

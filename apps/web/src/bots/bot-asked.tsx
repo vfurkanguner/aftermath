@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { firstName } from "@/lib/first-name";
 import { NeedsStar } from "./bot-avatar";
 import { useBotOwner } from "./bot-people";
+import { isKeyAsk, KeyAsk, KeyAskLines } from "./bot-key-asks";
 import { botAsk, botAskedFor, issueTitleIn, ownerFirst } from "./bot-words";
 
 type Ask = Extract<PartView, { kind: "approval" }>;
@@ -40,7 +41,7 @@ function TheyWant({ bot, part, name, seed }: { readonly bot: Bot; readonly part:
           <NeedsStar />
         </p>
         {title === null ? null : <p className="m-0 text-ui-base [overflow-wrap:anywhere] text-text-muted">{title}</p>}
-        {line === null ? null : <p className="m-0 max-h-40 overflow-y-auto text-ui-base whitespace-pre-wrap [overflow-wrap:anywhere] text-text">{line}</p>}
+        {isKeyAsk(part) ? <KeyAskLines part={part} /> : line === null ? null : <p className="m-0 max-h-40 overflow-y-auto text-ui-base whitespace-pre-wrap [overflow-wrap:anywhere] text-text">{line}</p>}
         <div className="mt-2 flex gap-2">
           <Button type="button" data-testid="bot-they-want-yes" size="sm" variant="primary" disabled={sending} onClick={() => answer("approve")}>
             <Icon name="check" size="sm" aria-hidden="true" />
@@ -101,7 +102,7 @@ export function BotAsked({ bot, pending, other }: { readonly bot: Bot; readonly 
         ) : actor !== null && bot.people.some((p) => p.accountId === actor.accountId) && botAsk(part.toolName, part.input) !== null ? (
           <TheyWant key={part.requestId} bot={bot} part={part} name={actor.name} seed={actor.accountId} />
         ) : (
-          <div key={part.requestId}>{other(part)}</div>
+          <div key={part.requestId}>{isKeyAsk(part) ? <KeyAsk bot={bot} part={part} /> : other(part)}</div>
         ),
       )}
     </section>

@@ -32,6 +32,11 @@ export const BRAND_LOGOS = [
   "slack",
   "figma",
   "sentry",
+  "stripe",
+  "snyk",
+  "notion",
+  "vercel",
+  "cloudflare",
 ] as const;
 
 export type BrandLogoId = (typeof BRAND_LOGOS)[number];
@@ -64,6 +69,11 @@ export const BRAND_LOGO_NAME: Readonly<Record<BrandLogoId, string>> = {
   slack: "Slack",
   figma: "Figma",
   sentry: "Sentry",
+  stripe: "Stripe",
+  snyk: "Snyk",
+  notion: "Notion",
+  vercel: "Vercel",
+  cloudflare: "Cloudflare",
 };
 
 /** Other names the same logo goes by: agent ids, account kinds, provider and service names. */

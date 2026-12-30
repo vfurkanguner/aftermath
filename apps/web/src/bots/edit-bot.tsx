@@ -17,16 +17,17 @@ import { formatTokens } from "@/usage/format";
 import { BotAsksRows } from "./bot-asks";
 import { BotAvatar } from "./bot-avatar";
 import { shadeOfUse } from "./bot-figures";
+import { CanUse } from "./bot-can-use";
 import { LookPicker } from "./bot-look";
-import { startsWords } from "./bot-words";
+import { startsWords, usesWords } from "./bot-words";
 import { askBot, changeBot, timezone } from "./bots-store";
 import { type StartKind, StartMark } from "./start-mark";
 import { calendarOf, levelOf } from "./usage-calendar";
 
 /* What its owner changes of a bot, in the column beside its conversation. Each change is kept at once. */
 
-type Page = "edit" | "look" | "personality" | "starts" | "asks" | "memory" | "usage";
-const TITLES: Readonly<Record<Page, string>> = { edit: "Edit bot", look: "Look", personality: "Personality", starts: "Starts", asks: "Asks first", memory: "Remembers", usage: "Used this month" };
+type Page = "edit" | "look" | "personality" | "starts" | "asks" | "use" | "memory" | "usage";
+const TITLES: Readonly<Record<Page, string>> = { edit: "Edit bot", look: "Look", personality: "Personality", starts: "Starts", asks: "Asks first", use: "Can use", memory: "Remembers", usage: "Used this month" };
 
 const Why = ({ children }: { readonly children: string | null }) =>
   children === null ? null : (
@@ -125,7 +126,8 @@ function Main({ bot, runs, go }: { readonly bot: Bot; readonly runs: number | nu
         <NavRow icon="chatCircle" label="Personality" value={bot.personality.split("\n")[0] ?? ""} onOpen={() => go("personality")} />
         <NavRow icon="auto" label="Starts" value={startsWords(bot.starts)} onOpen={() => go("starts")} />
         <NavRow icon="folder" label="Works in" value={project?.name ?? ""} />
-        <NavRow icon="ask" label="Asks first" value={botAsksWords(bot.asks)} onOpen={() => go("asks")} />
+        <NavRow icon="ask" label="Asks first" value={botAsksWords(bot.asks, bot.keys.length > 0)} onOpen={() => go("asks")} />
+        <NavRow icon="plugins" label="Can use" value={usesWords(bot)} onOpen={() => go("use")} />
         <NavRow icon="bookmark" label="Remembers" value={kept === 0 ? "Nothing yet" : kept === 1 ? "1 thing" : `${kept} things`} onOpen={() => go("memory")} />
         <NavRow icon="usage" label="Used this month" value={runs === null ? "" : runs === 1 ? "1 run" : `${runs} runs`} onOpen={() => go("usage")} />
       </SectionGroup>
@@ -370,6 +372,7 @@ export function EditBot({ bot, onClose }: { readonly bot: Bot; readonly onClose:
     personality: () => <Words bot={bot} field="personality" label="Personality" max={BOT_PERSONALITY_MAX} rows="max-h-100 min-h-40" hint="How it talks, what it cares about and when it stays quiet." />,
     starts: () => <Starts bot={bot} />,
     asks: () => <BotAsksRows bot={bot} />,
+    use: () => <CanUse bot={bot} />,
     memory: () => <Memory bot={bot} />,
     usage: () => <Usage bot={bot} days={days} />,
   };

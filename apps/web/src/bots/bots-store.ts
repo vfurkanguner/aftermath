@@ -37,6 +37,7 @@ const SAID: Readonly<Record<BotFailed["reason"], string>> = {
   invalid: "That could not be read.",
   full: "There is no room for more.",
   busy: "It is working. Try again in a moment.",
+  vault: "Keys cannot be kept safe on this machine.",
   github: "GitHub did not answer. Try again.",
 };
 type Client = Parameters<Parameters<typeof call>[0]>[0];

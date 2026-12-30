@@ -5,11 +5,11 @@ import type { PartView } from "@/data/thread-view";
 import { BOT_FIGURES, HUE_NAMES } from "./bot-figures";
 import { anotherLook } from "./bot-look";
 import { matching } from "./bot-share";
-import { botAsk, botLine, isGrey, issueTitleIn, setupPlaceOf } from "./bot-words";
+import { botAsk, botLine, isGrey, issueTitleIn, keyAsk, keysUsed, setupPlaceOf, usesWords } from "./bot-words";
 import { calendarOf, levelOf } from "./usage-calendar";
 
 const bot = (over: Partial<Bot> = {}, step: Bot["setup"]["step"] = "done"): Bot => ({
-  id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true,
+  id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true, github: true, keys: [], keyWish: null,
   setup: { step, wishes: [], tried: null, backlog: 0, problem: null }, people: [], starts: [], memory: [], last: "Sorted 3 issues", lastAt: 0, createdAt: 0, ...over,
 });
 
@@ -99,4 +99,20 @@ describe("shared with others", () => {
     expect(matching(all, " MINA@acme.com ").map((x) => x.name)).toEqual(["Mina Kaya"]);
     expect(matching(all, "zed")).toEqual([]);
   });
+});
+
+it("says what a key does, and never hides the request behind the bot's words", () => {
+  const refund = { key: "Stripe", method: "POST", path: "/v1/refunds", what: "Refund  $24.00\n?", yes: "Refund", body: "a=1", headers: '{"Stripe-Version":"1"}' };
+  expect(keyAsk(refund)).toEqual({ key: "Stripe", title: "Refund $24.00?", yes: "Refund", request: "POST /v1/refunds", body: 'a=1\n\n{"Stripe-Version":"1"}' });
+  expect(keyAsk({ key: "Stripe", method: "POST", path: "/" })).toMatchObject({ title: "Change something with your Stripe key?", yes: "Allow", body: null });
+  expect(keyAsk({ method: "nope" }).request).toBe("? ");
+  const used = (input: unknown, isError = false) => ({ kind: "tool" as const, toolCallId: "", name: botTool(BOT_TOOLS.useKey), input, output: "200", isError });
+  expect(keysUsed([used(refund), used(refund), used({ key: "Sentry" }, true)])).toEqual(["Stripe"]);
+});
+
+it("says what it can use", () => {
+  const key = { id: "k", name: "Stripe", host: "api.stripe.com" };
+  expect(usesWords(bot({ keys: [key] }))).toBe("GitHub and 1 key");
+  expect(usesWords(bot({ github: false }))).toBe("Only the project");
+  expect(botLine(bot({ keyWish: { name: "Stripe", host: "api.stripe.com", why: "", keyId: null } }), undefined)).toEqual({ text: "Needs a Stripe key", state: "needs-you" });
 });

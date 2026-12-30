@@ -27,7 +27,7 @@ export const useFoldChoice = (id: string): readonly [boolean | undefined, (next:
 };
 
 /** A quiet line that opens what is behind it. Closed content is not in the page. */
-export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", icon, end, children }: { id: string; label: string; icon?: ReactNode; /** At the far end of the line while it is closed. */ end?: ReactNode; byDefault?: boolean; testId?: string; children: ReactNode }) {
+export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", icon, beside, end, children }: { id: string; label: string; icon?: ReactNode; /** Right after the line. */ beside?: ReactNode; /** At the far end of the line while it is closed. */ end?: ReactNode; byDefault?: boolean; testId?: string; children: ReactNode }) {
   const [chosen, setChosen] = useFoldChoice(id);
   const open = chosen ?? byDefault;
   return (
@@ -43,6 +43,7 @@ export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle
         {label}
         <Icon name="chevronRight" size="sm" aria-hidden className="transition-transform duration-(--motion-fast) group-data-[state=open]/fold:rotate-90" />
       </CollapsibleTrigger>
+      {beside}
       {open ? null : end}
       </div>
       <CollapsibleContent>

@@ -842,6 +842,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ReadBotUsage: OWNER_REMOTE,
   ListBotPeople: OWNER_REMOTE,
   SetBotPerson: OWNER_REMOTE,
+  WatchVaultKeys: OWNER_REMOTE,
+  AddVaultKey: OWNER_REMOTE,
+  ReplaceVaultKey: OWNER_REMOTE,
+  RemoveVaultKey: OWNER_REMOTE,
+  SetBotKey: OWNER_REMOTE,
+  DropBotKeyWish: OWNER_REMOTE,
   DeleteBot: OWNER_REMOTE,
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.

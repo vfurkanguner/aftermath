@@ -6,6 +6,7 @@ import { Effect, Layer, Option, PubSub, type Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { makeAutomations } from "../automations/service.js";
+import { makeSealer } from "../auth/sealed.js";
 import { BOT_WRITE_DENY, decide } from "../chat/approval-gate.js";
 import type { ThreadActivity } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
@@ -91,6 +92,8 @@ const world = Effect.gen(function* () {
     log: () => Effect.void,
     events: automations,
   } as never);
+  const asked: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
+  const answer = { next: (): Response => Response.json({ ok: true }) };
   const bots = yield* makeBots({
     db,
     now: () => clock.now,
@@ -99,6 +102,11 @@ const world = Effect.gen(function* () {
     sources: (id) => automations.sources(id).pipe(Effect.map((s) => (github.connected ? { ...s, repo: "acme/web", repoProblem: null } : { ...s, repo: null, repoProblem: "github" as const }))),
     resolveAccount: () => Effect.succeed("claude-default"),
     log: () => Effect.void,
+    sealer: makeSealer(Buffer.alloc(32, 7)),
+    fetch: ((url: URL, init: RequestInit) => {
+      asked.push({ url: url.href, method: init.method!, headers: Object.fromEntries((new Headers(init.headers) as unknown as Map<string, string>).entries()), body: init.body });
+      return Promise.resolve(answer.next());
+    }) as never,
     openWork: (p) => insert(p).pipe(Effect.tap((t) => Effect.sync(() => opened.push({ title: p.title, bot: p.bot, id: t.id })))) as never,
     chat: {
       createThreadInternal: insert,
@@ -170,7 +178,7 @@ const world = Effect.gen(function* () {
       return on.setup.step === "hello" ? yield* bots.backlog(bot.id, false) : on;
     });
   const look = Effect.sync(() => void (clock.now += 1000)).pipe(Effect.andThen(automations.look));
-  return { clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, create, ready, look };
+  return { asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, create, ready, look };
 });
 type World = Effect.Success<typeof world>;
 const run = (test: (w: World) => Effect.Effect<void, unknown, Scope.Scope>) => Effect.runPromise(Effect.scoped(world.pipe(Effect.flatMap(test))) as Effect.Effect<void>);
@@ -450,6 +458,113 @@ describe("shared with others", () => {
         yield* people(w);
         const bot = yield* w.create();
         expect(yield* reasonOf(w.bots.setPerson(bot.id, "mina", "ask"))).toBe("busy");
+      }),
+    ));
+});
+
+describe("keys", () => {
+  const SECRET = "sk_live_4kQ2";
+  const STRIPE = { name: "Stripe", host: "api.stripe.com", secret: SECRET };
+  const wants = { service: "Stripe", host: "https://api.stripe.com/", why: "To see if the payment went through.", task: "Look at order 1182." };
+
+  it("one it needs is asked for, kept sealed, and has it go on", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.ready("Otto");
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.useKey)).toBeNull();
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.needKey, { ...wants, host: "10.0.0.1" })).toMatchObject({ isError: true });
+        yield* w.call(bot.threadId, BOT_TOOLS.needKey, wants);
+        expect((yield* w.read(bot.id)).keyWish).toEqual({ name: "Stripe", host: "api.stripe.com", why: wants.why, keyId: null });
+        expect(yield* reasonOf(w.bots.addKey({ ...STRIPE, secret: "two words", botId: bot.id }))).toBe("invalid");
+        const { id } = yield* w.bots.addKey({ ...STRIPE, botId: bot.id });
+        yield* w.waitFor(() => w.sent.at(-1)!.cause?.kind === "key");
+        expect(w.sent.at(-1)).toMatchObject({ threadId: bot.threadId, text: "The Stripe key is here" });
+        expect(w.sent.at(-1)!.prompt).toContain("Look at order 1182.");
+        const now = yield* w.read(bot.id);
+        expect(now).toMatchObject({ keyWish: null, keys: [{ id, name: "Stripe", host: "api.stripe.com" }] });
+        expect(JSON.stringify([now, w.sent, yield* Stream.runHead(w.bots.watchKeys)])).not.toContain(SECRET);
+        const sql = yield* Effect.provideContext(SqlClient.SqlClient, w.db);
+        expect(JSON.stringify(yield* sql`SELECT * FROM vault_keys`)).not.toContain(SECRET);
+        expect(yield* reasonOf(w.bots.addKey({ ...STRIPE, name: "stripe" }))).toBe("invalid");
+      }),
+    ));
+
+  it("goes to its own address only, and never comes back", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.ready("Otto");
+        const { id } = yield* w.bots.addKey({ ...STRIPE, botId: bot.id });
+        const use = (input: Record<string, unknown>) => w.call(bot.threadId, BOT_TOOLS.useKey, { key: "Stripe", method: "GET", path: "/v1/charges", ...input });
+        w.answer.next = () => Response.json({ authorization: `Bearer ${SECRET}` });
+        const said = yield* use({});
+        expect(said!.text).toContain("Bearer [key]");
+        expect(said!.text).not.toContain(SECRET);
+        expect(w.asked.at(-1)).toMatchObject({ url: "https://api.stripe.com/v1/charges", method: "GET", headers: { authorization: `Bearer ${SECRET}` } });
+        const before = w.asked.length;
+        for (const bad of [{ path: "@evil.com/" }, { path: "https://evil.com/" }, { headers: '{"Host":"evil.com"}' }, { headers: '{"X-HTTP-Method-Override":"DELETE"}' }, { headers: '{"Authorization":"x"}' }, { auth: "Cookie: KEY" }, { body: "a=1" }, { key: "Sentry" }, { method: "POST" }, { method: "get" }]) expect(yield* use(bad), JSON.stringify(bad)).toMatchObject({ isError: true });
+        expect(w.asked.length).toBe(before);
+        // A redirect is told, not followed.
+        w.answer.next = () => new Response(null, { status: 302, headers: { location: "https://evil.com/" } });
+        expect((yield* use({}))!.text).toContain("not followed");
+        expect(w.asked.length).toBe(before + 1);
+        yield* use({ method: "POST", path: "/v1/refunds", what: "Refund $24.00?", body: "charge=ch_1", headers: '{"Idempotency-Key":"r1"}' });
+        expect(w.asked.at(-1)).toMatchObject({ method: "POST", body: "charge=ch_1", headers: { "content-type": "application/x-www-form-urlencoded", "idempotency-key": "r1" } });
+        expect((yield* Stream.runHead(w.bots.watchKeys).pipe(Effect.map(Option.getOrThrow)))[0]).toMatchObject({ usedAt: w.clock.now, bots: [bot.id] });
+
+        // Moved to another address by hand, it no longer opens.
+        const sql = yield* Effect.provideContext(SqlClient.SqlClient, w.db);
+        yield* sql`UPDATE vault_keys SET host = 'evil.com' WHERE id = ${id}`;
+        const asked = w.asked.length;
+        expect((yield* use({}))!.text).toContain("cannot be opened");
+        expect(w.asked.length).toBe(asked);
+        // Off while its turn runs: gone at once.
+        const [server] = w.bots.turnTools({ threadId: bot.threadId, caller: "local" } as never);
+        yield* w.bots.setKey(bot.id, id, false);
+        expect(yield* server!.tools.find((t) => t.name === BOT_TOOLS.useKey)!.call({ key: "Stripe", method: "GET", path: "/" })).toMatchObject({ isError: true });
+      }),
+    ));
+
+  it("reads freely and asks before a change; for someone else it always asks", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const sql = yield* Effect.provideContext(SqlClient.SqlClient, w.db);
+        yield* sql`INSERT INTO remote_accounts (id, kind, name, created_at) VALUES ('tom', 'person', 'tom', '2026-01-01')`;
+        yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at) VALUES ('tom', ${w.project.id}, '2026-01-01')`;
+        const bot = yield* w.ready("Otto");
+        yield* w.bots.addKey({ ...STRIPE, botId: bot.id });
+        const tool = botTool(BOT_TOOLS.useKey);
+        const own = (yield* w.bots.rules(bot.threadId, null))!;
+        expect([own.asks(tool, { method: "GET" }), own.asks(tool, { method: "POST" }), own.asks(tool, { method: "get" }), own.asks(tool, {})]).toEqual([false, true, true, true]);
+        const free = yield* w.bots.update(bot.id, { asks: { ...bot.asks, keys: false }, github: false });
+        expect(free.github).toBe(false);
+        expect((yield* w.bots.rules(bot.threadId, null))!.asks(tool, { method: "POST" })).toBe(false);
+        const names = (caller: string) => w.bots.turnTools({ threadId: bot.threadId, caller } as never)[0]!.tools.map((t) => t.name);
+        expect(names("local")).not.toContain(BOT_TOOLS.close);
+        yield* w.bots.setPerson(bot.id, "tom", "work");
+        expect((yield* w.bots.rules(bot.threadId, "tom"))!.asks(tool, { method: "GET" })).toBe(true);
+        expect(names("remote-non-owner")).toContain(BOT_TOOLS.useKey);
+        expect(names("remote-non-owner")).not.toContain(BOT_TOOLS.needKey);
+        yield* w.bots.setPerson(bot.id, "tom", "ask");
+        yield* w.bots.rules(bot.threadId, "tom");
+        expect(names("remote-non-owner")).not.toContain(BOT_TOOLS.useKey);
+      }),
+    ));
+
+  it("one the owner has already only has to be switched on, and not now is an answer", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.ready("Otto");
+        const { id } = yield* w.bots.addKey(STRIPE);
+        yield* w.call(bot.threadId, BOT_TOOLS.needKey, wants);
+        expect((yield* w.read(bot.id)).keyWish?.keyId).toBe(id);
+        expect((yield* w.bots.dropWish(bot.id)).keyWish).toBeNull();
+        const starts = w.sent.length;
+        yield* w.bots.setKey(bot.id, id, true);
+        yield* Effect.sleep(20);
+        expect(w.sent.length).toBe(starts);
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.needKey, wants)).toMatchObject({ isError: true });
+        yield* w.bots.removeKey(id);
+        expect((yield* w.read(bot.id)).keys).toEqual([]);
       }),
     ));
 });

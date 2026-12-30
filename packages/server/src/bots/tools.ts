@@ -8,6 +8,9 @@ import {
   type BotItem,
   type BotWish,
   botItemsOf,
+  KEY_METHODS,
+  keyHostOf,
+  keyMethodOf,
   parseSchedule,
   PULL_REQUEST_WHEN,
   type TurnTool,
@@ -17,6 +20,7 @@ import {
 import { Effect } from "effect";
 import { flag, ok, refused, whole, word } from "../panel/tool-input.js";
 import type { Answer } from "./issues.js";
+import type { KeyCall } from "./keys.js";
 import { ITEM_KINDS_TEXT } from "./prompt.js";
 
 /* A bot's own tools. What they do is the app's; which of them ask first is the owner's (`asks`, kept by the approval gate). */
@@ -42,6 +46,13 @@ export interface BotToolDeps {
   readonly mates: ReadonlyArray<string>;
   readonly handOver: (to: string, title: string, task: string) => Effect.Effect<TurnToolResult>;
   readonly work: (title: string, task: string) => Effect.Effect<TurnToolResult>;
+  /** Off: it has nothing to do with the repository's issues. */
+  readonly github: boolean;
+  /** Its keys by name. */
+  readonly keys: ReadonlyArray<string>;
+  readonly useKey: (call: KeyCall) => Effect.Effect<Answer<string>>;
+  /** Null: this is not its owner asking. */
+  readonly needKey: ((wish: { readonly name: string; readonly host: string; readonly why: string; readonly task: string }) => Effect.Effect<TurnToolResult>) | null;
 }
 
 const TRY_COPY = "This is a try: nothing is changed. Say what you would do instead.";
@@ -103,6 +114,58 @@ const showTool = (d: BotToolDeps): TurnTool => ({
 /** Changes nothing during a try. */
 const changing = (d: BotToolDeps, tool: TurnTool): TurnTool => (d.mode === "try" ? { ...tool, call: () => Effect.succeed(refused(TRY_COPY)) } : tool);
 
+/** A JSON object of texts; undefined: it is not one. */
+const headersOf = (raw: string): Readonly<Record<string, string>> | undefined => {
+  try {
+    const v: unknown = JSON.parse(raw);
+    return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string") ? (v as Record<string, string>) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const useKeyTool = (d: BotToolDeps): TurnTool => ({
+  name: BOT_TOOLS.useKey,
+  description:
+    "Ask a service something with one of your owner's keys. Aftermath adds the key and makes the request; you never see it. Reading (GET) works at once. Anything else changes something, and your owner may be asked first.",
+  params: [
+    { name: "key", description: "Which key.", required: true, values: d.keys },
+    { name: "method", description: "GET reads.", required: true, values: [...KEY_METHODS] },
+    { name: "path", description: "The path with its query: “/v1/charges?limit=3”.", required: true },
+    { name: "what", description: "For a change: what it does, as a question to your owner in their language, with names and amounts: “Refund $24.00 for order 1182?”.", required: false },
+    { name: "yes", description: "For a change: the button that says yes to it, in one or two words: “Refund”.", required: false },
+    { name: "body", description: "JSON, or form fields (a=1&b=2).", required: false },
+    { name: "headers", description: "A JSON object, only for a version or idempotency header the service needs.", required: false },
+    { name: "auth", description: "Only when the service does not take “Authorization: Bearer KEY”: the header with the word KEY in it, such as “X-Api-Key: KEY”.", required: false },
+  ],
+  call: (input) => {
+    const [key, path, method, raw] = [word(input, "key"), word(input, "path"), keyMethodOf(input), word(input, "headers")];
+    if (key === undefined || path === undefined || method === null) return Effect.succeed(refused("key, method and path are needed."));
+    if (method !== "GET" && d.mode === "try") return Effect.succeed(refused(TRY_COPY));
+    if (method !== "GET" && word(input, "what") === undefined) return Effect.succeed(refused("Say in what, as a question, what this changes."));
+    const headers = raw === undefined ? undefined : headersOf(raw);
+    if (raw !== undefined && headers === undefined) return Effect.succeed(refused("headers must be a JSON object of texts."));
+    return d.useKey({ key, method, path, body: word(input, "body"), headers, auth: word(input, "auth") }).pipe(answered(""));
+  },
+});
+const needKeyTool = (d: BotToolDeps, needKey: NonNullable<BotToolDeps["needKey"]>): TurnTool =>
+  changing(d, {
+    name: BOT_TOOLS.needKey,
+    description: "Ask your owner for a key to a service when your job needs one you do not have. Then finish: once they give it, you are started again with task.",
+    params: [
+      { name: "service", description: "The service's name: “Stripe”.", required: true },
+      { name: "host", description: "The address of its API: “api.stripe.com”.", required: true },
+      { name: "why", description: "What you need it for, in a few words in your owner's language: “To see if the payment went through.”", required: true },
+      { name: "task", description: "What you go on with once you have it, with all you need to know: you will not remember this conversation.", required: true },
+    ],
+    call: (input) => {
+      const [name, host, why, task] = [word(input, "service"), keyHostOf(word(input, "host") ?? ""), word(input, "why"), word(input, "task")];
+      if (name === undefined || why === undefined || task === undefined) return Effect.succeed(refused("service, host, why and task are needed."));
+      return host === null ? Effect.succeed(refused("host must be an address alone, such as api.stripe.com.")) : needKey({ name, host, why, task });
+    },
+  });
+
+/** Only with GitHub on. */
+const ISSUES: ReadonlySet<string> = new Set([BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.label, BOT_TOOLS.close, BOT_TOOLS.comment]);
 /** What it has while someone who may only ask it things writes. */
 const ANSWERS: ReadonlySet<string> = new Set([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.remember, BOT_TOOLS.done]);
 
@@ -183,6 +246,8 @@ export const botToolServer = (d: BotToolDeps): TurnToolServer => {
               },
             }),
           ]),
+      ...(d.keys.length === 0 ? [] : [useKeyTool(d)]),
+      ...(d.needKey === null ? [] : [needKeyTool(d, d.needKey)]),
       {
         name: BOT_TOOLS.done,
         description: "Say at the very end what you did, for the list of bots.",
@@ -196,5 +261,5 @@ export const botToolServer = (d: BotToolDeps): TurnToolServer => {
           }),
       },
   ];
-  return { name: BOT_SERVER, tools: d.mode === "answer" ? tools.filter((t) => ANSWERS.has(t.name)) : tools };
+  return { name: BOT_SERVER, tools: tools.filter((t) => (d.mode !== "answer" || ANSWERS.has(t.name)) && (d.github || !ISSUES.has(t.name))) };
 };

@@ -355,6 +355,8 @@ export interface StartServerOptions {
   readonly testAccountCli: string | undefined;
   /** E2E only: the agent-account key Test's stand-in for the Anthropic API (`config.ts`). */
   readonly testAnthropicUrl?: string | undefined;
+  /** E2E only: a loopback stand-in for every service a bot's key is for. */
+  readonly testKeyOrigin?: string | undefined;
   /** The desktop main's channel; `noopShellPort` for the standalone server (nothing notifies). */
   readonly shellPort: ShellPortShape;
 }
@@ -1663,6 +1665,8 @@ export const startServer = (
       sources: automations.sources,
       resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
       log: (line) => Effect.logInfo(line),
+      sealer: opts.secrets?.sealer,
+      keyOrigin: opts.testKeyOrigin,
     });
     chatService.setBotRules(bots.rules);
     chatService.addTurnPrompt(bots.turnPrompt);

@@ -30,6 +30,7 @@ export const FILL_GLYPHS: ReadonlySet<string> = new Set([
 export const DUOTONE_GLYPHS: ReadonlySet<string> = new Set([
   "BookOpenText",
   "Browsers",
+  "Key",
   "Palette",
   "Plugs",
   "BookmarkSimple",

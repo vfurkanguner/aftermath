@@ -164,6 +164,8 @@ export interface ServerConfig {
    * when packaged.
    */
   readonly testAnthropicUrl: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_KEY_ORIGIN`): a loopback stand-in for every service a bot's key is for. */
+  readonly testKeyOrigin: string | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_SEARCH_DELAY_MS`, an integer 0..5000; anything else is ignored):
    * every `Search` reply waits this long, so a test can prove stale responses are dropped.
@@ -399,6 +401,7 @@ export const readConfig = (
       testClaudeApi: undefined,
       testAccountCli: undefined,
       testAnthropicUrl: undefined,
+      testKeyOrigin: undefined,
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
@@ -460,6 +463,7 @@ export const readConfig = (
     testClaudeApi: testLoopbackUrl(env.AFTERMATH_TEST_CLAUDE_API),
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
     testAnthropicUrl: testLoopbackUrl(env.AFTERMATH_TEST_ANTHROPIC_URL),
+    testKeyOrigin: testLoopbackUrl(env.AFTERMATH_TEST_KEY_ORIGIN),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),

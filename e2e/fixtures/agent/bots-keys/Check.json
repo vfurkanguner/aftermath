@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "The report has an order number, so I can look at the payment itself."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "need_key",
+      "input": {
+        "service": "Stripe",
+        "host": "api.stripe.com",
+        "why": "To see if the payment went through",
+        "task": "Look at the charges of order 1182."
+      }
+    }
+  ]
+}

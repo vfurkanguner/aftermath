@@ -17,6 +17,7 @@ import { ComputerSection } from "./computer-section";
 import { SessionSearchSection } from "./session-search-section";
 import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
+import { KeysSection } from "./keys-section";
 import { McpServersSection } from "./mcp-servers-section";
 import { NotificationsSection } from "./notifications-section";
 import { OutsideSection } from "./outside-section";
@@ -56,6 +57,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   sessionSearch: { label: "Agent Session Search", icon: "history", localOnly: true },
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
+  // The owner's keys to other services, for the bots: the owner's own window only.
+  keys: { label: "Keys", icon: "key", localOnly: true },
   // Settings › Organization: this Mac's Aftermath account in its organizations.
   org: { label: "Organization", icon: "organization", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
@@ -136,6 +139,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
     computer: () => (settings === null ? loading : <ComputerSection computer={settings.computer} />),
     sessionSearch: () => (settings === null ? loading : <SessionSearchSection prefs={settings.sessionSearch} />),
     mcp: () => <McpServersSection />,
+    keys: () => <KeysSection />,
     accounts: () => (
       <>
         {/* UI 13: who owns this Mac first, then the agents' own logins. */}

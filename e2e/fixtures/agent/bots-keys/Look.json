@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "need_key",
+      "input": {
+        "service": "Sentry",
+        "host": "sentry.io",
+        "why": "To see the error itself.",
+        "task": "Find the error."
+      }
+    },
+    {
+      "type": "text",
+      "text": "I asked for it."
+    }
+  ]
+}

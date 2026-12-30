@@ -1,0 +1,43 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "use_key",
+      "input": {
+        "key": "Stripe",
+        "method": "GET",
+        "path": "/v1/charges?limit=2"
+      }
+    },
+    {
+      "type": "text",
+      "text": "It is true. Order 1182 was charged twice, 8 seconds apart."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "use_key",
+      "input": {
+        "key": "Stripe",
+        "method": "POST",
+        "path": "/v1/refunds",
+        "what": "Refund $24.00 for order 1182?",
+        "yes": "Refund",
+        "body": "charge=ch_2&amount=2400"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The second payment is on its way back."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "say_done",
+      "input": {
+        "words": "Refunded order 1182"
+      }
+    }
+  ]
+}

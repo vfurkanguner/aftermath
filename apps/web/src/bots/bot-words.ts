@@ -1,4 +1,4 @@
-import { type Bot, BOT_TOOLS, type BotCause, type BotItemKind, botItemsOf, type BotStart, botTool, type EventSource, type Thread } from "@aftermath/contracts";
+import { type Bot, BOT_TOOLS, keyMethodOf, keyOnlyReads, type BotCause, type BotItemKind, botItemsOf, type BotStart, botTool, type EventSource, type Thread } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon-names";
 import type { TurnView } from "@/data/thread-view";
 import { firstName, waitingOf } from "@/lib/first-name";
@@ -54,6 +54,7 @@ export const botLine = (bot: Bot, thread: Pick<Thread, "status" | "waiting"> | u
   if (status === "running") return { text: "Working", state: "working" };
   if (!bot.on) return { text: "Off", state: "idle" };
   if (bot.starts.some((s) => s.problem !== null)) return needs("Cannot see what starts it");
+  if (bot.keyWish !== null) return needs(bot.keyWish.keyId === null ? `Needs a ${bot.keyWish.name} key` : `Asks for your ${bot.keyWish.name} key`);
   if (bot.memory.some((m) => m.proposed)) return needs("Wants to remember something");
   if (bot.last !== "") return { text: bot.last, state: "idle" };
   return { text: bot.owner === undefined ? waitsWords(bot.starts) : bot.role, state: "idle" };
@@ -71,10 +72,17 @@ export const CAUSE_ICON: Readonly<Record<BotCause["kind"], IconName>> = {
   backlog: "inbox",
   work: "check",
   bot: "agent",
+  key: "key",
 };
 /** Its starts in a row of the panel: "New issues, Mondays at 09:00". */
 const SHORT: Readonly<Record<EventSource["kind"], string>> = { issue: "New issues", "pull-request": "Pull requests", slack: "Slack", webhook: "Another app" };
 export const startsWords = (starts: ReadonlyArray<BotStart>): string => (starts.length === 0 ? "Nothing yet" : starts.map((s) => (s.event === null ? s.words : SHORT[s.event.kind])).join(", "));
+
+/** "GitHub and 1 key". */
+export const usesWords = (bot: Pick<Bot, "github" | "keys">): string => {
+  const keys = bot.keys.length === 0 ? [] : [bot.keys.length === 1 ? "1 key" : `${bot.keys.length} keys`];
+  return [...(bot.github ? ["GitHub"] : []), ...keys].join(" and ") || "Only the project";
+};
 
 export const ITEM_ICON: Readonly<Record<BotItemKind, IconName>> = {
   bug: "bug",
@@ -148,10 +156,39 @@ export const botStep = (part: ToolPart, state: StepState): { readonly icon: Icon
       return { icon: "branch", label: pick("Opening a thread", "Opened a thread", "Did not open a thread"), detail: stringField(part, "title") };
     case BOT_TOOLS.handOver:
       return { icon: "agent", label: pick("Handing over", "Handed over", "Could not hand over"), detail: stringField(part, "title") };
+    case BOT_TOOLS.useKey: {
+      const key = stringField(part, "key") ?? "a key";
+      return keyOnlyReads(part.input)
+        ? { icon: "key", label: pick(`Looking in ${key}`, `Looked in ${key}`, `Could not look in ${key}`), detail: stringField(part, "path") }
+        : { icon: "key", label: pick(`Changing something in ${key}`, `Changed something in ${key}`, `Changed nothing in ${key}`), detail: keyAsk(part.input).request };
+    }
+    case BOT_TOOLS.needKey:
+      return { icon: "key", label: pick("Asking for a key", "Asked for a key", "Could not ask for a key"), detail: stringField(part, "service") };
     default:
       return null;
   }
 };
+
+const STARTS_ALIKE = /^(.{1,200}?)\s*[?]?$/s;
+/** A `use_key` call for its owner: the bot's question, and the request as it is. */
+export const keyAsk = (input: unknown): { readonly key: string; readonly title: string; readonly yes: string; readonly request: string; readonly body: string | null } => {
+  const part: ToolPart = { kind: "tool", toolCallId: "", name: "", input, output: null, isError: false };
+  const [key, what, sent] = [stringField(part, "key") ?? "a key", stringField(part, "what"), stringField(part, "body")];
+  const reads = keyOnlyReads(input);
+  const said = what === undefined ? undefined : STARTS_ALIKE.exec(what.replace(/\s+/g, " ").trim())?.[1];
+  const more = [stringField(part, "headers"), stringField(part, "auth")].filter((x) => x !== undefined);
+  return {
+    key,
+    title: said !== undefined ? `${said}?` : reads ? `Look something up with your ${key} key?` : `Change something with your ${key} key?`,
+    yes: reads ? "Allow" : (stringField(part, "yes")?.slice(0, 20) ?? "Allow"),
+    request: `${keyMethodOf(input) ?? "?"} ${stringField(part, "path") ?? ""}`,
+    body: sent === undefined && more.length === 0 ? null : [sent, ...more].filter((x) => x !== undefined).join("\n\n"),
+  };
+};
+/** The keys a turn has used, by name, each once. */
+export const keysUsed = (parts: TurnView["parts"]): ReadonlyArray<string> => [
+  ...new Set(parts.flatMap((p) => (p.kind === "tool" && p.name === botTool(BOT_TOOLS.useKey) && p.output !== null && !p.isError ? [stringField(p, "key") ?? ""] : []))),
+].filter((k) => k !== "");
 
 /** What it asks before one of its own tools runs; null for any other tool. */
 export const botAsk = (toolName: string, input: unknown): { readonly title: string; readonly line: string | null } | null => {
@@ -170,6 +207,10 @@ export const botAsk = (toolName: string, input: unknown): { readonly title: stri
       return { title: `Start on “${stringField(part, "title") ?? "this"}”?`, line: "In its own copy of the project. You merge it." };
     case BOT_TOOLS.handOver:
       return { title: `Give “${stringField(part, "title") ?? "this"}” to ${stringField(part, "to") ?? "another bot"}?`, line: null };
+    case BOT_TOOLS.useKey: {
+      const { title, request } = keyAsk(input);
+      return { title, line: request };
+    }
     default:
       return null;
   }
@@ -191,6 +232,8 @@ export const botAskedFor = (toolName: string, input: unknown): { readonly yes: s
       return { yes: "Start it", needs: "Starting work", line };
     case botTool(BOT_TOOLS.handOver):
       return { yes: "Hand it over", needs: "Giving work to another bot", line };
+    case botTool(BOT_TOOLS.useKey):
+      return { yes: keyAsk(input).yes, needs: keyOnlyReads(input) ? "Looking there" : "Changing something there", line };
     default:
       return { yes: "Allow", needs: "This", line };
   }
@@ -211,4 +254,4 @@ export const issueTitleIn = (turns: ReadonlyArray<Pick<TurnView, "parts" | "caus
   return null;
 };
 export const botAskIcon = (toolName: string): IconName | undefined =>
-  toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName.startsWith(PREFIX) ? "github" : undefined;
+  toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName === botTool(BOT_TOOLS.useKey) ? "key" : toolName.startsWith(PREFIX) ? "github" : undefined;

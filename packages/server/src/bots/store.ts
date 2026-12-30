@@ -4,6 +4,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { tasksOfBot, type TaskRow } from "../scheduled/store.js";
 import { taskWords } from "../scheduled/scheduler.js";
+import { keysOfBot, listKeys } from "./keys.js";
 
 /* The bots' rows (`db/bots-schema.ts`). Times are epoch ms. */
 
@@ -35,18 +36,29 @@ interface Row {
   readonly personality: string;
   readonly asks: string;
   readonly isOn: number;
+  readonly github: number;
+  readonly keyWish: string | null;
   readonly setup: string;
   readonly timezone: string;
   readonly createdAt: number;
 }
+/** A key it asked for, and what it goes on with once it has it. */
+export interface StoredWish {
+  readonly name: string;
+  readonly host: string;
+  readonly why: string;
+  readonly task: string;
+}
 /** A bot as stored: without what starts it, what it remembers and what it did. */
-export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt" | "people" | "owner"> & { readonly timezone: string };
-const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, setup, timezone, created_at AS createdAt`;
-const toRow = ({ shape, hue, asks, isOn, setup, ...r }: Row): BotRow => ({
+export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt" | "people" | "owner" | "keys" | "keyWish"> & { readonly timezone: string; readonly keyWish: StoredWish | null };
+const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, github, key_wish AS keyWish, setup, timezone, created_at AS createdAt`;
+const toRow = ({ shape, hue, asks, isOn, github, keyWish, setup, ...r }: Row): BotRow => ({
   ...r,
   look: { shape, hue } as BotLook,
   asks: Option.getOrElse(asksOf(json(asks)), () => BOT_ASKS_DEFAULT),
   on: isOn === 1,
+  github: github === 1,
+  keyWish: keyWish === null ? null : (json(keyWish) as StoredWish | null),
   // One written by a version this one cannot read is set up already.
   setup: Option.getOrElse(setupOf(json(setup)), (): BotSetup => ({ ...NEW_SETUP, step: "done" })),
 });
@@ -69,10 +81,10 @@ export const insert = (b: { readonly projectId: string; readonly threadId: strin
     return id;
   }).pipe(Effect.orDie);
 
-export type BotPatch = Partial<Pick<BotRow, "name" | "role" | "look" | "job" | "personality" | "asks" | "on" | "setup">>;
+export type BotPatch = Partial<Pick<BotRow, "name" | "role" | "look" | "job" | "personality" | "asks" | "on" | "github" | "keyWish" | "setup">>;
 export const patch = (id: string, p: BotPatch) =>
   Effect.gen(function* () {
-    const sets: Array<readonly [string, string | number]> = [
+    const sets: Array<readonly [string, string | number | null]> = [
       ...(p.name === undefined ? [] : [["name", p.name] as const]),
       ...(p.role === undefined ? [] : [["role", p.role] as const]),
       ...(p.look === undefined ? [] : [["shape", p.look.shape] as const, ["hue", p.look.hue] as const]),
@@ -80,6 +92,8 @@ export const patch = (id: string, p: BotPatch) =>
       ...(p.personality === undefined ? [] : [["personality", p.personality] as const]),
       ...(p.asks === undefined ? [] : [["asks", JSON.stringify(p.asks)] as const]),
       ...(p.on === undefined ? [] : [["is_on", p.on ? 1 : 0] as const]),
+      ...(p.github === undefined ? [] : [["github", p.github ? 1 : 0] as const]),
+      ...(p.keyWish === undefined ? [] : [["key_wish", p.keyWish === null ? null : JSON.stringify(p.keyWish)] as const]),
       ...(p.setup === undefined ? [] : [["setup", JSON.stringify(p.setup)] as const]),
     ];
     if (sets.length === 0) return;
@@ -210,11 +224,13 @@ const toStart = (t: TaskRow): BotStart => ({
   nextRunAt: t.nextRunAt,
   problem: t.eventProblem,
 });
-export const whole = ({ timezone: _timezone, ...row }: BotRow) =>
+export const whole = ({ timezone: _timezone, keyWish, ...row }: BotRow) =>
   Effect.gen(function* () {
     const [starts, remembered, last] = [yield* tasksOfBot(row.id), yield* memory(row.id), (yield* log(row.id, 1))[0]];
     const people = (yield* candidates(row)).flatMap(({ accountId, name, can }) => (can === null ? [] : [{ accountId, name, can }]));
-    return { ...row, people, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
+    const keys = (yield* keysOfBot(row.id)).map(({ id, name, host }) => ({ id, name, host }));
+    const wish = keyWish === null ? null : { name: keyWish.name, host: keyWish.host, why: keyWish.why, keyId: (yield* listKeys()).find((k) => k.host === keyWish.host)?.id ?? null };
+    return { ...row, keys, keyWish: wish, people, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
   });
 
 /** Its turns of the last 31 days, a day at a time in the owner's time zone, days without any too. */

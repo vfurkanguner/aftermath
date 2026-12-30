@@ -15,7 +15,7 @@ const forGuest = (bots: ReadonlyArray<Bot>, accountId: string, projects: Readonl
   bots.flatMap((b) => {
     const me = b.people.find((p) => p.accountId === accountId);
     if (me === undefined || !projects.has(b.projectId)) return [];
-    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", tried: null, backlog: 0, problem: null }, people: [me], owner: { name: owner } }];
+    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", tried: null, backlog: 0, problem: null }, people: [me], github: false, keys: [], keyWish: null, owner: { name: owner } }];
   });
 const broken = (rpc: string) => Effect.logError(`[server] ${rpc}: a database error`).pipe(Effect.andThen(Effect.fail(new BotFailed({ reason: "db", message: "" }))));
 const boundary =
@@ -63,6 +63,12 @@ export const botHandlersLayer = BotRpcs.toLayer(
           Effect.tap((bot) => (can === null ? registry.endThreadFor(bot.threadId, accountId) : Effect.void)),
           boundary("SetBotPerson"),
         ),
+      WatchVaultKeys: () => bots.watchKeys.pipe(Stream.catchDefect(() => Stream.fromEffect(broken("WatchVaultKeys")))),
+      AddVaultKey: (p) => bots.addKey(p).pipe(boundary("AddVaultKey")),
+      ReplaceVaultKey: ({ keyId, secret }) => bots.replaceKey(keyId, secret).pipe(boundary("ReplaceVaultKey")),
+      RemoveVaultKey: ({ keyId }) => bots.removeKey(keyId).pipe(boundary("RemoveVaultKey")),
+      SetBotKey: ({ botId, keyId, on }) => bots.setKey(botId, keyId, on).pipe(boundary("SetBotKey")),
+      DropBotKeyWish: ({ botId }) => bots.dropWish(botId).pipe(boundary("DropBotKeyWish")),
       DeleteBot: ({ botId }) => bots.remove(botId).pipe(boundary("DeleteBot")),
     };
   }),

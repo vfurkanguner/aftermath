@@ -73,6 +73,7 @@ export * from "./schedule.js";
 export * from "./loop.js";
 export * from "./automations.js";
 export * from "./bots.js";
+export * from "./vault.js";
 export * from "./repos.js";
 export * from "./scheduled.js";
 export * from "./background.js";

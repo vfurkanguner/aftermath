@@ -67,7 +67,7 @@ import { JobEnded } from "./job-ended";
 import { LastTurnPulls } from "@/repos/thread-pulls";
 import { BotAfterTurn, BotPlanTurn } from "@/bots/bot-setup";
 import { BotAuthorAvatar, BotAuthorName, isShared } from "@/bots/bot-people";
-import { BotCauseLine, BotShown, useSetupPlace } from "@/bots/bot-turn";
+import { BotCauseLine, BotShown, KeysUsed, useSetupPlace } from "@/bots/bot-turn";
 import { useBotOf } from "@/bots/bots-store";
 import { MessageActions, TurnFoot, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
@@ -628,7 +628,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       const open = all.length > 0 && !explained && (turn.state !== "completed" || !answered);
       return [
         all.length === 0 ? null : (
-          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? undefined : <TasksDone tasks={plan.tasks} />}>
+          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} beside={bot === undefined ? undefined : <KeysUsed turn={turn} />} end={plan === null ? undefined : <TasksDone tasks={plan.tasks} />}>
             {work.length === 0 ? null : <StepsBox>{renderSegments(work)}</StepsBox>}
             {plan === null || tasks === null ? null : (
               <TaskCard id={turn.turnId} tasks={plan.tasks} stepsOf={tasks.of} turn={turn.state === "completed" ? "over" : "stopped"}>

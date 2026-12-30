@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId, EffortLevel, NonNegativeInt } from "./domain.js";
 import { EVENT_PROBLEMS, EventSource, PULL_REQUEST_WHEN } from "./automations.js";
+import { BotKeyWish, VaultKey } from "./vault.js";
 
 /*
  * Bots: one bot has one job and one conversation (its thread). It starts by itself when something
@@ -145,6 +146,12 @@ export const Bot = Schema.Struct({
   personality: Schema.String,
   asks: BotAsks,
   on: Schema.Boolean,
+  /** It may read and change the repository's issues. */
+  github: Schema.Boolean,
+  /** The owner's keys it may use (`vault.ts`). */
+  keys: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, host: Schema.String })),
+  /** One it asked for, until the owner answers. */
+  keyWish: Schema.NullOr(BotKeyWish),
   setup: BotSetup,
   starts: Schema.Array(BotStart),
   memory: Schema.Array(BotMemory),
@@ -160,7 +167,7 @@ export const Bot = Schema.Struct({
 export type Bot = typeof Bot.Type;
 
 /** What started a turn of a bot, shown in place of a message. */
-export const BOT_CAUSES = ["issue", "pull-request", "slack", "webhook", "time", "try", "backlog", "work", "bot"] as const;
+export const BOT_CAUSES = ["issue", "pull-request", "slack", "webhook", "time", "try", "backlog", "work", "bot", "key"] as const;
 export const BotCause = Schema.Struct({
   kind: Schema.Literals(BOT_CAUSES),
   title: Schema.String,
@@ -178,7 +185,7 @@ export type BotCause = typeof BotCause.Type;
 export const BotUsageDay = Schema.Struct({ day: Schema.String, runs: NonNegativeInt, tokens: NonNegativeInt, costUsd: Schema.NullOr(Schema.Number) });
 export type BotUsageDay = typeof BotUsageDay.Type;
 
-export const BOT_FAILURES = ["db", "not-found", "invalid", "full", "busy", "github"] as const;
+export const BOT_FAILURES = ["db", "not-found", "invalid", "full", "busy", "github", "vault"] as const;
 export class BotFailed extends Schema.TaggedError<BotFailed>()("BotFailed", {
   reason: Schema.Literals(BOT_FAILURES),
   /** In words for the owner; empty: nothing to add to the reason. */
@@ -200,6 +207,8 @@ export const BOT_TOOLS = {
   comment: "comment_on_issue",
   work: "start_work",
   handOver: "hand_over",
+  useKey: "use_key",
+  needKey: "need_key",
 } as const;
 
 const text = (v: unknown): string => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
@@ -234,8 +243,8 @@ export const botItemsOf = (input: unknown): ReadonlyArray<BotItem> => {
 };
 
 /** A `Before it changes code` line of what it asks about first. */
-export const botAsksWords = (asks: BotAsks): string => {
-  const what = [asks.code ? "changes code" : "", asks.issues ? "closes issues" : "", asks.people ? "writes to people" : ""].filter((w) => w !== "");
+export const botAsksWords = (asks: BotAsks, hasKeys = false): string => {
+  const what = [asks.code ? "changes code" : "", asks.issues ? "closes issues" : "", asks.people ? "writes to people" : "", asks.keys && hasKeys ? "changes things with a key" : ""].filter((w) => w !== "");
   if (what.length === 0) return "Never";
   return `Before it ${what.length === 1 ? what[0] : `${what.slice(0, -1).join(", ")} or ${what.at(-1)}`}`;
 };
@@ -305,6 +314,7 @@ export const BotRpcs = RpcGroup.make(
       personality: Schema.optionalKey(Schema.String),
       asks: Schema.optionalKey(BotAsks),
       on: Schema.optionalKey(Schema.Boolean),
+      github: Schema.optionalKey(Schema.Boolean),
     },
     success: Bot,
     ...failed,
@@ -323,6 +333,19 @@ export const BotRpcs = RpcGroup.make(
   Rpc.make("ListBotPeople", { payload: one, success: Schema.Array(BotCandidate), ...failed }),
   /** `can` null: no longer theirs, at once. */
   Rpc.make("SetBotPerson", { payload: { ...one, accountId: Schema.String, can: Schema.NullOr(Schema.Literals(BOT_CAN)) }, success: Bot, ...failed }),
+  /** The owner's keys, never what they are; again on every change. */
+  Rpc.make("WatchVaultKeys", { payload: {}, success: Schema.Array(VaultKey), error: BotFailed, stream: true }),
+  /** `botId`: on for that bot at once. */
+  Rpc.make("AddVaultKey", {
+    payload: { name: Schema.String, host: Schema.String, secret: Schema.String, botId: Schema.optionalKey(Schema.String) },
+    success: Schema.Struct({ id: Schema.String }),
+    ...failed,
+  }),
+  Rpc.make("ReplaceVaultKey", { payload: { keyId: Schema.String, secret: Schema.String }, success: Schema.Void, ...failed }),
+  Rpc.make("RemoveVaultKey", { payload: { keyId: Schema.String }, success: Schema.Void, ...failed }),
+  Rpc.make("SetBotKey", { payload: { ...one, keyId: Schema.String, on: Schema.Boolean }, success: Bot, ...failed }),
+  /** Not now: it goes on without the key it asked for. */
+  Rpc.make("DropBotKeyWish", { payload: one, success: Bot, ...failed }),
   /** The last 31 days, oldest first, every day there. */
   Rpc.make("ReadBotUsage", { payload: { ...one, timezone: Schema.String }, success: Schema.Array(BotUsageDay), ...failed }),
   /** The bot, its conversation and what starts it. */

@@ -12,6 +12,7 @@ export const SETTINGS_TABS = [
   "computer",
   "sessionSearch",
   "mcp",
+  "keys",
   "org",
   "accounts",
   "agent",
