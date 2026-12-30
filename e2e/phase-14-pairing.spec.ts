@@ -111,7 +111,7 @@ const COPY_NEW_ACCOUNT = "New account";
 const COPY_SAME_AS = (name: string): string => `Same person as ${name}`;
 const COPY_CODES_MATCH = "Codes match";
 const COPY_CODES_DONT_MATCH = "Codes don’t match";
-const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
+const COPY_SIGN_IN_PASSKEY = "Sign in";
 /** The prompt under the device: the account, and that nobody vouches for it when so (spec proof 6). */
 const notVerified = (who: string): string => `${who} · ${COPY_NOT_VERIFIED}`;
 const COPY_WANTS = (device: string): string => `${device} wants to connect`;

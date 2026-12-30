@@ -56,7 +56,7 @@ export const dismissLaunchScreen = (): void => {
 
 /**
  * Diagnostics runs only: `window.__aftermathLaunchScreen(true)` puts the launch screen back (the
- * UI audit's screens, one per theme; the E2E's motion checks); `false` takes it away.
+ * E2E's motion checks); `false` takes it away.
  * `__aftermathLaunchRecord` is this run's record (the launch screen E2E).
  */
 export const installLaunchDiagnostics = (): void => {

@@ -717,6 +717,7 @@ test("link-owner-does-everything", async () => {
   expect(cardOnA.card.column).not.toBe("todo");
   await expect(r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
+  await expect(r.a.page.getByTestId("turn-steps-toggle").first(), "the thread is loaded").toBeVisible({ timeout: UI_MS });
   await openEndedSteps(r.a.page);
   await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");

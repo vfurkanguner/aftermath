@@ -14,12 +14,11 @@
 // - a changed shared UI component (`apps/web/src/components/ui/**`) runs the tests of the screens
 //   that render what changed in it: every file of the web app that imports it (or a ui component
 //   wrapping it) renders `<Name …>` somewhere, and the test ids on those elements select the tests
-//   that name them (`renderSites`); plus the UI audit spec (`AUDIT_SPEC`), whole. Entries added to
+//   that name them (`renderSites`). Entries added to
 //   a literal table only looked up (a new icon name and glyph), imports and comments change no
 //   component; variants only added to its `cva(…)` table (`addedVariants`) select only the
-//   elements asking for one (`size="row"`). Entries, imports and comments alone: then
-//   only the UI audit. A changed design token (a `--name:` line of the web app's CSS) runs the UI
-//   audit;
+//   elements asking for one (`size="row"`). Entries, imports and comments alone map to nothing
+//   (the smoke set);
 // - a change to the iPhone app (`apps/ios/**`) runs its simulator e2e (`IOS_APP_SPEC`) whole, in
 //   the device lane; the `e2e/ios/*` specs are selected only that way or by their own change;
 // - a changed source file (apps/*, packages/*) runs the tests that name one of its test ids
@@ -34,7 +33,7 @@
 // says nothing about this change and never selects on its own.
 // The runnable specs are ranked (changed spec, then helpers, then shared components, then the
 // most names). A spec the change pins by structure (a changed spec, a helper it imports, a shared
-// component it renders, the UI audit) always runs; the ones picked by name only fill the run up to
+// component it renders) always runs; the ones picked by name only fill the run up to
 // `max` specs, and the rest are listed as dropped. Specs the dev build cannot run (packaged app,
 // devices, perf budgets, the live Claude spec, the capture browser when absent) are never run: each
 // is listed with its reason. Nothing mapped: the smoke set, whole. The report says how many tests
@@ -93,15 +92,10 @@ export function cardTestBudgetOf(env) {
   const n = Number(raw);
   return raw !== undefined && raw !== "" && Number.isInteger(n) && n > 0 ? n : CARD_TEST_BUDGET;
 }
-/** The UI audit: every screen at three sizes, against the accepted findings. */
-export const AUDIT_SPEC = "phase-10-audit.spec.ts";
 /** The web app's sources, the shared UI components among them. */
 const WEB_SRC = "apps/web/src/";
 const UI_DIR = `${WEB_SRC}components/ui/`;
 const UI_COMPONENT = /^apps\/web\/src\/components\/ui\/.+\.(tsx?|mts)$/;
-const WEB_CSS = /^apps\/web\/src\/.+\.css$/;
-/** A design token's declaration (`--color-x: …`) on a changed line of the web app's CSS. */
-const TOKEN_LINE = /^\s*(--[A-Za-z][\w-]*)\s*:/;
 /** The e2e harness itself: every test runs through these. */
 const HARNESS_FILES = new Map([
   ["e2e/run.mjs", "the e2e runner (e2e/run.mjs)"],
@@ -661,16 +655,6 @@ function objectPathAt(lines) {
     }
   }
   return stack;
-}
-
-/** The design tokens (`--name`) a CSS diff declares on its changed lines. */
-export function changedTokens(patch) {
-  const out = [];
-  for (const line of changedLines(patch ?? "").split("\n")) {
-    const m = TOKEN_LINE.exec(line);
-    if (m !== null && !out.includes(m[1])) out.push(m[1]);
-  }
-  return out;
 }
 
 /** Whether a changed path is a shared UI component (its screens are found by `renderSites`). */
@@ -1257,10 +1241,6 @@ export function selectSpecs({
       else hitTests(name, score, titles, reason, pinned);
     }
   };
-  /** The UI audit, whole: a shared component or a design token changed. */
-  const hitAudit = (reason) => {
-    if (known.has(AUDIT_SPEC)) hitWhole(AUDIT_SPEC, 50, reason, true);
-  };
 
   for (const file of changed) {
     currentPath = file.path;
@@ -1447,8 +1427,7 @@ export function selectSpecs({
       continue;
     }
     if (isUiComponentPath(file.path)) {
-      // The screens that render what changed in it (by the test ids on its elements there), and
-      // the UI audit.
+      // The screens that render what changed in it (by the test ids on its elements there).
       const short = file.path.slice(WEB_SRC.length);
       const variants = addedVariants(file.source, file.patch);
       const changedNames = changedNamesOf(file.source, file.patch);
@@ -1463,18 +1442,12 @@ export function selectSpecs({
         selectByToken(site.id, 50, `renders <${site.name}>${variantNote} (${short} changed) in ${site.file.slice(WEB_SRC.length)} as`, true);
       if (variants !== null)
         narrowed.push(
-          `${file.path} only adds variant(s) ${variants.join(", ")}: the screens rendering it with ${variants.length === 1 ? "that variant" : "one of them"} re-run (${sites.length} element(s)), not every screen using it; the UI audit runs`,
+          `${file.path} only adds variant(s) ${variants.join(", ")}: the screens rendering it with ${variants.length === 1 ? "that variant" : "one of them"} re-run (${sites.length} element(s)), not every screen using it`,
         );
       else if (changedNames !== null && sites.length === 0)
         narrowed.push(
-          `${file.path} changed, but no component it renders did (${changedNames.length === 0 ? "only new table entries, imports or comments" : `changed: ${changedNames.slice(0, 4).join(", ")}`}): the screens using it are not re-run; the UI audit runs`,
+          `${file.path} changed, but no component it renders did (${changedNames.length === 0 ? "only new table entries, imports or comments" : `changed: ${changedNames.slice(0, 4).join(", ")}`}): the screens using it are not re-run`,
         );
-      hitAudit(`the UI audit: shared UI component ${short} changed`);
-    }
-    if (WEB_CSS.test(file.path)) {
-      const tokens = changedTokens(file.patch);
-      if (tokens.length > 0)
-        hitAudit(`the UI audit: design token(s) ${tokens.slice(0, 6).join(", ")}${tokens.length > 6 ? ", …" : ""} changed in ${file.path.slice(WEB_SRC.length)}`);
     }
     if (isIosAppPath(file.path)) {
       let hit = false;

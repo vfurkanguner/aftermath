@@ -2,8 +2,8 @@
 //
 // The board tells every suite how many suites are running as it starts, itself included
 // (`E2E_PARALLEL_RUNS`; up to its "Test runs at once", default 3). Each starting the lane's usual 4
-// workers would put 12 Electron apps on one machine, and timing-sensitive specs (the UI audit's
-// screens, 5 s UI waits) then fail on load, not on the change. So the 4 workers measured for one
+// workers would put 12 Electron apps on one machine, and timing-sensitive specs (5 s
+// UI waits) then fail on load, not on the change. So the 4 workers measured for one
 // run (e2e/playwright.config.ts `FUNCTIONAL_WORKERS`) are shared: 4 / runs, at least 1. A lone run
 // keeps all 4 (a whole-suite run stays inside its timeout). `AFTERMATH_E2E_WORKERS` set by the
 // caller wins. Read once at start: a suite already running keeps its workers when others start

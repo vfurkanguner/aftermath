@@ -101,7 +101,7 @@ test("release-workflow-triggers-pins-and-least-privilege", () => {
   expect(text).toMatch(/^permissions:\n {2}contents: read\n/m);
   expect(text).toMatch(/^ {4}permissions:\n {6}contents: write\n/m);
   // Apple silicon: release-mac.mjs refuses anything but darwin/arm64.
-  expect(text).toMatch(/^ {4}runs-on: macos-1\d\b/m);
+  expect(text).toMatch(/^ {4}runs-on: macos-2\d\b/m);
 
   // Every action is pinned to a commit, with its version in a comment.
   const uses = [...text.matchAll(/^\s+(?:- )?uses: (\S+)(.*)$/gm)];

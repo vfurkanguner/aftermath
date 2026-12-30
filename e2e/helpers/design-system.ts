@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 /*
  * The design-system gallery (UI 0, `apps/web/src/design/gallery.tsx`): every primitive of
  * `components/ui` on one sheet. Diagnostics runs only; `window.__aftermathGallery(open)` opens it.
- * Shared by the UI audit (one screen per theme) and `ui-0-design-system.spec.ts`.
+ * Used by `ui-0-design-system.spec.ts`.
  */
 
 /** `apps/web/src/settings/theme.ts` (E2E cannot import the app). */

@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AUDIT_SPEC,
   addedVariants,
   changedNamesOf,
   changedPartTokens,
@@ -224,10 +223,9 @@ const UI_SPECS = [
   spec("phase-1.spec.ts", 'test("boots", () => {});'),
   spec("board.spec.ts", 'test("adds", () => { getByTestId("board-toolbar-add"); });'),
   spec("rail.spec.ts", 'test("rail", () => { getByTestId("rail-board-icon"); });'),
-  spec(AUDIT_SPEC, 'test("every screen", () => {});'),
 ];
 
-test("regression: new entries in the shared icon table select the UI audit, not every screen with an icon", () => {
+test("regression: new entries in the shared icon table select the smoke set, not every screen with an icon", () => {
   assert.deepEqual(changedNamesOf(ICON_NAMES_SRC, ICON_NAMES_PATCH), []);
   assert.deepEqual(changedNamesOf(ICON_SRC, ICON_PATCH), []);
   assert.deepEqual(renderSites("apps/web/src/components/ui/icon.tsx", ICON_SRC, SOURCES, []), []);
@@ -242,7 +240,7 @@ test("regression: new entries in the shared icon table select the UI audit, not 
   });
   assert.deepEqual(
     s.run.map((r) => r.name),
-    [AUDIT_SPEC],
+    ["phase-1.spec.ts"],
   );
   const notes = selectionNotes(s);
   assert.ok(
@@ -261,7 +259,7 @@ test("a change to a shared component's own code still selects every screen that 
   });
   assert.deepEqual(
     s.run.map((r) => r.name).sort(),
-    [AUDIT_SPEC, "board.spec.ts", "rail.spec.ts"].sort(),
+    ["board.spec.ts", "rail.spec.ts"],
   );
   // No diff (a new or untracked file): every name, as before.
   assert.equal(changedNamesOf(ICON_SRC, null), null);
@@ -298,7 +296,7 @@ export function TabBar() {
     sources,
     captureBrowserInstalled: true,
   });
-  assert.deepEqual(s.run.map((r) => r.name).sort(), [AUDIT_SPEC, "home.spec.ts"].sort());
+  assert.deepEqual(s.run.map((r) => r.name).sort(), ["home.spec.ts"]);
   // Iterated in any other way, or used nowhere in its module: changed too.
   // A cast passed on to a call is no lookup of the table, even when the call's result is (review
   // 2026-12-21: `pick(TABS as any, other).includes(k)` counted as an inert lookup).
@@ -400,7 +398,6 @@ test("regression: a new variant of a shared UI primitive selects the screens ren
     s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
     [
       ["machines.spec.ts", ["opens"]],
-      [AUDIT_SPEC, null],
     ].sort(),
   );
   assert.match(s.run.find((r) => r.name === "machines.spec.ts").tests[0].why[0], /^renders <Button> with variant row \(components\/ui\/button\.tsx changed\) in machines\/machines\.tsx as machine-open$/);
@@ -423,7 +420,7 @@ test("regression: a new variant of a shared UI primitive selects the screens ren
     sources: [{ path: "apps/web/src/components/ui/button.tsx", source: withDefaults }, ...VARIANT_SOURCES.slice(1)],
     captureBrowserInstalled: true,
   });
-  assert.deepEqual(d.run.map((r) => r.name).sort(), [AUDIT_SPEC, "board.spec.ts", "machines.spec.ts"].sort());
+  assert.deepEqual(d.run.map((r) => r.name).sort(), ["board.spec.ts", "machines.spec.ts"]);
   // The new variant in the same file is still a new variant.
   const rowLine = withDefaults.split("\n").indexOf('      row: "h-7 gap-1.5",') + 1;
   assert.deepEqual(addedVariants(withDefaults, `@@ -${rowLine - 1},0 +${rowLine} @@\n+      row: "h-7 gap-1.5",\n`), ["row"]);

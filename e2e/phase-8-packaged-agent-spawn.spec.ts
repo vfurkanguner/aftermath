@@ -486,7 +486,7 @@ test("agent-spawn-real-claude-resume", async () => {
 
   // Launch 1: a project and a thread, no turn.
   const first = await launch(env, dataDir);
-  expect(first.output()).toContain(SDK_LOG);
+  expect(first.bootLog()).toContain(SDK_LOG);
   await addProject(first, repo);
   const account = await createSpawnAccount(first.page, dataDir, hole.port);
   const created = await rawRpc(first.page, "CreateThread", {
@@ -582,7 +582,7 @@ test("agent-spawn-real-claude-resume", async () => {
   } catch {
     // Still alive (orphaned to launchd): the next boot must sweep exactly it.
     const fourth = await launch(env, dataDir);
-    await expect.poll(() => fourth.output().includes(SWEEP_ONE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+    await expect.poll(() => fourth.bootLog().includes(SWEEP_ONE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
     await gone(killed.pid);
     await fourth.app.close();
     hardKill = { claudeGoneOnItsOwn: false, sweptAtNextBoot: true };
@@ -673,7 +673,7 @@ test("agent-sweep-by-ownership", async () => {
   );
 
   const second = await launch(env, dataDir);
-  await expect.poll(() => second.output().includes(SWEEP_ONE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+  await expect.poll(() => second.bootLog().includes(SWEEP_ONE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await gone(exact.pid);
   const survivor = psRow(shifted.pid);
   expect(survivor?.ppid).toBe(LAUNCHD_PID);
@@ -685,7 +685,7 @@ test("agent-sweep-by-ownership", async () => {
     target: target(),
     exactStartOrphan: { pid: exact.pid, recordedOffsetMs: 0, killed: psRow(exact.pid) === undefined },
     shiftedStartOrphan: { pid: shifted.pid, recordedOffsetMs: -START_OFFSET_MS, alive: survivor !== undefined },
-    sweepLogged: second.output().includes(SWEEP_ONE_LOG),
+    sweepLogged: second.bootLog().includes(SWEEP_ONE_LOG),
     recordAfterBoot: recordedPids(dataDir),
   });
 });

@@ -735,14 +735,14 @@ test("live-hard-kill-no-orphan", async () => {
     const t0 = Date.now();
     while (
       Date.now() - t0 < LIVE_ORPHAN_WAIT_MS &&
-      !AGENT_SWEEP_LOG.test(lastLaunched.output()) &&
+      !AGENT_SWEEP_LOG.test(lastLaunched.bootLog()) &&
       !found.tree.every((r) => !stillAlive(r))
     ) {
       await new Promise((r) => setTimeout(r, LIVE_ORPHAN_POLL_MS));
     }
     aliveAfterRelaunch = found.tree.filter(stillAlive).length;
     facts.relaunch = {
-      agentSweepKilled: Number(AGENT_SWEEP_LOG.exec(lastLaunched.output())?.[1] ?? 0),
+      agentSweepKilled: Number(AGENT_SWEEP_LOG.exec(lastLaunched.bootLog())?.[1] ?? 0),
       recordedAliveAfter: aliveAfterRelaunch,
     };
     await screenshot(lastLaunched.page, "live-hard-kill-no-orphan", "relaunched");

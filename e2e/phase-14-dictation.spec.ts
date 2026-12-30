@@ -282,7 +282,9 @@ test("dictation-whisper", async () => {
   await openSettings(page, "voice");
   await page.getByTestId("whisper-remove").click();
   await expect(model).toHaveAttribute("data-state", "absent", { timeout: UI_MS });
-  await closeSettings(page);
+  // By its button: the first Escape after Remove (which leaves the page) closes nothing.
+  await page.getByTestId("settings-close").click();
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
   expect(await dictate(2)).not.toHaveProperty("whisper");
 });
 

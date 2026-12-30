@@ -308,6 +308,18 @@ async function deviceTabIn(title: string): Promise<void> {
   await expect(tabRoot()).toBeVisible({ timeout: UI_MS });
 }
 
+/** A new launcher tab in the column, in front of the Device tab. */
+async function showOtherTab(): Promise<void> {
+  await P().getByTestId("side-new-tab").click();
+  await expect(tabRoot()).toHaveCount(0, { timeout: UI_MS });
+}
+
+/** Closes the tab in front: the Device tab beside it shows again. */
+async function closeOtherTab(): Promise<void> {
+  const id = await P().locator('[data-testid="side-tab"][aria-selected="true"]').getAttribute("data-tab-id");
+  await P().locator(`[data-testid="side-tab-close"][data-tab-id="${id}"]`).click();
+}
+
 /** Picks the fixture simulator from the picker and waits for its live picture. */
 async function openSim(): Promise<{ sawBooting: boolean }> {
   await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
@@ -703,10 +715,10 @@ test("device-hidden-stops-stream", async () => {
       helperCpuS: cpu === null ? null : (helperCpu() ?? cpu) - cpu,
     };
   };
-  // 1. Another chat: the tab's view unmounts, its socket closes, no frame arrives.
-  await openChat(CHAT_TWO);
-  await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (chat switch)");
-  await hiddenWindow("other-chat");
+  // 1. Another tab of the column (one strip for every chat): the view unmounts, its socket closes, no frame arrives.
+  await showOtherTab();
+  await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (another tab)");
+  await hiddenWindow("other-tab");
   // The server alone, with the tab's view gone: two sockets in turn on a fresh capability of
   // chat one's session must each get H.264 units (a re-attach resumes the stream).
   const reattach: number[] = [];
@@ -720,7 +732,7 @@ test("device-hidden-stops-stream", async () => {
   }
   expect(reattach.every((n) => n > 0), `units on re-attached server sockets: ${JSON.stringify(reattach)}`).toBe(true);
   // Back: a new socket, a picture again.
-  await openChat(CHAT_ONE);
+  await closeOtherTab();
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
   const resumed = framesOnSockets();
   await animate(2_000);
@@ -734,16 +746,7 @@ test("device-hidden-stops-stream", async () => {
   await openColumn(P());
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
 
-  // 3. Another tab of the same chat.
-  await P().getByTestId("side-new-tab").click();
-  await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (another tab)");
-  await hiddenWindow("other-tab");
-  // Close the launcher tab again: the device tab is active and live once more.
-  const launcherTab = await P().locator('[data-testid="side-tab"][aria-selected="true"]').getAttribute("data-tab-id");
-  await P().locator(`[data-testid="side-tab-close"][data-tab-id="${launcherTab}"]`).click();
-  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
-
-  // 4. The window minimised, then hidden (Cmd+H): the main process's own events, emitted on the
+  // 3. The window minimised, then hidden (Cmd+H): the main process's own events, emitted on the
   // hidden test window (a real minimise would put a window on the owner's screen).
   const emit = (event: "minimize" | "restore" | "hide" | "show") =>
     app!.app.evaluate(({ BrowserWindow }, e) => {
@@ -768,12 +771,12 @@ test("device-hidden-stops-stream", async () => {
     expect(framesOnSockets() - again, `frames again after ${back}: ${await facts()}`).toBeGreaterThan(0);
   }
 
-  // 5. A view that mounts while the window is already minimised (re-review N1): the tab is shown
+  // 4. A view that mounts while the window is already minimised (re-review N1): the tab is shown
   // again under a minimised window (its server probe lands, the view mounts) and must not stream.
   await emit("minimize");
   await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (minimise before the remount)");
-  await openChat(CHAT_TWO);
-  await openChat(CHAT_ONE);
+  await showOtherTab();
+  await closeOtherTab();
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
   await hiddenWindow("mounted-minimised");
   await emit("restore");
@@ -851,7 +854,11 @@ test("device-in-use-take-over", async () => {
   // One device, one owner: chat two sees chat one's device as in use and takes it over; chat
   // one, shown again, says chat two has it (its tab was hidden during the take-over).
   await liveIn(CHAT_ONE);
-  await deviceTabIn(CHAT_TWO);
+  const tabOfOne = await tabRoot().getAttribute("data-tab-id");
+  // The column's strip is shared by every chat: chat two gets a Device tab of its own.
+  await openChat(CHAT_TWO);
+  await showOtherTab();
+  await P().locator('[data-testid="side-kind-card"][data-kind="device"]').click();
   await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
   await P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`).click();
   await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_ONE}`, { timeout: UI_MS });
@@ -864,6 +871,7 @@ test("device-in-use-take-over", async () => {
   expect(framesOnSockets() - before, "chat two streams after taking over").toBeGreaterThan(0);
   // Chat one again: its tab asks the server and shows who has the device now.
   await openChat(CHAT_ONE);
+  await P().locator(`[data-testid="side-tab"][data-tab-id="${tabOfOne}"]`).click();
   await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_TWO}`, { timeout: UI_MS });
   await P().screenshot({ path: join(artifactDir, "device-in-use-take-over--shown-again.png") });
   await P().getByTestId("device-take-over").click();

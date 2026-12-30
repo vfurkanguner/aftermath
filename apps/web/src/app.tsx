@@ -171,7 +171,7 @@ export function App() {
           <NewProjectHost />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
-          {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}
+          {/* Diagnostics runs only: the design-system gallery, checked in every theme. */}
           <DesignGalleryHost />
         </div>
       </TooltipProvider>
