@@ -5,13 +5,15 @@ import { Icon } from "@/components/ui/icon";
 import { useThreadMeta } from "@/data/store";
 import type { TurnView } from "@/data/thread-view";
 import { trimmedTurns } from "@/data/use-thread";
+import { cn } from "@/lib/utils";
 import { fileIconOf } from "./attachment-kind";
 import { StoredThumb } from "./attachment-thumb";
-import { arrivedOf, type Leaving, settleLeaving, useLeaving } from "./leaving";
+import { arrivedOf, inQueue, type Leaving, settleLeaving, useLeaving } from "./leaving";
 import { LeavingFailed } from "./leaving-failed";
 import { useMachines } from "./move-targets";
 import { reachingWords } from "./moves";
 import { splitQuote } from "./quote";
+import { useWaking } from "./thread-place";
 import { TurnRunning } from "./turn-chrome";
 
 const THINKING = "Thinking";
@@ -20,16 +22,19 @@ const SLOW_MS = 10_000;
 const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 
 /**
- * Messages on their way to the thread's machine, under its last turn; those for the queue show there.
+ * Messages on their way to the thread's machine, under its last turn; those for the queue, and all
+ * while that machine wakes, show there.
  * `turns`: the ones the list shows, not the newest there are: one that went before its turn is drawn
  * would leave the chat shorter for a moment, and the view jumps up.
  */
 export function LeavingMessages({ threadId, turns }: { threadId: string; turns: ReadonlyArray<TurnView> }) {
   const messages = useLeaving(threadId);
-  return messages.length === 0 ? null : <OnTheirWay threadId={threadId} messages={messages} turns={turns} />;
+  // Known before the first one is: it never shows here for a moment on its way to the queue.
+  const waking = useWaking(threadId) !== null;
+  return messages.length === 0 ? null : <OnTheirWay threadId={threadId} waking={waking} messages={messages} turns={turns} />;
 }
 
-function OnTheirWay({ threadId, messages, turns }: { threadId: string; messages: ReadonlyArray<Leaving>; turns: ReadonlyArray<TurnView> }) {
+function OnTheirWay({ threadId, waking, messages, turns }: { threadId: string; waking: boolean; messages: ReadonlyArray<Leaving>; turns: ReadonlyArray<TurnView> }) {
   const meta = useThreadMeta(threadId);
   const queue = meta?.queue ?? NO_QUEUE;
   // `turnsBefore` counts the turns a trimmed view lacks too.
@@ -37,15 +42,19 @@ function OnTheirWay({ threadId, messages, turns }: { threadId: string; messages:
   useEffect(() => {
     if (arrived.length > 0) settleLeaving(threadId, arrived);
   }, [threadId, arrived]);
-  const shown = messages.filter((m) => !m.queued && !arrived.some((a) => a.id === m.id));
+  const shown = messages.filter((m) => !inQueue(m, waking) && !arrived.some((a) => a.id === m.id));
   const last = shown.findLast((m) => m.failed === undefined);
+  if (shown.length === 0) return null;
+  // Spaced as turns are (the list's 40 px, its own 20): a message that becomes its turn does not move.
   return (
-    <>
-      {shown.map((m) => (
-        <LeavingMessage key={m.id} threadId={threadId} message={m} />
+    <div className={cn("flex flex-col gap-5", turns.length > 0 && "pt-2 in-data-[testid=side-thread]:pt-5")}>
+      {shown.map((m, i) => (
+        <div key={m.id} className={cn(i > 0 && "pt-5")}>
+          <LeavingMessage threadId={threadId} message={m} />
+        </div>
       ))}
       {last === undefined || meta === undefined || turns.at(-1)?.state === "running" ? null : <Thinking key={last.id} id={last.id} agent={meta.agent} hostId={meta.move?.peer?.hostId ?? null} />}
-    </>
+    </div>
   );
 }
 

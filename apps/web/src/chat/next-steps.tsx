@@ -1,11 +1,13 @@
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppSettings } from "@/data/accounts";
-import { send, useThreadMeta } from "@/data/store";
+import { useThreadMeta } from "@/data/store";
 import { focusComposerIn } from "@/dock/dock-store";
 import type { ThreadView, TurnView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { findOutWhy, runAgain } from "./job-text";
+import { useLeaving } from "./leaving";
+import { say } from "./leaving-send";
 import { shortReply, threadEnd } from "./next-step";
 import { composerSuggestion } from "./suggestion";
 
@@ -39,7 +41,9 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
     ),
   );
   const [sending, setSending] = useState(false);
-  if (shown === null) return null;
+  // One pressed, or written, is on its way to the thread's machine: it shows below, and these are answered.
+  const answered = useLeaving(threadId).some((m) => m.failed === undefined);
+  if (shown === null || answered) return null;
   const steps = JSON.parse(shown) as ReadonlyArray<{ id: string; label: string; text: string }>;
   return (
     <div data-testid="next-steps" className="mt-2 flex flex-wrap gap-2">
@@ -57,7 +61,7 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
             // The side panel's thread has no such composer: there it is sent, its whole text in the title.
             if (panel !== null && focusComposerIn(panel, { text: step.text })) return;
             setSending(true);
-            void send(threadId, step.text).finally(() => setSending(false));
+            void say(threadId, step.text).finally(() => setSending(false));
           }}
         >
           <span className="truncate">{step.label}</span>

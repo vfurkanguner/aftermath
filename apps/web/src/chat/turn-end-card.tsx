@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAccounts } from "@/data/accounts";
-import { isWorkingThere, lastEffortFor, queueMessage, send, setThreadAccount, setThreadAgent, useAgents, useThreadMeta } from "@/data/store";
+import { lastEffortFor, queueMessage, setThreadAccount, setThreadAgent, useAgents, useThreadMeta } from "@/data/store";
 import type { TurnView } from "@/data/thread-view";
 import { useMinuteNow, usePlanLimits } from "@/data/usage";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -13,7 +13,7 @@ import { connectAgentsOn } from "@/machines/cloud-setup";
 import { ChoiceRow } from "./choice-row";
 import { isSignInAgent } from "./draft-machine";
 import { useLeaving } from "./leaving";
-import { sayThere } from "./leaving-send";
+import { say } from "./leaving-send";
 import { useMachines } from "./move-targets";
 import { isOf } from "./moves";
 import { requestSandboxToggle } from "./sandbox-toggle";
@@ -82,14 +82,12 @@ const useSending = <Way extends string>(): readonly [Way | null, (way: Way, run:
  */
 function WaysOn({ threadId, turn, second = false }: { threadId: string; turn: TurnView; /** Another button leads the card. */ second?: boolean }) {
   const [sending, run] = useSending<"continue" | "retry">();
-  // To another machine it goes as from the composer: in the chat at once, its agent at work under it.
-  const say = (text: string): Promise<unknown> => (isWorkingThere(threadId) ? sayThere(threadId, text) : send(threadId, text));
   const worked = turn.parts.length > 0;
   const withFiles = turn.userAttachments.length > 0;
   return (
     <>
       {worked ? (
-        <Button data-testid="turn-continue" variant={second ? "chip" : "primary"} size="sm" disabled={sending !== null} loading={sending === "continue"} onClick={() => run("continue", () => say(CONTINUE_TEXT))}>
+        <Button data-testid="turn-continue" variant={second ? "chip" : "primary"} size="sm" disabled={sending !== null} loading={sending === "continue"} onClick={() => run("continue", () => say(threadId, CONTINUE_TEXT))}>
           <Icon name="play" size="sm" />
           Continue
         </Button>
@@ -102,7 +100,7 @@ function WaysOn({ threadId, turn, second = false }: { threadId: string; turn: Tu
           disabled={sending !== null}
           loading={sending === "retry"}
           title={withFiles ? RETRY_WITHOUT_FILES_HINT : undefined}
-          onClick={() => run("retry", () => say(turn.userText))}
+          onClick={() => run("retry", () => say(threadId, turn.userText))}
         >
           {`${worked ? "Start over" : "Try again"}${withFiles ? " without attachments" : ""}`}
         </Button>
@@ -154,7 +152,7 @@ const useContinueWith = (threadId: string): ((account: Account) => Promise<void>
     const moved = same
       ? await setThreadAccount(threadId, account.id)
       : await setThreadAgent(threadId, { agent: account.kind, model: model!, effort: lastEffortFor(account.kind, model!), accountId: account.id });
-    if (moved) await send(threadId, CONTINUE_TEXT);
+    if (moved) await say(threadId, CONTINUE_TEXT);
   };
 };
 
@@ -262,7 +260,7 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
   useEffect(() => {
     if (!signingIn || !signedIn || !live) return;
     setSigningIn(false);
-    run("on", () => send(threadId, turn.parts.length > 0 ? CONTINUE_TEXT : turn.userText));
+    run("on", () => say(threadId, turn.parts.length > 0 ? CONTINUE_TEXT : turn.userText));
   }, [signingIn, signedIn, live]);
   const done = stepsDone(turn.parts);
   return (

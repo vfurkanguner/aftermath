@@ -797,6 +797,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   BringThreadBack: HOST_ONLY,
   MessageMovedThread: HOST_ONLY,
   StopMovedThread: HOST_ONLY,
+  TakeBackMovedMessage: HOST_ONLY,
   AnswerMovedThread: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,

@@ -54,10 +54,12 @@ esac
 export interface CloudBox {
   readonly home: string;
   readonly output: () => string;
+  /** It answers nothing while `asleep`. */
+  readonly freeze: (asleep: boolean) => void;
   readonly stop: () => Promise<void>;
 }
 
-export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: string): Promise<CloudBox> => {
+export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: string, /** What its scripted agent does. */ fixtures = FIXTURES_DIR): Promise<CloudBox> => {
   const root = mkdtempSync(join(tmpdir(), "aftermath-cloud-box-"));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
@@ -78,7 +80,7 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: str
     AFTERMATH_DIRECT_PORT: String(port),
     AFTERMATH_DIRECT_PUBLIC: `127.0.0.1:${port}`,
     AFTERMATH_DIRECT_HOST: "127.0.0.1",
-    AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
+    AFTERMATH_TEST_SCRIPTED_AGENT: fixtures,
     AFTERMATH_TEST_ACCOUNT_CLI: LOGIN,
   });
   const child: ChildProcess = spawn(process.execPath, [SERVER], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -104,7 +106,9 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: str
   return {
     home,
     output: () => output,
+    freeze: (asleep) => void child.kill(asleep ? "SIGSTOP" : "SIGCONT"),
     stop: async () => {
+      child.kill("SIGCONT");
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
       await exited;
       rmSync(root, { recursive: true, force: true });

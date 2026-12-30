@@ -26,6 +26,13 @@ export const placeState = (machines: ReadonlyArray<Machine> | null, machine: Mac
   return machine.route === null ? "reaching" : "up";
 };
 
+/** The cloud host a thread works on, by its name, while it sleeps or wakes: what is sent there waits. */
+export function useWaking(threadId: string): string | null {
+  const name = useThreadMeta(threadId)?.move?.peer?.name;
+  const place = useThreadPlace(threadId);
+  return place !== null && place.cloud && (place.state === "asleep" || place.state === "waking") ? (name ?? place.name) : null;
+}
+
 /** Where a thread that went to another machine works; null: here (or its copy here is only kept). */
 export function useThreadPlace(threadId: string | null): ThreadPlace | null {
   const move = useThreadMeta(threadId ?? "")?.move;

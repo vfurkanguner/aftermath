@@ -50,6 +50,24 @@
 
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
+  /* The page server's drawing in a thread (chat/server-drawing.tsx). */
+  --sv-top-1: #4b4844;
+  --sv-top-2: #383532;
+  --sv-left: #33302d;
+  --sv-right: #262422;
+  --sv-edge: rgb(255 255 255 / 10%);
+  --sv-glyph: #8d8983;
+  --sv-led: #5b5751;
+  --sv-vent: #3a3734;
+  --sv-shadow: rgb(0 0 0 / 42%);
+  --sv-on-1: #6ee7d6;
+  --sv-on-2: #3f8ff0;
+  --sv-ok: #5eead4;
+  --sv-sleep-1: #454a68;
+  --sv-sleep-2: #30344b;
+  --sv-sleep: #b4bdf0;
+  --sv-lit: #ffffff;
+
   /*
    * The interface type (UI v3: Inter, bundled above). settings/fonts.ts sets it on `html` from the
    * owner's choice at start; this is the value before that, and the same stack as its default.
@@ -561,6 +579,23 @@
  * above 4.5:1 on --surface-2 and links above 4.5:1 on --bg.
  */
 :root[data-scheme="light"] {
+  /* The page server's drawing in a thread (chat/server-drawing.tsx). */
+  --sv-top-1: #ffffff;
+  --sv-top-2: #f1efec;
+  --sv-left: #dcd9d4;
+  --sv-right: #c9c5bf;
+  --sv-edge: rgb(255 255 255 / 90%);
+  --sv-glyph: #9b968f;
+  --sv-led: #aaa59d;
+  --sv-vent: #b3aea7;
+  --sv-shadow: rgb(60 50 40 / 16%);
+  --sv-on-1: #5fdccb;
+  --sv-on-2: #2f7ff0;
+  --sv-ok: #0d9488;
+  --sv-sleep-1: #d5d9f3;
+  --sv-sleep-2: #bcc3ea;
+  --sv-sleep: #5a64a8;
+
   color-scheme: light;
   --shell-chrome: var(--sidebar);
   /* On a light chrome the cards keep their ring; the shadow is softer (a dark one reads as grime). */

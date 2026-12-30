@@ -683,6 +683,8 @@ export const ThreadMoveRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadMoveRefused, AttachmentRejected, DbError]),
   }),
   /** Stops what a thread does on another machine, from the copy here. */
+  /** Takes back a message (its `key`) that waits for the thread's machine; false: it went already. */
+  Rpc.make("TakeBackMovedMessage", { payload: { key: Schema.String }, success: Schema.Boolean }),
   Rpc.make("StopMovedThread", {
     payload: { threadId: Schema.String },
     success: Schema.Void,

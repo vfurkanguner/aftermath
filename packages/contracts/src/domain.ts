@@ -237,6 +237,10 @@ export const BackgroundJob = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   /** What it is doing: how far it is ("6 of 13", read from its output), else what it is for. */
   note: Schema.optionalKey(Schema.String),
+  /** The port it serves on, when it is a server: seen listening, never guessed. */
+  port: Schema.optionalKey(Schema.Int),
+  /** The turn it was started in, while it runs. */
+  turnId: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
   state: Schema.Literals(BACKGROUND_JOB_STATES),
   /** Why it was cut or died, in words ("the chat was closed"); absent unless `cut` or `died`. */
@@ -254,6 +258,8 @@ export const EndedJob = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   state: Schema.Literals(["done", "failed", "cut", "stopped", "died"]),
   ranMs: Schema.Number,
+  /** The port it served on, when it was a server. */
+  port: Schema.optionalKey(Schema.Int),
   reason: Schema.optionalKey(Schema.String),
   /** The last lines it printed; absent when it printed nothing. */
   output: Schema.optionalKey(Schema.String),

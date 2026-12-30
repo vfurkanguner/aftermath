@@ -112,6 +112,7 @@ import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
+import { makeFindJobPort } from "../ports/job-port.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
 import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
@@ -1204,6 +1205,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
       changed: Effect.suspend(() => hub.workspaceChanged),
       stopTask: (threadId, taskId) => Effect.suspend(() => background.stopTask(threadId, taskId)),
+      findPort: makeFindJobPort(),
+      turnOf: (threadId) => turns.get(threadId)?.turnId,
       log,
     });
     const jobChatLine = (threadId: string, text: string, job?: EndedJob) =>

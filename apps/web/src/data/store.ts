@@ -535,10 +535,18 @@ const sentThere = async (sent: Promise<SentThere>): Promise<boolean> => {
   if (!r.ok && r.reason !== null) pushNoticeToast(r.reason);
   return r.ok;
 };
+/** A message on its way that can still be taken back. */
+export interface SendHold {
+  /** The server has it now, and says itself whether it can be. */
+  begun: boolean;
+  /** Asked to be, and whether it was: it is not said then, and holds up none after it. */
+  taken?: Promise<boolean> | undefined;
+}
 interface ThereExtras {
   readonly sendAt?: string | undefined;
   /** The message's own: sent again with it, it is said once. */
   readonly key?: string | undefined;
+  readonly hold?: SendHold | undefined;
 }
 /** A message for a thread that works on another machine: it goes there. */
 export const sendThere = (threadId: string, text: string, attachmentIds: string[] = [], extras: ThereExtras = {}): Promise<SentThere> => {
@@ -555,14 +563,21 @@ export const sendThere = (threadId: string, text: string, attachmentIds: string[
 const SENT: SentThere = { ok: true };
 const BEHIND = "The message before it was not sent.";
 const lastThere = new Map<string, Promise<SentThere>>();
-const sendOneThere = async (threadId: string, text: string, attachmentIds: string[], { sendAt, key }: ThereExtras): Promise<SentThere> => {
+const sendOneThere = async (threadId: string, text: string, attachmentIds: string[], { sendAt, key, hold }: ThereExtras): Promise<SentThere> => {
+  if ((await hold?.taken) === true) return SENT;
+  if (hold !== undefined) hold.begun = true;
   rejections.delete(threadId);
   const r = await call((c) => c.MessageMovedThread({ threadId, text, ...withAttachments(attachmentIds), ...(key === undefined ? {} : { key }), ...(sendAt === undefined ? {} : { sendAt }) }));
-  if (r.ok) return { ok: true };
+  if (r.ok || (await hold?.taken) === true) return SENT;
   if (tagOf(r.error) !== "AttachmentRejected") return { ok: false, reason: refusalOf(r.error) };
   // A file it did not take is marked in the composer, as here.
   fail("Could not send message", r.error, threadId);
   return { ok: false, reason: null };
+};
+/** Takes back one that waits for the thread's machine; false: it went already, or nobody answers. */
+export const takeBackThere = async (key: string): Promise<boolean> => {
+  const r = await call((c) => c.TakeBackMovedMessage({ key }));
+  return r.ok && r.value;
 };
 /** Stops what a thread does on another machine. */
 export const stopThere = async (threadId: string): Promise<void> => {

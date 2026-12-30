@@ -9,7 +9,7 @@ export interface Leaving {
   readonly id: string;
   readonly text: string;
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly kind: AttachmentKind | null; readonly name: string; readonly size: number }>;
-  /** A turn ran as it was sent: it goes behind that one, so it shows with the queue. */
+  /** A turn ran as it was sent, or another was on its way: it goes behind that one, so it shows with the queue. */
   readonly queued: boolean;
   /** The thread's turns and queue as it was sent: what comes after them is news. */
   readonly turnsBefore: number;
@@ -19,6 +19,9 @@ export interface Leaving {
   /** It did not get there, and why. `edit`: the thread's composer takes it back. */
   readonly failed?: { readonly reason: string; readonly edit?: true } | undefined;
 }
+
+/** Whether it shows with the queue: behind another, or for as long as the machine it goes to is `waking`. */
+export const inQueue = (m: Leaving, waking: boolean): boolean => m.queued || (waking && m.failed === undefined);
 
 /** What stands for a message now: a turn (its index) or a queued message. */
 export interface Arrival {
@@ -40,7 +43,8 @@ export const leavingOf = (threadId: string): ReadonlyArray<Leaving> => leaving.g
 
 export const addLeaving = (threadId: string, message: Omit<Leaving, "id">): string => {
   const id = crypto.randomUUID();
-  put(threadId, [...leavingOf(threadId), { ...message, id }]);
+  const before = leavingOf(threadId);
+  put(threadId, [...before, { ...message, queued: message.queued || before.some((m) => m.failed === undefined), id }]);
   return id;
 };
 

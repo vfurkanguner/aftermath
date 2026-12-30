@@ -1047,6 +1047,7 @@ moveTest("cloud: a thread there is used as one here: files, settings, commands a
   loseAnswer = true;
   expect(Exit.isFailure(await Effect.runPromiseExit(A.moves.message("full", "keyed", { key: "k1" })))).toBe(true);
   await Effect.runPromise(A.moves.message("full", "in between", { key: "k2" }));
+  expect(await Effect.runPromise(A.moves.takeBack("k2"))).toBe(false);
   await Effect.runPromise(A.moves.message("full", "keyed", { key: "k1" }));
   expect(C.sent.slice(before).map((s) => s.text)).toEqual(["only once", "keyed", "in between"]);
 
@@ -1261,6 +1262,11 @@ test("cloud: a message for a host whose wake fails is refused at once, not after
   await run(A, Moves.update(moveId, "out", { state: "done" }, Date.now()));
   const error = await Effect.runPromise(Effect.flip(A.moves.message(threadId, "hello", {})));
   expect(error).toMatchObject({ _tag: "ThreadMoveRefused", reason: "no-wake" });
+  // While it wakes, one can be taken back; once, and only one that waits.
+  const held = Effect.runPromise(Effect.flip(A.moves.message(threadId, "not this one", { key: "k-held" })));
+  expect(await Effect.runPromise(A.moves.takeBack("k-held"))).toBe(true);
+  expect(await held).toMatchObject({ _tag: "ThreadMoveRefused", reason: "offline" });
+  expect(await Effect.runPromise(A.moves.takeBack("k-held"))).toBe(false);
   await run(A, Moves.update(moveId, "out", { follow: false }, Date.now()));
   awayHosts.delete("W");
   wakeFails.delete("host-W");

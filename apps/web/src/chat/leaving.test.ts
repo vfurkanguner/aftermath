@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { addLeaving, arrivedOf, type Leaving, leavingOf, markLeaving, removeLeaving, settleLeaving } from "./leaving";
+import { addLeaving, arrivedOf, inQueue, type Leaving, leavingOf, markLeaving, removeLeaving, settleLeaving } from "./leaving";
 import { reachingWords } from "./moves";
 
 const message = (id: string, text: string, more: Partial<Leaving> = {}): Leaving => ({ id, text, attachments: [], queued: false, turnsBefore: 1, queueBefore: [], sameBefore: 0, ...more });
@@ -84,4 +84,20 @@ test("a message that takes long says what it waits for", () => {
   expect(reachingWords(cloud("running"))).toBe("Reaching Aftermath Cloud");
   expect(reachingWords({ kind: "mac", name: "Studio" })).toBe("Reaching Studio");
   expect(reachingWords(undefined)).toBe("Reaching the machine");
+});
+
+test("what waits for a machine that wakes shows with the queue; one behind another does too", () => {
+  const { id: _first, ...plain } = message("", "one");
+  const first = addLeaving("wakes", plain);
+  addLeaving("wakes", { ...plain, text: "two" });
+  const shown = (waking: boolean): boolean[] => leavingOf("wakes").map((m) => inQueue(m, waking));
+  expect(shown(true)).toEqual([true, true]);
+  expect(shown(false)).toEqual([false, true]);
+  // Why it was not sent is read in the chat.
+  markLeaving("wakes", first, { reason: "No hours left." });
+  expect(shown(true)).toEqual([false, true]);
+  // One sent after a failed one is not behind it.
+  removeLeaving("wakes", [leavingOf("wakes")[1]!.id]);
+  addLeaving("wakes", { ...plain, text: "three" });
+  expect(shown(false)).toEqual([false, false]);
 });

@@ -49,7 +49,7 @@ import {
   type QueuedMessage,
   type Thread,
 } from "@aftermath/contracts";
-import { Cause, Context, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema, type Scope, Semaphore, Stream, SubscriptionRef } from "effect";
+import { Cause, Context, Deferred, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema, type Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import type { Rpc } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
@@ -236,6 +236,8 @@ export interface ThreadMoveShape {
   readonly watchThere: (payload: { readonly projectId: string; readonly target: EditorTarget; readonly paths: ReadonlyArray<string> }) => Effect.Effect<Stream.Stream<EditorFileChange> | null>;
   /** How the browser tabs of a thread that works on another machine reach anything. */
   readonly browser: AwayRoutes;
+  /** Takes back a message by its key; false: too late, it went. */
+  readonly takeBack: (key: string) => Effect.Effect<boolean>;
   /** Stops what it does there. */
   readonly stop: (threadId: string) => Effect.Effect<void, NotFound | ThreadMoveRefused>;
   /** Answers what the thread asks there. */
@@ -1304,15 +1306,38 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
 
     /** The last message whose answer never came, by thread. */
     const unsure = new Map<string, { readonly same: string; readonly text: string; readonly key: string; readonly at: number }>();
-    const message: ThreadMoveShape["message"] = (threadId, text, { attachmentIds = [], sendAt, key: own } = {}) =>
+    /** Messages that have not gone yet (their machine wakes), by key: each can be taken back until it goes. */
+    const unsent = new Map<string, Deferred.Deferred<void>>();
+    const takeBack: ThreadMoveShape["takeBack"] = (key) =>
+      Effect.suspend(() => {
+        const held = unsent.get(key);
+        return held === undefined || !unsent.delete(key) ? Effect.succeed(false) : Deferred.succeed(held, undefined).pipe(Effect.as(true));
+      });
+    const message: ThreadMoveShape["message"] = (threadId, text, extras = {}) =>
+      Effect.gen(function* () {
+        const { key } = extras;
+        if (key === undefined) return yield* sayThere(threadId, text, extras);
+        const held = yield* Deferred.make<void>();
+        unsent.set(key, held);
+        yield* sayThere(threadId, text, extras).pipe(
+          Effect.raceFirst(Deferred.await(held).pipe(Effect.andThen(Effect.fail(refused("offline"))))),
+          Effect.ensuring(Effect.sync(() => void (unsent.get(key) === held && unsent.delete(key)))),
+        );
+      });
+    const sayThere: ThreadMoveShape["message"] = (threadId, text, { attachmentIds = [], sendAt, key: own } = {}) =>
       Effect.scoped(
         Effect.gen(function* () {
           const gone = yield* workingThere(threadId);
           // Read before the look below: that one may bring the message whose answer got lost.
           const last = unsure.get(threadId);
-          const p = yield* awakePeer(gone.peerHostId);
+          let p = yield* awakePeer(gone.peerHostId);
           // Its agent, model and access as picked here, and what was drawn here, get there first.
-          const look = yield* lookAway(gone.moveId, gone.peerHostId);
+          let look = yield* lookAway(gone.moveId, gone.peerHostId);
+          if (look === null) {
+            // The link was one to a machine that had just gone to sleep: now it is known to be down, and that machine is woken.
+            p = yield* awakePeer(gone.peerHostId);
+            look = yield* lookAway(gone.moveId, gone.peerHostId);
+          }
           if (look?.refused !== undefined) return yield* Effect.fail(refused(look.refused));
           const base = Moves.awayOf((yield* Moves.get(gone.moveId, "out").pipe(withSql)) ?? gone)?.thread;
           // One from before files and times would send the words without them.
@@ -1325,6 +1350,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           // Sent again after an answer that got lost: the same key, so it is said once.
           const same = JSON.stringify([text, attachmentIds, sendAt]);
           const key = own ?? (last?.same === same && now() - last.at < UNSURE_MS ? last.key : randomUUID());
+          // From here on it may be there.
+          if (own !== undefined && !unsent.delete(own)) return yield* Effect.fail(refused("offline"));
           unsure.set(threadId, { same, text, key, at: now() });
           yield* post(p, gone, { text, attachments, key, ...(sendAt === undefined ? {} : { sendAt }) }).pipe(
             Effect.tapError((e) => Effect.sync(() => void (e.reason === "offline" ? undefined : unsure.delete(threadId)))),
@@ -2229,6 +2256,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       terminalThere,
       watchThere,
       browser,
+      takeBack,
       stop,
       answer,
       moveTo,

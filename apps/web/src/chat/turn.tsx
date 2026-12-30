@@ -38,6 +38,7 @@ import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
 import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { PageCard } from "./page-card";
+import { ThreadServerCard } from "./server-card";
 import { inPageCard, pageOfTurn } from "./page-of-turn";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
@@ -838,7 +839,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               />
             ) : null}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
-            {running ? null : <NextSteps threadId={threadId} turn={turn} />}
+            <ThreadServerCard threadId={threadId} turn={turn} otherwise={running ? null : <NextSteps threadId={threadId} turn={turn} />} />
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>
