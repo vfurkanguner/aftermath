@@ -11,6 +11,8 @@ final class ThreadModel {
     private(set) var view = ThreadView()
     private(set) var error: String?
     private(set) var loaded = false
+    /// Opened to see what its last turn changed: that opens once, as soon as it is here.
+    @ObservationIgnored var reviewFirst = false
     @ObservationIgnored private var buffer: [ThreadEvent] = []
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private var lastFlushAt: ContinuousClock.Instant?

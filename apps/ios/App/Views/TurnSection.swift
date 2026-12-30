@@ -576,6 +576,11 @@ private struct TurnFoot: View {
             .padding(.leading, -Theme.Space.s3)
             .padding(.vertical, -Theme.Space.s2)
         }
+        .onChange(of: turn.changes?.count, initial: true) { _, count in
+            guard last, model.reviewFirst, let count, count > 0 else { return }
+            model.reviewFirst = false
+            reviewing = true
+        }
         .sheet(isPresented: $reviewing) {
             if let changes = turn.changes { ChangedFilesSheet(changes: changes) }
         }

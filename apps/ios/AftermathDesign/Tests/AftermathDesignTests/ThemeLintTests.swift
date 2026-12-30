@@ -1,14 +1,15 @@
 import Foundation
 import XCTest
 
-/// The lint over `apps/ios/App` (the desktop's `token-check.test.ts`, for SwiftUI): no raw colour,
+/// The lint over the app, its widgets and what they share (the desktop's `token-check.test.ts`, for SwiftUI): no raw colour,
 /// no system colour, no literal length, no glyph outside `Icon`. Everything goes through `Theme` and
 /// `Icon` (`AftermathDesign`).
 ///
 /// SF Symbols: the app draws none. The system still draws its own in places it owns (the back
 /// chevron, a `Menu`'s checkmarks, the share sheet, a `Toggle`), which no view names.
 final class ThemeLintTests: XCTestCase {
-    static let app = IconTests.repo.appendingPathComponent("apps/ios/App")
+    static let ios = IconTests.repo.appendingPathComponent("apps/ios")
+    static let folders = ["App", "Shared", "Widgets"]
 
     /// What a view may not write, and what to write instead.
     static let rules: [(pattern: String, why: String)] = [
@@ -35,7 +36,7 @@ final class ThemeLintTests: XCTestCase {
     ]
 
     func testAppViewsUseOnlyThemeAndIcon() throws {
-        let files = try swiftFiles(under: Self.app)
+        let files = try Self.folders.flatMap { try swiftFiles(under: Self.ios.appendingPathComponent($0)) }
         XCTAssertGreaterThan(files.count, 10, "found the app's sources")
         var problems: [String] = []
         let compiled = try Self.rules.map { (try NSRegularExpression(pattern: $0.pattern), $0.why) }
@@ -44,7 +45,7 @@ final class ThemeLintTests: XCTestCase {
             for (n, line) in text.components(separatedBy: "\n").enumerated() {
                 let code = Self.stripComment(line)
                 for (re, why) in compiled where re.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
-                    problems.append("\(file.path.replacingOccurrences(of: Self.app.path + "/", with: "")):\(n + 1): \(why)\n    \(line.trimmingCharacters(in: .whitespaces))")
+                    problems.append("\(file.path.replacingOccurrences(of: Self.ios.path + "/", with: "")):\(n + 1): \(why)\n    \(line.trimmingCharacters(in: .whitespaces))")
                 }
             }
         }

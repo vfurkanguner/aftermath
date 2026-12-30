@@ -34,7 +34,7 @@ export interface GlanceRow {
   readonly turnId: string;
   readonly startedAt: number;
   readonly asks: ReadonlyArray<Ask>;
-  readonly ended: { readonly at: number; readonly failed: boolean; readonly line: string } | null;
+  readonly ended: { readonly at: number; readonly failed: boolean; readonly line: string; readonly files: number } | null;
   readonly step: GlanceThread["step"] | null;
 }
 
@@ -70,7 +70,7 @@ const choicesOf = (ask: Ask): ReadonlyArray<string> | null => {
 const threadOf = (row: GlanceRow, info: GlanceInfo): GlanceThread => {
   const base = { id: row.threadId, title: cut(info.title, GLANCE_TITLE_MAX) };
   if (row.ended !== null) {
-    return { ...base, state: row.ended.failed ? "failed" : "done", since: row.ended.at, line: cut(row.ended.line, GLANCE_LINE_MAX), ...(row.ended.failed ? { turnId: row.turnId } : {}) };
+    return { ...base, state: row.ended.failed ? "failed" : "done", since: row.ended.at, line: cut(row.ended.line, GLANCE_LINE_MAX), ...(row.ended.files > 0 ? { files: row.ended.files } : {}), ...(row.ended.failed ? { turnId: row.turnId } : {}) };
   }
   const step = row.step === null ? {} : { step: row.step };
   const ask = row.asks[0];
@@ -117,10 +117,10 @@ export const makeGlanceRows = () => {
     asked: (threadId: string, ask: Ask): void => set(threadId, (row) => ({ ...row, asks: [...row.asks, ask] })),
     answered: (threadId: string, requestId: string): void => set(threadId, (row) => ({ ...row, asks: row.asks.filter((a) => a.requestId !== requestId) })),
     /** `line` null: the owner stopped it, which is no news. */
-    ended: (threadId: string, turnId: string, at: number, failed: boolean, line: string | null): void => {
+    ended: (threadId: string, turnId: string, at: number, failed: boolean, line: string | null, files = 0): void => {
       if (rows.get(threadId)?.turnId !== turnId) return;
       if (line === null) rows.delete(threadId);
-      else set(threadId, (row) => ({ ...row, asks: [], ended: { at, failed, line } }));
+      else set(threadId, (row) => ({ ...row, asks: [], ended: { at, failed, line, files } }));
       const over = [...rows.values()].filter((r) => r.ended !== null).sort((a, b) => b.ended!.at - a.ended!.at);
       for (const old of over.slice(ENDED_MAX)) rows.delete(old.threadId);
     },

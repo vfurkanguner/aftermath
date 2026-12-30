@@ -30,6 +30,7 @@ final class HostModel: Identifiable {
     let outbox: Outbox
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pushTask: Task<Void, Never>?
+    @ObservationIgnored private var glanceTask: Task<Void, Never>?
 
     nonisolated var id: String { connectionId }
     private nonisolated let connectionId: String
@@ -85,6 +86,13 @@ final class HostModel: Identifiable {
                 failed: { f in await MainActor.run { self?.workspaceError = f.message } }
             )
         })
+        // What the lock screen may show, and the tokens to show it with, on every connection.
+        tasks.append(Task {
+            for await client in conn.clients() {
+                if Task.isCancelled { return }
+                _ = try? await client.call(RpcTag.setLiveActivity, LiveCoordinator.shared.registration(hostId: hostId))
+            }
+        })
         tasks.append(Task { [weak self] in
             await conn.followChatPrefs { prefs in await MainActor.run { self?.suggestNext = prefs.suggestNext } }
         })
@@ -108,6 +116,28 @@ final class HostModel: Identifiable {
         }
     }
 
+    /// Settings changed what the lock screen shows; a host away now hears it once it connects.
+    func saveLive() {
+        guard isConnected else { return }
+        let conn = connection
+        let payload = LiveCoordinator.shared.registration(hostId: id)
+        Task { _ = try? await conn.connectedClient().call(RpcTag.setLiveActivity, payload) }
+    }
+
+    /// What runs now, for the widgets: read once after a burst of changes.
+    private func readGlance() {
+        guard glanceTask == nil else { return }
+        let conn = connection
+        glanceTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.glancePause)
+            self?.glanceTask = nil
+            guard !Task.isCancelled, let glance = try? await conn.connectedClient().call(RpcTag.readGlance, as: Glance?.self) else { return }
+            LiveCoordinator.shared.heard(glance)
+        }
+    }
+
+    private static let glancePause: Duration = .seconds(2)
+
     /// Settings' "Notifications" group for this host (spec §7.3): `PushSettingsModel` holds the
     /// rules (reads never overwrite a save on its way, a failed reload keeps the switches, …).
     let pushSettings: PushSettingsModel
@@ -127,6 +157,8 @@ final class HostModel: Identifiable {
         pushTask = nil
         reachTask?.cancel()
         reachTask = nil
+        glanceTask?.cancel()
+        glanceTask = nil
         for t in tasks { t.cancel() }
         tasks = []
         let conn = connection
@@ -212,6 +244,7 @@ final class HostModel: Identifiable {
         listAt = workspaceAt
         workspaceError = nil
         show(ws)
+        readGlance()
         watchReach()
         let left = first || before.contains { threadsById[$0] == nil }
         let hostId = id

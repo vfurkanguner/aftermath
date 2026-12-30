@@ -117,7 +117,7 @@ struct RootView: View {
         .sheet(item: $model.openThread) { open in
             if let host = model.hosts.first(where: { $0.id == open.hostId }) {
                 NavigationStack {
-                    ThreadScreen(host: host, threadId: open.threadId)
+                    ThreadScreen(host: host, threadId: open.threadId, review: open.review)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("Done") { model.openThread = nil }

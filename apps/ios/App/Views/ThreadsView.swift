@@ -106,6 +106,11 @@ struct ThreadsView: View {
         }
         .themedScreen()
         .toast($toast)
+        .onChange(of: model.startThread, initial: true) { _, start in
+            guard let start, start.hostId == host.id else { return }
+            model.startThread = nil
+            newChat = NewChatTarget(projectId: start.projectId)
+        }
         .fullScreenCover(item: $newChat) { target in
             NewChatSheet(hosts: [host], host: host, projectId: target.projectId) { opened = $0 }
         }

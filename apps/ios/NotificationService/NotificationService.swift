@@ -1,5 +1,6 @@
 import AftermathKit
 import UserNotifications
+import WidgetKit
 
 /// The Notification Service Extension (iPhone spec §6.3): Apple delivers "Aftermath / New activity"
 /// with the real text sealed in `e`; this opens it with the push key of the paired host it was
@@ -16,7 +17,8 @@ final class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
-        let store = HostStore(store: SharedKeychain.store())
+        let items = SharedKeychain.store()
+        let store = HostStore(store: items)
         let hosts = store.hosts()
         let safe = content.mutableCopy() as! UNMutableNotificationContent
         safe.title = PushRewrite.fallbackTitle
@@ -33,6 +35,10 @@ final class NotificationService: UNNotificationServiceExtension {
         info.removeValue(forKey: PushWire.envelopeKey)
         for (k, v) in shown.userInfo { info[k] = v }
         content.userInfo = info
+        // What runs now came along for the widgets.
+        if let glance = PushRewrite.glance(userInfo: request.content.userInfo, hosts: hosts, pushKey: { store.pushKey(hostId: $0) }), GlanceStore(store: items).save(glance) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         deliver(content)
     }
 

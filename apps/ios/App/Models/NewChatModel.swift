@@ -237,6 +237,7 @@ final class NewChatModel: TakesAttachments {
             }
             status = "Starting…"
             let result = try await NewChat.start(text: text, projectId: projectId, choice: choice, attachmentIds: ids, via: client)
+            LiveCoordinator.shared.started(on: host, projectId: projectId)
             // The attachments went with it; the next chat keeps the project and the choices.
             draftEpoch += 1
             DraftStore.clearChat(host.id)

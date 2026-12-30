@@ -188,6 +188,7 @@ public final class HostStore: @unchecked Sendable {
             try write(read().filter { $0.hostId != hostId })
             store.delete(pushKeyKey(hostId))
             store.delete(noiseKeyKey(hostId))
+            store.delete(GlanceStore.key(hostId))
         }
     }
 

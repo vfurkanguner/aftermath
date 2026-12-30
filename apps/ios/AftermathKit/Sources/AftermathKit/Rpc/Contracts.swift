@@ -27,6 +27,9 @@ public enum RpcTag {
     public static let unregisterPush = "UnregisterPush"
     public static let setPushPrefs = "SetPushPrefs"
     public static let getPushPrefs = "GetPushPrefs"
+    /// This phone's Live Activity: its tokens and what it wants to see; what runs now, for the widgets.
+    public static let setLiveActivity = "SetLiveActivity"
+    public static let readGlance = "ReadGlance"
     /// AFT-539: the host's app settings (owner only); the phone reads `chat.suggestNext`.
     public static let watchSettings = "WatchSettings"
     /// A thread's mode (`{ threadId, mode }`), from its next tool decision.

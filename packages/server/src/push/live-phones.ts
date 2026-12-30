@@ -60,13 +60,17 @@ export const makeLivePhones = (deps: LivePhonesDeps) => {
       const host = yield* deps.host;
       if (host === undefined) return null;
       const seen: Array<readonly [GlanceRow, GlanceInfo]> = [];
+      let part = false;
       for (const row of rows.all()) {
         const info = yield* deps.threadInfo(row.threadId);
         if (info === undefined || !(yield* sees(phone, info))) continue;
-        if (prefs !== undefined && !(info.cardId === undefined ? prefs.threads : prefs.cards)) continue;
+        if (prefs !== undefined && !(info.cardId === undefined ? prefs.threads : prefs.cards)) {
+          part = true;
+          continue;
+        }
         seen.push([row, info]);
       }
-      return glanceOf(host, seen, now());
+      return { ...glanceOf(host, seen, now()), ...(part ? { part } : {}) };
     });
 
   const tell = (target: LiveTarget) =>
@@ -117,9 +121,11 @@ export const makeLivePhones = (deps: LivePhonesDeps) => {
       else if (a.type === "turn-ended") {
         const end = a as Extract<PushActivity, { type: "turn-ended" }>;
         const row = rows.get(end.threadId);
+        const done = end.outcome === "completed" && row !== undefined;
+        const files = done ? yield* deps.filesChanged(end.threadId, end.turnId) : 0;
         const line =
-          end.outcome === "completed" && row !== undefined ? doneLine(end.at - row.startedAt, yield* deps.filesChanged(end.threadId, end.turnId)) : end.outcome === "failed" || end.interruptReason?.startsWith("watchdog") === true ? FAILED_LINE : null;
-        rows.ended(end.threadId, end.turnId, end.at, end.outcome !== "completed", line);
+          done ? doneLine(end.at - row.startedAt, files) : end.outcome === "failed" || end.interruptReason?.startsWith("watchdog") === true ? FAILED_LINE : null;
+        rows.ended(end.threadId, end.turnId, end.at, end.outcome !== "completed", line, files);
       } else return false;
       return true;
     });

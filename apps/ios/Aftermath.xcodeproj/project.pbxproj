@@ -11,9 +11,19 @@
 		A1F000000000000000000060 /* AftermathDesign in Frameworks */ = {isa = PBXBuildFile; productRef = A1F000000000000000000061 /* AftermathDesign */; };
 		A1F000000000000000000035 /* AftermathKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1F000000000000000000036 /* AftermathKit */; };
 		A1F000000000000000000037 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1F000000000000000000031 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1F000000000000000000075 /* AftermathKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1F000000000000000000076 /* AftermathKit */; };
+		A1F000000000000000000077 /* AftermathDesign in Frameworks */ = {isa = PBXBuildFile; productRef = A1F000000000000000000078 /* AftermathDesign */; };
+		A1F000000000000000000079 /* Widgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1F000000000000000000071 /* Widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		A1F00000000000000000007A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1F000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1F000000000000000000070;
+			remoteInfo = Widgets;
+		};
 		A1F000000000000000000038 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = A1F000000000000000000001 /* Project object */;
@@ -38,6 +48,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A1F000000000000000000037 /* NotificationService.appex in Embed Foundation Extensions */,
+				A1F000000000000000000079 /* Widgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -52,10 +63,23 @@
 		A1F00000000000000000003C /* Aftermath.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Aftermath.entitlements; sourceTree = "<group>"; };
 		A1F00000000000000000005E /* Aftermath.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Aftermath.xcconfig; sourceTree = "<group>"; };
 		A1F00000000000000000003D /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
+		A1F000000000000000000071 /* Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Widgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1F00000000000000000007B /* Widgets-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Widgets-Info.plist"; sourceTree = "<group>"; };
+		A1F00000000000000000007C /* Widgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Widgets.entitlements; sourceTree = "<group>"; };
 		A1F000000000000000000051 /* AftermathUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AftermathUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		A1F00000000000000000007D /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		A1F00000000000000000007E /* Widgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Widgets;
+			sourceTree = "<group>";
+		};
 		A1F000000000000000000004 /* App */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = App;
@@ -74,6 +98,15 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		A1F000000000000000000073 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1F000000000000000000075 /* AftermathKit in Frameworks */,
+				A1F000000000000000000077 /* AftermathDesign in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1F000000000000000000013 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -105,6 +138,8 @@
 			isa = PBXGroup;
 			children = (
 				A1F000000000000000000004 /* App */,
+				A1F00000000000000000007D /* Shared */,
+				A1F00000000000000000007E /* Widgets */,
 				A1F000000000000000000039 /* NotificationService */,
 				A1F000000000000000000052 /* UITests */,
 				A1F000000000000000000019 /* Config */,
@@ -117,6 +152,7 @@
 			children = (
 				A1F000000000000000000011 /* Aftermath.app */,
 				A1F000000000000000000031 /* NotificationService.appex */,
+				A1F000000000000000000071 /* Widgets.appex */,
 				A1F000000000000000000051 /* AftermathUITests.xctest */,
 			);
 			name = Products;
@@ -129,6 +165,8 @@
 				A1F00000000000000000003C /* Aftermath.entitlements */,
 				A1F00000000000000000003B /* NotificationService-Info.plist */,
 				A1F00000000000000000003D /* NotificationService.entitlements */,
+				A1F00000000000000000007B /* Widgets-Info.plist */,
+				A1F00000000000000000007C /* Widgets.entitlements */,
 				A1F00000000000000000005E /* Aftermath.xcconfig */,
 			);
 			path = Config;
@@ -150,9 +188,11 @@
 			);
 			dependencies = (
 				A1F00000000000000000003E /* PBXTargetDependency */,
+				A1F00000000000000000007F /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A1F000000000000000000004 /* App */,
+				A1F00000000000000000007D /* Shared */,
 			);
 			name = Aftermath;
 			packageProductDependencies = (
@@ -184,6 +224,31 @@
 			);
 			productName = NotificationService;
 			productReference = A1F000000000000000000031 /* NotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		A1F000000000000000000070 /* Widgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1F000000000000000000080 /* Build configuration list for PBXNativeTarget "Widgets" */;
+			buildPhases = (
+				A1F000000000000000000072 /* Sources */,
+				A1F000000000000000000073 /* Frameworks */,
+				A1F000000000000000000074 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1F00000000000000000007D /* Shared */,
+				A1F00000000000000000007E /* Widgets */,
+			);
+			name = Widgets;
+			packageProductDependencies = (
+				A1F000000000000000000076 /* AftermathKit */,
+				A1F000000000000000000078 /* AftermathDesign */,
+			);
+			productName = Widgets;
+			productReference = A1F000000000000000000071 /* Widgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		A1F000000000000000000054 /* AftermathUITests */ = {
@@ -223,6 +288,9 @@
 					A1F000000000000000000030 = {
 						CreatedOnToolsVersion = 26.0;
 					};
+					A1F000000000000000000070 = {
+						CreatedOnToolsVersion = 26.0;
+					};
 					A1F000000000000000000054 = {
 						CreatedOnToolsVersion = 26.0;
 						TestTargetID = A1F000000000000000000010;
@@ -249,12 +317,20 @@
 			targets = (
 				A1F000000000000000000010 /* Aftermath */,
 				A1F000000000000000000030 /* NotificationService */,
+				A1F000000000000000000070 /* Widgets */,
 				A1F000000000000000000054 /* AftermathUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		A1F000000000000000000074 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1F000000000000000000014 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -279,6 +355,13 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		A1F000000000000000000072 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1F000000000000000000012 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -303,6 +386,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		A1F00000000000000000007F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1F000000000000000000070 /* Widgets */;
+			targetProxy = A1F00000000000000000007A /* PBXContainerItemProxy */;
+		};
 		A1F00000000000000000003E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = A1F000000000000000000030 /* NotificationService */;
@@ -455,6 +543,31 @@
 			};
 			name = Debug;
 		};
+		A1F000000000000000000081 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/Widgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W2PV8U8APL;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Widgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Aftermath;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.0.19;
+				PRODUCT_BUNDLE_IDENTIFIER = co.getaftermath.ios.Widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
 		A1F000000000000000000042 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -472,6 +585,31 @@
 				);
 				MARKETING_VERSION = 0.0.19;
 				PRODUCT_BUNDLE_IDENTIFIER = co.getaftermath.ios.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		A1F000000000000000000082 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/Widgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W2PV8U8APL;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Widgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Aftermath;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.0.19;
+				PRODUCT_BUNDLE_IDENTIFIER = co.getaftermath.ios.Widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -544,6 +682,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A1F000000000000000000080 /* Build configuration list for PBXNativeTarget "Widgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1F000000000000000000081 /* Debug */,
+				A1F000000000000000000082 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A1F000000000000000000058 /* Build configuration list for PBXNativeTarget "AftermathUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -567,6 +714,14 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		A1F000000000000000000076 /* AftermathKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AftermathKit;
+		};
+		A1F000000000000000000078 /* AftermathDesign */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AftermathDesign;
+		};
 		A1F000000000000000000016 /* AftermathKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AftermathKit;

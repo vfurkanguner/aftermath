@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// A notification's Approve or Deny (spec §6.4): one signed `POST /rpc-once` to the host, tried on
-/// each of its routes (last good first). Never approve-always.
+/// What a button outside the app does (spec §6.4: a notification's Approve or Deny, a Live Activity's
+/// or a widget's buttons), and the phone's Live Activity tokens: one signed `POST /rpc-once` to the
+/// host, tried on each of its routes (last good first). Never approve-always.
 public enum RpcOnce {
     public enum Decision: String, Sendable {
         case approve, deny
@@ -12,6 +13,40 @@ public enum RpcOnce {
             case PushWire.actionApprove: self = .approve
             case PushWire.actionDeny: self = .deny
             default: return nil
+            }
+        }
+    }
+
+    public enum Call: Equatable, Sendable {
+        case respond(threadId: String, requestId: String, decision: Decision)
+        /// An offered answer, by its place.
+        case answer(threadId: String, requestId: String, choice: Int)
+        case interrupt(threadId: String)
+        /// Goes on after a failed turn, if that is still the thread's last.
+        case tryAgain(threadId: String, turnId: String)
+        /// The token that lets the host start a Live Activity.
+        case liveStart(token: String)
+        /// The token of the one that shows; nil: it is gone.
+        case live(token: String?)
+
+        var tag: String {
+            switch self {
+            case .respond: return RpcTag.respondToApproval
+            case .answer: return "AnswerQuestion"
+            case .interrupt: return RpcTag.interruptTurn
+            case .tryAgain: return "TryAgain"
+            case .liveStart, .live: return RpcTag.setLiveActivity
+            }
+        }
+
+        var payload: [String: Any] {
+            switch self {
+            case let .respond(threadId, requestId, decision): return ["threadId": threadId, "requestId": requestId, "decision": decision.rawValue]
+            case let .answer(threadId, requestId, choice): return ["threadId": threadId, "requestId": requestId, "choice": choice]
+            case let .interrupt(threadId): return ["threadId": threadId]
+            case let .tryAgain(threadId, turnId): return ["threadId": threadId, "turnId": turnId]
+            case let .liveStart(token): return ["startToken": token]
+            case let .live(token): return ["token": token ?? NSNull()]
             }
         }
     }
@@ -26,16 +61,15 @@ public enum RpcOnce {
 
     public static let timeout: TimeInterval = 10
 
-    public static func body(threadId: String, requestId: String, decision: Decision) throws -> Data {
-        let json: [String: Any] = ["tag": "RespondToApproval", "payload": ["threadId": threadId, "requestId": requestId, "decision": decision.rawValue]]
-        return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+    public static func body(_ call: Call) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["tag": call.tag, "payload": call.payload], options: [.sortedKeys])
     }
 
     /// The signed request for one route (`address:port`).
     /// The signature covers the path and query, not the body: the body's SHA-256 goes in the signed
     /// query (`?b=`), so nobody on the path can turn a Deny into an Approve.
-    public static func request(route: String, signer: RequestSigner, threadId: String, requestId: String, decision: Decision) throws -> URLRequest {
-        let body = try body(threadId: threadId, requestId: requestId, decision: decision)
+    public static func request(route: String, signer: RequestSigner, call: Call) throws -> URLRequest {
+        let body = try body(call)
         let digest = Base64URL.encode(Data(SHA256.hash(data: body)))
         guard let url = URL(string: "http://\(route)\(PushWire.rpcOncePath)?\(PushWire.rpcOnceDigestParam)=\(digest)") else { throw PairingError.malformed }
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -48,7 +82,7 @@ public enum RpcOnce {
 
     public typealias Post = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
-    public static func send(host: PairedHost, key: any DeviceKey, threadId: String, requestId: String, decision: Decision, includeRelay: Bool = false, post: Post) async -> Outcome {
+    public static func send(host: PairedHost, key: any DeviceKey, call: Call, includeRelay: Bool = false, post: Post) async -> Outcome {
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key)
         var routes = host.dialOrder
         if includeRelay, host.hostNoisePub != nil, !routes.contains(RelayRoute.route) {
@@ -56,7 +90,7 @@ public enum RpcOnce {
         }
         for route in routes {
             // A fresh signature (and nonce) per attempt: a nonce is good for one request only.
-            guard let request = try? self.request(route: route, signer: signer, threadId: threadId, requestId: requestId, decision: decision) else { continue }
+            guard let request = try? self.request(route: route, signer: signer, call: call) else { continue }
             guard let (data, response) = try? await post(request) else { continue }
             if response.statusCode == 200 { return .answered }
             // 401: not this host's key here (or a stranger on the address); try the next route.

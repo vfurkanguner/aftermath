@@ -125,7 +125,7 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         let requestId = info[PushWire.infoRequestId] as? String
         if let decision = RpcOnce.Decision(action: response.actionIdentifier) {
             guard let hostId, let threadId, let requestId else { return }
-            await Self.answer(hostId: hostId, threadId: threadId, requestId: requestId, decision: decision)
+            await Self.act(hostId: hostId, threadId: threadId, call: .respond(threadId: threadId, requestId: requestId, decision: decision))
             return
         }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier, let hostId, let threadId else { return }
@@ -134,24 +134,25 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// The action's one request; a failure posts a local notification that opens the thread.
-    nonisolated static func answer(hostId: String, threadId: String, requestId: String, decision: RpcOnce.Decision) async {
+    /// One request to a host, from the Keychain alone; nil: not paired with it.
+    nonisolated static func send(_ call: RpcOnce.Call, hostId: String) async -> (host: PairedHost, outcome: RpcOnce.Outcome)? {
         let shared = SharedKeychain.store()
         let store = HostStore(store: shared)
-        guard let host = store.hosts().first(where: { $0.hostId == hostId }) else { return }
+        guard let host = store.hosts().first(where: { $0.hostId == hostId }) else { return nil }
         let relayTickets: RelayTickets? = AccountConfig.fromBundle().flatMap { config in
             let tokens = AccountTokenStore(store: shared)
             guard tokens.load(issuer: config.issuer) != nil else { return nil }
             let service = AccountService(client: AccountClient(config: config), store: tokens)
             return { id in try await service.relayTicket(hostId: id) }
         }
-        let outcome: RpcOnce.Outcome
-        if let key = try? DeviceKeyStore.loadOrCreate(store: KeychainStore(), soft: AppModel.useSoftKeys) {
-            let post = RpcOnce.post(for: host, noise: .tcp(statics: store, relayTickets: relayTickets), plain: RpcOnce.urlSessionPost())
-            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, includeRelay: relayTickets != nil, post: post)
-        } else {
-            outcome = .unreachable
-        }
+        guard let key = try? DeviceKeyStore.loadOrCreate(store: KeychainStore(), soft: AppModel.useSoftKeys) else { return (host, .unreachable) }
+        let post = RpcOnce.post(for: host, noise: .tcp(statics: store, relayTickets: relayTickets), plain: RpcOnce.urlSessionPost())
+        return (host, await RpcOnce.send(host: host, key: key, call: call, includeRelay: relayTickets != nil, post: post))
+    }
+
+    /// What a button does; a failure posts a local notification that opens the thread.
+    nonisolated static func act(hostId: String, threadId: String, call: RpcOnce.Call) async {
+        guard let (host, outcome) = await send(call, hostId: hostId) else { return }
         // Answered: nothing to say. Unreachable or refused (already answered, owner-only, access
         // removed): the user tapped a button and must learn it did nothing.
         let body: String
@@ -166,7 +167,7 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         content.threadIdentifier = "\(hostId):\(threadId)"
         content.categoryIdentifier = PushWire.categoryTurn
         content.userInfo = [PushWire.infoHostId: hostId, PushWire.infoThreadId: threadId]
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "rpc-once-\(requestId)", content: content, trigger: nil))
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "rpc-once-\(hostId)-\(threadId)", content: content, trigger: nil))
     }
 }
 
@@ -174,13 +175,18 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
 struct OpenThread: Identifiable, Equatable {
     let hostId: String
     let threadId: String
+    /// With the files its last turn changed.
+    var review = false
     var id: String { "\(hostId):\(threadId)" }
 }
 
 /// The UIKit side the token arrives on.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        MainActor.assumeIsolated { PushCoordinator.shared.install() }
+        MainActor.assumeIsolated {
+            PushCoordinator.shared.install()
+            LiveCoordinator.shared.install()
+        }
         return true
     }
 

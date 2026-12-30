@@ -23,9 +23,12 @@ public struct PushMessage: Codable, Equatable, Sendable {
 
 public enum PushEnvelope {
     public static func open(_ sealed: String, key: SymmetricKey, deviceId: String) throws -> PushMessage {
+        try JSONDecoder().decode(PushMessage.self, from: plaintext(sealed, key: key, deviceId: deviceId))
+    }
+
+    static func plaintext(_ sealed: String, key: SymmetricKey, deviceId: String) throws -> Data {
         guard let raw = Base64URL.decode(sealed), raw.count > 12 + 16 else { throw PairingError.malformed }
         let box = try AES.GCM.SealedBox(combined: raw)
-        let plain = try AES.GCM.open(box, using: key, authenticating: Data(deviceId.utf8))
-        return try JSONDecoder().decode(PushMessage.self, from: plain)
+        return try AES.GCM.open(box, using: key, authenticating: Data(deviceId.utf8))
     }
 }

@@ -27,6 +27,8 @@ export const GlanceThread = Schema.Struct({
   step: Schema.optionalKey(Schema.Struct({ done: Schema.Number, of: Schema.Number, unit: Schema.Literals(["step", "thread"]) })),
   /** What can be answered without opening it. `choices`: a question's; else it is allowed or not. */
   ask: Schema.optionalKey(Schema.Struct({ requestId: Schema.String, choices: Schema.optionalKey(Schema.Array(Schema.String)) })),
+  /** Files a finished turn changed; absent: none. */
+  files: Schema.optionalKey(Schema.Number),
   /** A failed turn that may be tried again. */
   turnId: Schema.optionalKey(Schema.String),
 });
@@ -42,6 +44,8 @@ export const Glance = Schema.Struct({
   /** Every thread that works or needs the owner, the ones not named included. */
   working: Schema.Number,
   needs: Schema.Number,
+  /** The phone asked not to be shown some of what runs, which this leaves out. */
+  part: Schema.optionalKey(Schema.Boolean),
 });
 export type Glance = typeof Glance.Type;
 

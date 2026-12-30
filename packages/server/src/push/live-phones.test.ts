@@ -71,7 +71,7 @@ test("one starts once a thread has worked a while, then changes, and ends when n
   expect(state.sent).toHaveLength(4);
 
   await say("turn-ended", "t1", { outcome: "completed" });
-  expect(last().message).toMatchObject({ event: "end", leaveAt: state.now + LIVE_LEFT_MS, glance: { working: 0, threads: [{ state: "done", line: "Done in 8 min, 6 files changed" }] } });
+  expect(last().message).toMatchObject({ event: "end", leaveAt: state.now + LIVE_LEFT_MS, glance: { working: 0, threads: [{ state: "done", line: "Done in 8 min, 6 files changed", files: 6 }] } });
 });
 
 test("what needs the owner starts one at once, first in the list, and says what it is", async () => {
@@ -106,6 +106,9 @@ test("each phone sees only what its account may, and only what it asked for", as
   expect(await ids(phone("hers", false))).toEqual(["card", "t1"]);
   expect(await ids(phone("hers", false), LIVE_PREFS_DEFAULT)).toEqual(["t1"]);
   expect(await ids(phone("mine"), { on: true, threads: false, cards: true })).toEqual(["card"]);
+  // The phone's widgets keep what they had when something was left out.
+  expect((await run(live.glanceFor(phone("mine"), LIVE_PREFS_DEFAULT)))!.part).toBe(true);
+  expect(await run(live.glanceFor(phone("mine"), { on: true, threads: true, cards: true }))).not.toHaveProperty("part");
 });
 
 test("switched off, or read in the app: none starts, and the one that shows goes", async () => {
