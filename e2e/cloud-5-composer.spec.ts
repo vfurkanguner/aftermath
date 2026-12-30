@@ -530,6 +530,10 @@ test("cloud5-sleeping-machine-has-a-card-and-messages-wait", async () => {
   await expect(card).toHaveCount(1);
   await expect(card).toContainText("Your cloud machine");
   await expect(card.getByTestId("cloud-card-wake")).toHaveText("Wake up");
+  // As wide as the composer under it.
+  const [cardBox, composerBox] = [await card.boundingBox(), await panel.getByTestId("composer").first().boundingBox()];
+  expect(Math.abs(cardBox!.width - composerBox!.width)).toBeLessThanOrEqual(2);
+  expect(Math.abs(cardBox!.x - composerBox!.x)).toBeLessThanOrEqual(2);
   await shot(page, "1-asleep");
 
   await card.getByTestId("cloud-card-wake").click();

@@ -55,7 +55,7 @@ export interface CloudCardProps {
 export function CloudCard({ look, thread, words, problem = null, percent, hoursLeft = 0, children }: CloudCardProps) {
   const is = LOOKS[look];
   return (
-    <div className="cc-card w-full max-w-124">
+    <div className="cc-card w-full">
       <div data-testid="cloud-card" data-look={look} role="status" className="not-prose flex min-h-29 w-full items-center overflow-hidden rounded-2xl bg-s3-fill pr-5">
         <CloudScene look={look} agent={thread.agent} title={thread.title} hoursLeft={hoursLeft} />
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3 py-3 pl-5">
