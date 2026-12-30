@@ -5,6 +5,7 @@ import {
   REMOTE_PROXY_CLOSE,
   REMOTE_PROXY_DEVICE_SOCKETS_MAX,
   REMOTE_PROXY_PREFIX,
+  REMOTE_PROXY_SOCKET_WAIT_MS,
   REMOTE_PROXY_WAIT_MS,
   REMOTE_WINDOW_RPC_PATH,
   REMOTE_WINDOW_TOKEN_PARAM,
@@ -131,7 +132,10 @@ const wsRelay = (link: HostLink, target: string, hold: boolean, life: WindowLife
     if (life.ended() || (!hold && !link.held())) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const release = link.acquire();
     yield* Effect.addFinalizer(() => Effect.sync(release));
-    const state = yield* Effect.promise(() => Promise.race([link.settled(REMOTE_PROXY_WAIT_MS), life.whenEnded]));
+    // The window's own socket is refused soon, so it does not hold back `local` as the window opens. A
+    // device stream only starts in a window that is already up, and rides out a short drop here.
+    const wait = hold ? REMOTE_PROXY_SOCKET_WAIT_MS : REMOTE_PROXY_WAIT_MS;
+    const state = yield* Effect.promise(() => Promise.race([link.settled(wait), life.whenEnded]));
     // Not online (or the window closed while waiting): no upgrade at all, nothing reaches the host.
     if (state !== "online" || life.ended()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const socket = yield* Effect.orDie(request.upgrade);

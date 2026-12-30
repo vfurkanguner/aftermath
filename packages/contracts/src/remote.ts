@@ -45,6 +45,11 @@ export const BONJOUR_NAME_MAX_BYTES = 63;
 export const REMOTE_REVOKE_REACH_MS = 1000;
 /** A host on the same LAN is discovered within this long. */
 export const REMOTE_DISCOVERY_MS = 3 * 1000;
+/**
+ * macOS registers this Mac's own advert within this long. Usually about a second; when another host
+ * on the network has the same name the daemon renames ours first, which took up to 6 s.
+ */
+export const REMOTE_ADVERT_WAIT_MS = 10 * 1000;
 /** The pairing window (Task 5): open this long, one pending request, closed by 3 refusals. */
 export const PAIRING_WINDOW_MS = 2 * 60 * 1000;
 export const PAIRING_PENDING_MAX = 1;
@@ -718,6 +723,12 @@ export const LINK_BONJOUR_WAIT_MS = 1000;
 export const REMOTE_DIAL_TIMEOUT_MS = 5 * 1000;
 /** A proxied socket waits at most this long for its host's link to come online. */
 export const REMOTE_PROXY_WAIT_MS = 10 * 1000;
+/**
+ * A window's own RPC WebSocket waits only this long before it is refused. A browser opens one WebSocket per
+ * address at a time, so an upgrade held here also holds the window's own socket to this Mac, which
+ * says why the link is down (and "Try now"). It must stay well under the client's open timeout (3 s).
+ */
+export const REMOTE_PROXY_SOCKET_WAIT_MS = 1000;
 /** A link nobody uses (no window, no proxied socket) closes after this long. */
 export const REMOTE_LINK_LINGER_MS = 5 * 1000;
 /** Pooled HTTP connections a link keeps to its host (cap URLs); the device cap is `LAN_SOCKETS_PER_DEVICE`. */

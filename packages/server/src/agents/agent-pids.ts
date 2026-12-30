@@ -1,5 +1,6 @@
 import { type ProcRow, processTable } from "../kanban/suite-pids.js";
 import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
+import { type AgentGuard, makeAgentGuard } from "./agent-guard.js";
 
 /*
  * `<dataDir>/agent-pids`: every agent CLI child (`claude`) this data dir's server spawned and has
@@ -11,13 +12,14 @@ import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
  * Two ways a child outlives its server, and what covers each:
  * - the desktop main dies and the utility process gets to run JS: `parentPort` emits `close`, and
  *   the live children get SIGTERM, then SIGKILL after `AGENT_KILL_GRACE_MS` (the fast path);
- * - the server is SIGKILLed: no JS runs, the child is reparented to launchd, and the next server
- *   of this data dir sweeps it (the floor).
+ * - the server is SIGKILLed: no JS runs, the child is reparented to launchd. The agent guard
+ *   (`agent-guard.ts`) sees its pipe close and ends the child and its commands within seconds; the
+ *   next server of this data dir sweeps whatever is left (the floor).
  *
- * On Electron 45 the floor is the path that actually runs: a probe saw no `close` when the main was
+ * On Electron 45 the second is the path that actually runs: a probe saw no `close` when the main was
  * SIGKILLed (the utility process died with it), on `child.kill()` (SIGTERM, then a graceful exit)
- * or on `app.quit()`. What ends a `claude` child then is its stdin EOF (it exits within a second of
- * its server dying) and, for anything left, the next boot's sweep.
+ * or on `app.quit()`. An idle `claude` also ends by itself at its stdin's EOF; one that is running a
+ * command does so only when the command ends, which is why the guard is there.
  *
  * Per thread (card sub-chats): each live child carries the thread its turn runs for (null for the
  * account CLI's children). `sweepThread` ends one thread's `claude` child and everything below it
@@ -43,6 +45,8 @@ const log = (line: string): void => console.error(`[server] ${line}`);
 /** Every agent child this server spawned that has not exited yet, with its thread (if any). */
 const live = new Map<number, string | null>();
 let record: PidRecordStore | undefined;
+/** Opened with the record, at boot: a unit test that only uses the hooks starts no guard. */
+let guard: AgentGuard | undefined;
 
 /**
  * The adapter's child hooks. A pid is in `live` only between its spawn and its `exit` event, and
@@ -53,10 +57,12 @@ export const agentChildHooks = {
   onChildSpawned: (pid: number, threadId?: string): void => {
     live.set(pid, threadId ?? null);
     void record?.add(pid);
+    guard?.add(pid);
   },
   onChildExited: (pid: number): void => {
     live.delete(pid);
     record?.remove(pid);
+    guard?.remove(pid);
   },
 };
 
@@ -252,7 +258,11 @@ export const openAgentPids = async (dataDir: string): Promise<void> => {
   // is SIGKILLed.
   const { store, swept } = await openPidRecord(dataDir, log, AGENT_PIDS_FILE, { termGraceMs: SWEEP_TERM_GRACE_MS });
   record = store;
-  for (const pid of live.keys()) void store.add(pid);
+  guard ??= makeAgentGuard(log);
+  for (const pid of live.keys()) {
+    void store.add(pid);
+    guard.add(pid);
+  }
   if (swept > 0) log(`agent sweep killed ${swept} recorded leftover(s)`);
   const port = (process as NodeJS.Process & { parentPort?: Partial<ClosablePort> }).parentPort;
   if (typeof port?.once === "function") {

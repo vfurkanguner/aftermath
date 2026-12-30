@@ -171,6 +171,10 @@ const session = (config: AftermathConfig) =>
     }),
   );
 
+let wakeUp: (() => void) | undefined;
+/** Reconnects now if the connection is waiting for its next try (a host's window: its link came online). */
+export const reconnectNow = (): void => wakeUp?.();
+
 /** Starts the single long-lived connection (idempotent); reconnects every 2 s. */
 export const startConnection = (): void => {
   const config = window.aftermath;
@@ -189,7 +193,16 @@ export const startConnection = (): void => {
         current = null;
         open = false;
         stopAll();
-        yield* Effect.sleep(RECONNECT_EVERY);
+        yield* Effect.race(
+          Effect.sleep(RECONNECT_EVERY),
+          Effect.callback<void>((resume) => {
+            const wake = () => resume(Effect.void);
+            wakeUp = wake;
+            return Effect.sync(() => {
+              if (wakeUp === wake) wakeUp = undefined;
+            });
+          }),
+        );
       }
     }),
   );

@@ -1,7 +1,7 @@
 import { accessRemovedCopy, type RemoteLink, REMOTE_WINDOW_RPC_PATH, remoteBasePath, RemoteWindowRpcs } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
-import { type CallResult, causeTag, isTransportError, onConnected } from "@/data/connection";
+import { type CallResult, causeTag, isTransportError, onConnected, reconnectNow } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { type AftermathConfig, rpcClient } from "@/rpc/client";
 
@@ -86,7 +86,16 @@ export function useRemoteLink(): RemoteLink | null {
   useEffect(() => {
     const host = remoteHost();
     if (host === undefined) return;
-    return watchLocal((client) => client.WatchLink({}).pipe(Stream.runForEach((v) => Effect.sync(() => setLink(v)))));
+    return watchLocal((client) =>
+      client.WatchLink({}).pipe(
+        Stream.runForEach((v) =>
+          Effect.sync(() => {
+            setLink(v);
+            if (v.state === "online") reconnectNow();
+          }),
+        ),
+      ),
+    );
   }, []);
   return link;
 }
