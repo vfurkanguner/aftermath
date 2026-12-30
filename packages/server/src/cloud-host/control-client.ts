@@ -1,5 +1,6 @@
 import { ACCOUNT_PUSH_SEND_PATH, normalizePermissions, type Permission } from "@aftermath/contracts";
 import { type PushAnswer, pushAnswer, type PushSend } from "../auth/account-client.js";
+import type { Cover } from "../bots/cover-host.js";
 
 /*
  * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
@@ -76,6 +77,8 @@ export interface ControlAnswer {
   readonly policy?: string | null | undefined;
   /** The team that owns this host (undefined: a personal host, or an older control plane). */
   readonly teamId?: string | undefined;
+  /** The Macs whose bots go on here while they are off (`bots/cover-host.ts`). */
+  readonly covers: ReadonlyArray<Cover>;
 }
 
 export interface Activity {
@@ -108,7 +111,15 @@ export interface ControlClient {
   readonly removed: () => boolean;
   /** One push to a phone of an account this host admits; undefined when the control plane did not answer. */
   readonly push: (push: PushSend) => Promise<PushAnswer | undefined>;
+  /** One request to the control plane as this host (`/cloud/host/…`); undefined: no answer. */
+  readonly request: (method: "GET" | "POST", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: Readonly<Record<string, unknown>> } | undefined>;
 }
+
+const coverOf = (raw: unknown): ReadonlyArray<Cover> => {
+  const c = raw as Partial<Cover> | null;
+  if (c === null || typeof c !== "object" || typeof c.macId !== "string" || typeof c.pub !== "string" || typeof c.version !== "number" || typeof c.off !== "boolean" || typeof c.seenAt !== "number") return [];
+  return [{ macId: c.macId, pub: c.pub, version: c.version, off: c.off, seenAt: c.seenAt }];
+};
 
 const answerOf = (body: unknown): ControlAnswer | undefined => {
   const b = body as Record<string, unknown> | null;
@@ -137,7 +148,7 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const owner = b.owner as Record<string, unknown> | null | undefined;
   const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
   const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
-  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true, agentsAtOnce: typeof b.agentsAtOnce === "number" && b.agentsAtOnce >= 1 ? b.agentsAtOnce : undefined };
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, covers: Array.isArray(b.covers) ? b.covers.flatMap(coverOf) : [], subscriptionSignIn: b.subscriptionSignIn === true, agentsAtOnce: typeof b.agentsAtOnce === "number" && b.agentsAtOnce >= 1 ? b.agentsAtOnce : undefined };
 };
 
 export const makeControlClient = (opts: {
@@ -272,7 +283,21 @@ export const makeControlClient = (opts: {
     }
   };
 
-  return { push, addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
+  const request: ControlClient["request"] = async (method, path, body) => {
+    try {
+      const response = await doFetch(`${opts.authUrl}/cloud/host${path}`, {
+        method,
+        headers: { authorization: `Bearer ${opts.token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(TIMEOUT_MS * 3),
+      });
+      return { status: response.status, body: ((await response.json().catch(() => null)) as Readonly<Record<string, unknown>> | null) ?? {} };
+    } catch {
+      return undefined;
+    }
+  };
+
+  return { push, request, addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
 };
 
 /** Beats now and then every `everyMs` (one at a time) until stopped or the host is removed. */

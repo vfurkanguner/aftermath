@@ -74,6 +74,7 @@ import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js
 import { DIRECT_PATH_ADDRESS, type DirectNet } from "./direct/punch.js";
 import { RELAY_REMOTE_ADDRESS, RelayHostAcceptor, type RelayTickets } from "./relay-link.js";
 import { type GuestReach, guestReach } from "./guest-links.js";
+import type { X25519KeyPair } from "./noise.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
@@ -184,7 +185,7 @@ export interface RemoteServiceConfig {
   /** Cloud 4d: the team policy's minimum app version (null: none). */
   readonly minAppVersion?: (() => string | null) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
-  readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
+  readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string; readonly noise: X25519KeyPair }) => void) | undefined;
   /**
    * AFT-546: relay tickets from the auth Worker. Set, this Mac keeps a control socket open to its
    * relay room while remote access is on, and the devices the room pairs join the same app as the
@@ -786,7 +787,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
               withSql(deviceTransportOf(deviceId)).pipe(Effect.map((t) => t !== undefined && t.kind === "phone" && t.noisePub === null)),
           }).pipe(Scope.provide(scope));
           control = lan;
-          if (direct !== undefined) config.announceDirect?.({ hostId: id.hostId, noisePub: id.noise.publicKey.toString("base64url") });
+          if (direct !== undefined) config.announceDirect?.({ hostId: id.hostId, noisePub: id.noise.publicKey.toString("base64url"), noise: id.noise });
           // `tailscale-only` is not advertised: Bonjour does not cross a tailnet, and the LAN must not hear of it.
           // Cloud 2: a server with a direct endpoint is not advertised either (no LAN to tell; no `dns-sd` on Linux).
           const advert = reach === "tailscale-only" || config.direct !== undefined ? undefined : yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BOT_ASKS_DEFAULT, type Bot, BotAsks, type BotCan, type BotCandidate, type BotCause, type BotLook, type BotMemory, BotSetup, type BotStart, type BotUsageDay, botEventWords } from "@aftermath/contracts";
+import { BOT_ASKS_DEFAULT, BOT_COVER_NEEDS, type Bot, BotAsks, type BotCan, type BotCandidate, type BotCause, type BotLook, type BotMemory, BotSetup, type BotStart, type BotUsageDay, botEventWords } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { tasksOfBot, type TaskRow } from "../scheduled/store.js";
@@ -38,6 +38,9 @@ interface Row {
   readonly isOn: number;
   readonly github: number;
   readonly keyWish: string | null;
+  readonly macOff: number;
+  readonly coverNeeds: string | null;
+  readonly cover: string | null;
   readonly setup: string;
   readonly timezone: string;
   readonly createdAt: number;
@@ -49,16 +52,24 @@ export interface StoredWish {
   readonly why: string;
   readonly task: string;
 }
+/** On a cloud host: whose copy the bot is (`cover.ts`), and which of the Mac's starts each of its tasks is. */
+export interface CoverOf {
+  readonly macId: string;
+  readonly botId: string;
+  readonly starts: Readonly<Record<string, string>>;
+}
 /** A bot as stored: without what starts it, what it remembers and what it did. */
-export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt" | "people" | "owner" | "keys" | "keyWish"> & { readonly timezone: string; readonly keyWish: StoredWish | null };
-const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, github, key_wish AS keyWish, setup, timezone, created_at AS createdAt`;
-const toRow = ({ shape, hue, asks, isOn, github, keyWish, setup, ...r }: Row): BotRow => ({
+export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt" | "people" | "owner" | "keys" | "keyWish"> & { readonly timezone: string; readonly keyWish: StoredWish | null; readonly cover: CoverOf | null };
+const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, github, key_wish AS keyWish, mac_off AS macOff, cover_needs AS coverNeeds, cover, setup, timezone, created_at AS createdAt`;
+const toRow = ({ shape, hue, asks, isOn, github, keyWish, macOff, coverNeeds, cover, setup, ...r }: Row): BotRow => ({
   ...r,
   look: { shape, hue } as BotLook,
   asks: Option.getOrElse(asksOf(json(asks)), () => BOT_ASKS_DEFAULT),
   on: isOn === 1,
   github: github === 1,
   keyWish: keyWish === null ? null : (json(keyWish) as StoredWish | null),
+  macOff: { works: macOff === 1, needs: macOff === 1 ? (BOT_COVER_NEEDS.find((n) => n === coverNeeds) ?? null) : null },
+  cover: cover === null ? null : (json(cover) as CoverOf | null),
   // One written by a version this one cannot read is set up already.
   setup: Option.getOrElse(setupOf(json(setup)), (): BotSetup => ({ ...NEW_SETUP, step: "done" })),
 });
@@ -81,7 +92,7 @@ export const insert = (b: { readonly projectId: string; readonly threadId: strin
     return id;
   }).pipe(Effect.orDie);
 
-export type BotPatch = Partial<Pick<BotRow, "name" | "role" | "look" | "job" | "personality" | "asks" | "on" | "github" | "keyWish" | "setup">>;
+export type BotPatch = Partial<Pick<BotRow, "name" | "role" | "look" | "job" | "personality" | "asks" | "on" | "github" | "keyWish" | "macOff" | "cover" | "setup">>;
 export const patch = (id: string, p: BotPatch) =>
   Effect.gen(function* () {
     const sets: Array<readonly [string, string | number | null]> = [
@@ -94,6 +105,8 @@ export const patch = (id: string, p: BotPatch) =>
       ...(p.on === undefined ? [] : [["is_on", p.on ? 1 : 0] as const]),
       ...(p.github === undefined ? [] : [["github", p.github ? 1 : 0] as const]),
       ...(p.keyWish === undefined ? [] : [["key_wish", p.keyWish === null ? null : JSON.stringify(p.keyWish)] as const]),
+      ...(p.macOff === undefined ? [] : [["mac_off", p.macOff.works ? 1 : 0] as const, ["cover_needs", p.macOff.needs] as const]),
+      ...(p.cover === undefined ? [] : [["cover", p.cover === null ? null : JSON.stringify(p.cover)] as const]),
       ...(p.setup === undefined ? [] : [["setup", JSON.stringify(p.setup)] as const]),
     ];
     if (sets.length === 0) return;
@@ -142,11 +155,11 @@ export const memory = (botId: string) =>
     });
   }).pipe(Effect.orDie);
 
-export const addMemory = (botId: string, m: Pick<BotMemory, "text" | "who" | "at" | "proposed" | "replaces">) =>
+export const addMemory = (botId: string, m: Pick<BotMemory, "text" | "who" | "at" | "proposed" | "replaces"> & { readonly id?: string }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO bot_memory (id, bot_id, text, who, at, state, replaces)
-      VALUES (${randomUUID()}, ${botId}, ${m.text}, ${m.who}, ${m.at}, ${m.proposed ? "proposed" : "saved"}, ${JSON.stringify(m.replaces)})`;
+      VALUES (${m.id ?? randomUUID()}, ${botId}, ${m.text}, ${m.who}, ${m.at}, ${m.proposed ? "proposed" : "saved"}, ${JSON.stringify(m.replaces)}) ON CONFLICT DO NOTHING`;
   }).pipe(Effect.orDie);
 
 export const removeMemory = (botId: string, ids: ReadonlyArray<string>) =>
@@ -183,6 +196,11 @@ export const addLog = (botId: string, l: LogLine) =>
     yield* sql`INSERT INTO bot_log (id, bot_id, at, about, line, said) VALUES (${randomUUID()}, ${botId}, ${l.at}, ${l.about}, ${l.line}, ${l.said})`;
     yield* sql`DELETE FROM bot_log WHERE bot_id = ${botId} AND rowid NOT IN (SELECT rowid FROM bot_log WHERE bot_id = ${botId} ORDER BY at DESC, rowid DESC LIMIT ${LOG_MAX})`;
   }).pipe(Effect.orDie);
+export const clearLog = (botId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM bot_log WHERE bot_id = ${botId}`;
+  }).pipe(Effect.orDie);
 /** The newest `max`, oldest first. */
 export const log = (botId: string, max: number) =>
   Effect.gen(function* () {
@@ -198,16 +216,22 @@ export interface Waiting {
   readonly prompt: string;
   readonly chain: ReadonlyArray<string>;
 }
-export const addWaiting = (botId: string, w: Omit<Waiting, "id">, nowMs: number) =>
+export const addWaiting = (botId: string, { id = randomUUID(), ...w }: Omit<Waiting, "id"> & { readonly id?: string }, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO bot_inbox (id, bot_id, at, cause, prompt, chain) VALUES (${randomUUID()}, ${botId}, ${nowMs}, ${JSON.stringify(w.cause)}, ${w.prompt}, ${JSON.stringify(w.chain)})`;
+    yield* sql`INSERT INTO bot_inbox (id, bot_id, at, cause, prompt, chain) VALUES (${id}, ${botId}, ${nowMs}, ${JSON.stringify(w.cause)}, ${w.prompt}, ${JSON.stringify(w.chain)}) ON CONFLICT DO NOTHING`;
   }).pipe(Effect.orDie);
 export const firstWaiting = (botId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const row = (yield* sql<{ readonly id: string; readonly cause: string; readonly prompt: string; readonly chain: string }>`SELECT id, cause, prompt, chain FROM bot_inbox WHERE bot_id = ${botId} ORDER BY at, rowid LIMIT 1`)[0];
     return row === undefined ? null : ({ ...row, cause: json(row.cause) as BotCause, chain: json(row.chain) as ReadonlyArray<string> } satisfies Waiting);
+  }).pipe(Effect.orDie);
+export const allWaiting = (botId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly cause: string; readonly prompt: string; readonly chain: string }>`SELECT id, cause, prompt, chain FROM bot_inbox WHERE bot_id = ${botId} ORDER BY at, rowid`;
+    return rows.map((r): Waiting => ({ ...r, cause: json(r.cause) as BotCause, chain: json(r.chain) as ReadonlyArray<string> }));
   }).pipe(Effect.orDie);
 export const dropWaiting = (id: string) =>
   Effect.gen(function* () {
@@ -224,7 +248,7 @@ const toStart = (t: TaskRow): BotStart => ({
   nextRunAt: t.nextRunAt,
   problem: t.eventProblem,
 });
-export const whole = ({ timezone: _timezone, keyWish, ...row }: BotRow) =>
+export const whole = ({ timezone: _timezone, cover: _cover, keyWish, ...row }: BotRow) =>
   Effect.gen(function* () {
     const [starts, remembered, last] = [yield* tasksOfBot(row.id), yield* memory(row.id), (yield* log(row.id, 1))[0]];
     const people = (yield* candidates(row)).flatMap(({ accountId, name, can }) => (can === null ? [] : [{ accountId, name, can }]));

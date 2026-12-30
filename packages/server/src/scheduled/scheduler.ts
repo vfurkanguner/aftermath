@@ -183,6 +183,8 @@ export type BotStarted = { readonly kind: "started"; readonly turnId: string } |
 export interface BotHooks {
   readonly thread: (botId: string) => Effect.Effect<{ readonly threadId: string; readonly accountId: string } | null>;
   readonly start: (p: { readonly botId: string; readonly task: Store.TaskRow; readonly arrivals: ReadonlyArray<Arrivals.RunArrival> }) => Effect.Effect<BotStarted>;
+  /** Its cloud copy may still be at work (its Mac was off): it starts nothing here yet. */
+  readonly held?: (botId: string) => Effect.Effect<boolean>;
   /** Something about what starts a bot changed. */
   readonly changed: Effect.Effect<void>;
 }
@@ -874,7 +876,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const block = deps.engine.accountBlockOf(at.accountId);
         if (block !== null) return yield* wait(run, task.projectId, block.kind === "login" ? "account-login" : "rate-limit");
         const hold = Effect.sync(() => waitingThreads.add(at.threadId)).pipe(Effect.andThen(wait(run, task.projectId, "turn")));
-        if (live.has(at.threadId) || deps.loop?.busy(at.threadId) === true) return yield* hold;
+        if (live.has(at.threadId) || deps.loop?.busy(at.threadId) === true || (yield* botHooks.held?.(botId) ?? Effect.succeed(false))) return yield* hold;
         const arrivals = task.event === null ? [] : yield* Arrivals.joinRun(run.id, task.id, task.event.kind === "slack" ? 0 : BOT_ARRIVALS_MAX - 1).pipe(withDb);
         const nowMs = deps.now();
         yield* Store.patchRun(run.id, { status: "running", waitingFor: null, threadId: at.threadId, startedAt: nowMs }).pipe(withDb);

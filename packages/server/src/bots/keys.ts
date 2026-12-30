@@ -16,12 +16,14 @@ interface Row extends Omit<VaultKey, "bots"> {
   readonly sealed: string;
 }
 const COLUMNS = "id, name, host, sealed, created_at AS createdAt, used_at AS usedAt";
+/** On a cloud host: a key that came along with a bot of a Mac (`cover.ts`), not one of the host's own. */
+export const COVER_KEY = "cover:";
 const bare = ({ sealed: _sealed, ...k }: Row): Omit<VaultKey, "bots"> => k;
 
 export const listKeys = () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql.unsafe<Row>(`SELECT ${COLUMNS} FROM vault_keys ORDER BY created_at, rowid`);
+    const rows = yield* sql.unsafe<Row>(`SELECT ${COLUMNS} FROM vault_keys WHERE id NOT LIKE '${COVER_KEY}%' ORDER BY created_at, rowid`);
     const uses = yield* sql<{ readonly botId: string; readonly keyId: string }>`SELECT bot_id AS botId, key_id AS keyId FROM bot_keys ORDER BY rowid`;
     return rows.map((r): VaultKey => ({ ...bare(r), bots: uses.filter((u) => u.keyId === r.id).map((u) => u.botId) }));
   }).pipe(Effect.orDie);
@@ -32,7 +34,7 @@ export const keysOfBot = (botId: string) =>
   }).pipe(Effect.orDie);
 
 const sealedOf = (sealer: Sealer, host: string, secret: string): string => sealer.seal(new Uint8Array(Buffer.from(JSON.stringify({ host, secret }), "utf8")));
-const secretOf = (sealer: Sealer, key: Row): string | null => {
+export const secretOf = (sealer: Sealer, key: Row): string | null => {
   try {
     const { host, secret } = JSON.parse(Buffer.from(sealer.open(key.sealed)).toString("utf8")) as { host?: unknown; secret?: unknown };
     return host === key.host && typeof secret === "string" ? secret : null;
@@ -41,10 +43,10 @@ const secretOf = (sealer: Sealer, key: Row): string | null => {
   }
 };
 
-export const insertKey = (sealer: Sealer, k: { readonly name: string; readonly host: string; readonly secret: string }, nowMs: number) =>
+export const insertKey = (sealer: Sealer, k: { readonly id?: string; readonly name: string; readonly host: string; readonly secret: string }, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const id = randomUUID();
+    const id = k.id ?? randomUUID();
     yield* sql`INSERT INTO vault_keys (id, name, host, sealed, created_at) VALUES (${id}, ${k.name}, ${k.host}, ${sealedOf(sealer, k.host, k.secret)}, ${nowMs})`;
     return id;
   }).pipe(Effect.orDie);

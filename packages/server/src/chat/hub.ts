@@ -162,6 +162,8 @@ export class ThreadHub extends Context.Service<
       bodies: ReadonlyArray<EventBody>,
       firstActor?: Actor,
       within?: Effect.Effect<void>,
+      /** When each happened, if not now. */
+      times?: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<ThreadEvent>>;
     /** Runs `f` holding the thread's write lock; `f` appends through the given function. */
     readonly serialize: <A, E>(
@@ -322,6 +324,7 @@ export const threadHubLayer = Layer.effect(
       bodies: ReadonlyArray<EventBody>,
       firstActor?: Actor,
       within: Effect.Effect<void> = Effect.void,
+      times?: ReadonlyArray<string>,
     ) =>
       withEntryLock(threadId, (entry) =>
         sql
@@ -329,7 +332,7 @@ export const threadHubLayer = Layer.effect(
             within.pipe(
               Effect.andThen(
                 Effect.forEach(bodies, (body, i) =>
-                  timed(appendTimes, Events.append(threadId, turnId, body, i === 0 ? firstActor : undefined)).pipe(
+                  timed(appendTimes, Events.append(threadId, turnId, body, i === 0 ? firstActor : undefined, times?.[i])).pipe(
                     Effect.provideContext(db),
                   ),
                 ),

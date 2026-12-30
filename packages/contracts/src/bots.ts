@@ -134,6 +134,15 @@ export const BotCandidate = Schema.Struct({
 });
 export type BotCandidate = typeof BotCandidate.Type;
 
+/**
+ * What keeps a bot from going on in the cloud while its Mac is off: `start`: the cloud host has not
+ * got it ready yet; `agent`: nobody is signed in to its agent there; `project`: the project could not
+ * be got there; `github`: it waits for something on GitHub, which is not connected there; `cloud`: there is no cloud host (any more).
+ */
+export const BOT_COVER_NEEDS = ["start", "agent", "project", "github", "cloud"] as const;
+export const BotMacOff = Schema.Struct({ works: Schema.Boolean, needs: Schema.NullOr(Schema.Literals(BOT_COVER_NEEDS)) });
+export type BotMacOff = typeof BotMacOff.Type;
+
 export const Bot = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -152,6 +161,8 @@ export const Bot = Schema.Struct({
   keys: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, host: Schema.String })),
   /** One it asked for, until the owner answers. */
   keyWish: Schema.NullOr(BotKeyWish),
+  /** `works`: while its Mac is off it goes on in Aftermath Cloud; otherwise it waits and catches up. */
+  macOff: BotMacOff,
   setup: BotSetup,
   starts: Schema.Array(BotStart),
   memory: Schema.Array(BotMemory),
@@ -315,6 +326,7 @@ export const BotRpcs = RpcGroup.make(
       asks: Schema.optionalKey(BotAsks),
       on: Schema.optionalKey(Schema.Boolean),
       github: Schema.optionalKey(Schema.Boolean),
+      worksWhenMacOff: Schema.optionalKey(Schema.Boolean),
     },
     success: Bot,
     ...failed,

@@ -9,7 +9,7 @@ import { botAsk, botLine, isGrey, issueTitleIn, keyAsk, keysUsed, setupPlaceOf, 
 import { calendarOf, levelOf } from "./usage-calendar";
 
 const bot = (over: Partial<Bot> = {}, step: Bot["setup"]["step"] = "done"): Bot => ({
-  id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true, github: true, keys: [], keyWish: null,
+  id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true, github: true, keys: [], keyWish: null, macOff: { works: false, needs: null },
   setup: { step, wishes: [], tried: null, backlog: 0, problem: null }, people: [], starts: [], memory: [], last: "Sorted 3 issues", lastAt: 0, createdAt: 0, ...over,
 });
 

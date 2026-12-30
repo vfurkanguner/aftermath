@@ -15,7 +15,7 @@ const forGuest = (bots: ReadonlyArray<Bot>, accountId: string, projects: Readonl
   bots.flatMap((b) => {
     const me = b.people.find((p) => p.accountId === accountId);
     if (me === undefined || !projects.has(b.projectId)) return [];
-    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", tried: null, backlog: 0, problem: null }, people: [me], github: false, keys: [], keyWish: null, owner: { name: owner } }];
+    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", tried: null, backlog: 0, problem: null }, people: [me], github: false, keys: [], keyWish: null, macOff: { works: false, needs: null }, owner: { name: owner } }];
   });
 const broken = (rpc: string) => Effect.logError(`[server] ${rpc}: a database error`).pipe(Effect.andThen(Effect.fail(new BotFailed({ reason: "db", message: "" }))));
 const boundary =

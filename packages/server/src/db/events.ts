@@ -87,10 +87,10 @@ const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
  * Assigns `seq = max + 1` and inserts in one transaction, so seqs are gapless per thread. `actor`:
  * the remote account the event is by (remote-access Task 11), stored in its own column.
  */
-export const append = (threadId: string, turnId: string, body: EventBody, actor?: Actor) =>
+export const append = (threadId: string, turnId: string, body: EventBody, actor?: Actor, /** When it happened, if not now (on another machine). */ happenedAt?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const at = new Date().toISOString();
+    const at = happenedAt ?? new Date().toISOString();
     const json = JSON.stringify(body);
     const actorJson = actor === undefined ? null : JSON.stringify(actor);
     const seq = yield* sql.withTransaction(

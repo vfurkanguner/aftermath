@@ -90,6 +90,25 @@ export interface UpdateBot {
   readonly asks?: BotAsks | undefined;
   readonly on?: boolean | undefined;
   readonly github?: boolean | undefined;
+  readonly worksWhenMacOff?: boolean | undefined;
+}
+/** A turn a covered bot had here, on the cloud host (`cover.ts`). */
+export interface CoveredTurn {
+  readonly bot: Store.BotRow & { readonly cover: Store.CoverOf };
+  readonly turnId: string;
+  readonly startedAt: number;
+  readonly log: Store.LogLine | null;
+  readonly cause: BotCause | null;
+  /** What needed the owner's yes. */
+  readonly asked: ReadonlyArray<Prompt.Asked>;
+}
+export interface CoverHooks {
+  /** On the Mac: its cloud copy may still be at work. */
+  readonly held: (botId: string) => Effect.Effect<boolean>;
+  /** On the host: a turn of a covered bot ended. */
+  readonly done: (turn: CoveredTurn) => Effect.Effect<void>;
+  /** On the host: something waits for a covered bot that is not to work here now. */
+  readonly late: (bot: Store.BotRow) => Effect.Effect<void>;
 }
 type Done<A = Bot> = Effect.Effect<A, BotFailed>;
 export interface BotsShape {
@@ -123,6 +142,12 @@ export interface BotsShape {
   readonly rules: (threadId: string, guest: string | null) => Effect.Effect<BotRules | null>;
   readonly turnTools: TurnToolsProvider;
   readonly turnPrompt: TurnPromptProvider;
+  readonly setCover: (hooks: CoverHooks) => void;
+  /** Bots that go on in the cloud (`cover.ts`) read these: whether one works now, and that something changed. */
+  readonly working: (threadId: string) => boolean;
+  readonly flush: (botId: string) => Effect.Effect<void>;
+  readonly told: Effect.Effect<void>;
+  readonly changes: Stream.Stream<void>;
   /** Follows the turns; once at boot. */
   readonly listen: Effect.Effect<void, never, Scope.Scope>;
 }
@@ -153,6 +178,8 @@ interface Turn {
   readonly startedAt: number;
   /** The bots this came through, itself last. */
   readonly chain: ReadonlyArray<string>;
+  readonly cause: BotCause | null;
+  readonly asked: Prompt.Asked[];
   plan?: Plan;
   items: ReadonlyArray<BotItem>;
   done?: string;
@@ -190,6 +217,8 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     /** Threads that do a bot's work, until their first turn ends. */
     const working = new Map<string, { readonly botId: string; readonly title: string }>();
 
+    let cover: CoverHooks | null = null;
+
     const need = (botId: string): Effect.Effect<Store.BotRow, BotFailed> =>
       Store.get(botId).pipe(withDb, Effect.flatMap((b) => (b === null ? Effect.fail(failed("not-found")) : Effect.succeed(b))));
     const whole = (botId: string): Done => need(botId).pipe(Effect.flatMap((b) => Store.whole(b).pipe(withDb)));
@@ -208,7 +237,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       Effect.suspend(() => {
         // Before the send: the turn asks for its tools and its prompt while it starts.
         const before = turns.get(bot.threadId);
-        const mine: Turn = { kind: turn.kind, about: turn.about, botId: bot.id, startedAt: deps.now(), chain: turn.chain ?? [bot.id], items: [] };
+        const mine: Turn = { kind: turn.kind, about: turn.about, botId: bot.id, startedAt: deps.now(), chain: turn.chain ?? [bot.id], cause, asked: [], items: [] };
         turns.set(bot.threadId, mine);
         return deps.chat.sendBot(bot.threadId, text, { prompt, cause }).pipe(
           Effect.tapError(() =>
@@ -248,9 +277,11 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const flush = (botId: string) =>
       Effect.gen(function* () {
         const bot = yield* need(botId);
-        if (!bot.on || turns.has(bot.threadId)) return;
+        if (turns.has(bot.threadId)) return;
         const next = yield* Store.firstWaiting(botId).pipe(withDb);
         if (next === null) return;
+        if (!bot.on) return yield* bot.cover === null ? Effect.void : (cover?.late(bot) ?? Effect.void);
+        if (yield* cover?.held(botId) ?? Effect.succeed(false)) return;
         const log = yield* Store.log(botId, LOG_LINES).pipe(withDb);
         const got = yield* send(bot, { kind: "run", about: next.cause.title, chain: next.chain }, next.cause.title, Prompt.logText(log) + next.prompt, next.cause).pipe(Effect.result);
         // Busy with the owner: it goes when that turn ends.
@@ -270,6 +301,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     deps.scheduler.setBotHooks({
       changed: told,
+      held: (botId) => cover?.held(botId) ?? Effect.succeed(false),
       thread: (botId) =>
         Effect.gen(function* () {
           const bot = yield* need(botId);
@@ -329,7 +361,9 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           return yield* why === null ? setup(bot, { step: "tried", tried: { text: said, items: turn.items, ms: Math.max(0, deps.now() - turn.startedAt) } }) : setup(bot, { problem: why });
         }
         const line = why ?? turn?.done ?? Prompt.lineFrom(said);
-        if (line !== "") yield* Store.addLog(bot.id, { at: deps.now(), about: turn?.about ?? `${known.get(a.threadId)?.guest?.name ?? "your owner"} wrote`, line, said: flat(why ?? (turn?.done === undefined ? said : `${turn.done}. ${said}`)).slice(0, 400) }).pipe(withDb);
+        const log = line === "" ? null : { at: deps.now(), about: turn?.about ?? `${known.get(a.threadId)?.guest?.name ?? "your owner"} wrote`, line, said: flat(why ?? (turn?.done === undefined ? said : `${turn.done}. ${said}`)).slice(0, 400) };
+        if (log !== null) yield* Store.addLog(bot.id, log).pipe(withDb);
+        if (bot.cover !== null && turn !== undefined) yield* cover?.done({ bot: { ...bot, cover: bot.cover }, turnId: a.turnId, startedAt: turn.startedAt, log, cause: turn.cause, asked: turn.asked }) ?? Effect.void;
         yield* told;
       });
 
@@ -349,8 +383,8 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     // ── Its tools and its prompt ──────────────────────────────────────────────────────────
 
-    const mates = (bot: Pick<Store.BotRow, "id" | "projectId">) =>
-      Store.list().pipe(withDb, Effect.map((all) => all.filter((b) => b.id !== bot.id && b.projectId === bot.projectId && b.on && b.name !== "")));
+    const mates = (bot: Pick<Store.BotRow, "id" | "projectId" | "cover">) =>
+      Store.list().pipe(withDb, Effect.map((all) => all.filter((b) => b.id !== bot.id && b.projectId === bot.projectId && b.on && b.name !== "" && b.cover?.macId === bot.cover?.macId)));
     /** By thread, read as its turn starts: `rules` is asked for before the tools are. */
     const known = new Map<string, { readonly bot: Store.BotRow; readonly mates: ReadonlyArray<Store.BotRow>; readonly guest: Guest | null; readonly keys: ReadonlyArray<string> }>();
 
@@ -447,7 +481,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         const others = yield* mates(bot);
         if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.SETUP_PROMPT, disallowedTools: NOT_ITS };
         const guest = known.get(threadId)?.guest;
-        const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others, yield* Keys.keysOfBot(bot.id).pipe(withDb));
+        const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others, yield* Keys.keysOfBot(bot.id).pipe(withDb)) + (bot.cover === null ? "" : `\n\n${Prompt.AWAY_PROMPT}`);
         return { systemPromptAppend: guest == null ? about : `${about}\n\n${Prompt.guestPrompt(guest.name, guest.can ?? "ask")}`, disallowedTools: NOT_ITS };
       });
     const guestOf = (threadId: string, accountId: string): Effect.Effect<Guest> =>
@@ -471,6 +505,16 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             : {
                 ...(asking === null ? {} : { guest: { name: known.get(threadId)?.guest?.name ?? "Someone" } }),
                 own: (tool) => tool.startsWith(botTool("")),
+                ...(bot.cover === null
+                  ? {}
+                  : {
+                      away: (tool: string, input: unknown) => {
+                        const asked = turns.get(threadId)?.asked;
+                        // The same call once: an agent may try again.
+                        if (asked !== undefined && !asked.some((x) => x.tool === tool && JSON.stringify(x.input) === JSON.stringify(input))) asked.push({ tool, input });
+                        return Prompt.AWAY_DENY;
+                      },
+                    }),
                 asks: (tool, input) => {
                   // A key of the owner's: someone else reads with it only by their yes.
                   if (asking === null && tool === botTool(BOT_TOOLS.useKey) && keyOnlyReads(input)) return false;
@@ -530,7 +574,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       Effect.gen(function* () {
         const n = yield* said(flat(name), BOT_NAME_MAX);
         const all = yield* Store.list().pipe(withDb);
-        if (all.some((b) => b.id !== bot.id && b.name.toLowerCase() === n.toLowerCase())) return yield* failed("invalid", `You have a ${n} already.`);
+        if (all.some((b) => b.id !== bot.id && b.cover === null && b.name.toLowerCase() === n.toLowerCase())) return yield* failed("invalid", `You have a ${n} already.`);
         yield* deps.chat.renameThread(bot.threadId, n).pipe(Effect.ignore);
         return n;
       });
@@ -539,7 +583,8 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       watch: Stream.unwrap(
         Effect.gen(function* () {
           const changes = yield* PubSub.subscribe(signals);
-          const read = Store.list().pipe(Effect.flatMap((all) => Effect.forEach(all, Store.whole)), withDb);
+          // A copy of another machine's bot is not one of this one's.
+          const read = Store.list().pipe(Effect.flatMap((all) => Effect.forEach(all.filter((b) => b.cover === null), Store.whole)), withDb);
           return Stream.concat(Stream.fromEffect(read), Stream.fromSubscription(changes).pipe(Stream.debounce(30), Stream.mapEffect(() => read)));
         }),
       ),
@@ -631,7 +676,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             const name = p.name === undefined ? undefined : yield* freeName(bot, p.name);
             const job = p.job === undefined ? undefined : yield* said(p.job, BOT_JOB_MAX);
             if (p.personality !== undefined && p.personality.length > BOT_PERSONALITY_MAX) return yield* failed("invalid", `At most ${BOT_PERSONALITY_MAX} characters.`);
-            yield* patch(id, { ...(name === undefined ? {} : { name }), ...(job === undefined ? {} : { job }), ...(p.personality === undefined ? {} : { personality: p.personality.trim() }), ...(p.asks === undefined ? {} : { asks: p.asks }), ...(p.github === undefined ? {} : { github: p.github }) });
+            yield* patch(id, { ...(name === undefined ? {} : { name }), ...(job === undefined ? {} : { job }), ...(p.personality === undefined ? {} : { personality: p.personality.trim() }), ...(p.asks === undefined ? {} : { asks: p.asks }), ...(p.github === undefined ? {} : { github: p.github }), ...(p.worksWhenMacOff === undefined ? {} : { macOff: { works: p.worksWhenMacOff, needs: p.worksWhenMacOff ? ("start" as const) : null } }) });
             if (p.on !== undefined && p.on !== bot.on) {
               yield* inStep(bot, "hello", "done");
               yield* setOn(bot, p.on);
@@ -736,6 +781,13 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       rules,
       turnTools,
       turnPrompt,
+      setCover: (hooks) => {
+        cover = hooks;
+      },
+      working: (threadId) => turns.has(threadId),
+      flush,
+      told,
+      changes: Stream.fromPubSub(signals),
       listen: Effect.gen(function* () {
         // A set-up turn that a restart cut is asked for again by the owner.
         for (const bot of yield* Store.list().pipe(withDb)) {

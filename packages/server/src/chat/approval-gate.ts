@@ -92,6 +92,8 @@ export interface BotRules {
   readonly own: (toolName: string) => boolean;
   /** Someone the bot is shared with wrote: beside its own tools the agent only reads the project. */
   readonly guest?: { readonly name: string };
+  /** Its owner cannot be asked (the bot works in the cloud, their Mac is off): what the agent reads instead of an answer. */
+  readonly away?: (toolName: string, input: unknown) => string;
 }
 export const BOT_GUEST_DENY = "This was asked by someone who is not your owner: only reading the project (Read, Grep, Glob) and your own tools work now. Answer with what you can read.";
 export const BOT_WRITE_DENY = "Files are not changed in this conversation. Use start_work: it opens a thread with its own copy of the project.";
@@ -997,6 +999,7 @@ export const approvalGateLayer = Layer.effect(
         if (decided.kind === "deny") {
           return (decided.message === undefined ? "deny" : { denyMessage: decided.message }) as ApproveOutcome;
         }
+        if (turnGate.bot?.away !== undefined) return { denyMessage: turnGate.bot.away(ask.toolName, ask.input) } as ApproveOutcome;
         // "Always allow this folder": the folder it would remember, or no offer at all when that
         // folder is a dangerous one (`rememberableFolder`).
         const folderAsk = decided.reason === "outside-cwd" && decided.allowAlways === "folder";

@@ -87,6 +87,20 @@ export const botKeysMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "key_wish")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN key_wish TEXT");
 });
 
+/**
+ * Migration `0119_bot_covers`: bots that go on in the cloud while their Mac is off (`bots/cover.ts`).
+ * On the Mac: `mac_off` (1: it goes on) and `cover_needs` (what keeps it from that). On the cloud
+ * host: `cover`, whose copy this is, and `bot_cover_out`, what it did that the Mac has not got yet.
+ */
+export const botCoversMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS bot_cover_out (id TEXT PRIMARY KEY, mac_id TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)`);
+  const columns = yield* sql.unsafe<{ name: string }>("PRAGMA table_info(bots)");
+  if (!columns.some((c) => c.name === "mac_off")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN mac_off INTEGER NOT NULL DEFAULT 0");
+  if (!columns.some((c) => c.name === "cover_needs")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN cover_needs TEXT");
+  if (!columns.some((c) => c.name === "cover")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN cover TEXT");
+});
+
 /** Migration `0116_bots`. Idempotent. */
 export const botsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

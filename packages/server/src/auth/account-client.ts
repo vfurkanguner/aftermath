@@ -226,6 +226,8 @@ export interface AccountClient {
   ) => Promise<{ readonly status: number; readonly share?: { readonly id: string; readonly url: string }; readonly sharing?: ArtifactSharing }>;
   /** What starts work from outside (`/hooks…`): the Worker's status (0: no answer; 401: not signed in) and its answer. */
   readonly hookRequest: (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: Readonly<Record<string, unknown>> }>;
+  /** The bots this Mac leaves for the cloud (`/cloud/cover…`), answered as `hookRequest`. */
+  readonly coverRequest: (method: "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: Readonly<Record<string, unknown>> }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -236,6 +238,9 @@ const FETCH_TIMEOUT_MS = 10_000;
 const readSharing = Schema.decodeUnknownOption(ArtifactSharing);
 /** A share carries up to 32 MB. */
 const UPLOAD_TIMEOUT_MS = 3 * 60_000;
+
+/** The bots' bundle is up to 1 MB, what they did up to 6 MB. */
+const COVER_TIMEOUT_MS = 30_000;
 
 /** An access token is renewed this long before it ends. */
 const ACCESS_MARGIN_MS = 60_000;
@@ -373,6 +378,21 @@ export const makeAccountClient = (opts: {
     return undefined;
   };
 
+  /** One request with its status and its JSON answer (0: no answer; 401: not signed in). */
+  const plainRequest = async (method: string, path: string, body: unknown, timeoutMs: number) => {
+    const response = await withAccess((token) =>
+      doFetch(`${opts.authUrl}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => undefined),
+    );
+    if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0, body: {} };
+    const answer = (await response.json().catch(() => null)) as Readonly<Record<string, unknown>> | null;
+    return { status: response.ok && answer === null ? 0 : response.status, body: answer ?? {} };
+  };
+
   /** One request about a cloud host: that it was accepted, or why not. */
   const cloudHostCall = async (method: "POST" | "DELETE", hostId: string, verb = "") => {
     const response = await withAccess((token) =>
@@ -391,19 +411,8 @@ export const makeAccountClient = (opts: {
       if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0 };
       return readShare(method, response);
     },
-    hookRequest: async (method, path, body) => {
-      const response = await withAccess((token) =>
-        doFetch(`${opts.authUrl}/hooks${path}`, {
-          method,
-          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        }).catch(() => undefined),
-      );
-      if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0, body: {} };
-      const answer = (await response.json().catch(() => null)) as Readonly<Record<string, unknown>> | null;
-      return { status: response.ok && answer === null ? 0 : response.status, body: answer ?? {} };
-    },
+    hookRequest: (method, path, body) => plainRequest(method, `/hooks${path}`, body, FETCH_TIMEOUT_MS),
+    coverRequest: (method, path, body) => plainRequest(method, `/cloud/cover${path}`, body, COVER_TIMEOUT_MS),
     authUrl: opts.authUrl,
     discoveryUrl,
     accessToken,

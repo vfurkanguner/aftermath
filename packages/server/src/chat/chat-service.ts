@@ -1036,6 +1036,8 @@ export interface ChatServiceShape {
   readonly awayState: (threadId: string) => Effect.Effect<MoveAway>;
   /** Adds what a thread that moved away did there to this machine's read-only copy; `within` (how far it was read) goes with the last of them. */
   readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
+  /** Internal: a turn a bot had elsewhere, added to its conversation here (`bots/cover.ts`); false: something runs here now, nothing was added. */
+  readonly addTurn: (threadId: string, turnId: string, events: ReadonlyArray<{ readonly at: string; readonly body: EventBody }>) => Effect.Effect<boolean>;
   /** What a thread that works on another machine has queued and running there: its row here shows it. Null: nothing. */
   readonly setAwayView: (threadId: string, view: AwayThreadView | null) => Effect.Effect<void>;
   /** Where a message queued for such a thread goes instead (an artifact's comment, an app's view). */
@@ -3453,6 +3455,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (!events.some((e) => e.body.type === "user-message" || e.body.type === "turn-completed" || e.body.type === "turn-failed" || e.body.type === "turn-interrupted")) return;
         yield* Threads.touch(threadId).pipe(withDb, Effect.andThen(hub.workspaceChanged), Effect.catchCause(() => log(`thread ${threadId} touch failed (database)`)));
       });
+    const addTurn: ChatServiceShape["addTurn"] = (threadId, turnId, events) =>
+      Effect.gen(function* () {
+        if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") return false;
+        yield* hub.appendAll(threadId, turnId, events.map((e) => e.body), undefined, Effect.void, events.map((e) => e.at));
+        yield* Threads.touch(threadId).pipe(withDb, Effect.andThen(hub.workspaceChanged), Effect.catchCause(() => log(`thread ${threadId} touch failed (database)`)));
+        return true;
+      });
     const awayStateOf: ChatServiceShape["awayState"] = (threadId) =>
       Effect.gen(function* () {
         const waiting = (yield* Queued.list(threadId)).length > 0 && (yield* Queued.pauseOf(threadId)) === undefined;
@@ -4025,6 +4034,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       continueAfterMove,
       awayState: awayStateOf,
       mirrorMoved,
+      addTurn,
       setAwayView: (threadId, view) =>
         Effect.suspend(() => {
           if (view === null) awayViews.delete(threadId);

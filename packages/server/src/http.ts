@@ -146,6 +146,10 @@ import { repoHandlersLayer } from "./handlers/repos.js";
 import { automationHandlersLayer } from "./handlers/automations.js";
 import { botHandlersLayer } from "./handlers/bots.js";
 import { Bots, makeBots } from "./bots/service.js";
+import type { CoverHost } from "./bots/cover-host.js";
+import { coverHost, coverMac, startCoverMac } from "./bots/cover-wire.js";
+import type { CoverMac } from "./bots/cover-mac.js";
+import type { X25519KeyPair } from "./remote/noise.js";
 import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
@@ -1084,7 +1088,11 @@ export const startServer = (
     // A managed cloud host: reports to the control plane now (set once its heartbeat runs).
     let beatNow: (() => void) | undefined;
     // The host identity once the direct endpoint is up: the `aftermath pair` CLI builds its link from it.
-    let directHost: { readonly hostId: string; readonly noisePub: string } | undefined;
+    let directHost: { readonly hostId: string; readonly noisePub: string; readonly noise: X25519KeyPair } | undefined;
+    /** On a cloud host: the bots of Macs that are off, and the projects they work in brought up to date. */
+    let hostCover: CoverHost | undefined;
+    let hostControl: ControlClient | undefined;
+    let syncProject: (projectId: string) => Effect.Effect<unknown> = () => Effect.void;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
     const teamRoster = makeTeamRoster();
     // Cloud 4d: the team policy in force here (checked against the Worker's keys before it is taken).
@@ -1404,7 +1412,7 @@ export const startServer = (
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
           const receiving = await Effect.runPromise(receivingThread);
-          return { active: receiving || asks.waitedFor(Date.now()) || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          return { active: receiving || hostCover?.busy() === true || asks.waitedFor(Date.now()) || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         noisePub: () => directHost?.noisePub,
         log: (line) => console.error(line),
@@ -1414,6 +1422,7 @@ export const startServer = (
           // Cloud 4d: the team's policy, acted on only once its signature checks out (a refused one
           // leaves the last checked policy in force).
           applyTeamPolicy(answer);
+          if (hostCover !== undefined) Effect.runFork(hostCover.see(answer.covers));
           // An old control plane sends no roster: leave the access table alone. A member holding no
           // permission at all is no member here (it is revoked like one who left).
           const members = rosterOf(answer);
@@ -1440,6 +1449,7 @@ export const startServer = (
       chatService.setCloudSpend(spendHooks(control));
       controlAnswer = control.last;
       hostPush = control.push;
+      hostControl = control;
       const stopHeartbeat = startHeartbeat(control);
       // A report already under way may have left without the key: this one follows it.
       beatNow = () => void control.beat().then(() => control.beat());
@@ -1556,7 +1566,11 @@ export const startServer = (
       db,
       now: remoteWallClock(opts.testSchedulerClockFile),
       everyMs: opts.testSchedulerTickMs,
-      request: (...args) => Context.get(auth, AuthService).hookRequest(...args),
+      // A cloud host has no account of its own: it asks for the calls of the bots it has just now.
+      request: (method, path, body) =>
+        Context.get(auth, AuthService)
+          .hookRequest(method, path, body)
+          .pipe(Effect.flatMap((r) => (r === undefined && hostControl !== undefined && method === "POST" ? Effect.promise(() => hostControl!.request("POST", `/hooks${path}`, body)) : Effect.succeed(r)))),
       run: Effect.suspend(() => scheduler.tick),
       changed: (projectId) => Effect.suspend(() => scheduler.changed(projectId)),
       log: (line) => Effect.logInfo(line),
@@ -1671,6 +1685,21 @@ export const startServer = (
     chatService.setBotRules(bots.rules);
     chatService.addTurnPrompt(bots.turnPrompt);
     chatService.addTurnTools(bots.turnTools);
+    // Bots that go on in the cloud while their Mac is off: this machine is one side of it or the other.
+    const coverParts = { db, now: remoteWallClock(opts.testSchedulerClockFile), sealer: opts.secrets?.sealer, chat: chatService, accounts: accountService, bots, scheduler, log: (line: string) => Effect.logInfo(line) };
+    const ownHostId = controlToken() === undefined ? undefined : cloudHostId(process.env);
+    let macCover: CoverMac | undefined;
+    if (ownHostId !== undefined) {
+      const host = yield* coverHost({ ...coverParts, hostId: ownHostId, noise: () => directHost?.noise, control: () => hostControl, sources: automations.sources, refresh: (projectId) => syncProject(projectId) });
+      bots.setCover({ held: () => Effect.succeed(false), done: host.done, late: host.late });
+      yield* host.rest.pipe(Scope.provide(scope));
+      hostCover = host;
+      beatNow?.();
+    } else {
+      const mac = yield* coverMac({ ...coverParts, auth: Context.get(auth, AuthService), wake: machines.wake, move: Context.get(threadMove, ThreadMoveService), everyMs: opts.testSchedulerTickMs });
+      bots.setCover({ held: mac.held, done: () => Effect.void, late: () => Effect.void });
+      macCover = mac;
+    }
     yield* bots.listen.pipe(Scope.provide(scope));
     // AFT-586: `/loop` fill-in for agents without their own `/loop` (Codex, Antigravity, Muse).
     // Claude chats keep Claude Code's own `/loop` (`AGENT_BUILTINS.claude` includes `loop`).
@@ -1975,6 +2004,7 @@ export const startServer = (
       );
       // AFT-561: every merge attempt fetches and fast-forwards the base first (never a stale base),
       // waiting for a sync of the project already in flight (`syncBeforeMerge`).
+      syncProject = (projectId) => syncBeforeMerge(gitSync.syncProject, projectId);
       mergeQueue?.setSyncBase((projectId) => syncBeforeMerge(gitSync.syncProject, projectId));
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // "Needs you" (2026-12-07): stuck cards, merges and a paused or stuck merge queue notify,
@@ -2124,6 +2154,7 @@ export const startServer = (
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
       yield* automations.start.pipe(Scope.provide(scope));
+      if (macCover !== undefined) yield* startCoverMac(macCover).pipe(Scope.provide(scope));
       yield* threadPulls.start.pipe(Scope.provide(scope));
       let lastWakeUpdateCheck = Date.now();
       const triggerReleaseCheck = (minGapMs: number): Effect.Effect<void> =>
@@ -2164,6 +2195,7 @@ export const startServer = (
             ? Effect.sync(() => terminalService.setWindowOpen(message.open))
             : message.type === "power"
             ? Effect.andThen(board.onPower(message.event), scheduler.onPower(message.event)).pipe(
+                Effect.andThen(macCover === undefined ? Effect.void : message.event === "resume" ? macCover.back : Effect.forkDetach(macCover.leave)),
                 Effect.andThen(message.event === "resume" ? triggerReleaseCheck(30_000) : Effect.void),
               )
             : message.type === "window-state" && message.focused
