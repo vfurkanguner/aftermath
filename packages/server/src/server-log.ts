@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { appFolders } from "@aftermath/contracts";
 
 /*
  * Owner 2026-12-16 (AFT-524): the desktop app's server kept no log at all, so the night a card's
@@ -22,8 +23,8 @@ export const SERVER_LOG_ROTATED_MAX = 10;
 /** A longer line is cut (a dump is never the log's job). */
 export const SERVER_LOG_LINE_MAX = 2_000;
 
-/** `~/Library/Logs/Aftermath`: where macOS's Console looks for an app's logs. */
-export const serverLogDir = (home: string = homedir()): string => join(home, "Library", "Logs", "Aftermath");
+/** `~/Library/Logs/Aftermath`: where macOS's Console looks for an app's logs; elsewhere the system's own folder (`appFolders`). */
+export const serverLogDir = (home: string = homedir(), platform: string = process.platform): string => join(appFolders(platform, process.env, home, join).logs, "Aftermath");
 
 const ROTATED = /^server-\d{8}T\d{6}(?:-\d+)?\.log$/;
 

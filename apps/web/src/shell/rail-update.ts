@@ -16,6 +16,8 @@ export interface UpdateTile {
   readonly active: boolean;
   /** A click starts the update ("Restart to update"); false while one is already under way. */
   readonly clickable: boolean;
+  /** The click opens the release's page instead. */
+  readonly byHand?: boolean;
   readonly label: string;
   readonly hint: string;
   /** Short pill text shown in the status bar when `active` is true (e.g. `Update 0.0.9`). */
@@ -34,6 +36,9 @@ export const updateTile = (view: ReleaseUpdateView | undefined, now: number): Up
   }
   switch (view.state) {
     case "available":
+      if (view.byHand === true) {
+        return { active: true, clickable: true, byHand: true, label: `Download Aftermath ${version}`, hint: `Aftermath ${version} is out · Download it`, badge: `Update ${version}` };
+      }
       return {
         active: true,
         clickable: true,

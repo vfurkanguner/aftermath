@@ -1,5 +1,6 @@
 import { formatShortcut } from "@/dock/shortcuts";
 import { Button } from "@/components/ui/button";
+import { IS_MAC } from "@/lib/os";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SIDEBAR_ID, SIDE_PANEL_ID, Z_SIDE_TOGGLE_CLASS } from "./ids";
@@ -23,8 +24,8 @@ import { useIsHostOwner } from "@/remote/remote-config";
 
 /** The toggle's box: 28 px, centred in the top bar. */
 const TOGGLE_TOP = "calc((var(--top-bar-height) - 28px) / 2)";
-/** 14 px right of the lights' three dots. */
-const TOGGLE_LEFT = "calc(var(--traffic-lights-left) + var(--traffic-lights-width) + 14px)";
+/** 14 px right of the lights' three dots; elsewhere the window's buttons stand at the right end. */
+const TOGGLE_LEFT = IS_MAC ? "calc(var(--traffic-lights-left) + var(--traffic-lights-width) + 14px)" : "10px";
 /** The top bar's quiet icon button (`.s3-icon.s3-sm`). */
 const TOP_BUTTON = "size-7 rounded-md text-text-muted hover:text-text";
 
@@ -89,7 +90,7 @@ export function SideToggles() {
         {leftOpen ? null : <NeedsYouBell place="top-bar" />}
       </div>
       <div
-        className={`no-drag absolute right-3 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
+        className={`no-drag absolute right-(--window-buttons-end) ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
         style={{ top: TOGGLE_TOP }}
       >
         {hint !== null ? (

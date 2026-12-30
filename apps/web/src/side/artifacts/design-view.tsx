@@ -1,3 +1,4 @@
+import { modHeld, modOnly } from "@/lib/os";
 import { alignScreens, type Artifact, DESIGN_ALIGNS, DESIGN_SIZE, type DesignAlign, type DesignComments, type DesignEdit, type DesignPeer, type DesignPoint, designValues, type ExportKind, type GrantedDesign, type GrantedScreen, newGroup, pageOf, pageOfPlace, pagesOf, withGroups } from "@aftermath/contracts";
 import { type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
@@ -639,15 +640,15 @@ export function DesignView({
     const onCanvas = empty || at.dataset["testid"] === "design-canvas";
     if (grouping.current !== null) return e.preventDefault();
     const arrow = ARROWS[e.key];
-    if (arrow !== undefined && onCanvas && e.metaKey === e.ctrlKey && !e.altKey) {
+    if (arrow !== undefined && onCanvas && (modOnly(e) || (!e.metaKey && !e.ctrlKey)) && !e.altKey) {
       const by = e.shiftKey ? NUDGE.many : NUDGE.one;
       const [dx, dy] = [arrow[0] * by, arrow[1] * by];
       const moved = free.filter((s) => s.hidden !== true);
       if (elements.length > 0) {
         // Moved in its line just now and not read again yet: it goes on in it.
-        if (canStyle && styles.seen === null && !e.metaKey && elements.length === 1 && lately.current?.line === true && sameElement(lately.current.to, elements[0]!)) order(elements[0]!, arrow[0] + arrow[1], false, true);
+        if (canStyle && styles.seen === null && !modHeld(e) && elements.length === 1 && lately.current?.line === true && sameElement(lately.current.to, elements[0]!)) order(elements[0]!, arrow[0] + arrow[1], false, true);
         if (!canStyle || styles.seen === null) return e.preventDefault();
-        if (e.metaKey) {
+        if (modHeld(e)) {
           styles.set(styles.seen.map((s): Readonly<Record<string, string>> => (s.inside ? {} : { ...placedAt(s, { ...s.full, width: Math.max(1, s.full.width + dx), height: Math.max(1, s.full.height + dy) }), "box-sizing": "border-box", ...(s.shown["display"] === "inline" ? { display: "inline-block" } : {}), ...(dx === 0 ? { height: `${Math.max(1, Math.round(s.full.height + dy))}px` } : { width: `${Math.max(1, Math.round(s.full.width + dx))}px` }) })), false);
         } else if (loose) styles.set(styles.seen.map((s): Readonly<Record<string, string>> => (s.inside ? {} : { translate: translated(s.shown["translate"] ?? "", dx, dy) })), false);
         else if (elements.length === 1) order(elements[0]!, arrow[0] + arrow[1], false, true);
@@ -656,7 +657,7 @@ export function DesignView({
         canvas.change((v) => v);
         void edits.edit(
           moved.map((s) => {
-            if (!e.metaKey) return { do: "screen", screen: s.id, x: s.x + dx, y: s.y + dy };
+            if (!modHeld(e)) return { do: "screen", screen: s.id, x: s.x + dx, y: s.y + dy };
             const { width, height } = resized(s, "se", dx, dy, { keep: false, centre: false }, DESIGN_SIZE);
             return { do: "screen", screen: s.id, width, height };
           }),

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -30,6 +29,7 @@ import { KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 import { AGENT_RUNNING, reviewAgainAfterOwnerEdit } from "./scm.js";
 import { workdirFor } from "../workdir.js";
+import { openOnHost } from "../os-open.js";
 
 /*
  * The side panel's Editor (2026-12-10): files of one checkout (the project root or an active
@@ -96,13 +96,6 @@ const markOf = (e: { readonly x: string; readonly y: string; readonly kind: stri
   if (e.x === "D" || e.y === "D") return "deleted";
   return "modified";
 };
-
-const openOnHost = (args: ReadonlyArray<string>) =>
-  new Promise<void>((resolve, reject) => {
-    const child = spawn("/usr/bin/open", [...args], { stdio: "ignore", detached: true });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`open exited ${code}`))));
-  });
 
 export const makeEditorHandlers = (opts: EditorOptions = {}) =>
   EditorRpcs.toLayer(

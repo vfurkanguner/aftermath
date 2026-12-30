@@ -9,6 +9,7 @@ import { startPicking, stopPicking } from "@/picks/picks";
 import { useAppSettings } from "@/data/accounts";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import type { ActiveChat } from "@/dock/dock-store";
+import { modOnly } from "@/lib/os";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
 import { bridge, dismissBrowserDownload, refreshBrowserState, useBrowserDownload, useBrowserState } from "./browser-store";
@@ -261,7 +262,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       className="flex h-full min-h-0 flex-col"
       onKeyDown={(e) => {
         // As in the page itself (the desktop shell's `PAGE_ACTIONS`).
-        const action = !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ? undefined : PAGE_KEYS[e.key];
+        const action = !modOnly(e) || e.altKey || e.shiftKey ? undefined : PAGE_KEYS[e.key];
         if (action === undefined) return;
         e.preventDefault();
         b.action(chat.key, tab.id, action);

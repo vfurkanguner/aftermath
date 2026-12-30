@@ -369,6 +369,12 @@ type WriteRootIssue = Exclude<SandboxPathIssue, "duplicate">;
 export const PROTECTED_HOME_DIRS = [
   "Library/LaunchAgents",
   "Library/Application Support/com.apple.backgroundtaskmanagementagent",
+  // Linux's own: what a login starts, and what an app's icon runs.
+  ".config/autostart",
+  ".config/systemd",
+  ".config/environment.d",
+  ".local/share/systemd",
+  ".local/share/applications",
   ".ssh",
   ".gnupg",
   ".aws",
@@ -419,9 +425,9 @@ export const READ_DENIED_HOME_PATHS = [
  * Cloud 1: credentials that macOS keeps in the Keychain but Linux keeps in plain files. On Linux
  * the CLI's login is `~/.claude/.credentials.json` (the default account's config dir is not read
  * denied as a whole: its skills and plugins are read), and git's `store` helper writes
- * `~/.git-credentials`. Every other account config dir is read denied whole already.
+ * `~/.git-credentials`. The desktop's keyrings are files too. Every other account config dir is read denied whole already.
  */
-export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials"] as const;
+export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials", ".local/share/keyrings", ".local/share/kwalletd"] as const;
 
 /** `READ_DENIED_HOME_PATHS`, plus the Linux credential files on Linux; macOS is unchanged. */
 export const readDeniedHomePathsFor = (platform: NodeJS.Platform): ReadonlyArray<string> =>

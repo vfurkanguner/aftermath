@@ -1,3 +1,4 @@
+import { modHeld } from "@/lib/os";
 import {
   FILE_QUERY_MIN_CHARS,
   isGeneralProject,
@@ -223,10 +224,10 @@ function SpotlightBody({
 
   const options = (): OpenOptions => ({ split: split.current });
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === ENTER_KEY) split.current = e.metaKey;
+    if (e.key === ENTER_KEY) split.current = modHeld(e);
   };
   const onRowPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
-    split.current = e.metaKey;
+    split.current = modHeld(e);
   };
 
   const filesAsked = parsed.scope === "all" || parsed.scope === "files";

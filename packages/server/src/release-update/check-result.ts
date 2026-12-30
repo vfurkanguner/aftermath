@@ -16,7 +16,7 @@ export const updateCheckText = (before: ReleaseUpdateView | undefined, after: Re
       return { title: "Updating Aftermath", body: `Version ${after.version ?? "a newer one"} is being installed.` };
     case "available":
     case "failed":
-      return { title: "Update available", body: `Aftermath ${after.version ?? ""} is ready. Open Aftermath and restart to update.`.replace("  ", " ") };
+      return { title: "Update available", body: `Aftermath ${after.version ?? ""} ${after.byHand === true ? "is out. Open Aftermath to download it." : "is ready. Open Aftermath and restart to update."}`.replace("  ", " ") };
     case "idle":
       return after.checkedAt === before?.checkedAt
         ? { title: "Could not check for updates", body: "Check your connection, then try again." }

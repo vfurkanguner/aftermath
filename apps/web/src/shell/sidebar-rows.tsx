@@ -1,3 +1,4 @@
+import { modHeld } from "@/lib/os";
 import type { Thread } from "@aftermath/contracts";
 import { triageOf } from "@aftermath/contracts";
 import {
@@ -530,7 +531,7 @@ const ThreadRow = memo(function ThreadRow({
       onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
       onFocus={tree.onFocus}
       onClick={(e) =>
-        openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
+        openThread(thread.id, thread.projectId, modHeld(e) ? { split: true } : undefined)
       }
       onDoubleClick={() => setEditing(true)}
       // AFT-639: dragged to Pinned it pins, to Chats it unpins, each at the place it is dropped on
@@ -788,7 +789,7 @@ const ChildRow = memo(function ChildRow({
         onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
         onFocus={tree.onFocus}
         onClick={(e) =>
-          openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
+          openThread(thread.id, thread.projectId, modHeld(e) ? { split: true } : undefined)
         }
         className={cn(
           "flex h-8 w-full items-center gap-0.5 rounded-lg pl-9 text-left text-ui-row",

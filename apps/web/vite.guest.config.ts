@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { GUEST_ASSETS_PATH } from "../../packages/contracts/src/guest";
 import { defineConfig, type Plugin } from "vite-plus";
+import { osWords } from "../../scripts/os-words.mjs";
 import { phosphorWeights } from "./vite.config";
 
 /*
@@ -35,7 +36,7 @@ const noAppCode: Plugin = {
 
 export default defineConfig({
   base: `${GUEST_ASSETS_PATH}/`,
-  plugins: [guestSeams, react(), tailwindcss(), phosphorWeights(), noAppCode],
+  plugins: [osWords(), guestSeams, react(), tailwindcss(), phosphorWeights(), noAppCode],
   resolve: { alias: { "@": src("").replace(/\/$/, "") } },
   build: {
     outDir: "dist/guest",

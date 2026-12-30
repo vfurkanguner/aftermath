@@ -355,6 +355,8 @@ export const ReleaseUpdateView = Schema.Struct({
   message: Schema.optionalKey(Schema.String),
   /** `available`: it is downloaded and verified, so only the restart is left. */
   downloaded: Schema.optionalKey(Schema.Boolean),
+  /** `available`: this system's app does not replace itself; the owner downloads and installs it. */
+  byHand: Schema.optionalKey(Schema.Boolean),
   /** `downloading`: the bytes so far, of how many. */
   received: Schema.optionalKey(Schema.Number),
   total: Schema.optionalKey(Schema.Number),

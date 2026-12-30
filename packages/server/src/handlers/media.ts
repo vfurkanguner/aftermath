@@ -1,13 +1,10 @@
-import { execFile } from "node:child_process";
 import { MediaRpcs, MediaUnavailable, NotFound } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { MediaGrants } from "../media/grants.js";
+import { openOnHost } from "../os-open.js";
 import { currentRemote } from "../remote/caller.js";
 import { dbBoundary } from "./chat.js";
-
-/** macOS's own opener: `open <path>` in the default app, `open -R <path>` in Finder. */
-const OPEN_BIN = "/usr/bin/open";
 
 /**
  * Archives a stored file may be (`storedExtension`'s allow-list; nothing that runs is ever stored
@@ -29,14 +26,14 @@ export const openArgs = (path: string, reveal: boolean): string[] => {
  * Hands the file to `open`, detached. A hidden e2e run never reaches the screen: the call is only
  * logged (the same rule as the desktop's own e2e guards).
  */
-const openOnHost = (path: string, reveal: boolean) =>
+const openStored = (path: string, reveal: boolean) =>
   Effect.sync(() => {
     const args = openArgs(path, reveal);
     if (process.env.AFTERMATH_E2E_HIDDEN === "1") {
       console.error(`[server] attachment ${args[0] === "-R" ? "reveal" : "open"} suppressed (e2e)`);
       return;
     }
-    execFile(OPEN_BIN, args, () => undefined).unref();
+    void openOnHost(args).catch(() => undefined);
   });
 
 /** Uploads and grants. Payloads, names and bytes are never logged here. */
@@ -75,7 +72,7 @@ export const mediaHandlersLayer = MediaRpcs.toLayer(
           Effect.flatMap((path) =>
             Option.isNone(path)
               ? Effect.fail(new NotFound({ what: "attachment", id: attachmentId }))
-              : openOnHost(path.value, reveal),
+              : openStored(path.value, reveal),
           ),
           dbBoundary("OpenAttachment"),
         ),

@@ -54,8 +54,13 @@ export function UpdateToast({ version: current }: { readonly version: string | u
     const timer = setTimeout(() => putOff(failedVersion), FAILED_SHOWN_MS);
     return () => clearTimeout(timer);
   }, [failedVersion, details]);
-  if (view === null || isRemoteWindow() || (later && (view.kind === "ready" || view.kind === "failed"))) return null;
+  if (view === null || isRemoteWindow() || (later && view.kind !== "downloading" && view.kind !== "waiting")) return null;
   const install = () => {
+    if (view.kind === "by-hand") {
+      putOff(view.version);
+      window.open(releaseNotesUrl(view.version));
+      return;
+    }
     putOff("");
     void call((c) => c.InstallReleaseUpdate({}));
   };
@@ -85,7 +90,7 @@ export function UpdateToast({ version: current }: { readonly version: string | u
           {view.details}
         </p>
       ) : null}
-      {view.kind === "ready" || view.kind === "failed" ? (
+      {view.kind === "ready" || view.kind === "by-hand" || view.kind === "failed" ? (
         <div className="mt-3.5 flex items-center gap-1.5">
           {view.kind === "ready" ? (
             <Button type="button" size="sm" variant="quiet" className={cn(ACTION, "-ml-3")} data-testid="update-toast-notes" onClick={() => window.open(releaseNotesUrl(view.version))}>
@@ -97,13 +102,13 @@ export function UpdateToast({ version: current }: { readonly version: string | u
             </Button>
           )}
           <span className="flex-1" />
-          {view.kind === "ready" ? (
+          {view.kind === "ready" || view.kind === "by-hand" ? (
             <Button type="button" size="sm" variant="quiet" className={ACTION} data-testid="update-toast-later" onClick={() => putOff(view.version)}>
               Later
             </Button>
           ) : null}
           <Button type="button" size="sm" variant="primary" className={ACTION} data-testid="update-toast-go" onClick={install}>
-            {view.kind === "ready" ? "Restart" : "Try again"}
+            {view.kind === "ready" ? "Restart" : view.kind === "by-hand" ? "Download" : "Try again"}
           </Button>
         </div>
       ) : null}

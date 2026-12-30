@@ -66,13 +66,37 @@ interface Cipher {
   readonly decrypt: (sealed: Buffer) => string;
 }
 
+/** Chromium's mark on what a Linux keyring sealed; `v10` is what it seals without one. */
+const KEYRING_MARK = "v11";
+/**
+ * Linux with no keyring running (a bare window manager, a server): Electron seals only once told it
+ * may do so under its fixed key, so the files are as private as their 0600 mode. Said once in the log.
+ */
+let withoutKeyring: boolean | undefined;
+const hasNoKeyring = (): boolean => {
+  if (process.platform !== "linux") return false;
+  if (withoutKeyring === undefined) {
+    withoutKeyring = safeStorage.getSelectedStorageBackend() === "basic_text";
+    if (withoutKeyring) {
+      safeStorage.setUsePlainTextEncryption(true);
+      console.error("[desktop] keychain: no system keyring; secrets are protected by their files' permissions only");
+    }
+  }
+  return withoutKeyring;
+};
+
 /** Electron's `safeStorage`, looked up at call time. */
 const keychainCipher: Cipher = {
   encrypt: (plain) => {
+    hasNoKeyring();
     if (!safeStorage.isEncryptionAvailable()) throw new Error("keychain: encryption is not available");
     return safeStorage.encryptString(plain);
   },
-  decrypt: (sealed) => safeStorage.decryptString(sealed),
+  decrypt: (sealed) => {
+    // Sealed by a keyring that is not running now: it comes back with it, so it is never given up.
+    if (hasNoKeyring() && sealed.subarray(0, KEYRING_MARK.length).toString("latin1") === KEYRING_MARK) throw new KeychainUnavailableError();
+    return safeStorage.decryptString(sealed);
+  },
 };
 
 const writePrivate = (file: string, bytes: Buffer): void => {
@@ -221,7 +245,8 @@ const openDataKey = (s: KeychainState, sealed: Buffer): Buffer | undefined => {
   try {
     const opened = Buffer.from(s.cipher.decrypt(sealed), DATA_KEY_ENCODING);
     return opened.length === DATA_KEY_BYTES ? opened : undefined;
-  } catch {
+  } catch (cause) {
+    if (cause instanceof KeychainUnavailableError) throw cause;
     return undefined;
   }
 };
@@ -304,16 +329,18 @@ const sealedItem = <T extends object>(slot: "accountToken", file: string, is: (u
       console.error(`[desktop] keychain: ${label} could not be read`);
       return null;
     }
+    let unavailable = false;
     try {
       const parsed: unknown = JSON.parse(s.cipher.decrypt(sealed));
       if (is(parsed)) {
         (s[slot] as T | null) = { ...parsed };
         return s[slot] as T;
       }
-    } catch {
+    } catch (cause) {
       // Judged below without the content.
+      unavailable = cause instanceof KeychainUnavailableError;
     }
-    if (!cipherWorks(s.cipher)) {
+    if (unavailable || !cipherWorks(s.cipher)) {
       console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; ${label} is not read this time`);
       return null;
     }
@@ -361,7 +388,8 @@ const openMcpSecrets = (s: KeychainState, file: string): McpSecrets | "unreadabl
   try {
     const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
     if (isMcpSecrets(parsed)) return { ...parsed };
-  } catch {
+  } catch (cause) {
+    if (cause instanceof KeychainUnavailableError) return "unavailable";
     // Judged below without the content.
   }
   return cipherWorks(s.cipher) ? "unreadable" : "unavailable";

@@ -208,6 +208,10 @@
   --sidebar-top-row: 0px;
   /* The three dots and their two gaps, as drawn. */
   --traffic-lights-width: 52px;
+  /* Where the bar's own right end starts: Linux and Windows draw the window's buttons there (`:root[data-os]`). */
+  --window-buttons-end: 12px;
+  /* Where the title strip's text ends: left of the three panel buttons. */
+  --title-strip-end: calc(var(--window-buttons-end) + 84px);
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
   /*
@@ -461,6 +465,19 @@
   --ring: var(--tint);
   --radius: 0.625rem;
   color-scheme: dark;
+}
+/* Off a Mac the system draws the window's buttons at the bar's right end (Window Controls Overlay). */
+:root:is([data-os="linux"], [data-os="windows"]) {
+  --window-buttons-end: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)) + 8px);
+}
+/* Its scrollbars take room and carry arrows there, where a Mac's lie over the page: thin ones, in the page's colour. */
+@layer base {
+  :root:is([data-os="linux"], [data-os="windows"]) {
+    scrollbar-color: color-mix(in oklab, var(--text) 24%, transparent) transparent;
+  }
+  :where(:root:is([data-os="linux"], [data-os="windows"]) *) {
+    scrollbar-width: thin;
+  }
 }
 
 /*

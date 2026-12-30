@@ -1,4 +1,5 @@
 import * as React from "react";
+import { IS_MAC, joinKeys, orderedKeys } from "@/lib/os";
 import { cn } from "@/lib/utils";
 import { Icon, isIconName, type IconName } from "./icon";
 
@@ -33,9 +34,10 @@ export function MenuRowIcon({ icon, className }: { icon: IconName | React.ReactE
   );
 }
 
-/** Splits "⌘⇧K" into keys; an array is taken as given. */
+/** Splits "⌘⇧K" (or "Ctrl+Shift+K") into keys; an array is taken as given. */
 export const shortcutKeys = (s: string | ReadonlyArray<string>): ReadonlyArray<string> => {
-  if (typeof s !== "string") return s;
+  if (typeof s !== "string") return orderedKeys(s);
+  if (!IS_MAC) return s.split(/(?<=.)\+(?=.)/u);
   const mods = /^[⌘⇧⌥⌃]*/u.exec(s)?.[0] ?? "";
   const rest = s.slice(mods.length);
   return [...mods, ...(rest === "" ? [] : [rest])];
@@ -45,7 +47,7 @@ export const shortcutKeys = (s: string | ReadonlyArray<string>): ReadonlyArray<s
 export function MenuShortcutKeys({ keys, className }: { keys: string | ReadonlyArray<string>; className?: string }) {
   const list = shortcutKeys(keys);
   return (
-    <span data-slot="menu-shortcut" aria-label={list.join("")} className={cn("ml-auto inline-flex shrink-0 items-center gap-0.5 pl-3", className)}>
+    <span data-slot="menu-shortcut" aria-label={joinKeys(list)} className={cn("ml-auto inline-flex shrink-0 items-center gap-0.5 pl-3", className)}>
       {list.map((k, i) => (
         <kbd
           key={`${k}-${i}`}

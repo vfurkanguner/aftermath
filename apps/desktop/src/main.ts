@@ -12,7 +12,7 @@ import { drawPage, printPage } from "./print.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { createShellWindow, e2eHidden, isAppPage, installEngineActions, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL, SHOW_MAIN_WINDOW_CHANNEL } from "./ipc.js";
-import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { appFolders, LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
@@ -429,7 +429,7 @@ const restartEngine = async (): Promise<void> => {
 
 /** The engine page's Show log: the server's log file, or its folder before there is one. */
 const showServerLog = async (): Promise<void> => {
-  const dir = path.join(app.getPath("home"), "Library", "Logs", "Aftermath");
+  const dir = path.join(appFolders(process.platform, process.env, app.getPath("home"), path.join).logs, "Aftermath");
   if ((await shell.openPath(path.join(dir, "server.log"))) !== "") await shell.openPath(dir);
 };
 installEngineActions((action) => void (action === "restart" ? restartEngine() : showServerLog()));
@@ -485,9 +485,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // macOS: closing the window keeps the app (and its server, agents and terminals) in the menu bar,
-  // or in the Dock when it has no menu bar item. Elsewhere, and for hidden E2E apps, closing quits.
+  // or in the Dock when it has no menu bar item. Linux and Windows have no Dock: without the tray item
+  // closing quits, as it does for hidden E2E apps.
   app.on("window-all-closed", () => {
-    if (background.allowed) background.syncDock();
+    if (background.staysWithoutWindow()) background.syncDock();
     else app.quit();
   });
   // macOS `aftermath://` links (the Info.plist's CFBundleURLTypes): `aftermath://signed-in` after a

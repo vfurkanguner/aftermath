@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite-plus";
+import { osWords } from "../../scripts/os-words.mjs";
 
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
@@ -24,6 +25,7 @@ export default defineConfig({
     __AFTERMATH_BUILT_AT__: JSON.stringify(new Date().toISOString()),
     __AFTERMATH_AUTH_URL__:JSON.stringify(process.env.AFTERMATH_AUTH_URL ?? ""),
   },
+  plugins: [osWords()],
   build: {
     ssr: true,
     target: "node22",

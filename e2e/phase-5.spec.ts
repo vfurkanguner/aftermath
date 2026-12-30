@@ -820,13 +820,15 @@ test("terminal-no-io-logged", async () => {
 test("terminal-shell-fallback", async () => {
   const { page } = await setup({ env: { SHELL: "/nonexistent/sh" } });
   const { panel } = await openTerminal(page);
-  await run(panel, 'echo "SH:$0"; [[ -o login ]] && echo LOGIN:yes');
+  // zsh names the option, bash has a flag for it.
+  await run(panel, 'echo "SH:$0"; { [[ -o login ]] || shopt -q login_shell; } 2>/dev/null && echo LOGIN:yes');
   await expect.poll(async () => (await termLines(panel)).find((l) => /^SH:\S+$/.test(l)) ?? null, { timeout: UI_TIMEOUT_MS }).not.toBeNull();
   const line = (await termLines(panel)).find((l) => /^SH:\S+$/.test(l))!;
   const shell = (await terminals(page))[0]!.shell;
-  expect(shell).toBe("zsh");
-  // The fallback is `/bin/zsh -l`: a login shell by its flag, so `$0` is its path, not `-zsh`.
-  expect(line).toBe("SH:/bin/zsh");
+  const fallback = process.platform === "darwin" ? "zsh" : "bash";
+  expect(shell).toBe(fallback);
+  // The fallback is `/bin/zsh -l` (bash on Linux): a login shell by its flag, so `$0` is its path, not `-zsh`.
+  expect(line).toBe(`SH:/bin/${fallback}`);
   await waitForLine(panel, "LOGIN:yes");
   await screenshot(page, "terminal-shell-fallback", "zsh");
   evidence("terminal-shell-fallback", { line, shell, loginShell: true });
@@ -890,7 +892,8 @@ test("terminal-input-exactly-once", async () => {
           const ev = await s5.attach(terminalId, 500);
           const r = ev.find((e) => e.type === "replay");
           ring = r !== undefined && r.type === "replay" ? r.data : "";
-          return ring.includes("\nONCE-END");
+          // bash writes a mode change and a return between the command's line and its output.
+          return /[\r\n]ONCE-END/.test(ring);
         },
         { timeout: UI_TIMEOUT_MS },
       )
@@ -917,7 +920,8 @@ test("terminal-paste-order-and-busy", async () => {
   const out = join(r, "pasted.txt");
   // No echo: the shell takes the bytes as typed; cat writes them to a file the test reads.
   await run(panel, "stty -echo; cat > pasted.txt; stty echo; echo PASTE-DONE");
-  await sleep(300);
+  // bash turns its bracketed paste off as the command starts; the view has to have read that.
+  await sleep(1_500);
   await page.keyboard.type("typed-before\n");
   const block = Array.from({ length: PASTE_LINES }, (_, i) => PASTE_LINE(i)).join("\n") + "\n";
   const pasteBytes = Buffer.byteLength(block);

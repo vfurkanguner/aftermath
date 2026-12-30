@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, defineConfig } from "vite-plus";
+import { osWords } from "../../scripts/os-words.mjs";
 
 /**
  * The vendored `emulator_controller.proto` is inlined into the bundle (`?raw`); its Apache-2.0
@@ -127,7 +128,7 @@ const buildVersion = {
 };
 
 export default defineConfig({
-  plugins: [buildVersion, protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
+  plugins: [osWords(), buildVersion, protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
   build: {
     ssr: true,
     target: "node22",

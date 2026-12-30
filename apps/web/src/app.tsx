@@ -109,7 +109,7 @@ export function App() {
         */}
         <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
           {/* The top bar drags the window; on a host, its "{n} connected: {names}" chip (remote access). */}
-          <div data-testid="title-strip" className="drag-region flex h-(--top-bar-height) shrink-0 items-center justify-end pr-24">
+          <div data-testid="title-strip" className="drag-region flex h-(--top-bar-height) shrink-0 items-center justify-end pr-(--title-strip-end)">
             <RemoteChip />
           </div>
           <div className="flex min-h-0 flex-1">

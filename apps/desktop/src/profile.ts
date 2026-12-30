@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readlinkSync, realpathSync, renameSync } from
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import {
+  appFolders,
   canonicalDir,
   DATA_DIR_NAME,
   DB_FILE,
@@ -31,7 +32,7 @@ const PATHS = {
 const RACE_ERRNOS = new Set(["EEXIST", "ENOENT", "ENOTEMPTY"]);
 
 const applicationSupport = (home: string): string =>
-  path.join(home, "Library", "Application Support");
+  appFolders(process.platform, process.env, home, path.join).data;
 
 const errnoOf = (cause: unknown): string | undefined =>
   typeof cause === "object" && cause !== null && "code" in cause

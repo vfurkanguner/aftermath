@@ -104,6 +104,7 @@ const childEnv = (version: string): Record<string, string> => {
  */
 const appLaunchEnv = (): Record<string, string> => {
   if (!app.isPackaged) return {};
+  if (process.platform !== "darwin") return { AFTERMATH_APP_BUNDLE: process.env.APPIMAGE || process.execPath, AFTERMATH_APP_PID: String(process.pid) };
   // …/Aftermath.app/Contents/MacOS/Aftermath → …/Aftermath.app
   const bundle = path.resolve(process.execPath, "../../..");
   return { AFTERMATH_APP_BUNDLE: bundle, AFTERMATH_APP_PID: String(process.pid) };

@@ -37,6 +37,15 @@ describe("version compare", () => {
 });
 
 describe("pickRelease", () => {
+  test("off macOS: a release with that system's file counts, and is only announced", () => {
+    const linux = release("0.3.0");
+    const assets = [{ name: "Aftermath-0.3.0-x86_64.AppImage", browser_download_url: "https://example.com/a", size: 1 }];
+    const only = { ...linux, assets } as typeof linux;
+    expect(pickRelease([only], "0.2.0")).toBeNull();
+    expect(pickRelease([only], "0.2.0", new Set(), false)?.version).toBe("0.3.0");
+    expect(pickRelease([{ ...linux, assets: [] } as typeof linux], "0.2.0", new Set(), false)).toBeNull();
+  });
+
   test("the newest published release newer than the running app", () => {
     const picked = pickRelease([release("0.2.0"), release("0.3.0"), release("0.1.0")], "0.1.0");
     expect(picked).toEqual({

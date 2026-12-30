@@ -30,6 +30,9 @@ const RUNS: ReadonlySet<string> = new Set([
   "fileloc", "inetloc", "webloc", "url",
   // Location files that connect to a server, and disk images that mount (and may autorun a window).
   "afploc", "ftploc", "smbloc", "nfsloc", "vncloc", "atloc",
+  // What a Linux or a Windows desktop would install or start.
+  "desktop", "appimage", "run", "deb", "rpm", "flatpak", "flatpakref", "snap",
+  "exe", "msi", "msix", "bat", "cmd", "com", "scr", "ps1", "vbs", "vbe", "wsf", "hta", "reg", "lnk",
   "dmg", "sparseimage", "sparsebundle", "iso", "cdr",
   // Pages the default browser would load from file:// and run the scripts of.
   "html", "htm", "xhtml", "shtml", "svg", "svgz", "webarchive", "mht", "mhtml",

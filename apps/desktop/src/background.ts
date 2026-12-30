@@ -1,9 +1,12 @@
 import { existsSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { type BackgroundState, NOTHING_RUNNING, type SHELL_TO_SERVER } from "@aftermath/contracts";
 import { app, BrowserWindow, dialog, powerMonitor } from "electron";
 import { APP_NAME, buildTrayModel, confirmQuitText, decideQuit, KEEPS_RUNNING_NOTICE, runningTotal, type TrayAction, type TrayIcon, type TrayModel } from "./tray-model.js";
 import { createTray, safeAction, type TrayItem } from "./tray.js";
+import { LOGIN_FLAG, setLinuxAutostart } from "./autostart.js";
+import { IS_MAC } from "./os.js";
 import { e2eHidden } from "./window.js";
 
 /*
@@ -11,6 +14,9 @@ import { e2eHidden } from "./window.js";
  * icon), and ⌘Q always does the same instead of quitting, whether or not anything runs: only the
  * menu bar's Quit ends the app. Without the item (switched off, or macOS gave none) both are as they
  * were: the app stays in the Dock, and quitting quits.
+ *
+ * Linux and Windows have a tray for the menu bar and no Dock: there, without the item, closing the
+ * last window quits, and closing it with the item says once where the app went.
  *
  * A hidden E2E app never touches the menu bar, the Dock or the login items: what they would show is
  * recorded on `globalThis.__aftermathTray`, and the app lives on without a window only when its
@@ -20,6 +26,7 @@ import { e2eHidden } from "./window.js";
 const TEST_ENV = "AFTERMATH_TEST_BACKGROUND";
 const NOTICE_FILE = "background-notice-shown";
 const NOTICE_ID = "background-notice";
+
 /** A quit this soon after macOS announced a logout or shutdown is part of it (the owner may cancel one). */
 const SHUTDOWN_MS = 2 * 60_000;
 /** macOS ignores hiding the Dock icon right after it was shown: checked again after this. */
@@ -54,7 +61,7 @@ export interface BackgroundDeps {
 }
 
 export interface Background {
-  /** macOS, and not a hidden E2E app: closing every window does not end the app. */
+  /** Not a hidden E2E app: closing every window need not end the app. */
   readonly allowed: boolean;
   onState(state: BackgroundState): void;
   /** The update's swap script is about to quit the app, or gave up. */
@@ -65,6 +72,8 @@ export interface Background {
   onServerRestarted(): void;
   /** `before-quit`: true when the app stays, in the background (the quit must then be prevented). */
   keepOnQuit(): boolean;
+  /** The last window closed: whether the app lives on (on a Mac always, elsewhere only in the tray). */
+  staysWithoutWindow(): boolean;
   /** The Dock icon as it should be now; call when a window opened or the last one closed. */
   syncDock(): void;
   /** After ready: signals, and logout or shutdown, really quit. */
@@ -77,7 +86,7 @@ export interface Background {
 
 export const installBackground = (deps: BackgroundDeps): Background => {
   const hidden = e2eHidden();
-  const allowed = process.platform === "darwin" && (!hidden || process.env[TEST_ENV] === "on");
+  const allowed = !hidden || process.env[TEST_ENV] === "on";
   let state: BackgroundState | null = null;
   let trayShown = false;
   let updating = false;
@@ -174,7 +183,8 @@ export const installBackground = (deps: BackgroundDeps): Background => {
   const setLoginItem = (on: boolean): void => {
     openAtLogin = on;
     if (hidden || !app.isPackaged) return;
-    app.setLoginItemSettings({ openAtLogin: on });
+    if (process.platform === "linux") setLinuxAutostart(on, os.homedir(), process.env, process.execPath);
+    else app.setLoginItemSettings({ openAtLogin: on, ...(IS_MAC ? {} : { args: [LOGIN_FLAG] }) });
   };
 
   const noticeOnce = (): void => {
@@ -191,9 +201,9 @@ export const installBackground = (deps: BackgroundDeps): Background => {
   const onState = (next: BackgroundState): void => {
     // Only a change of the switch reaches macOS, so an owner who removed the login item in System
     // Settings does not get it back at the next launch.
-    if (process.platform === "darwin" && state !== null && state.prefs.openAtLogin !== next.prefs.openAtLogin) setLoginItem(next.prefs.openAtLogin);
+    if (state !== null && state.prefs.openAtLogin !== next.prefs.openAtLogin) setLoginItem(next.prefs.openAtLogin);
     state = next;
-    if (process.platform === "darwin") trayShown = tray.show(next.prefs.showInMenuBar ? buildTrayModel(next) : null);
+    trayShown = tray.show(next.prefs.showInMenuBar ? buildTrayModel(next) : null);
     firstState();
     syncDock();
   };
@@ -222,6 +232,12 @@ export const installBackground = (deps: BackgroundDeps): Background => {
       noticeOnce();
       return true;
     },
+    staysWithoutWindow: () => {
+      if (!allowed || IS_MAC) return allowed;
+      if (!trayShown || quitting) return false;
+      noticeOnce();
+      return true;
+    },
     syncDock,
     watchExits: () => {
       if (!allowed) return;
@@ -231,7 +247,7 @@ export const installBackground = (deps: BackgroundDeps): Background => {
       for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, quit);
     },
     openedAtLogin: () => {
-      loginStart = allowed && !hidden && app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin;
+      loginStart = allowed && !hidden && app.isPackaged && (IS_MAC ? app.getLoginItemSettings().wasOpenedAtLogin : process.argv.includes(LOGIN_FLAG));
       if (loginStart) syncDock();
       return loginStart;
     },

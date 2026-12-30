@@ -179,10 +179,11 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
       if (candidate !== null && badVersions().has(candidate.version)) candidate = null;
     } else {
       const prevVersion = candidate?.version ?? null;
-      candidate = pickRelease(releases, deps.version, badVersions());
+      candidate = pickRelease(releases, deps.version, badVersions(), deps.launch.selfUpdate);
       if (candidate !== null && candidate.version !== prevVersion) deps.log(`release update: v${candidate.version} available`);
     }
     if (candidate === null) return set({ state: "idle", checkedAt });
+    if (!deps.launch.selfUpdate) return set({ state: "available", version: candidate.version, checkedAt, byHand: true });
     // A download that failed stays failed until the owner tries again (or a newer release comes).
     if (view.state === "failed" && view.version === candidate.version) return set({ ...view, checkedAt });
     await set({ state: "available", version: candidate.version, checkedAt, ...(downloaded?.version === candidate.version ? { downloaded: true } : {}) });
@@ -282,7 +283,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     if (installing || swapping || stopped) return;
     if (checking !== null) await checking;
     const c = candidate;
-    if (c === null || downloaded?.version === c.version) return;
+    if (c === null || !deps.launch.selfUpdate || downloaded?.version === c.version) return;
     installing = true;
     try {
       await fetchVerified(c);

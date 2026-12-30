@@ -209,7 +209,7 @@ export class TerminalService extends Context.Service<TerminalService, TerminalSe
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.trunc(value)));
 
-/** node-pty's `spawn-helper` for this platform, resolved from node-pty's own folder. */
+/** node-pty's `spawn-helper` (macOS only: elsewhere it forks by itself), resolved from its own folder. */
 let helperPathCache: string | null | undefined;
 const helperPath = (): string | null => {
   if (helperPathCache !== undefined) return helperPathCache;
@@ -444,6 +444,8 @@ export const terminalServiceLayer = (
         if (liveCount() >= TERMINAL_MAX_OPEN) {
           return yield* new TerminalUnavailable({ reason: "limit" });
         }
+        // Only macOS starts a PTY through the helper; elsewhere node-pty forks by itself.
+        if (process.platform !== "darwin") return;
         const helper = helperPath();
         const helperOk =
           helper !== null &&

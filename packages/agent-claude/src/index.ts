@@ -194,9 +194,10 @@ const logSessionKept = (threadId: string, why: string): void =>
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const TEST_API_NOT_LOOPBACK_MESSAGE = "The test API URL is not a loopback address";
 
-/** The SDK's platform package holding the native CLI: arm64 macOS is the one packaged target. */
-const CLAUDE_PLATFORM = { platform: "darwin", arch: "arm64" } as const;
-const CLAUDE_PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
+/** The SDK's platform package holding the native CLI, on the systems Aftermath is packaged for. */
+const PACKAGED_FOR = new Set(["darwin-arm64", "linux-x64", "linux-arm64"]);
+const CLAUDE_PLATFORM = `${process.platform}-${process.arch}`;
+const CLAUDE_PLATFORM_PACKAGE = `@anthropic-ai/claude-agent-sdk-${CLAUDE_PLATFORM}`;
 const CLAUDE_BINARY_NAME = "claude";
 const ASAR_SEGMENT = `${sep}app.asar${sep}`;
 const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
@@ -243,9 +244,7 @@ const bundledClaudeVersion = (): string | null => {
 let claudePath: string | undefined;
 export const bundledClaudePath = (): string | undefined => {
   if (claudePath !== undefined) return claudePath;
-  if (process.platform !== CLAUDE_PLATFORM.platform || process.arch !== CLAUDE_PLATFORM.arch) {
-    return undefined;
-  }
+  if (!PACKAGED_FOR.has(CLAUDE_PLATFORM)) return undefined;
   claudePath = findClaudeExecutable();
   return claudePath;
 };

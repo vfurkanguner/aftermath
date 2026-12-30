@@ -1,3 +1,4 @@
+import { IS_MAC } from "@/lib/os";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -67,6 +68,9 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   outside: { label: "Outside agents", icon: "agent", localOnly: true },
 };
 
+/** Apple's speech recogniser, and the helper app that uses other Mac apps. */
+const MAC_ONLY: ReadonlySet<SettingsTabId> = new Set(["voice", "computer"]);
+
 const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
 const PANEL_DOM_ID = "settings-tabpanel";
 
@@ -80,7 +84,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
   // A host's window shows the host's shared settings only: accounts, sign-in, remote access and
   // pairing, this Mac's microphone and its sleep are host-only.
   const remote = isRemoteWindow();
-  const tabs = SETTINGS_TABS.filter((t) => (remote ? !TAB_META[t].localOnly : TAB_META[t].hostOnly !== true || t === requested));
+  const tabs = SETTINGS_TABS.filter((t) => (IS_MAC || !MAC_ONLY.has(t)) && (remote ? !TAB_META[t].localOnly : TAB_META[t].hostOnly !== true || t === requested));
   const tab = tabs.includes(requested) ? requested : "general";
   const ready = settings !== null && (remote || accounts !== null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -112,8 +116,8 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         <>
           {remote ? null : <UpdateRequiredNote policy={settings.policy} />}
           <NotificationsSection notify={settings.notify} />
-          {/* AFT-657: this Mac's menu bar, and only in the Mac app. */}
-          {remote || window.aftermathShell === undefined || !navigator.platform.startsWith("Mac") ? null : <BackgroundSection background={settings.background} />}
+          {/* AFT-657: this Mac's menu bar (elsewhere the tray), and only in the desktop app. */}
+          {remote || window.aftermathShell === undefined ? null : <BackgroundSection background={settings.background} />}
           {/* The host's upload caps: set on the host itself. */}
           {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
           {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
