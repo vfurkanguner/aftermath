@@ -7,6 +7,7 @@ import {
   REMOTE_ACCESS,
   type SearchResult,
   type TerminalInfo,
+  type Thread,
   type UsageSummary,
   type UsageTotals,
   type Workspace,
@@ -49,12 +50,13 @@ export const workspaceFor = (w: Workspace, g: Grants, accountId: string): Worksp
   projects: w.projects
     .filter((p) => g.has(p.project.id))
     .map((p) => {
-      const hidden = new Set(p.threads.filter((t) => t.private === true && t.startedBy?.accountId !== accountId).map((t) => t.id));
-      if (hidden.size === 0) return p;
+      const hidden = new Set(p.threads.filter((t) => t.private === true && t.startedBy?.accountId !== accountId && t.people?.includes(accountId) !== true).map((t) => t.id));
       return {
         ...p,
         threads: p.threads
           .filter((t) => !hidden.has(t.id))
+          // Who else a bot is shared with is its owner's to see.
+          .map(({ people: _people, ...t }): Thread => t)
           .map((t) => (t.parentThreadId !== null && hidden.has(t.parentThreadId) ? { ...t, parentThreadId: null } : t)),
       };
     }),

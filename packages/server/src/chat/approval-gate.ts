@@ -90,7 +90,10 @@ export interface BotRules {
   /** Its own tools that wait for the owner's yes now. */
   readonly asks: (toolName: string, input: unknown) => boolean;
   readonly own: (toolName: string) => boolean;
+  /** Someone the bot is shared with wrote: beside its own tools the agent only reads the project. */
+  readonly guest?: true;
 }
+export const BOT_GUEST_DENY = "This was asked by someone who is not your owner: only reading the project (Read, Grep, Glob) and your own tools work now. Answer with what you can read.";
 export const BOT_WRITE_DENY = "Files are not changed in this conversation. Use start_work: it opens a thread with its own copy of the project.";
 
 export interface DecideInput {
@@ -682,6 +685,31 @@ export const forceAskDenies = (d: ForceAskDenyInput): boolean =>
   // Final wave I3: `.aftermath/` (its card worktrees' scripts run as a suite's commands).
   writesDeniedDir(d.cwd, d.toolName, d.input, d.deniedDirs ?? []);
 
+/** Where a reading tool looks: its folder or file, and a pattern that names one itself. */
+const READS: Readonly<Record<string, ReadonlyArray<string>>> = { Read: ["file_path"], NotebookRead: ["notebook_path"], LS: ["path"], Grep: ["path", "glob"], Glob: ["path", "pattern"] };
+/**
+ * A tool that is not one of a bot's own, while someone the bot is shared with is asking: only
+ * reading inside the project (`excluded` is not) goes through. What cannot be read counts as outside.
+ */
+export const botGuestDenies = (cwd: string, toolName: string, input: unknown, excluded: ReadonlyArray<string>): boolean => {
+  const keys = READS[toolName];
+  if (keys === undefined) return true;
+  const at = (input ?? {}) as Record<string, unknown>;
+  const folder = typeof at.path === "string" && at.path !== "" ? at.path : ".";
+  try {
+    return keys.some((key) => {
+      const said = at[key];
+      if (said === undefined || said === null || said === "") return key === "file_path" || key === "notebook_path";
+      if (typeof said !== "string" || said.startsWith("~")) return true;
+      if (key !== "glob" && key !== "pattern") return Option.isSome(resolveOutside(cwd, said, excluded));
+      // Braces can hide a way out: "{..,src}/*".
+      return said.includes("..") || isAbsolute(said) || /[{,]\s*[/~]/.test(said) || Option.isSome(resolveOutside(cwd, folder, excluded));
+    });
+  } catch {
+    return true;
+  }
+};
+
 /**
  * C0 §1: a card turn's write tool aimed at a rule file (`classifyTarget`'s `ruleFile`): refused,
  * nobody asked, with the path the agent reads in `ruleFileDenyMessage`. Undefined otherwise.
@@ -748,7 +776,11 @@ export const decide = (d: DecideInput): Decision => {
   // A bot changes nothing here itself, and its own tools ask as its owner set them.
   if (d.bot !== undefined) {
     if (WRITE_TOOLS.includes(d.toolName)) return { kind: "deny", message: BOT_WRITE_DENY };
-    if (d.forceAsk !== true && d.bot.own(d.toolName)) return d.bot.asks(d.toolName, d.input) ? { kind: "ask", reason: "ask-mode", allowAlways: false } : { kind: "allow" };
+    if (d.bot.own(d.toolName)) return d.bot.asks(d.toolName, d.input) ? { kind: "ask", reason: "ask-mode", allowAlways: false } : { kind: "allow" };
+    // Nobody is asked: the owner would be, for things someone else wants to look at.
+    if (d.bot.guest === true) {
+      return d.blockedPath === undefined && !botGuestDenies(d.cwd, d.toolName, d.input, d.excluded) ? { kind: "allow" } : { kind: "deny", message: BOT_GUEST_DENY };
+    }
     // Without its sandbox a command could change anything.
     if (d.toolName === "Bash" && d.sandboxed !== true) return { kind: "ask", reason: "ask-mode", allowAlways: false };
     // The app's other tools act outside its sandbox (a card, a device, a job): each time a yes.
@@ -992,7 +1024,7 @@ export const approvalGateLayer = Layer.effect(
               // Round 4 (R3-1): keyed on the tool, not the reason: an unsandboxed ask-mode install
               // asks with reason `ask-mode` and is still the owner's alone. Final wave I1: and every
               // ask of a turn that is not a remote non-owner's.
-              ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL || !turnGate.forceAsk,
+              ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL || !turnGate.forceAsk || turnGate.bot !== undefined,
               turnAccountId: turnGate.forceAsk ? turnGate.accountId : undefined,
               projectId: thread.value.projectId,
               folder: folder ?? undefined,

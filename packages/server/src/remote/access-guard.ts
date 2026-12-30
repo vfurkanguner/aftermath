@@ -3,6 +3,8 @@ import {
   AccessRemoved,
   type AccessClass,
   APP_SCOPE,
+  BOT_READ_TAGS,
+  BOT_TALK_TAGS,
   guestMayCall,
   NotFound,
   OWN_UPLOAD_TAGS,
@@ -18,7 +20,7 @@ import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
 import { isBackgroundCall, recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
-import { isHiddenFrom } from "../db/remote-grants.js";
+import { botAccess, isHiddenFrom } from "../db/remote-grants.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
 export { Caller, type CallerValue, currentGuest, currentRemote, guestCallerOf, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
@@ -178,7 +180,12 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
             // permission this RPC needs (reading, writing or managing the board); one that does not
             // answers the same way.
             const { threadId } = resolution;
-            const inProject = registry.isGranted(remote.accountId, false, projectId, projectPermissionFor(tag));
+            // A bot's conversation is for those the bot is shared with: they read it and talk in it,
+            // whatever else they may do in the project, and nothing more.
+            const can = resolution.threadId === undefined ? undefined : yield* Effect.provideService(botAccess(remote.accountId, resolution.threadId), SqlClient.SqlClient, sql);
+            const talks = can !== undefined && can !== null && BOT_TALK_TAGS.has(tag);
+            if (can !== undefined && !talks && (can === null || !BOT_READ_TAGS.has(tag))) return yield* Effect.fail(new NotFound({ what: "thread", id: resolution.threadId! }));
+            const inProject = registry.isGranted(remote.accountId, false, projectId, talks ? "project.read" : projectPermissionFor(tag));
             const inCheck = inProject.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
             if (threadId === undefined) return yield* run(projectId, inCheck, inProject);
             // A thread no longer shared answers as a missing thread, also when the payload names its

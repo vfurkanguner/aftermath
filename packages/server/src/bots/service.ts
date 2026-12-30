@@ -12,6 +12,8 @@ import {
   BOT_SHAPES,
   BOT_TOOLS,
   type BotAsks,
+  type BotCan,
+  type BotCandidate,
   type BotCause,
   BotFailed,
   type BotItem,
@@ -38,6 +40,7 @@ import type { BotRules } from "../chat/approval-gate.js";
 import type { ChatServiceShape, ThreadActivity, TurnPromptProvider, TurnToolsProvider } from "../chat/chat-service.js";
 import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
+import { accountNames, botAccess } from "../db/remote-grants.js";
 import * as Threads from "../db/threads.js";
 import { ok, refused } from "../panel/tool-input.js";
 import type { BotStarted, SchedulerShape } from "../scheduled/scheduler.js";
@@ -99,7 +102,10 @@ export interface BotsShape {
   readonly answerMemory: (botId: string, memoryId: string, keep: boolean) => Done;
   readonly usage: (botId: string, timezone: string) => Done<ReadonlyArray<BotUsageDay>>;
   readonly remove: (botId: string) => Done<void>;
-  readonly rules: (threadId: string) => Effect.Effect<BotRules | null>;
+  readonly people: (botId: string) => Done<ReadonlyArray<BotCandidate>>;
+  readonly setPerson: (botId: string, accountId: string, can: BotCan | null) => Done;
+  /** `guest`: the account that wrote, when it is not the owner's. */
+  readonly rules: (threadId: string, guest: string | null) => Effect.Effect<BotRules | null>;
   readonly turnTools: TurnToolsProvider;
   readonly turnPrompt: TurnPromptProvider;
   /** Follows the turns; once at boot. */
@@ -111,7 +117,7 @@ export interface BotsDeps {
   readonly db: Context.Context<SqlClient.SqlClient>;
   readonly now: () => number;
   readonly gh?: Gh;
-  readonly chat: Pick<ChatServiceShape, "createThreadInternal" | "sendBot" | "sendScheduled" | "renameThread" | "deleteThread" | "interruptTurn"> & { readonly activity: Stream.Stream<ThreadActivity> };
+  readonly chat: Pick<ChatServiceShape, "createThreadInternal" | "workspaceChanged" | "sendBot" | "sendScheduled" | "renameThread" | "deleteThread" | "interruptTurn"> & { readonly activity: Stream.Stream<ThreadActivity> };
   readonly openWork: (p: CreateWorktreeChat) => Effect.Effect<Thread, unknown>;
   readonly scheduler: Pick<SchedulerShape, "saveForBot" | "setBotHooks" | "setEnabled" | "remove" | "tick">;
   readonly sources: (projectId: string) => Effect.Effect<EventSources, unknown>;
@@ -142,6 +148,14 @@ const ASKS_OF: ReadonlyMap<string, keyof BotAsks> = new Map([
   [botTool(BOT_TOOLS.close), "issues"],
   [botTool(BOT_TOOLS.comment), "people"],
 ]);
+
+/** Everything of its own that changes something outside its conversation. */
+const CHANGES: ReadonlySet<string> = new Set([...ASKS_OF.keys(), botTool(BOT_TOOLS.handOver)]);
+/** Someone who is not the owner wrote the turn's message. `can` null: the bot is not shared with them. */
+interface Guest {
+  readonly name: string;
+  readonly can: BotCan | null;
+}
 
 export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
   Effect.gen(function* () {
@@ -294,7 +308,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           return yield* why === null ? setup(bot, { step: "tried", tried: { text: said, items: turn.items, ms: Math.max(0, deps.now() - turn.startedAt) } }) : setup(bot, { problem: why });
         }
         const line = why ?? turn?.done ?? Prompt.lineFrom(said);
-        if (line !== "") yield* Store.addLog(bot.id, { at: deps.now(), about: turn?.about ?? "your owner wrote", line, said: flat(why ?? (turn?.done === undefined ? said : `${turn.done}. ${said}`)).slice(0, 400) }).pipe(withDb);
+        if (line !== "") yield* Store.addLog(bot.id, { at: deps.now(), about: turn?.about ?? `${known.get(a.threadId)?.guest?.name ?? "your owner"} wrote`, line, said: flat(why ?? (turn?.done === undefined ? said : `${turn.done}. ${said}`)).slice(0, 400) }).pipe(withDb);
         yield* told;
       });
 
@@ -317,7 +331,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const mates = (bot: Pick<Store.BotRow, "id" | "projectId">) =>
       Store.list().pipe(withDb, Effect.map((all) => all.filter((b) => b.id !== bot.id && b.projectId === bot.projectId && b.on && b.name !== "")));
     /** By thread, read as its turn starts: `rules` is asked for before the tools are. */
-    const known = new Map<string, { readonly bot: Store.BotRow; readonly mates: ReadonlyArray<Store.BotRow> }>();
+    const known = new Map<string, { readonly bot: Store.BotRow; readonly mates: ReadonlyArray<Store.BotRow>; readonly guest: Guest | null }>();
 
     const handOver = (bot: Store.BotRow, chain: ReadonlyArray<string>, to: string, title: string, task: string) =>
       Effect.gen(function* () {
@@ -332,13 +346,15 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     const turnTools: TurnToolsProvider = ({ threadId, caller }) => {
       const at = known.get(threadId);
-      if (at === undefined || caller === "remote-non-owner") return [];
+      const { guest } = at ?? {};
+      // Someone it is not shared with (any more) gets none of its tools.
+      if (at === undefined || (caller === "remote-non-owner" && guest?.can == null)) return [];
       const { bot } = at;
       const turn = turns.get(threadId);
       const inRepo = <A>(f: (cwd: string) => Effect.Effect<A>) => folder(bot.projectId).pipe(Effect.flatMap(f));
       return [
         botToolServer({
-          mode: turn?.kind === "plan" ? "plan" : turn?.kind === "try" ? "try" : "work",
+          mode: turn?.kind === "plan" ? "plan" : turn?.kind === "try" ? "try" : guest?.can === "ask" ? "answer" : "work",
           plan: (plan) => void (turn === undefined || (turn.plan = plan)),
           shown: (items) => void (turn === undefined || (turn.items = items)),
           done: (words) => void (turn === undefined || (turn.done = flat(words).slice(0, 60))),
@@ -353,7 +369,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
               const kept = memory.filter((m) => !m.proposed);
               const ids = replaces.flatMap((r) => kept.filter((m) => r !== "" && m.id.startsWith(r)).map((m) => m.id));
               if (kept.length - ids.length >= BOT_MEMORY_MAX) return refused(`It is full. Name in "replaces" what this takes the place of.`);
-              yield* Store.addMemory(bot.id, { text: said, who: bot.name, at: deps.now(), proposed: true, replaces: ids }).pipe(withDb);
+              yield* Store.addMemory(bot.id, { text: said, who: guest?.name || bot.name, at: deps.now(), proposed: true, replaces: ids }).pipe(withDb);
               yield* told;
               return ok("The owner is asked. It is not kept until they say yes.");
             }),
@@ -378,18 +394,32 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         if (bot === null) return {};
         const others = yield* mates(bot);
         if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.SETUP_PROMPT, disallowedTools: NOT_ITS };
-        return { systemPromptAppend: Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others), disallowedTools: NOT_ITS };
+        const guest = known.get(threadId)?.guest;
+        const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others);
+        return { systemPromptAppend: guest == null ? about : `${about}\n\n${Prompt.guestPrompt(guest.name, guest.can ?? "ask")}`, disallowedTools: NOT_ITS };
       });
-    const rules: BotsShape["rules"] = (threadId) =>
+    const guestOf = (threadId: string, accountId: string): Effect.Effect<Guest> =>
+      Effect.gen(function* () {
+        const names = yield* accountNames([accountId]);
+        return { name: names.get(accountId) || "Someone", can: (yield* botAccess(accountId, threadId)) ?? null };
+      }).pipe(withDb);
+    const rules: BotsShape["rules"] = (threadId, asking) =>
       Store.ofThread(threadId).pipe(
         withDb,
-        Effect.tap((bot) => (bot === null ? Effect.void : mates(bot).pipe(Effect.map((others) => void known.set(threadId, { bot, mates: others }))))),
+        Effect.tap((bot) =>
+          bot === null
+            ? Effect.void
+            : Effect.all([mates(bot), asking === null ? Effect.succeed(null) : guestOf(threadId, asking)]).pipe(Effect.map(([others, guest]) => void known.set(threadId, { bot, mates: others, guest }))),
+        ),
         Effect.map((bot): BotRules | null =>
           bot === null
             ? null
             : {
+                ...(asking === null ? {} : { guest: true as const }),
                 own: (tool) => tool.startsWith(botTool("")),
                 asks: (tool) => {
+                  // For someone else, whatever changes something waits for the owner.
+                  if (asking !== null) return CHANGES.has(tool);
                   const ask = ASKS_OF.get(tool);
                   // A try's tools change nothing: nobody is asked.
                   return ask !== undefined && turns.get(threadId)?.kind !== "try" && bot.asks[ask];
@@ -397,7 +427,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
               },
         ),
         // Fail closed: a bot's thread whose rules cannot be read asks for everything of its own.
-        Effect.catchCause(() => Effect.succeed<BotRules>({ own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), asks: () => true })),
+        Effect.catchCause(() => Effect.succeed<BotRules>({ ...(asking === null ? {} : { guest: true as const }), own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), asks: () => true })),
       );
 
     // ── What starts it ────────────────────────────────────────────────────────────────────
@@ -577,6 +607,16 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             const left = memory.filter((x) => !x.proposed && !m.replaces.includes(x.id)).length;
             if (left >= BOT_MEMORY_MAX) return yield* failed("full", `It remembers ${BOT_MEMORY_MAX} things at most. Forget one first.`);
             yield* Store.keepMemory(id, m).pipe(withDb);
+          }),
+        ),
+      people: (id) => need(id).pipe(Effect.flatMap((bot) => Store.candidates(bot).pipe(withDb))),
+      setPerson: (id, accountId, can) =>
+        change(id, (bot) =>
+          Effect.gen(function* () {
+            if (can !== null && !(yield* Store.candidates(bot).pipe(withDb)).some((p) => p.accountId === accountId)) return yield* failed("not-found");
+            if (can !== null) yield* inStep(bot, "hello", "done");
+            yield* Store.setPerson(id, accountId, can, deps.now()).pipe(withDb);
+            yield* deps.chat.workspaceChanged;
           }),
         ),
       usage: (id, timezone) =>

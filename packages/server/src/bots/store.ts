@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BOT_ASKS_DEFAULT, type Bot, BotAsks, type BotCause, type BotLook, type BotMemory, BotSetup, type BotStart, type BotUsageDay, botEventWords } from "@aftermath/contracts";
+import { BOT_ASKS_DEFAULT, type Bot, BotAsks, type BotCan, type BotCandidate, type BotCause, type BotLook, type BotMemory, BotSetup, type BotStart, type BotUsageDay, botEventWords } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { tasksOfBot, type TaskRow } from "../scheduled/store.js";
@@ -40,7 +40,7 @@ interface Row {
   readonly createdAt: number;
 }
 /** A bot as stored: without what starts it, what it remembers and what it did. */
-export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt"> & { readonly timezone: string };
+export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt" | "people" | "owner"> & { readonly timezone: string };
 const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, setup, timezone, created_at AS createdAt`;
 const toRow = ({ shape, hue, asks, isOn, setup, ...r }: Row): BotRow => ({
   ...r,
@@ -86,6 +86,34 @@ export const patch = (id: string, p: BotPatch) =>
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe(`UPDATE bots SET ${sets.map(([c]) => `${c} = ?`).join(", ")} WHERE id = ?`, [...sets.map(([, v]) => v), id]);
   }).pipe(Effect.orDie);
+
+// ── Who else has it ──────────────────────────────────────────────────────────────────────
+
+/** Everyone who has the bot's project, and what they may have it do; those it is shared with first. */
+export const candidates = (bot: Pick<BotRow, "id" | "projectId">) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<BotCandidate>`
+      SELECT a.id AS accountId, a.name, a.email, bp.can FROM remote_accounts a
+      JOIN remote_grants g ON g.account_id = a.id AND g.project_id = ${bot.projectId}
+      LEFT JOIN bot_people bp ON bp.account_id = a.id AND bp.bot_id = ${bot.id}
+      WHERE a.kind = 'person' AND a.revoked_at IS NULL ORDER BY bp.can IS NULL, bp.added_at, a.name, a.id`;
+  }).pipe(Effect.orDie);
+
+export const setPerson = (botId: string, accountId: string, can: BotCan | null, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* can === null
+      ? sql`DELETE FROM bot_people WHERE bot_id = ${botId} AND account_id = ${accountId}`
+      : sql`INSERT INTO bot_people (bot_id, account_id, can, added_at) VALUES (${botId}, ${accountId}, ${can}, ${nowMs}) ON CONFLICT (bot_id, account_id) DO UPDATE SET can = excluded.can`;
+  }).pipe(Effect.orDie);
+
+/** This machine's owner by name, where they signed in; empty otherwise. */
+export const ownerName = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ name: string }>`SELECT name FROM remote_accounts WHERE kind = 'owner' AND revoked_at IS NULL ORDER BY google_sub IS NULL, created_at LIMIT 1`;
+  return rows[0]?.name ?? "";
+}).pipe(Effect.orDie);
 
 // ── What it remembers ─────────────────────────────────────────────────────────────────────
 
@@ -185,7 +213,8 @@ const toStart = (t: TaskRow): BotStart => ({
 export const whole = ({ timezone: _timezone, ...row }: BotRow) =>
   Effect.gen(function* () {
     const [starts, remembered, last] = [yield* tasksOfBot(row.id), yield* memory(row.id), (yield* log(row.id, 1))[0]];
-    return { ...row, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
+    const people = (yield* candidates(row)).flatMap(({ accountId, name, can }) => (can === null ? [] : [{ accountId, name, can }]));
+    return { ...row, people, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
   });
 
 /** Its turns of the last 31 days, a day at a time in the owner's time zone, days without any too. */

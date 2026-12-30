@@ -116,6 +116,23 @@ export const BotMemory = Schema.Struct({
 });
 export type BotMemory = typeof BotMemory.Type;
 
+/**
+ * What someone the bot is shared with gets: `ask`: its answers, and nothing is changed for them;
+ * `work`: they give it work too, and every change waits for the owner's yes.
+ */
+export const BOT_CAN = ["ask", "work"] as const;
+export type BotCan = (typeof BOT_CAN)[number];
+export const BotPerson = Schema.Struct({ accountId: Schema.String, name: Schema.String, can: Schema.Literals(BOT_CAN) });
+export type BotPerson = typeof BotPerson.Type;
+/** Someone who has the bot's project, for the owner's Share: `can` null: not shared with them. */
+export const BotCandidate = Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  email: Schema.NullOr(Schema.String),
+  can: Schema.NullOr(Schema.Literals(BOT_CAN)),
+});
+export type BotCandidate = typeof BotCandidate.Type;
+
 export const Bot = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -135,6 +152,10 @@ export const Bot = Schema.Struct({
   last: Schema.String,
   lastAt: NonNegativeInt,
   createdAt: NonNegativeInt,
+  /** Who else has it; to them it is only themselves. */
+  people: Schema.Array(BotPerson),
+  /** Set only for someone it is shared with: whose bot it is. What is only the owner's (job, memory, starts) is left out then. */
+  owner: Schema.optionalKey(Schema.Struct({ name: Schema.String })),
 });
 export type Bot = typeof Bot.Type;
 
@@ -235,10 +256,17 @@ export const botEventWords = (e: EventSource): string => {
 };
 export const botWishWords = (w: BotWish): string => (w.kind === "issue" ? "A new issue comes in" : w.kind === "pull-request" ? WHEN_WORDS[w.when] : w.text);
 
+/**
+ * What someone a bot is shared with may call about its conversation; every other call reads as a
+ * missing thread. Talking needs only that they have the bot, whatever they may do in the project.
+ */
+export const BOT_TALK_TAGS: ReadonlySet<string> = new Set(["SendMessage", "QueueMessage", "RemoveQueuedMessage", "TakeQueuedMessage", "SendQueuedNow", "InterruptTurn"]);
+export const BOT_READ_TAGS: ReadonlySet<string> = new Set(["SubscribeThread", "GrantMedia", "PreviewAttachment", "GrantHtmlRender", "GrantHtmlBlock", "ListComposerCommands"]);
+
 const one = { botId: Schema.String };
 const failed = { error: BotFailed } as const;
 export const BotRpcs = RpcGroup.make(
-  /** Every bot of this machine; again on every change. */
+  /** The caller's bots: every one for the owner, the shared ones for someone else; again on every change. */
   Rpc.make("WatchBots", { payload: {}, success: Schema.Array(Bot), error: BotFailed, stream: true }),
   /** A new bot from its job in the owner's words: it opens its conversation and works out the rest there. */
   Rpc.make("CreateBot", {
@@ -291,6 +319,10 @@ export const BotRpcs = RpcGroup.make(
   Rpc.make("RemoveBotMemory", { payload: { ...one, memoryId: Schema.String }, success: Bot, ...failed }),
   /** The owner's yes or no to what it would like to remember. */
   Rpc.make("AnswerBotMemory", { payload: { ...one, memoryId: Schema.String, keep: Schema.Boolean }, success: Bot, ...failed }),
+  /** Who could have it, and who does (`BotCandidate`). */
+  Rpc.make("ListBotPeople", { payload: one, success: Schema.Array(BotCandidate), ...failed }),
+  /** `can` null: no longer theirs, at once. */
+  Rpc.make("SetBotPerson", { payload: { ...one, accountId: Schema.String, can: Schema.NullOr(Schema.Literals(BOT_CAN)) }, success: Bot, ...failed }),
   /** The last 31 days, oldest first, every day there. */
   Rpc.make("ReadBotUsage", { payload: { ...one, timezone: Schema.String }, success: Schema.Array(BotUsageDay), ...failed }),
   /** The bot, its conversation and what starts it. */

@@ -45,7 +45,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   (SELECT path FROM projects WHERE id = threads.project_id) AS projectPath,
   (SELECT tp.body FROM thread_pulls tp WHERE tp.thread_id = threads.id) AS pullsBody,
   threads.triage AS triage, threads.shared_at AS sharedAt, starter.id AS starterId, starter.name AS starterName,
-  (SELECT b.id FROM bots b WHERE b.thread_id = threads.id) AS botId`;
+  (SELECT b.id FROM bots b WHERE b.thread_id = threads.id) AS botId,
+  (SELECT json_group_array(bp.account_id) FROM bot_people bp JOIN bots b ON b.id = bp.bot_id WHERE b.thread_id = threads.id) AS botPeople`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -75,6 +76,7 @@ const {
   private: _private,
   startedBy: _startedBy,
   bot: _bot,
+  people: _people,
   effort: _effort,
   repos: _repos,
   pulls: _pulls,
@@ -128,6 +130,7 @@ const StoredRow = Schema.Struct({
   starterId: Schema.NullOr(Schema.String),
   starterName: Schema.NullOr(Schema.String),
   botId: Schema.NullOr(Schema.String),
+  botPeople: Schema.fromJsonString(Schema.Array(Schema.String)),
   /** 0110: the other repositories it works in, as JSON (`[]`: none). */
   /** 0111: the pull requests opened from it (`StoredPulls` as JSON). */
   pullsBody: Schema.NullOr(Schema.String),
@@ -199,6 +202,7 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     starterId,
     starterName,
     botId,
+    botPeople,
     furtherRepos,
     projectPath,
     pullsBody,
@@ -211,7 +215,7 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
   const pulls = pullsBody === null ? null : readPulls(pullsBody);
   // Read leniently: a mark this version cannot read is no mark.
   const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
-  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy" | "repos" | "pulls" | "bot"> = {
+  const base: typeof fields & Pick<ThreadRow, "position" | "archivedAt" | "pinnedFiles" | "effort" | "triage" | "private" | "startedBy" | "repos" | "pulls" | "bot" | "people"> = {
     ...fields,
     ...(triage === undefined ? {} : { triage }),
     ...(position === null ? {} : { position }),
@@ -219,6 +223,7 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     ...(pulls === null ? {} : { pulls: shownPulls(pulls) }),
     ...(sharedAt === null ? { private: true as const } : {}),
     ...(botId === null ? {} : { bot: botId }),
+    ...(botPeople.length === 0 ? {} : { people: botPeople }),
     ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),
     ...(effort === null || effort === "" ? {} : { effort }),
     ...(archivedAt === null ? {} : { archivedAt }),

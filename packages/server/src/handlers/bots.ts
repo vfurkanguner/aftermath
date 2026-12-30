@@ -1,8 +1,21 @@
-import { BotFailed, BotRpcs } from "@aftermath/contracts";
+import { type Bot, BotFailed, BotRpcs } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
+import { SqlClient } from "effect/sql";
 import { Bots } from "../bots/service.js";
+import { ownerName } from "../bots/store.js";
+import { currentRemote } from "../remote/caller.js";
+import { RemoteAccessRegistry } from "../remote/registry.js";
 
-/** Bots: the owner's only (owner-remote in the access table). */
+/*
+ * Bots: the owner's (owner-remote in the access table). Someone a bot is shared with sees that one,
+ * without what is only its owner's, while they have its project.
+ */
+const forGuest = (bots: ReadonlyArray<Bot>, accountId: string, projects: ReadonlySet<string>, owner: string): ReadonlyArray<Bot> =>
+  bots.flatMap((b) => {
+    const me = b.people.find((p) => p.accountId === accountId);
+    if (me === undefined || !projects.has(b.projectId)) return [];
+    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", wishes: [], tried: null, backlog: 0, problem: null }, people: [me], owner: { name: owner } }];
+  });
 const broken = (rpc: string) => Effect.logError(`[server] ${rpc}: a database error`).pipe(Effect.andThen(Effect.fail(new BotFailed({ reason: "db", message: "" }))));
 const boundary =
   (rpc: string) =>
@@ -12,8 +25,18 @@ const boundary =
 export const botHandlersLayer = BotRpcs.toLayer(
   Effect.gen(function* () {
     const bots = yield* Bots;
+    const registry = yield* RemoteAccessRegistry;
+    const sql = yield* SqlClient.SqlClient;
     return {
-      WatchBots: () => bots.watch.pipe(Stream.catchDefect(() => Stream.fromEffect(broken("WatchBots")))),
+      WatchBots: () =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const caller = yield* currentRemote;
+            if (caller === undefined || caller.isOwner) return bots.watch;
+            const owner = yield* Effect.provideService(ownerName, SqlClient.SqlClient, sql);
+            return Stream.zipLatestWith(bots.watch, registry.watchGrants(caller.accountId, false), (all, projects) => forGuest(all, caller.accountId, projects, owner));
+          }),
+        ).pipe(Stream.catchDefect(() => Stream.fromEffect(broken("WatchBots")))),
       CreateBot: (p) => bots.create(p).pipe(boundary("CreateBot")),
       SetBotWishes: ({ botId, wishes }) => bots.setWishes(botId, wishes).pipe(boundary("SetBotWishes")),
       NameBot: ({ botId, name }) => bots.name(botId, name).pipe(boundary("NameBot")),
@@ -30,6 +53,13 @@ export const botHandlersLayer = BotRpcs.toLayer(
       RemoveBotMemory: ({ botId, memoryId }) => bots.removeMemory(botId, memoryId).pipe(boundary("RemoveBotMemory")),
       AnswerBotMemory: ({ botId, memoryId, keep }) => bots.answerMemory(botId, memoryId, keep).pipe(boundary("AnswerBotMemory")),
       ReadBotUsage: ({ botId, timezone }) => bots.usage(botId, timezone).pipe(boundary("ReadBotUsage")),
+      ListBotPeople: ({ botId }) => bots.people(botId).pipe(boundary("ListBotPeople")),
+      // Written first, then what they have open of it ends.
+      SetBotPerson: ({ botId, accountId, can }) =>
+        bots.setPerson(botId, accountId, can).pipe(
+          Effect.tap((bot) => (can === null ? registry.endThreadFor(bot.threadId, accountId) : Effect.void)),
+          boundary("SetBotPerson"),
+        ),
       DeleteBot: ({ botId }) => bots.remove(botId).pipe(boundary("DeleteBot")),
     };
   }),

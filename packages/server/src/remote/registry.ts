@@ -27,6 +27,8 @@ export interface RemoteAccessRegistryShape {
   ) => Effect.Effect<void, never, Scope.Scope>;
   /** Ends what people hold of a thread no longer shared (in the database already), but for its starter; the owner's go on. */
   readonly endThread: (threadId: string, starter?: string) => Effect.Effect<void>;
+  /** Ends what `accountId` holds of a thread no longer theirs (in the database already). */
+  readonly endThreadFor: (threadId: string, accountId: string) => Effect.Effect<void>;
   /** Ends `accountId`'s streams in `projectId` (the grant is already gone from the database). */
   readonly ungrant: (accountId: string, projectId: string) => Effect.Effect<void>;
   /** Ends every stream of the account. */
@@ -180,6 +182,7 @@ export const remoteAccessRegistryLayer = Layer.effect(
     return {
       register,
       endThread: (threadId, starter) => interruptWhere((e) => e.threadId === threadId && e.accountId !== starter),
+      endThreadFor: (threadId, accountId) => interruptWhere((e) => e.threadId === threadId && e.accountId === accountId),
       ungrant: (accountId, projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId),
       revokeAccount: (accountId) => interruptWhere((e) => e.accountId === accountId),
       revokeDevice: (deviceId) => interruptWhere((e) => e.deviceId === deviceId),

@@ -156,7 +156,7 @@ import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
 import { makePlaces, placeNotice } from "../cloud-host/places.js";
-import { ApprovalGate, type BotRules, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
+import { ApprovalGate, botGuestDenies, type BotRules, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
   DELTA_COALESCE_MS,
@@ -1137,8 +1137,10 @@ export interface ChatServiceShape {
     text: string,
     bot: { readonly prompt: string; readonly cause: BotCause | null },
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
-  /** Internal: whose thread is a bot's, and what that bot may do now (null: no bot's). Never fails. */
-  readonly setBotRules: (rules: (threadId: string) => Effect.Effect<BotRules | null>) => void;
+  /** The paired account whose message the running turn answers; undefined: none runs, or this Mac started it. */
+  readonly askerOf: (threadId: string) => string | undefined;
+  /** Internal: whose thread is a bot's, and what that bot may do now (null: no bot's); `guest`: a person who is not the owner wrote. Never fails. */
+  readonly setBotRules: (rules: (threadId: string, guest: string | null) => Effect.Effect<BotRules | null>) => void;
   /**
    * An outside agent's message (internal): the turn is not the owner's own chat (none of their
    * other threads, browser, terminal, MCP servers or environment), but its asks are theirs to answer.
@@ -1435,7 +1437,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     ];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
-    let botRulesOf: ((threadId: string) => Effect.Effect<BotRules | null>) | null = null;
+    let botRulesOf: ((threadId: string, guest: string | null) => Effect.Effect<BotRules | null>) | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
@@ -2100,7 +2102,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         unattendedChat = scheduled.unattended && !cardThread;
         turnMaxTurns = unattendedChat ? scheduled.maxTurns : null;
         cardTurn = cardThread || unattendedChat;
-        botRules = botRulesOf === null ? null : yield* botRulesOf(threadId);
+        botRules = botRulesOf === null ? null : yield* botRulesOf(threadId, nonOwnerTurn ? (turn.accountId ?? "") : null);
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
         // outside write goes to the gate, which reads the table on every ask and refills it).
@@ -2317,7 +2319,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 : (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn, outsideScope()),
               // Final wave I4: the force-ask hook answers `deny` for these itself (a hook deny holds
               // whatever another hook answers); only on a non-owner's turn.
-              ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs, ownMcpServers }) } : {}),
+              ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) =>
+                (botRules !== null && !botRules.own(toolName) && botGuestDenies(cwd, toolName, input, excluded)) || forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs, ownMcpServers }) } : {}),
               // Round 4 (R3-3): a non-owner's turn asks for every non-read-only tool in the adapter
               // too, past any allow rule in the account's settings (the gate alone is skipped then).
               forceAsk: nonOwnerTurn,
@@ -2995,6 +2998,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }
     };
 
+    const askerOf: ChatServiceShape["askerOf"] = (threadId) => turns.get(threadId)?.accountId;
     const turnActivity: ChatServiceShape["turnActivity"] = (threadId) => {
       const turn = turns.get(threadId);
       if (turn === undefined || turn.ending) return null;
@@ -3198,6 +3202,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setShared: ChatServiceShape["setShared"] = (threadId, shared, person) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
+        // A bot is shared by name, from the bot.
+        if (thread.bot !== undefined) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
         if (person !== undefined && thread.startedBy?.accountId !== person) return yield* Effect.fail(new OwnerOnlySetting({ threadId }));
         const refusal = shared ? null : yield* rootChatRefusal(thread);
         if (refusal !== null) return yield* Effect.fail(new ThreadActionRefused({ threadId, reason: refusal }));
@@ -3224,6 +3230,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const moveToProject: ChatServiceShape["moveToProject"] = (threadId, projectId) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
+        // A bot works in the project it was made in.
+        if (thread.bot !== undefined) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
         const target =
           projectId === null
             ? yield* Projects.ensureGeneral(generalDir()).pipe(withDb)
@@ -4030,6 +4038,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       sendBot: (threadId, text, bot) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true, false, undefined, false, bot),
+      askerOf,
       setBotRules: (rules) => {
         botRulesOf = rules;
       },

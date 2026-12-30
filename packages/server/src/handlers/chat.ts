@@ -279,7 +279,17 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SendQueuedNow: ({ threadId, stopTurn }) =>
         Effect.all([queueCaller, currentActor]).pipe(Effect.flatMap(([caller, actor]) => chat.sendQueuedNow(threadId, caller, stopTurn === true, actor))).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
-        currentActor.pipe(Effect.flatMap((actor) => board.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
+        Effect.all([currentActor, currentRemote]).pipe(
+          Effect.flatMap(([actor, remote]) =>
+            Effect.gen(function* () {
+              // In a bot's conversation a person takes back what they asked themselves; the rest is its owner's.
+              if (remote !== undefined && !remote.isOwner && chat.askerOf(threadId) !== remote.accountId && (yield* chat.threadNow(threadId)).bot !== undefined) return;
+              yield* board.interruptTurn(threadId, actor);
+            }),
+          ),
+          Effect.catchTag("NotFound", () => Effect.void),
+          dbBoundary("InterruptTurn"),
+        ),
       // Whoever may stop the thread's turn may stop one of its subagents.
       StopSubagent: ({ threadId, runId }) => chat.stopSubagent(threadId, runId).pipe(dbBoundary("StopSubagent")),
       StopBackgroundJob: ({ threadId, jobId }) =>

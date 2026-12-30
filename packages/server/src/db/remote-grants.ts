@@ -1,4 +1,4 @@
-import { decodePermissions, encodePermissions, LEGACY_GRANT_PERMISSIONS, type ProjectPermission, projectPart } from "@aftermath/contracts";
+import { type BotCan, decodePermissions, encodePermissions, LEGACY_GRANT_PERMISSIONS, type ProjectPermission, projectPart } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -125,11 +125,22 @@ export const projectOfThread = (threadId: string) =>
 
 /*
  * Which threads of a granted project another account reads (0097): the shared ones and the ones it
- * started. Any other reads as one that does not exist. Every check of another account goes through these.
+ * started; of a bot's conversation, those the bot is shared with (0117). Any other reads as one that
+ * does not exist. Every check of another account goes through these.
  */
 
 /** SQL: thread row `t` is not for the account bound at `account` (a `?` or `?n`). */
-export const NOT_FOR = (t: string, account: string) => `${t}.shared_at IS NULL AND ${t}.created_by IS NOT ${account}`;
+export const NOT_FOR = (t: string, account: string) =>
+  `${t}.shared_at IS NULL AND ${account} NOT IN (SELECT COALESCE(${t}.created_by, '') UNION ALL SELECT bp.account_id FROM bots nb JOIN bot_people bp ON bp.bot_id = nb.id WHERE nb.thread_id = ${t}.id)`;
+
+/** What `accountId` may have the bot of `threadId` do; null: it is not shared with them; undefined: no bot's thread. */
+export const botAccess = (accountId: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ can: BotCan | null }>`
+      SELECT bp.can AS can FROM bots b LEFT JOIN bot_people bp ON bp.bot_id = b.id AND bp.account_id = ${accountId} WHERE b.thread_id = ${threadId}`;
+    return rows[0]?.can;
+  }).pipe(Effect.orDie);
 
 /** Those of `threadIds` that exist and are not for `accountId`. */
 export const hiddenFrom = (accountId: string, threadIds: ReadonlyArray<string>) =>

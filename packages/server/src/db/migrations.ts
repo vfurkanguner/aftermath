@@ -30,7 +30,7 @@ import { threadPullsMigration } from "./thread-pulls-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
 import { backgroundJobPortMigration, backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
-import { botsMigration } from "./bots-schema.js";
+import { botPeopleMigration, botsMigration } from "./bots-schema.js";
 import { forgeAccountsMigration } from "./forge-accounts.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1902,4 +1902,5 @@ export const migrations = {
   "0114_more_agents": moreAgentsMigration,
   "0115_forge_accounts": forgeAccountsMigration,
   "0116_bots": botsMigration,
+  "0117_bot_people": botPeopleMigration,
 };

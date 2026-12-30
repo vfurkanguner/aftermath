@@ -105,6 +105,7 @@ const world = Effect.gen(function* () {
       sendBot: (threadId: string, text: string, b: { prompt: string; cause: BotCause | null }) => send(threadId, text, b.prompt, b.cause),
       sendScheduled: (threadId: string, text: string) => send(threadId, text, text, null),
       renameThread: () => Effect.void,
+      workspaceChanged: Effect.void,
       deleteThread: (id: string) => Threads.remove(id).pipe(withDb),
       interruptTurn: () => Effect.succeed(true),
       activity: Stream.fromPubSub(activity),
@@ -144,7 +145,7 @@ const world = Effect.gen(function* () {
   /** Calls a tool of the running turn, as the agent would. */
   const call = (threadId: string, tool: string, input: Record<string, unknown> = {}) =>
     Effect.gen(function* () {
-      yield* bots.rules(threadId);
+      yield* bots.rules(threadId, null);
       const [server] = bots.turnTools({ threadId, caller: "local" } as never);
       const found = server?.tools.find((t) => t.name === tool);
       return found === undefined ? null : yield* found.call(input);
@@ -378,7 +379,7 @@ it("asks as its owner set it, and never changes files itself", () =>
       const bot = yield* w.ready("Otto");
       const at = (toolName: string, input: unknown = {}, more: object = {}) =>
         Effect.gen(function* () {
-          return decide({ bot: (yield* w.bots.rules(bot.threadId))!, mode: "auto", toolName, input, cwd: "/p", excluded: [], alwaysAllowed: [], sandboxed: true, ...more });
+          return decide({ bot: (yield* w.bots.rules(bot.threadId, null))!, mode: "auto", toolName, input, cwd: "/p", excluded: [], alwaysAllowed: [], sandboxed: true, ...more });
         });
       expect(yield* at("Write", { file_path: "/p/a.ts" })).toEqual({ kind: "deny", message: BOT_WRITE_DENY });
       expect(yield* at(botTool(BOT_TOOLS.work))).toMatchObject({ kind: "ask", allowAlways: false });
@@ -390,9 +391,68 @@ it("asks as its owner set it, and never changes files itself", () =>
       yield* w.bots.update(bot.id, { asks: { code: false, issues: true, people: true, keys: true } });
       expect(yield* at(botTool(BOT_TOOLS.work))).toEqual({ kind: "allow" });
       expect(yield* at(botTool(BOT_TOOLS.label))).toMatchObject({ kind: "ask" });
-      expect(yield* w.bots.rules("another-thread")).toBeNull();
+      expect(yield* w.bots.rules("another-thread", null)).toBeNull();
     }),
   ));
+
+describe("shared with others", () => {
+  const people = (w: World) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient.pipe(Effect.provideContext(w.db));
+      for (const id of ["mina", "tom", "gone"]) {
+        yield* sql`INSERT INTO remote_accounts (id, kind, name, created_at) VALUES (${id}, 'person', ${id}, '2026-01-01')`;
+        if (id !== "gone") yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at) VALUES (${id}, ${w.project.id}, '2026-01-01')`;
+      }
+      return sql;
+    });
+  const names = (w: World, threadId: string, caller: string) => w.bots.turnTools({ threadId, caller } as never)[0]?.tools.map((t) => t.name) ?? [];
+
+  it("only with people who have its project; one who asks gets answers, one who works with it asks the owner for changes", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* people(w);
+        const bot = yield* w.ready("Otto");
+        expect((yield* w.bots.people(bot.id)).map((p) => [p.accountId, p.can])).toEqual([["mina", null], ["tom", null]]);
+        expect(yield* reasonOf(w.bots.setPerson(bot.id, "gone", "work"))).toBe("not-found");
+        yield* w.bots.setPerson(bot.id, "mina", "ask");
+        expect((yield* w.bots.setPerson(bot.id, "tom", "work")).people).toEqual([{ accountId: "mina", name: "mina", can: "ask" }, { accountId: "tom", name: "tom", can: "work" }]);
+        // Nothing asks for the owner's own "label" setting: for someone else it does.
+        const rules = (yield* w.bots.rules(bot.threadId, "tom"))!;
+        const at = (toolName: string, input: unknown = {}) => decide({ bot: rules, mode: "auto", toolName, input, cwd: "/p", excluded: [], alwaysAllowed: [], sandboxed: true, forceAsk: true });
+        expect(at(botTool(BOT_TOOLS.label))).toMatchObject({ kind: "ask", allowAlways: false });
+        expect(at(botTool(BOT_TOOLS.listIssues))).toEqual({ kind: "allow" });
+        expect(at("Read", { file_path: "/p/a.ts" })).toEqual({ kind: "allow" });
+        expect(at("Grep", { pattern: "total", path: "src", glob: "*.ts" })).toEqual({ kind: "allow" });
+        expect(at("Glob", { pattern: "src/**/*.ts" })).toEqual({ kind: "allow" });
+        for (const [tool, input] of [["Bash", { command: "ls" }], ["Read", { file_path: "/etc/passwd" }], ["Read", { file_path: "/p/../q" }], ["Read", {}], ["Glob", { pattern: "/etc/*" }], ["Glob", { pattern: "{src,../q}/*" }], ["Grep", { pattern: "key", path: "/q" }], ["Grep", { pattern: "key", path: "~" }], ["Write", { file_path: "/p/a.ts" }], ["mcp__other__do", {}], ["AskUserQuestion", {}]] as const) expect(at(tool, input).kind).toBe("deny");
+        expect(names(w, bot.threadId, "remote-non-owner")).toContain(BOT_TOOLS.close);
+        const told = (yield* w.bots.turnPrompt({ threadId: bot.threadId, turnId: "t", projectId: "" })).systemPromptAppend!;
+        expect(told).toContain("from tom, not from your owner");
+
+        yield* w.bots.rules(bot.threadId, "mina");
+        expect(names(w, bot.threadId, "remote-non-owner")).toEqual([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.remember, BOT_TOOLS.done]);
+        const [server] = w.bots.turnTools({ threadId: bot.threadId, caller: "remote-non-owner" } as never);
+        yield* server!.tools.find((t) => t.name === BOT_TOOLS.remember)!.call({ text: "Ship on Fridays" });
+        expect((yield* w.read(bot.id)).memory).toMatchObject([{ text: "Ship on Fridays", who: "mina", proposed: true }]);
+
+        yield* w.bots.setPerson(bot.id, "mina", null);
+        yield* w.bots.rules(bot.threadId, "mina");
+        expect(names(w, bot.threadId, "remote-non-owner")).toEqual([]);
+        // The owner again: everything, and nothing about a guest.
+        yield* w.bots.rules(bot.threadId, null);
+        expect((yield* w.bots.turnPrompt({ threadId: bot.threadId, turnId: "t", projectId: "" })).systemPromptAppend).not.toContain("not from your owner");
+      }),
+    ));
+
+  it("not before it is set up", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* people(w);
+        const bot = yield* w.create();
+        expect(yield* reasonOf(w.bots.setPerson(bot.id, "mina", "ask"))).toBe("busy");
+      }),
+    ));
+});
 
 describe("small readings", () => {
   it("reads what starts it from the words", () => {

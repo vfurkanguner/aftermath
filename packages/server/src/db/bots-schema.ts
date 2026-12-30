@@ -54,6 +54,18 @@ export const BOTS_DDL: ReadonlyArray<string> = [
   )`,
 ];
 
+/** Migration `0117_bot_people`: who a bot is shared with, and what they may have it do (`BOT_CAN`). Idempotent. */
+export const botPeopleMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS bot_people (
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES remote_accounts(id) ON DELETE CASCADE,
+    can TEXT NOT NULL CHECK (can IN ('ask', 'work')),
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, account_id)
+  )`);
+});
+
 /** Migration `0116_bots`. Idempotent. */
 export const botsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

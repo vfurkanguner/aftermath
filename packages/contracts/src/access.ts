@@ -822,7 +822,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   NewWebhookSecret: OWNER_REMOTE,
   DropWebhook: OWNER_REMOTE,
   ReadWebhookCall: OWNER_REMOTE,
-  WatchBots: OWNER_REMOTE,
+  // Narrowed by its handler to the bots shared with the caller.
+  WatchBots: OPEN,
   CreateBot: OWNER_REMOTE,
   SetBotWishes: OWNER_REMOTE,
   NameBot: OWNER_REMOTE,
@@ -839,6 +840,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveBotMemory: OWNER_REMOTE,
   AnswerBotMemory: OWNER_REMOTE,
   ReadBotUsage: OWNER_REMOTE,
+  ListBotPeople: OWNER_REMOTE,
+  SetBotPerson: OWNER_REMOTE,
   DeleteBot: OWNER_REMOTE,
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.

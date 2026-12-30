@@ -27,8 +27,8 @@ export interface Plan {
   readonly wishes: ReadonlyArray<BotWish>;
 }
 export interface BotToolDeps {
-  /** `plan`: its job is worked out. `try`: it shows what it would do, and changes nothing. */
-  readonly mode: "plan" | "try" | "work";
+  /** `plan`: its job is worked out. `try`: it shows what it would do, and changes nothing. `answer`: for someone who may only ask. */
+  readonly mode: "plan" | "try" | "work" | "answer";
   readonly plan: (plan: Plan) => void;
   readonly shown: (items: ReadonlyArray<BotItem>) => void;
   readonly done: (words: string) => void;
@@ -103,15 +103,16 @@ const showTool = (d: BotToolDeps): TurnTool => ({
 /** Changes nothing during a try. */
 const changing = (d: BotToolDeps, tool: TurnTool): TurnTool => (d.mode === "try" ? { ...tool, call: () => Effect.succeed(refused(TRY_COPY)) } : tool);
 
+/** What it has while someone who may only ask it things writes. */
+const ANSWERS: ReadonlySet<string> = new Set([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.remember, BOT_TOOLS.done]);
+
 export const botToolServer = (d: BotToolDeps): TurnToolServer => {
   if (d.mode === "plan") return { name: BOT_SERVER, tools: [planTool(d)] };
   const number = (input: Readonly<Record<string, unknown>>, then: (n: number) => Effect.Effect<TurnToolResult>) => {
     const n = whole(input, "number", 1);
     return n === undefined ? Effect.succeed(refused("number must be an issue's number.")) : then(n);
   };
-  return {
-    name: BOT_SERVER,
-    tools: [
+  const tools: ReadonlyArray<TurnTool> = [
       showTool(d),
       { name: BOT_TOOLS.listIssues, description: "The repository's open issues, newest first.", params: [], call: () => d.list.pipe(answered("")) },
       { name: BOT_TOOLS.readIssue, description: "One issue with its labels and comments.", params: [NUMBER], call: (input) => number(input, (n) => d.read(n).pipe(answered(""))) },
@@ -194,6 +195,6 @@ export const botToolServer = (d: BotToolDeps): TurnToolServer => {
             return ok("Noted.");
           }),
       },
-    ],
-  };
+  ];
+  return { name: BOT_SERVER, tools: d.mode === "answer" ? tools.filter((t) => ANSWERS.has(t.name)) : tools };
 };
