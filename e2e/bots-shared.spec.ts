@@ -128,6 +128,8 @@ test("a-bot-shared-with-someone-waits-for-its-owner", async () => {
   await remote.getByTestId("bot-take-back").click();
   await expect(page.getByTestId("bot-they-want")).toHaveCount(0, { timeout: UI_MS });
   expect(gh.changes()).toBe("");
+  // Sent before that turn is over, a message would wait behind the stopped one.
+  await expect(remote.getByText("Stopped by Ayşe").first()).toBeVisible({ timeout: UI_MS });
 
   // Asked again, and the owner says yes.
   await say(remote, "Close it then.");

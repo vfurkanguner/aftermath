@@ -1,6 +1,7 @@
 import { BOT_NAME_MAX, type Bot, type BotSetup, type BotWish, botAsksWords, botNameIdeas, botWishWords } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { GITHUB_ACCESS_URL, openWeb, useEventSources } from "@/automations/event-picker";
+import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -103,11 +104,22 @@ function WishPicker({ bot }: { readonly bot: Bot }) {
   const [text, setText] = useState(time?.kind === "time" ? time.text : "");
   const set = (next: ReadonlyArray<BotWish>) => give((c) => c.SetBotWishes({ botId: bot.id, wishes: [...next] }));
   const others = wishes.filter((w) => w.kind !== "time");
+  const kept = useRef(text.trim());
   const saveTime = (): void => {
     const said = text.trim();
-    if (said === (time?.kind === "time" ? time.text : "")) return;
-    void set(said === "" ? others : [...others, { kind: "time", text: said }]);
+    if (said === kept.current) return;
+    kept.current = said;
+    void changeBot((c) => c.SetBotWishes({ botId: bot.id, wishes: said === "" ? [...others] : [...others, { kind: "time", text: said }] })).then((error) => {
+      if (error === null) return;
+      kept.current = "";
+      // The picker may be closed by now.
+      pushNoticeToast(error);
+    });
   };
+  // Closed with Escape, the field is gone before it is left.
+  const last = useRef(saveTime);
+  last.current = saveTime;
+  useEffect(() => () => last.current(), []);
   return (
     <div className="flex flex-col gap-1">
       {CHOICES.map((w) => {
@@ -268,13 +280,17 @@ function Connect({ bot }: { readonly bot: Bot }) {
         {place === undefined ? <StartMark kind="issue" /> : <ForgeTile kind={place.kind} name={place.name} className="size-8" />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-ui-md font-medium text-text">{name}</span>
-          <span className="text-ui-base text-text-muted">{problem === "access" ? "Its owner has to let the GitHub CLI in" : none ? "No repository yet" : place === undefined ? "Not connected. Run gh auth login in a terminal" : "Not connected"}</span>
+          <span className="text-ui-base text-text-muted">{there ? "Connected" : problem === "access" ? "Its owner has to let the GitHub CLI in" : none ? "No repository yet" : place === undefined ? "Not connected. Run gh auth login in a terminal" : "Not connected"}</span>
         </span>
         {problem === "access" ? (
           <Button type="button" variant="primary" size="row" className="px-3" onClick={() => openWeb(GITHUB_ACCESS_URL)}>
             Give access
           </Button>
         ) : none ? (
+          <Button type="button" variant="chip" size="row" className="px-3" disabled={busy} onClick={check}>
+            Look again
+          </Button>
+        ) : there ? (
           <Button type="button" variant="chip" size="row" className="px-3" disabled={busy} onClick={check}>
             Look again
           </Button>
@@ -402,7 +418,11 @@ export function BotAfterTurn({ bot, turn, place }: { readonly bot: Bot; readonly
 
 /** What its message box says and does in the steps that take words. */
 export const botComposer = (bot: Bot): { readonly placeholder: string; readonly talkOnly?: boolean; readonly onWords?: (words: string) => Promise<boolean> } => {
-  const say = (f: Change) => async (): Promise<boolean> => (await changeBot(f)) === null;
+  const say = (f: Change) => async (): Promise<boolean> => {
+    const why = await changeBot(f);
+    if (why !== null) pushNoticeToast(why);
+    return why === null;
+  };
   switch (bot.setup.step) {
     case "name":
       return { placeholder: "Or type a name", onWords: (words) => say((c) => c.NameBot({ botId: bot.id, name: words }))() };

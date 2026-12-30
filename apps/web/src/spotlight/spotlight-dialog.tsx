@@ -98,7 +98,7 @@ const kindsFor = ({ scope, query }: ParsedInput): ReadonlyArray<SearchKind> => {
 /** The most recently updated threads across all projects (the workspace's own `updatedAt`). */
 const recentThreads = (workspace: Workspace | null): Thread[] =>
   (workspace?.projects ?? [])
-    .flatMap((entry) => entry.threads)
+    .flatMap((entry) => entry.threads.filter((t) => t.bot === undefined))
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
     .slice(0, SPOTLIGHT_RECENT_THREADS);
 

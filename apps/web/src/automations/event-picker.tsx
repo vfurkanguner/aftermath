@@ -14,7 +14,7 @@ import { CopyButton } from "@/outside/outside-dialogs";
 import { ConnectForgeButton, ForgeTile, forgeLogo } from "@/settings/connect-forge";
 import { openSettingsTab } from "@/settings/settings-store";
 import { EVENT_ICON } from "./arrivals-store";
-import { channelsOf, type EventDraft, repoOf } from "./event-draft";
+import { channelsOf, draftOf, type EventDraft, repoOf } from "./event-draft";
 
 /*
  * "When something happens" in the automation form: a Slack message, a new issue, a pull request or
@@ -369,6 +369,12 @@ function WebhookRows({ draft, sources, saved, error, onChange }: Rows & { readon
       )}
     </>
   );
+}
+
+/** A webhook that is there already: its address, and a new secret. */
+export function SavedWebhook({ event }: { readonly event: EventSource }) {
+  const [draft, setDraft] = useState(() => draftOf(event));
+  return <WebhookRows draft={draft} sources={null} saved={event} error={null} onChange={(next) => setDraft((was) => ({ ...was, ...next }))} />;
 }
 
 const PLACE: Readonly<Record<EventKind, string>> = { slack: "Slack", issue: "New issue", "pull-request": "Pull request", webhook: "Webhook" };

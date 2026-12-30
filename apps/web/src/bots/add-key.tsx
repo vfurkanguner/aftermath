@@ -1,5 +1,6 @@
 import { type Bot, KEY_NAME_MAX, KEY_SECRET_MAX, KEY_SERVICES, keyHostOf, keySecretProblem, keyServiceOf, type VaultKey } from "@aftermath/contracts";
 import { type ReactNode, useState } from "react";
+import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
@@ -58,9 +59,12 @@ export function AddKey({ bot, onClose }: { readonly bot?: Bot | undefined; reado
   const add = async (): Promise<void> => {
     if (!ready || to === null || busy) return;
     setBusy(true);
-    // First, so that the key is never on with less asking than was chosen.
-    const why = bot === undefined || bot.asks.keys === asks ? null : await changeBot((c) => c.UpdateBot({ botId: bot.id, asks: { ...bot.asks, keys: asks } }));
+    const setAsk = async (b: Bot): Promise<string | null> => changeBot((c) => c.UpdateBot({ botId: b.id, asks: { ...b.asks, keys: asks } }));
+    // Asking comes before the key and not asking after it: the key is never on with less than was chosen, nor the others when this one was refused.
+    const why = bot === undefined || bot.asks.keys || !asks ? null : await setAsk(bot);
     const r = why === null ? await askBot((c) => c.AddVaultKey({ name: name.trim(), host: to, secret: secret.trim(), ...(bot === undefined ? {} : { botId: bot.id }) })) : { ok: false as const, why };
+    const after = r.ok && bot !== undefined && bot.asks.keys && !asks ? await setAsk(bot) : null;
+    if (after !== null) pushNoticeToast(`The key is there, and the bot asks before it changes something with it. ${after}`);
     setBusy(false);
     if (r.ok) onClose();
     else setError(r.why);

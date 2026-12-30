@@ -1,15 +1,18 @@
 import { BOT_JOB_MAX, BOT_MEMORY_TEXT_MAX, BOT_NAME_MAX, BOT_PERSONALITY_MAX, type Bot, type BotUsageDay, botAsksWords } from "@aftermath/contracts";
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type EventDraft, draftOf, eventOf } from "@/automations/event-draft";
-import { EventPicker, useEventSources } from "@/automations/event-picker";
+import { EventPicker, SavedWebhook, useEventSources } from "@/automations/event-picker";
 import { ConfirmDialog } from "@/board/confirm-dialog";
+import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SectionGroup } from "@/components/ui/section";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { call } from "@/data/connection";
 import { useProject } from "@/data/store";
 import { closeThreadPanels } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -42,12 +45,19 @@ const Why = ({ children }: { readonly children: string | null }) =>
 const useField = (saved: string, save: (text: string) => Promise<string | null>, mayBeEmpty = false) => {
   const [text, setText] = useState(saved);
   const [error, setError] = useState<string | null>(null);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
   useEffect(() => setText(saved), [saved]);
   const keep = async (): Promise<void> => {
     const next = text.trim();
     if (next === saved) return setText(saved);
     if (next === "" && !mayBeEmpty) return setText(saved);
-    setError(await save(next));
+    const why = await save(next);
+    if (here.current) setError(why);
+    else if (why !== null) pushNoticeToast(why);
   };
   return { text, setText, keep, error };
 };
@@ -167,6 +177,17 @@ function AddStart({ bot, kind, onDone }: { readonly bot: Bot; readonly kind: Sta
   const [error, setError] = useState<string | null>(null);
   const sources = useEventSources(bot.projectId, kind !== "time", kind === "slack" && connecting);
   const change = useCallback((next: Partial<EventDraft>) => setDraft((was) => ({ ...was, ...next })), []);
+  // An address made here that no start was made with ends with the form.
+  const made = useRef<string | undefined>(undefined);
+  made.current = draft.webhook?.hookId;
+  const saved = useRef(false);
+  useEffect(
+    () => () => {
+      const hookId = made.current;
+      if (hookId !== undefined && !saved.current) void call((c) => c.DropWebhook({ hookId }));
+    },
+    [],
+  );
   const event = kind === "time" ? null : eventOf(draft, sources, undefined);
   const start = kind === "time" ? (text.trim() === "" ? null : { text: text.trim() }) : event === null ? null : { event };
   const add = async (): Promise<void> => {
@@ -175,6 +196,7 @@ function AddStart({ bot, kind, onDone }: { readonly bot: Bot; readonly kind: Sta
     const why = await changeBot((c) => c.AddBotStart({ botId: bot.id, timezone: timezone(), start }));
     setBusy(false);
     setError(why);
+    saved.current = why === null;
     if (why === null) onDone();
   };
   return (
@@ -223,6 +245,18 @@ function Starts({ bot }: { readonly bot: Bot }) {
                   <span className="truncate text-ui-base font-medium text-text">{s.words}</span>
                   <span className={cn("truncate text-ui-sm", s.problem === null ? "text-text-muted" : "text-status-waiting")}>{s.problem !== null ? PROBLEM : s.event !== null ? (project?.name ?? "") : s.nextRunAt === null ? "" : `Next ${day.format(s.nextRunAt)}`}</span>
                 </span>
+                {s.event?.kind !== "webhook" ? null : (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button type="button" variant="quiet" size="icon-compact" aria-label="Address and secret" data-testid="bot-start-address">
+                        <Icon name="link" size="sm" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-90 p-3">
+                      <SavedWebhook event={s.event} />
+                    </PopoverContent>
+                  </Popover>
+                )}
                 <Button type="button" variant="quiet" size="icon-compact" aria-label={`Remove: ${s.words}`} data-testid="bot-start-remove" onClick={() => void changeBot((c) => c.RemoveBotStart({ botId: bot.id, startId: s.id })).then(setError)}>
                   <Icon name="close" size="sm" />
                 </Button>
@@ -384,6 +418,8 @@ export function EditBot({ bot, onClose }: { readonly bot: Bot; readonly onClose:
     if (e.key !== "Escape" || e.defaultPrevented || !(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
+    // A field is kept when it is left, and it is gone in a moment.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     if (page === "edit") onClose();
     else setPage("edit");
   };

@@ -15,6 +15,13 @@ const ROWS: ReadonlyArray<{ readonly ask: BotAsk; readonly icon: IconName; reado
 /** What it does by itself, and what it asks about first. */
 export function BotAsksRows({ bot }: { readonly bot: Bot }) {
   const [error, setError] = useState<string | null>(null);
+  /** All of them are sent together: one change at a time. */
+  const [busy, setBusy] = useState(false);
+  const set = async (asks: Bot["asks"]): Promise<void> => {
+    setBusy(true);
+    setError(await changeBot((c) => c.UpdateBot({ botId: bot.id, asks })));
+    setBusy(false);
+  };
   return (
     <div className="flex flex-col gap-3">
       <SectionGroup>
@@ -22,7 +29,7 @@ export function BotAsksRows({ bot }: { readonly bot: Bot }) {
           <div key={ask} className="flex min-h-12 items-center gap-3 pr-1.5 pl-3.5">
             <Icon name={icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
             <span className="min-w-0 flex-1 text-ui-base font-medium text-text">{label}</span>
-            <Select value={bot.asks[ask] ? "asks" : "does"} onValueChange={(v) => void changeBot((c) => c.UpdateBot({ botId: bot.id, asks: { ...bot.asks, [ask]: v === "asks" } })).then(setError)}>
+            <Select disabled={busy} value={bot.asks[ask] ? "asks" : "does"} onValueChange={(v) => void set({ ...bot.asks, [ask]: v === "asks" })}>
               <SelectTrigger aria-label={label} data-testid={`bot-asks-${ask}`} className="h-8 w-auto border-0 bg-transparent px-2 text-ui-base text-text-muted shadow-none hover:bg-s3-fill">
                 <SelectValue />
               </SelectTrigger>
