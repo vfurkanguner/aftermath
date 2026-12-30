@@ -9,13 +9,14 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0114_forge_accounts: `forge_accounts`;
- * - 0113_more_agents: nothing (its rows are added only when absent);
- * - 0112_push_live: the triggers `push_live_device_ended` and `push_live_account_ended`, then `push_live`;
- * - 0111_thread_pulls: `thread_pulls`;
- * - 0110_project_repos: the index `worktrees_repo_thread`, then `project_repos` (its index goes with it),
+ * - 0115_forge_accounts: `forge_accounts`;
+ * - 0114_more_agents: nothing (its rows are added only when absent);
+ * - 0113_push_live: the triggers `push_live_device_ended` and `push_live_account_ended`, then `push_live`;
+ * - 0112_thread_pulls: `thread_pulls`;
+ * - 0111_project_repos: the index `worktrees_repo_thread`, then `project_repos` (its index goes with it),
  *   `projects.repo_only`, `worktrees.repo_thread_id`;
- * - 0109_automation_events: `automation_arrivals` (its columns on `scheduled_tasks` go with that table);
+ * - 0110_automation_events: `automation_arrivals` (its columns on `scheduled_tasks` go with that table);
+ * - 0109_background_job_port: `background_jobs.port`;
  * - 0108_design_stickies: `design_stickies` (its column on `artifact_shares` goes with that table);
  * - 0107_thread_move_start: nothing (its columns on `thread_moves` are added only when absent);
  * - 0101_card_keep_sandboxed: `cards.keep_sandboxed`;
@@ -139,8 +140,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0114_forge_accounts`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 114;
+/** The newest migration this helper undoes (`0115_forge_accounts`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 115;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -186,9 +187,9 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
-  // 0112: before the tables its triggers are on.
+  // 0113: before the tables its triggers are on.
   dropTriggers(["push_live_device_ended", "push_live_account_ended"]);
-  // 0110: a project's other repositories.
+  // 0111: a project's other repositories.
   dropIndexes(["worktrees_repo_thread"]);
   dropColumns([["projects", "repo_only"], ["worktrees", "repo_thread_id"]]);
   // 0106: `threads.position` (manual thread order).

@@ -1,5 +1,6 @@
 import { artifactOfToolCall, COMMENT_ANSWER_TOOL, COMMENTS_SERVER_NAME, isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import type { PartView } from "@/data/thread-view";
+import { isConsultPart } from "./consult";
 import { type BatchKind, batchKind, type ToolPart } from "./steps";
 
 /*
@@ -27,12 +28,13 @@ export type PartSegment =
  * The turn's parts one level at a time: a subagent's own parts (`parent` set) go under the tool
  * call that started it, recursively; a part whose subagent call is not in the turn stays at the
  * top. On each level every run of two or more calls of one kind folds into one step. `index` is the
- * part's place in the whole turn (the streaming part is the turn's last).
+ * part's place in the whole turn (the streaming part is the turn's last). `without` is left out:
+ * the call the live line speaks for (`liveCall`).
  */
 /** An answer to a comment on a changed line is read under that line: it is no step. One that failed stays. */
 const isShownComment = (part: ToolPart): boolean => part.name === `mcp__${COMMENTS_SERVER_NAME}__${COMMENT_ANSWER_TOOL}` && !part.isError;
 
-export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
+export const segmentParts = (parts: readonly PartView[], without: PartView | null = null): PartSegment[] => {
   // A part nests only under a subagent call that comes before it in the turn: anything else (an
   // unknown parent, a call of another name, a loop) stays at the top, so no step is ever hidden.
   const subagentCalls = new Set<string>();
@@ -40,7 +42,7 @@ export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
   // A question or a plan has its own card: its call is not a step as well.
   const asked = new Set(parts.flatMap((p) => (p.kind === "approval" && (p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL) ? [p.toolName] : [])));
   parts.forEach((part, index) => {
-    if (part.kind === "tool" && (asked.has(part.name) || isShownComment(part))) return;
+    if (part === without || (part.kind === "tool" && (asked.has(part.name) || isShownComment(part)))) return;
     const parent = parentOf(part);
     const key = parent !== undefined && subagentCalls.has(parent) ? parent : undefined;
     if (isSubagentPart(part)) subagentCalls.add(part.toolCallId);
@@ -78,6 +80,17 @@ export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
     return out;
   };
   return level(undefined, new Set());
+};
+
+/**
+ * The running call a live line speaks for: the last part of the turn (or of the helper `parent`),
+ * when that is a plain call. Drawing its row too would say the same thing twice. Others still
+ * running keep their rows, and so does a question to another agent: its row shows the two talking.
+ * An answered request comes after the call it was for.
+ */
+export const liveCall = (parts: readonly PartView[], parent?: string): ToolPart | null => {
+  const last = parts.findLast((p) => p.kind !== "approval" || p.decision === null);
+  return last?.kind === "tool" && last.output === null && last.app === undefined && last.parent === parent && !isSubagentPart(last) && !isConsultPart(last) ? last : null;
 };
 
 export type SegmentRole = "text" | "work" | "shown" | "threads";

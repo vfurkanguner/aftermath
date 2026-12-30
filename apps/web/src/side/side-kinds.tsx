@@ -4,6 +4,7 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { atCapNote, browserTabCap, canOpenBrowserTab } from "./browser/browser-store";
 import { ChangesBadge } from "./changes/changes-badge";
 import type { SideTab } from "./side-tabs-store";
+import { ThereGate } from "./there-gate";
 import { TASKS_KIND_TITLE, TasksTab } from "./tasks/tasks-tab";
 import { type IconName } from "@/components/ui/icon";
 
@@ -70,7 +71,9 @@ export const SIDE_KINDS: readonly SideKind[] = [
     disabledNote: WORKTREE_PENDING_NOTE,
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
-        <SideTerminal chat={chat} tab={tab} />
+        <ThereGate threadId={chat.threadId}>
+          <SideTerminal chat={chat} tab={tab} />
+        </ThereGate>
       </Suspense>
     ),
   },
@@ -129,7 +132,9 @@ export const SIDE_KINDS: readonly SideKind[] = [
     disabledNote: WORKTREE_PENDING_NOTE,
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
-        <EditorTab chat={chat} tab={tab} />
+        <ThereGate threadId={chat.threadId}>
+          <EditorTab chat={chat} tab={tab} />
+        </ThereGate>
       </Suspense>
     ),
   },

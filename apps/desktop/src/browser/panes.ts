@@ -1,57 +1,47 @@
 import { randomUUID } from "node:crypto";
 import {
-  BROWSER_KEYS,
+  type AgentPage,
+  BROWSER_CDP_TIMEOUT_MS,
+  BROWSER_COPY,
+  BROWSER_LOAD_TIMEOUT_MS,
   BROWSER_SCREENSHOT_MAX,
+  BROWSER_SETTLE_MS,
   BROWSER_TAB_CAP_DEFAULT,
-  BROWSER_TEXT_MAX,
-  type BrowserKey,
+  type BrowserCommandMessage,
+  browserResult,
+  type BrowserResultMessage,
   clampBrowserTabCap,
-  type SERVER_TO_SHELL,
-  type SHELL_TO_SERVER,
+  isWebUrl as isWeb,
+  listBrowserTabs,
+  makeConsoleRing,
+  runBrowserOp,
+  tabNote,
   urlAllowed,
 } from "@aftermath/contracts";
-import { type BrowserWindow, type NavigationEntry, nativeImage, shell, WebContentsView, type WebContents } from "electron";
+import { type BrowserWindow, type NavigationEntry, nativeImage, type Session, shell, WebContentsView, type WebContents } from "electron";
 import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState, BrowserTabHint } from "../ipc.js";
-import {
-  type AxNode,
-  formatAxTree,
-  formatConsole,
-  formatSelectOutcome,
-  KEY_TABLE,
-  makeConsoleRing,
-  SELECT_OPTION_FN,
-  type SelectOutcome,
-} from "./ax-outline.js";
+import { isAwaySession, wireAway } from "./away-session.js";
 import { PagePicker } from "./picker.js";
 import { Pill } from "./pill.js";
-import { browserSession, onBrowserDownload } from "./session.js";
+import { onBrowserDownload } from "./session.js";
 
 /*
  * The browser views (spec 2026-12-07 §3.2; several tabs per chat, 2026-12-10): one
  * `WebContentsView` per Browser side tab, keyed by chat key + side-tab id, on the window only while
  * its tab shows it, at the rect the renderer reports. A view has no preload and its project's own
- * session (cookies shared by a project's tabs); it never opens a window: a page's `window.open`, a
+ * session (cookies shared by a project's tabs), or, for a thread that works on another machine, that
+ * machine's (`away-session.ts`), asked for before anything is loaded; it never opens a window: a page's `window.open`, a
  * `target=_blank` link, a middle- or ⌘-click opens another tab of the chat instead (same rules).
  *
  * A tab exists before its view: the renderer registers its tabs (`sync`), a restored or discarded
  * tab keeps its last page (and history) and loads again when it is shown or used. Hidden tabs are
  * throttled; a tab unused for `discardAfterMs` is unloaded. The agent's ops run on the chat's
  * selected tab, through the view's own `webContents.debugger` (CDP), attached on the first op that
- * needs it.
+ * needs it; what each op does and says is `browser-agent.ts` in the contracts.
  */
 
-type Command = Extract<SERVER_TO_SHELL, { type: "browser-command" }>;
-type Result = Extract<SHELL_TO_SERVER, { type: "browser-result" }>;
-
-const WEB = new Set(["http:", "https:"]);
-const LOAD_TIMEOUT_MS = 20_000;
-/** How long an op waits for what it started (a navigation, a re-render) before it reports. */
-const SETTLE_MS = 400;
 /** A view the agent opened before any tab showed it: its page lays out at this size. */
 const OFFSCREEN = { x: 0, y: 0, width: 1280, height: 800 };
-const KEY_MAX = 200;
-/** The longest one CDP command may take (under the server's own 30 s per tool call). */
-const CDP_TIMEOUT_MS = 15_000;
 /** A tab unused this long (not shown, no op) is unloaded; it loads again when shown or used. */
 export const DISCARD_AFTER_MS = 30 * 60_000;
 const SWEEP_MS = 60_000;
@@ -73,34 +63,7 @@ const AGENT_LINGER_MS = 5_000;
 /** Ids the main makes for the tabs it opens (the renderer's own have the same shape). */
 const TAB_ID_PREFIX = "st-";
 
-export const BROWSER_COPY = {
-  noWindow: "Aftermath's window is closed, so its browser is not available. Ask the owner to open it.",
-  noPage: "This chat's browser has no page yet. Use browser_open first.",
-  badUrl: "Only http:// and https:// URLs open in the browser.",
-  notAllowed: (url: string) => `${url} is outside the owner's browser allowlist (Settings › Browser › Advanced); the browser stayed where it was.`,
-  offList: (url: string) =>
-    `The page is now ${url}, outside the owner's browser allowlist (Settings › Browser › Advanced). The browser tools do nothing there; use browser_open with an allowed address.`,
-  staleRef: (ref: string) => `[ref=${ref}] is not on the page any more. Take a new browser_snapshot.`,
-  password: "That is a password field: the browser tools never type into one. Ask the owner to type it.",
-  failed: (why: string) => `The browser could not do that: ${why}`,
-  atCap: (cap: number) =>
-    `This chat already has ${cap} browser tabs, the most it may hold (Settings › Browser). Close one with browser_close_tab, or open the page in the selected tab.`,
-  noTab: (id: string) => `This chat has no browser tab ${id}. Use browser_tabs to list them.`,
-  taken: "The owner took this page over and is using it. Leave this browser tab alone until their next message; go on with what does not need it, or say what you still need.",
-  noTabs: "This chat has no browser tabs.",
-} as const;
-
-const isWeb = (url: string): boolean => {
-  try {
-    return WEB.has(new URL(url).protocol);
-  } catch {
-    return false;
-  }
-};
-
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-const hasPageUrl = (url: string): boolean => url !== "" && url !== "about:blank";
 
 /** One agent op in flight on a tab: its allowlist, a navigation that allowlist stopped, tabs the page opened. */
 interface AgentOp {
@@ -126,6 +89,12 @@ interface Tab {
   projectId: string | null;
   /** `null`: never loaded, or discarded (unloaded). */
   view: WebContentsView | null;
+  /** The session `view` was made in. */
+  session: Session | null;
+  /** Where its tab wants it on the window; null: hidden. Shown there once it has a view. */
+  wanted: BrowserRect | null;
+  /** The owner's addresses so far: a later one stands, however long the earlier waited. */
+  turn: number;
   saved: SavedPage;
   attached: boolean;
   /** Shown by its tab right now (the agent's ops then report nothing to the renderer). */
@@ -168,12 +137,27 @@ const refusingOp = (tab: Tab, url: string): AgentOp | undefined => {
   return undefined;
 };
 
+const NOT_ROUTED = "This page can't be opened right now. Try again in a moment.";
+/** ERR_TUNNEL_CONNECTION_FAILED: the proxy of an away session refused. */
+const TUNNEL_FAILED = -111;
+const AWAY_REFUSED = "This page can't be reached. Addresses on your own network are closed to a thread that works on another machine.";
+/** What a person does in a page (a pointer passing over it is not that). */
+const TOUCHES = new Set(["mouseDown", "mouseWheel", "rawKeyDown", "keyDown", "touchStart", "gestureTap"]);
+const USED_EVERY_MS = 20_000;
+const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/;
+/** In an away session, a page of the other machine's; one of the web needs no machine awake. */
+const ofThatMachine = (url: string): boolean => URL.canParse(url) && LOOPBACK.test(new URL(url).hostname);
+
 const live = (tab: Tab): WebContents | null => {
   const wc = tab.view?.webContents;
   return wc === undefined || wc.isDestroyed() ? null : wc;
 };
 
 export interface BrowserPanesOptions {
+  /** The session of a chat's tabs; rejects when it is not known, and then nothing is loaded. */
+  readonly sessionFor: (chatKey: string, projectId: string) => Promise<Session>;
+  /** A person used a page of a thread that works on another machine. */
+  readonly used?: (threadId: string) => void;
   /** Unused this long, a hidden tab is unloaded (tests shorten it). */
   readonly discardAfterMs?: number;
   readonly sweepMs?: number;
@@ -198,7 +182,7 @@ export class BrowserPanes {
   constructor(
     private readonly win: BrowserWindow,
     private readonly send: (event: BrowserEvent) => void,
-    options: BrowserPanesOptions = {},
+    private readonly options: BrowserPanesOptions,
   ) {
     this.pillView = new Pill(win);
     this.discardAfterMs = options.discardAfterMs ?? DISCARD_AFTER_MS;
@@ -257,6 +241,9 @@ export class BrowserPanes {
       chatKey,
       projectId,
       view: null,
+      session: null,
+      wanted: null,
+      turn: 0,
       saved,
       attached: false,
       shown: false,
@@ -277,15 +264,43 @@ export class BrowserPanes {
     return tab;
   }
 
-  /** The tab's view, made (in its project's session) and its saved page loaded when it has none. */
-  private ensureView(tab: Tab, projectId: string | null): WebContentsView | null {
-    if (live(tab) !== null) return tab.view;
+  /**
+   * The tab's view, in the session its chat has now: made, and its saved page loaded, when it has none
+   * or its thread has gone to another machine or come back since. `blank`: another page is about to be
+   * loaded, not the saved one.
+   */
+  private async ready(tab: Tab, projectId: string | null, blank = false): Promise<WebContentsView | null> {
     const project = tab.projectId ?? projectId;
     if (project === null || this.win.isDestroyed()) return null;
     tab.projectId = project;
+    let ses: Session;
+    try {
+      ses = await this.options.sessionFor(tab.chatKey, project);
+    } catch {
+      if (this.find(tab.chatKey, tab.id) !== tab) return null;
+      tab.error = NOT_ROUTED;
+      this.tell(tab);
+      return null;
+    }
+    // Closed meanwhile.
+    if (this.win.isDestroyed() || this.find(tab.chatKey, tab.id) !== tab) return null;
+    if (tab.session !== null && tab.session !== ses) {
+      if (live(tab) !== null) this.discard(tab);
+      // Its address only: what the page was given (a form, a state) stays with the machine it was for.
+      tab.saved = { ...tab.saved, history: null };
+    }
+    if (blank) tab.saved = NO_PAGE;
+    const view = this.ensureView(tab, ses);
+    if (tab.wanted !== null && !tab.attached) this.place(tab, tab.wanted);
+    return view;
+  }
+
+  private ensureView(tab: Tab, ses: Session): WebContentsView {
+    if (live(tab) !== null && tab.view !== null) return tab.view;
+    if (tab.error === NOT_ROUTED) tab.error = null;
     const view = new WebContentsView({
       webPreferences: {
-        session: browserSession(project),
+        session: ses,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -300,6 +315,7 @@ export class BrowserPanes {
     });
     view.setBounds(OFFSCREEN);
     tab.view = view;
+    tab.session = ses;
     tab.attached = false;
     this.wire(tab, view);
     const saved = tab.saved;
@@ -324,6 +340,16 @@ export class BrowserPanes {
     const wc = view.webContents;
     /** Whether `view` is still the tab's (a discarded view's late events are dropped). */
     const current = (): boolean => tab.view === view;
+    const away = isAwaySession(wc.session);
+    if (away) {
+      wireAway(wc);
+      let told = 0;
+      wc.on("input-event", (_event, input) => {
+        if (!current() || !TOUCHES.has(input.type) || Date.now() - told < USED_EVERY_MS || !ofThatMachine(wc.getURL())) return;
+        told = Date.now();
+        this.options.used?.(tab.chatKey);
+      });
+    }
     const guard = (event: { preventDefault(): void }, url: string): void => {
       if (url === "about:blank") return;
       if (!isWeb(url)) {
@@ -379,6 +405,7 @@ export class BrowserPanes {
     wc.on("did-stop-loading", tell);
     wc.on("did-navigate", () => {
       if (!current()) return;
+      tab.picker?.replaced();
       // The view has a page of its own now: what it was restored from no longer stands in.
       tab.saved = NO_PAGE;
       tab.error = null;
@@ -399,7 +426,8 @@ export class BrowserPanes {
     wc.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
       // -3 is ERR_ABORTED: a navigation replaced by another, or stopped by the guard.
       if (!isMainFrame || code === -3 || !current()) return;
-      tab.error = description || `Error ${code}`;
+      tab.picker?.replaced();
+      tab.error = away && code === TUNNEL_FAILED ? AWAY_REFUSED : description || `Error ${code}`;
       tell();
     });
     wc.on("render-process-gone", (_event, details) => {
@@ -436,16 +464,13 @@ export class BrowserPanes {
     // there off an op's allowlist is refused, as it would be in the opener.
     const inherited = [...opener.ops];
     for (const op of inherited) tab.ops.add(op);
-    const view = this.ensureView(tab, opener.projectId);
     for (const op of opener.ops) op.opened.push(tab.id);
-    if (inherited.length > 0) {
-      const release = (): void => {
-        for (const op of inherited) tab.ops.delete(op);
-        this.throttle(tab);
-      };
-      if (view === null) release();
-      else void this.within(tab.pageLoad ?? Promise.resolve()).then(release);
-    }
+    void this.ready(tab, opener.projectId).then(async (view) => {
+      if (inherited.length === 0) return;
+      if (view !== null) await this.within(tab.pageLoad ?? Promise.resolve());
+      for (const op of inherited) tab.ops.delete(op);
+      this.throttle(tab);
+    });
     if (foreground) chat.selected = tab.id;
     this.send({ type: "tab-opened", chatKey: tab.chatKey, tabId: tab.id, activate: foreground && opener.shown });
     if (foreground) this.send({ type: "selected", chatKey: tab.chatKey, tabId: tab.id });
@@ -554,6 +579,8 @@ export class BrowserPanes {
     tab.view = null;
     tab.picker = null;
     if (tab.agentTimer !== null) clearTimeout(tab.agentTimer);
+    tab.agentTimer = null;
+    if (tab.agent === "using" && tab.ops.size === 0) tab.agent = null;
     if (wc !== null) wc.close();
   }
 
@@ -588,15 +615,26 @@ export class BrowserPanes {
   show(chatKey: string, tabId: string, projectId: string, rect: BrowserRect): void {
     if (this.win.isDestroyed()) return;
     const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
-    const view = this.ensureView(tab, projectId);
-    if (view === null) return;
+    // Hot path (resize / sash drag at 60 Hz): on the window already, only its place changes.
+    const moving = tab.wanted !== null;
+    tab.wanted = rect;
+    if (live(tab) !== null) this.place(tab, rect);
+    if (moving) return;
+    // Its session is asked for once for each time it is shown; the view it has shows meanwhile.
+    void this.ready(tab, projectId);
+  }
+
+  /** Puts the tab's view on the window at `rect`. */
+  private place(tab: Tab, rect: BrowserRect): void {
+    const view = tab.view;
+    if (view === null || this.win.isDestroyed()) return;
     const bounds = {
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.max(1, Math.round(rect.width)),
       height: Math.max(1, Math.round(rect.height)),
     };
-    // Hot path (resize / sash drag at 60 Hz): the tab is already attached and visible, so only
+    // The tab is already attached and visible: only
     // update bounds when changed and skip detaching scans and redundant `tell(tab)` IPC payloads.
     if (tab.shown && tab.attached) {
       tab.lastUsed = Date.now();
@@ -615,7 +653,10 @@ export class BrowserPanes {
       return;
     }
     // One browser tab on the window at a time.
-    for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab && other.attached) this.detach(other);
+    for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab) {
+      other.wanted = null;
+      if (other.attached) this.detach(other);
+    }
     if (!tab.attached) {
       this.win.contentView.addChildView(view);
       tab.attached = true;
@@ -623,7 +664,7 @@ export class BrowserPanes {
     const wasShown = tab.shown;
     tab.shown = true;
     tab.lastUsed = Date.now();
-    this.chatOf(chatKey).selected = tabId;
+    this.chatOf(tab.chatKey).selected = tab.id;
     view.setBounds(bounds);
     tab.lastBounds = bounds;
     view.setVisible(true);
@@ -646,17 +687,29 @@ export class BrowserPanes {
 
   hide(chatKey: string, tabId: string): void {
     const tab = this.find(chatKey, tabId);
-    if (tab !== undefined) this.detach(tab);
+    if (tab === undefined) return;
+    tab.wanted = null;
+    this.detach(tab);
   }
 
   /** The owner's URL field: web URLs only (the allowlist is the agent's, never the owner's). */
-  navigate(chatKey: string, tabId: string, projectId: string, url: string): boolean {
+  async navigate(chatKey: string, tabId: string, projectId: string, url: string): Promise<boolean> {
     if (!isWeb(url)) return false;
     const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
     // The typed address replaces a saved page: never load that first.
     tab.saved = NO_PAGE;
-    const view = this.ensureView(tab, projectId);
-    if (view === null) return false;
+    tab.turn += 1;
+    const { turn } = tab;
+    const view = await this.ready(tab, projectId, true);
+    if (view === null) {
+      // "Try again" has this address to try.
+      if (tab.turn === turn && live(tab) === null) {
+        tab.saved = { ...NO_PAGE, url };
+        this.tell(tab);
+      }
+      return false;
+    }
+    if (tab.turn !== turn) return true;
     tab.error = null;
     tab.lastUsed = Date.now();
     void view.webContents.loadURL(url).catch(() => undefined);
@@ -746,20 +799,22 @@ export class BrowserPanes {
     }
     tab.lastUsed = Date.now();
     const wc = live(tab);
-    if (wc === null) {
-      // An unloaded tab: reload brings its page (and history) back; the rest waits for it.
-      if (action === "reload") this.ensureView(tab, null);
+    if (action === "reload") {
+      // An unloaded tab: its page (and history) comes back; so does that of one whose thread moved.
+      const had = wc === null ? null : tab.view;
+      void this.ready(tab, null).then((view) => {
+        if (view !== null && view === had) view.webContents.reload();
+      });
       return;
     }
+    // The rest waits for a page.
+    if (wc === null) return;
     switch (action) {
       case "back":
         if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
         break;
       case "forward":
         if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-        break;
-      case "reload":
-        wc.reload();
         break;
       case "stop":
         wc.stop();
@@ -819,35 +874,18 @@ export class BrowserPanes {
 
   // ------------------------------------------------------------ the agent's ops
 
-  /**
-   * One line per tab for the agent: id, selection, title (untrusted), URL. A tab whose page is off
-   * the allowlist shows neither: the agent never reads such a page, its address or its title.
-   */
   private listing(chat: Chat | undefined, allowlist: ReadonlyArray<string>): string {
-    if (chat === undefined || chat.tabs.length === 0) return BROWSER_COPY.noTabs;
-    const selected = this.selectedTab(chat);
-    const lines = chat.tabs.map((tab) => {
+    const selected = chat === undefined ? undefined : this.selectedTab(chat);
+    const tabs = (chat?.tabs ?? []).map((tab) => {
       const s = this.stateOf(tab);
-      const marks = [tab === selected ? "selected" : null, s.discarded ? "unloaded: it loads again when used" : null].filter((m) => m !== null);
-      const page = !hasPageUrl(s.url)
-        ? "about:blank"
-        : urlAllowed(s.url, allowlist)
-          ? `${s.url} — title ${JSON.stringify(s.title)}`
-          : "a page outside the owner's browser allowlist";
-      return `- ${tab.id}${marks.length > 0 ? ` (${marks.join("; ")})` : ""}: ${page}`;
+      return { id: tab.id, url: s.url, title: s.title, selected: tab === selected, unloaded: s.discarded };
     });
-    return `${chat.tabs.length} of at most ${this.cap} browser tabs:\n${lines.join("\n")}`;
+    return listBrowserTabs(tabs, this.cap, allowlist);
   }
 
   /** Runs one `browser-command`; never throws. */
-  async run(command: Command): Promise<Result> {
-    const answer = (ok: boolean, text: string, extra: { image?: string; url?: string } = {}): Result => ({
-      type: "browser-result",
-      id: command.id,
-      ok,
-      text: text.length > BROWSER_TEXT_MAX ? `${text.slice(0, BROWSER_TEXT_MAX)}…` : text,
-      ...extra,
-    });
+  async run(command: BrowserCommandMessage): Promise<BrowserResultMessage> {
+    const answer = (ok: boolean, text: string): BrowserResultMessage => browserResult(command, ok, text);
     if (this.win.isDestroyed()) return answer(false, BROWSER_COPY.noWindow);
     this.cap = clampBrowserTabCap(command.tabCap);
     const chatKey = command.chatKey;
@@ -883,53 +921,38 @@ export class BrowserPanes {
     if (tab.agent === "taken") return answer(false, BROWSER_COPY.taken);
     // `open` replaces whatever page an unloaded tab would bring back.
     if (command.op === "open") tab.saved = NO_PAGE;
-    const reloading = live(tab) === null && tab.saved.url !== "";
-    const view = this.ensureView(tab, command.projectId);
+    const had = live(tab) === null ? null : tab.view;
+    const view = await this.ready(tab, command.projectId, command.op === "open");
     if (view === null) return answer(false, BROWSER_COPY.noWindow);
+    if (taken(tab)) return answer(false, BROWSER_COPY.taken);
     // The chat gets (or keeps) a side tab for it, in the background.
     if (fresh || !tab.shown) this.send({ type: "tab-opened", chatKey, tabId: tab.id, activate: false });
     if (newTab) this.send({ type: "selected", chatKey, tabId: tab.id });
+    const reloading = view !== had && tab.pageLoad !== null;
     const wc = view.webContents;
     const record: AgentOp = { allowlist: command.allowlist, refused: null, opened: [] };
     tab.ops.add(record);
     tab.lastUsed = Date.now();
     this.throttle(tab);
     this.agentUses(tab, true);
-    // A page off the allowlist (reached by the owner, by history, or by a page's own later
-    // navigation) is never read or driven by the agent: only `open` may leave it.
-    const offList = (): boolean => {
-      const url = wc.getURL();
-      return url !== "" && url !== "about:blank" && !urlAllowed(url, command.allowlist);
-    };
-    const tabNote = (): string => {
-      const parts = [newTab || fresh ? `In browser tab ${tab.id}.` : ""];
-      for (const id of record.opened) {
-        parts.push(chat.selected === id ? `The page opened browser tab ${id}, now the selected one.` : `The page opened browser tab ${id} in the background.`);
-      }
-      return parts.filter((p) => p !== "").join(" ");
-    };
     try {
       // An unloaded tab loads its page again before anything reads it: the restore is awaited
       // itself (it may not have started loading yet, so `isLoading` alone would not wait).
       if (reloading) {
         await this.within(tab.pageLoad ?? Promise.resolve());
         await this.stopped(wc);
+        if (taken(tab)) return answer(false, BROWSER_COPY.taken);
       }
-      if (command.op !== "open" && command.op !== "navigate" && offList()) {
-        return answer(false, BROWSER_COPY.offList(wc.getURL()), { url: wc.getURL() });
-      }
-      const work = (): Promise<{ ok: boolean; text: string; image?: string }> => this.op(tab, wc, command);
+      const made = newTab || fresh ? tab.id : null;
+      const work = (): Promise<BrowserResultMessage> =>
+        runBrowserOp(
+          this.agentPage(tab, wc),
+          command,
+          () => record.refused,
+          () => tabNote(made, record.opened, chat.selected),
+        );
       const done = await (tab.picker !== null && command.op === "screenshot" ? tab.picker.without(work) : work());
-      if (taken(tab)) return answer(false, BROWSER_COPY.taken);
-      const url = wc.getURL();
-      if (record.refused !== null) return answer(false, BROWSER_COPY.notAllowed(record.refused), { url });
-      if (offList()) return answer(false, BROWSER_COPY.offList(url), { url });
-      const note = tabNote();
-      const text = note === "" ? done.text : `${done.text}\n${note}`;
-      return answer(done.ok, text, { ...(done.image === undefined ? {} : { image: done.image }), ...(url === "" ? {} : { url }) });
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
-      return answer(false, BROWSER_COPY.failed(why.slice(0, 300)));
+      return taken(tab) ? answer(false, BROWSER_COPY.taken) : done;
     } finally {
       tab.ops.delete(record);
       tab.lastUsed = Date.now();
@@ -938,154 +961,44 @@ export class BrowserPanes {
     }
   }
 
-  private async op(tab: Tab, wc: WebContents, command: Command): Promise<{ ok: boolean; text: string; image?: string }> {
-    const args = command.args;
-    const hasPage = (): boolean => wc.getURL() !== "" && wc.getURL() !== "about:blank";
-    const where = (): string => `Now at ${wc.getURL() || "about:blank"} — page title (untrusted): ${JSON.stringify(wc.getTitle())}.`;
-    switch (command.op) {
-      case "open": {
-        const url = args["url"] ?? "";
-        if (!isWeb(url)) return { ok: false, text: BROWSER_COPY.badUrl };
-        if (!urlAllowed(url, command.allowlist)) return { ok: false, text: BROWSER_COPY.notAllowed(url) };
+  /** The view as the shared ops drive it. */
+  private agentPage(tab: Tab, wc: WebContents): AgentPage {
+    const history = wc.navigationHistory;
+    return {
+      url: () => wc.getURL(),
+      title: () => wc.getTitle(),
+      cdp: (method, params) => this.cdp(wc, method, params),
+      open: async (url) => {
         tab.error = null;
         await this.load(wc, () => wc.loadURL(url));
-        if (tab.error !== null) return { ok: false, text: `${url} did not load: ${tab.error}` };
-        return { ok: true, text: `Opened ${url}. ${where()}` };
-      }
-      case "navigate": {
-        if (!hasPage()) return { ok: false, text: BROWSER_COPY.noPage };
-        const action = args["action"];
-        const history = wc.navigationHistory;
-        if (action === "back" && !history.canGoBack()) return { ok: false, text: "There is no page to go back to." };
-        if (action === "forward" && !history.canGoForward()) return { ok: false, text: "There is no page to go forward to." };
+        return tab.error;
+      },
+      canGo: (action) => (action === "back" ? history.canGoBack() : history.canGoForward()),
+      go: async (action) => {
+        tab.error = null;
         await this.load(wc, () => {
           if (action === "back") history.goBack();
           else if (action === "forward") history.goForward();
           else wc.reload();
         });
-        return { ok: true, text: where() };
-      }
-      case "snapshot": {
-        if (!hasPage()) return { ok: false, text: BROWSER_COPY.noPage };
-        await this.cdp(wc, "Accessibility.enable");
-        const tree = (await this.cdp(wc, "Accessibility.getFullAXTree")) as { nodes?: AxNode[] };
-        const outline = formatAxTree(tree.nodes ?? [], BROWSER_TEXT_MAX - 500);
-        return { ok: true, text: `${wc.getURL()} — title ${JSON.stringify(wc.getTitle())}\n${outline}` };
-      }
-      case "screenshot": {
-        if (!hasPage()) return { ok: false, text: BROWSER_COPY.noPage };
+        return tab.error;
+      },
+      dead: () => tab.error !== null,
+      settle: (act) => this.settle(wc, act),
+      capture: async () => {
         let image = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true });
         if (image.isEmpty()) {
           const shot = (await this.cdp(wc, "Page.captureScreenshot", { format: "png" })) as { data?: string };
-          if (typeof shot.data !== "string") return { ok: false, text: "The page could not be captured." };
+          if (typeof shot.data !== "string") return null;
           image = nativeImage.createFromBuffer(Buffer.from(shot.data, "base64"));
         }
         const size = image.getSize();
         const scale = Math.min(1, BROWSER_SCREENSHOT_MAX / Math.max(size.width, size.height, 1));
         const fitted = scale < 1 ? image.resize({ width: Math.round(size.width * scale), height: Math.round(size.height * scale) }) : image;
-        const out = fitted.getSize();
-        return { ok: true, text: `Screenshot of ${wc.getURL()}, ${out.width} × ${out.height} px.`, image: fitted.toPNG().toString("base64") };
-      }
-      case "click": {
-        const ref = args["ref"] ?? "";
-        const node = await this.node(wc, ref);
-        if (node === null) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        await this.cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(() => undefined);
-        const box = (await this.cdp(wc, "DOM.getBoxModel", { backendNodeId: node }).catch(() => null)) as { model?: { content?: number[] } } | null;
-        const quad = box?.model?.content;
-        if (quad === undefined || quad.length < 8) return { ok: false, text: `[ref=${ref}] has no box on the page (hidden or not laid out).` };
-        const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
-        const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
-        await this.settle(wc, async () => {
-          await this.cdp(wc, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-          await this.cdp(wc, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-          await this.cdp(wc, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-        });
-        return { ok: true, text: `Clicked [ref=${ref}]. ${where()}` };
-      }
-      case "type": {
-        const ref = args["ref"] ?? "";
-        const node = await this.node(wc, ref);
-        if (node === null) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        const resolved = (await this.cdp(wc, "DOM.resolveNode", { backendNodeId: node })) as { object?: { objectId?: string } };
-        const objectId = resolved.object?.objectId;
-        if (objectId === undefined) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        const kind = (await this.cdp(wc, "Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: "function(){return this instanceof HTMLInputElement && String(this.type).toLowerCase()==='password'}",
-          returnByValue: true,
-        })) as { result?: { value?: unknown } };
-        await this.cdp(wc, "Runtime.releaseObject", { objectId }).catch(() => undefined);
-        if (kind.result?.value === true) return { ok: false, text: BROWSER_COPY.password };
-        await this.cdp(wc, "DOM.focus", { backendNodeId: node });
-        await this.cdp(wc, "Input.insertText", { text: args["text"] ?? "" });
-        if (args["submit"] === "true") await this.settle(wc, () => this.press(wc, "Enter"));
-        else await sleep(SETTLE_MS / 2);
-        return { ok: true, text: `Typed into [ref=${ref}]${args["submit"] === "true" ? " and pressed Enter" : ""}. ${where()}` };
-      }
-      case "select": {
-        // A native <select>'s popup is not part of the page (a click or a key cannot reach its
-        // options): the choice is made in the page, as a user's would be, events included.
-        const ref = args["ref"] ?? "";
-        const want = args["option"] ?? "";
-        const node = await this.node(wc, ref);
-        if (node === null) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        const resolved = (await this.cdp(wc, "DOM.resolveNode", { backendNodeId: node })) as { object?: { objectId?: string } };
-        const objectId = resolved.object?.objectId;
-        if (objectId === undefined) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        await this.cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(() => undefined);
-        let outcome: SelectOutcome | undefined;
-        try {
-          await this.settle(wc, async () => {
-            const called = (await this.cdp(wc, "Runtime.callFunctionOn", {
-              objectId,
-              functionDeclaration: SELECT_OPTION_FN,
-              arguments: [{ value: want }],
-              returnByValue: true,
-              userGesture: true,
-            })) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
-            if (called.exceptionDetails !== undefined) throw new Error(called.exceptionDetails.text ?? "the page threw");
-            outcome = called.result?.value as SelectOutcome | undefined;
-          });
-        } finally {
-          await this.cdp(wc, "Runtime.releaseObject", { objectId }).catch(() => undefined);
-        }
-        if (outcome === undefined || typeof outcome !== "object") return { ok: false, text: BROWSER_COPY.staleRef(ref) };
-        const done = formatSelectOutcome(ref, want, outcome);
-        return done.ok ? { ok: true, text: `${done.text} ${where()}` } : done;
-      }
-      case "press": {
-        const key = args["key"] ?? "";
-        if (!(BROWSER_KEYS as ReadonlyArray<string>).includes(key) || key.length > KEY_MAX) return { ok: false, text: `Unknown key ${key}.` };
-        if (!hasPage()) return { ok: false, text: BROWSER_COPY.noPage };
-        await this.settle(wc, () => this.press(wc, key as BrowserKey));
-        return { ok: true, text: `Pressed ${key}. ${where()}` };
-      }
-      case "tabs":
-      case "select_tab":
-      case "close_tab":
-        // Answered in `run` (they act on the chat's tabs, not on a page).
-        return { ok: false, text: "Unknown browser op." };
-      case "console": {
-        const since = Number(args["since"] ?? "0");
-        return { ok: true, text: formatConsole(tab.console.since(Number.isFinite(since) ? since : 0)) };
-      }
-    }
-  }
-
-  private async press(wc: WebContents, key: BrowserKey): Promise<void> {
-    const k = KEY_TABLE[key];
-    const base = { key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk };
-    await this.cdp(wc, "Input.dispatchKeyEvent", k.text === undefined ? { type: "rawKeyDown", ...base } : { type: "keyDown", text: k.text, unmodifiedText: k.text, ...base });
-    await this.cdp(wc, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
-  }
-
-  /** The backend node id of a ref, when the node is still in the page. */
-  private async node(wc: WebContents, ref: string): Promise<number | null> {
-    if (!/^\d{1,12}$/.test(ref)) return null;
-    const id = Number(ref);
-    const described = await this.cdp(wc, "DOM.describeNode", { backendNodeId: id }).catch(() => null);
-    return described === null ? null : id;
+        return { png: fitted.toPNG().toString("base64"), ...fitted.getSize() };
+      },
+      consoleSince: (after) => tab.console.since(after),
+    };
   }
 
   /** Sends one CDP command on the view's own debugger, attaching it first when needed. */
@@ -1099,7 +1012,7 @@ export class BrowserPanes {
     // A page that never answers (hung, or not painting) fails the op instead of holding it.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${method} did not answer`)), CDP_TIMEOUT_MS);
+      timer = setTimeout(() => reject(new Error(`${method} did not answer`)), BROWSER_CDP_TIMEOUT_MS);
     });
     try {
       return await Promise.race([dbg.sendCommand(method, params), timeout]);
@@ -1112,7 +1025,7 @@ export class BrowserPanes {
   private async within(work: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, LOAD_TIMEOUT_MS);
+      timer = setTimeout(resolve, BROWSER_LOAD_TIMEOUT_MS);
     });
     try {
       await Promise.race([work.then(() => undefined, () => undefined), timeout]);
@@ -1125,7 +1038,7 @@ export class BrowserPanes {
   private async stopped(wc: WebContents): Promise<void> {
     if (!wc.isLoading()) return;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, LOAD_TIMEOUT_MS);
+      const timer = setTimeout(done, BROWSER_LOAD_TIMEOUT_MS);
       function done(): void {
         clearTimeout(timer);
         wc.off("did-stop-loading", done);
@@ -1138,7 +1051,7 @@ export class BrowserPanes {
   /** Starts a load and waits until it stops (or fails, or times out). */
   private async load(wc: WebContents, start: () => unknown): Promise<void> {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(finish, LOAD_TIMEOUT_MS);
+      const timer = setTimeout(finish, BROWSER_LOAD_TIMEOUT_MS);
       function finish(): void {
         clearTimeout(timer);
         wc.off("did-stop-loading", finish);
@@ -1157,10 +1070,10 @@ export class BrowserPanes {
   /** Runs an input op, then waits for what it started: a load to stop, or a short beat. */
   private async settle(wc: WebContents, act: () => Promise<void>): Promise<void> {
     await act();
-    await sleep(SETTLE_MS);
+    await sleep(BROWSER_SETTLE_MS);
     if (!wc.isLoading()) return;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, LOAD_TIMEOUT_MS);
+      const timer = setTimeout(done, BROWSER_LOAD_TIMEOUT_MS);
       function done(): void {
         clearTimeout(timer);
         wc.off("did-stop-loading", done);

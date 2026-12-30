@@ -104,10 +104,13 @@ export class TerminalBusy extends Schema.TaggedError<TerminalBusy>()("TerminalBu
 }) {}
 
 export const TerminalRpcs = RpcGroup.make(
-  /** The shell starts in the project's workdir (`workdirFor`). `cols`/`rows` are bounded. */
+  /**
+   * The shell starts in the project's workdir (`workdirFor`). `cols`/`rows` are bounded. Without a
+   * `projectId` it is the thread's own (another machine knows the thread, not its project's id here).
+   */
   Rpc.make("OpenTerminal", {
     payload: {
-      projectId: Schema.String,
+      projectId: Schema.optionalKey(Schema.String),
       threadId: Schema.optionalKey(Schema.String),
       cols: Cols,
       rows: Rows,
@@ -185,3 +188,11 @@ export const terminalToolMarker = (terminalId: string): string => `[terminal:${t
 export const terminalIdOfToolResult = (text: string): string | null => /\[terminal:([A-Za-z0-9_-]{1,100})\]/.exec(text)?.[1] ?? null;
 /** Text that may be typed at a prompt without running anything: no control characters at all (no Return, no escape). */
 export const typeableAtPrompt = (text: string): boolean => !/[\u0000-\u001f\u007f-\u009f]/.test(text);
+
+/** A terminal of another machine, as the machine that shows it names it. */
+const AWAY_TERMINAL = /^away\.([A-Za-z0-9-]{1,80})\.(.+)$/;
+export const awayTerminalId = (hostId: string, terminalId: string): string => `away.${hostId}.${terminalId}`;
+export const awayTerminal = (terminalId: string): { readonly hostId: string; readonly terminalId: string } | null => {
+  const m = AWAY_TERMINAL.exec(terminalId);
+  return m === null ? null : { hostId: m[1]!, terminalId: m[2]! };
+};

@@ -266,12 +266,14 @@ test("auth-worker-email-link-signs-in-once-through-the-browser", async () => {
   // Only the link's hash is stored.
   expect(world.sqlite.prepare("SELECT token_hash FROM email_links").get()!.token_hash).not.toBe(token);
 
-  // Opening the link (what a mail scanner does) uses nothing.
-  await page.goto(link);
-  await expect(page.getByRole("button", { name: "Continue to Aftermath" })).toBeVisible({ timeout: UI_MS });
+  // Opening the link elsewhere (what a mail scanner does) uses nothing: a button does.
+  const elsewhere = await (await page.context().browser()!.newContext()).newPage();
+  await elsewhere.goto(link);
+  await expect(elsewhere.getByRole("button", { name: "Continue to Aftermath" })).toBeVisible({ timeout: UI_MS });
   expect(world.sqlite.prepare("SELECT used_at FROM email_links").get()!.used_at).toBeNull();
 
-  await page.getByRole("button", { name: "Continue to Aftermath" }).click();
+  // In the browser that asked for it, it goes on to the app by itself.
+  await page.goto(link);
   await expect(page.getByRole("heading", { name: "Signed in" })).toBeVisible({ timeout: UI_MS });
   expect(page.url().startsWith(world.redirectUri)).toBe(true);
   const landing = world.landings.at(-1)!;
@@ -286,9 +288,8 @@ test("auth-worker-email-link-signs-in-once-through-the-browser", async () => {
   expect((await world.exchange(landing.code!, verifier)).status).toBe(400);
 
   // The link is used up.
-  await page.goto(link);
-  await page.getByRole("button", { name: "Continue to Aftermath" }).click();
-  await expect(page.getByRole("heading", { name: "Link expired" })).toBeVisible({ timeout: UI_MS });
+  await elsewhere.getByRole("button", { name: "Continue to Aftermath" }).click();
+  await expect(elsewhere.getByRole("heading", { name: "Link expired" })).toBeVisible({ timeout: UI_MS });
   expect(world.landings).toHaveLength(1);
 });
 

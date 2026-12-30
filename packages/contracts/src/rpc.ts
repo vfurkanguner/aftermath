@@ -1,8 +1,8 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { QuestionAnswers } from "./events.js";
+import { ApprovalAnswer } from "./events.js";
 import { AccessGuard, AccessRpcs } from "./access.js";
-import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
+import { Account, ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
@@ -128,16 +128,6 @@ export class ApprovalOwnerOnly extends Schema.TaggedError<ApprovalOwnerOnly>()("
 /** Task 5b fix round 3 (the same ruling); defined in `errors.ts` (round 4: `board.ts` names it too). */
 export { OwnerOnlySetting } from "./errors.js";
 
-/**
- * The decisions the owner can send; `cancelled` is server-only.
- * `approve-always` on a request whose `allowAlways` is false (e.g. an
- * outside-cwd write) is treated as a single `approve`: nothing is remembered. `approve-folder`
- * (auto-mode approvals) remembers the request's `folder` when its `allowAlways` is `"folder"`.
- * `approve-worktrees` remembers its `worktreesFolder` (all Claude Code worktrees of the repo), else
- * is a single `approve`; it is recorded as `approve-folder`.
- */
-export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "approve-worktrees", "deny"]);
-export type ApprovalDecision = typeof ApprovalDecision.Type;
 
 /** One account a new chat may run on, as `GetNewChatOptions` shows it (no paths, no identity). */
 export const NewChatAccount = Schema.Struct({
@@ -312,6 +302,12 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, accountId: Schema.String },
     success: Thread,
     error: Schema.Union([NotFound, ThreadBusy, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /** The accounts a thread can use on the machine it works on, and the one it uses; `agent`: with that agent, which it may not have there yet. */
+  Rpc.make("ListThreadAccounts", {
+    payload: { threadId: Schema.String, agent: Schema.optionalKey(AgentId) },
+    success: Schema.Struct({ accounts: Schema.Array(Account), accountId: Schema.String }),
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a
@@ -503,14 +499,7 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("RespondToApproval", {
     payload: {
       threadId: Schema.String,
-      requestId: Schema.String,
-      decision: ApprovalDecision,
-      /** A question's answers (`approve` on an `AskUserQuestion` request); ignored on any other request. */
-      answers: Schema.optionalKey(QuestionAnswers),
-      /** A plan's approval (`ExitPlanMode`): the mode to go on in (`auto` or `ask`). */
-      mode: Schema.optionalKey(PermissionMode),
-      /** A plan sent back (`deny` on `ExitPlanMode`): what to change, handed to Claude. */
-      feedback: Schema.optionalKey(Schema.String),
+      ...ApprovalAnswer.fields,
     },
     error: Schema.Union([ApprovalNotPending, ApprovalOwnerOnly, DbError]),
   }),

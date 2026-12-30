@@ -76,7 +76,7 @@ export function PicksChanged({ chatKey, agent }: { chatKey: string; agent: strin
   );
 }
 
-function Picture({ attachment }: { attachment: StoredAttachmentRef }) {
+function Picture({ attachment }: { attachment: Pick<StoredAttachmentRef, "id"> }) {
   const source = useMemo((): MediaSource => ({ kind: "attachment", attachmentId: attachment.id }), [attachment.id]);
   const grant = useMediaGrant(source);
   return (
@@ -87,7 +87,7 @@ function Picture({ attachment }: { attachment: StoredAttachmentRef }) {
 }
 
 /** A sent message's selection: a picture, what it is and where. */
-export function SentPicks({ picks, attachments }: { picks: ReadonlyArray<PagePick>; attachments: ReadonlyArray<StoredAttachmentRef> }) {
+export function SentPicks({ picks, attachments }: { picks: ReadonlyArray<PagePick>; attachments: ReadonlyArray<Pick<StoredAttachmentRef, "id">> }) {
   return (
     <ul data-testid="message-picks" className="mb-2 flex flex-wrap gap-2 last:mb-0">
       {picks.map((p, i) => {

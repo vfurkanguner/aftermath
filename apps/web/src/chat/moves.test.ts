@@ -1,7 +1,7 @@
 import type { Machine, SshHost, ThreadMoveView } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import { moveRows } from "./move-targets";
-import { movesOf, moveStep } from "./moves";
+import { movesOf, moveStep, startingOf } from "./moves";
 
 const view = (over: Partial<ThreadMoveView>): ThreadMoveView => ({
   moveId: "m",
@@ -19,6 +19,28 @@ const view = (over: Partial<ThreadMoveView>): ThreadMoveView => ({
 const machine = (over: Partial<Machine>): Machine => ({ id: "h1", kind: "mac", name: "Studio", state: "done", route: "lan", routes: ["lan"], notices: [], problem: null, lastSeenAt: null, connected: true, ...over });
 
 describe("a thread's moves", () => {
+  test("a new thread is starting there until what it does there is known", () => {
+    const waits = view({ state: "preparing", message: "Fix it", waits: "host" });
+    expect(startingOf("moving", waits, null)).toBe(waits);
+    // There now: the move no longer says the message, the last one seen does.
+    expect(startingOf("moved", view({}), waits)?.message).toBe("Fix it");
+    expect(startingOf("moved", view({}), null)).toBeNull();
+    expect(startingOf("moved", view({ moveId: "other" }), waits)).toBeNull();
+    expect(startingOf("moved", view({ away: { state: "working" } as ThreadMoveView["away"] }), waits)).toBeNull();
+    // Its conversation keeps the message until the first turn is here, but not once it stopped there.
+    expect(startingOf("moved", view({ away: { state: "working" } as ThreadMoveView["away"] }), waits, true)?.message).toBe("Fix it");
+    expect(startingOf("moved", view({ away: { state: "failed" } as ThreadMoveView["away"] }), waits, true)).toBeNull();
+    // The thread is ahead of its moves.
+    expect(startingOf("moved", waits, waits)).toBe(waits);
+    // The moves are ahead of the thread: the composer must not go for that moment.
+    expect(startingOf("moving", view({ state: "failed" }), waits)?.message).toBe("Fix it");
+    expect(startingOf("moving", view({ state: "cancelled" }), waits)?.message).toBe("Fix it");
+    expect(startingOf("moving", view({ away: { state: "working" } as ThreadMoveView["away"] }), waits)?.message).toBe("Fix it");
+    // Cancelled or failed: it rests here.
+    expect(startingOf("moved", view({ state: "cancelled" }), waits)).toBeNull();
+    expect(startingOf(undefined, waits, waits)).toBeNull();
+  });
+
   test("the move that brought it back is found by the thread the other machine made", () => {
     const gone = view({ moveId: "away", peerThreadId: "there" });
     const back = view({ moveId: "home", direction: "in", threadId: "new", sourceThreadId: "there" });

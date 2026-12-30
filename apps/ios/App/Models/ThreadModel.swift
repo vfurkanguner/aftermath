@@ -306,10 +306,11 @@ final class ThreadModel {
         run(.stopJob(threadId: threadId, jobId: id), on: connection) { _ in }
     }
 
-    func respond(_ approval: ApprovalPart, _ answer: ApprovalAnswer, on connection: HostConnection) {
+    /// A sleeping cloud host is woken for the answer; the card stays "answering" until it went.
+    func respond(_ approval: ApprovalPart, _ answer: ApprovalAnswer, on host: HostModel) {
         guard !answering.contains(approval.requestId) else { return }
         answering.insert(approval.requestId)
-        run(.respond(threadId: threadId, requestId: approval.requestId, answer), on: connection) { [weak self] failed in
+        run(.respond(threadId: threadId, requestId: approval.requestId, answer), via: { try await host.readyClient() }) { [weak self] failed in
             if failed { self?.answering.remove(approval.requestId) }
         }
     }
@@ -343,13 +344,18 @@ final class ThreadModel {
     }
 
     private func run(_ call: SteerCall, on connection: HostConnection, done: @escaping @MainActor (_ failed: Bool) -> Void) {
+        run(call, via: { try await connection.connectedClient() }, done: done)
+    }
+
+    private func run(_ call: SteerCall, via client: @escaping @MainActor () async throws -> RpcClient, done: @escaping @MainActor (_ failed: Bool) -> Void) {
         actionError = nil
         Task {
             do {
-                try await connection.perform(call)
+                try await client().perform(call)
                 done(false)
             } catch {
-                actionError = Self.words(error)
+                // Why it did not wake is already said over the composer (`CloudNotice`).
+                if !(error is WakeFailure) { actionError = Self.words(error) }
                 done(true)
             }
         }
@@ -364,8 +370,6 @@ final class ThreadModel {
     }
 
     static func words(_ error: Error) -> String {
-        if let f = error as? RpcFailure { return f == .disconnected ? "Not connected to the Mac." : f.message }
-        if let h = error as? HostError { return h.message }
-        return error.localizedDescription
+        SteerWords.of(error)
     }
 }

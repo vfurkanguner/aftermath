@@ -1,32 +1,66 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
 import { announceReaderJump } from "./reveal";
-import { useChoice, WORK_BOX } from "./work-box";
+import { PlainSteps } from "./step-row";
 
-/**
- * A quiet line that opens what is behind it: a finished turn's work ("Worked for 1m 12s"), threads
- * and questions that are done with. Closed content is not in the page.
+/*
+ * How a turn shows its work: one quiet line in plain words, that opens it. While it runs, that is its
+ * live line (`turn-chrome.tsx`), or the agent's own task list (`task-card.tsx`) when it wrote one; once
+ * it ended, "Worked for 1m 12s". Opened, the work is a list of what was done (`StepsBox`), and each row
+ * opens to the command or the file itself.
  */
-export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", icon, box = false, children }: { id: string; label: string; icon?: ReactNode; byDefault?: boolean; testId?: string; /** It opens to the rows of a box. */ box?: boolean; children: ReactNode }) {
-  const [chosen, setChosen] = useChoice(`fold:${id}`);
+
+/** Folds the owner opened or closed, by id (a virtualised turn remounts and keeps the choice). */
+const foldChoice = new Map<string, boolean>();
+
+export const useFoldChoice = (id: string): readonly [boolean | undefined, (next: boolean) => void] => {
+  const [chosen, setChosen] = useState<boolean | undefined>(() => foldChoice.get(id));
+  return [
+    chosen,
+    (next) => {
+      foldChoice.set(id, next);
+      setChosen(next);
+    },
+  ];
+};
+
+/** A quiet line that opens what is behind it. Closed content is not in the page. */
+export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", icon, end, children }: { id: string; label: string; icon?: ReactNode; /** At the far end of the line while it is closed. */ end?: ReactNode; byDefault?: boolean; testId?: string; children: ReactNode }) {
+  const [chosen, setChosen] = useFoldChoice(id);
+  const open = chosen ?? byDefault;
   return (
-    <Collapsible open={chosen ?? byDefault} onOpenChange={setChosen} className="group/fold not-prose w-full min-w-0">
+    <Collapsible open={open} onOpenChange={setChosen} className="group/fold not-prose w-full min-w-0">
+      <div className="flex min-w-0 items-center">
       <CollapsibleTrigger
         data-testid={testId}
         // Opening grows the page above the end: the bottom pin lets go, so the line stays put.
         onClick={(e) => announceReaderJump(e.currentTarget)}
-        className="-mx-1 flex min-h-6 min-w-0 items-center gap-2 rounded-sm px-1 text-ui-base text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+        className="-mx-1 flex min-h-6 min-w-0 items-center gap-2 rounded-sm px-1 text-ui-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
       >
         {icon}
         {label}
         <Icon name="chevronRight" size="sm" aria-hidden className="transition-transform duration-(--motion-fast) group-data-[state=open]/fold:rotate-90" />
       </CollapsibleTrigger>
+      {open ? null : end}
+      </div>
       <CollapsibleContent>
-        <div data-testid="turn-steps" className={box ? "pt-2.5" : "flex flex-col pt-3"}>
-          {box ? <div className={WORK_BOX}>{children}</div> : children}
+        <div data-testid="turn-steps" className="flex flex-col gap-3 pt-3">
+          {children}
         </div>
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+/** What was done, a row each. `live`: more are coming, so it stays a box with its newest in view. */
+export function StepsBox({ live = false, children }: { live?: boolean; children: ReactNode }) {
+  return (
+    <div data-testid="turn-steps-box" className={cn("not-prose w-full min-w-0 overflow-hidden rounded-xl border border-sidebar-line", live && "flex max-h-88 flex-col-reverse overflow-y-auto")}>
+      <PlainSteps.Provider value={true}>
+        <div className="am-steps min-w-0">{children}</div>
+      </PlainSteps.Provider>
+    </div>
   );
 }

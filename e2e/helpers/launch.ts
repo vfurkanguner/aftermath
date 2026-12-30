@@ -182,7 +182,8 @@ export function makeScratchHome(): { root: string; home: string; env: Record<str
 }
 
 export const removeTempRoot = (root: string): void => {
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // Waits longer each time: a CLI the app asked for its version may still be setting itself up in this HOME.
+  rmSync(root, { recursive: true, force: true, maxRetries: 14, retryDelay: 100 });
   trackedRoots.delete(root);
 };
 

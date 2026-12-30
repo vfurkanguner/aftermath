@@ -78,7 +78,7 @@ test("pinned-tab-one-mark", async () => {
   // Stopped: the logo alone, in the same square.
   await tab.click();
   await expect(tab).toHaveAttribute("data-shown", "true");
-  await page.getByTestId("composer-stop").click();
+  await page.getByTestId("turn-stop").click();
   await expect(tab.getByTestId("dock-tab-status")).toHaveCount(0, { timeout: UI_MS });
   await expect(host).toHaveAttribute("aria-label", "work-steps");
   await expect(mark.locator("svg")).toHaveCount(1);

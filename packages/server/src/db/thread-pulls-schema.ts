@@ -11,5 +11,5 @@ export const THREAD_PULLS_DDL = `CREATE TABLE IF NOT EXISTS thread_pulls (
     body TEXT NOT NULL
   )`;
 
-/** Migration `0111_thread_pulls`. Idempotent. */
+/** Migration `0112_thread_pulls`. Idempotent. */
 export const threadPullsMigration = Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(THREAD_PULLS_DDL));

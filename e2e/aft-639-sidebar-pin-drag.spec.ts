@@ -76,16 +76,16 @@ async function launchWithPins(pin: number, count = 2): Promise<{ page: Page; ids
 const inTree = (page: Page, tree: "Pinned" | "Recent", id: string) =>
   page.locator(`[data-testid="thread-tree"][aria-label="${tree}"] [data-testid="thread-row"][data-thread-id="${id}"]`);
 
-/** A mouse drag from `from` to whatever `to` names once the drag has started (it may only appear then). */
-async function drag(page: Page, from: Locator, to: () => Locator, via?: Locator): Promise<void> {
+/** A mouse drag from `from` to whatever `to` names once the drag has started (it may only appear then); `held` looks before the drop. */
+async function drag(page: Page, from: Locator, to: () => Locator, held?: () => Promise<void>): Promise<void> {
   await from.hover();
   await page.mouse.down();
   const box = (await from.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 8, { steps: 4 });
-  if (via !== undefined) await via.hover();
   const target = to();
   await expect(target).toBeVisible({ timeout: UI_MS });
   await target.hover();
+  await held?.();
   await page.mouse.up();
 }
 
@@ -142,8 +142,14 @@ test("row-click-dblclick-contextmenu-still-work", async () => {
   await expect(inTree(page, "Recent", a)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
   // A row dragged over the open chat raises no file drop overlay, and dropped there pins nothing.
   const composer = page.getByTestId("composer-input").first();
-  await drag(page, inTree(page, "Recent", b), () => composer, composer);
-  await expect(page.getByTestId("chat-drop-overlay")).toHaveCount(0);
+  await drag(page, inTree(page, "Recent", b), () => composer, async () => {
+    // The overlay would go with the drop: looked for while the row is still held over the chat,
+    // moved once more so the chat has had a dragover, and past the browser's next one (350 ms).
+    const box = (await composer.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 2, { steps: 3 });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("chat-drop-overlay")).toHaveCount(0);
+  });
   await expect(inTree(page, "Recent", b)).toHaveAttribute("data-pinned", "false");
   // Right-click opens the menu; Escape closes it.
   await inTree(page, "Recent", b).click({ button: "right" });

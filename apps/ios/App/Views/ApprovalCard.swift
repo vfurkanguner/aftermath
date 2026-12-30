@@ -27,15 +27,15 @@ struct ApprovalCard: View {
 
     var answerable: Bool { approval.decision == nil && (turnRunning || approval.app) }
     var answering: Bool { model.answering.contains(approval.requestId) }
-    var busy: Bool { answering || !host.isConnected }
+    var busy: Bool { answering || !host.takesAnswers }
 
     var body: some View {
         Group {
             if answerable {
                 if approval.isQuestion {
-                    QuestionForm(approval: approval, busy: busy, answering: answering) { model.respond(approval, $0, on: host.connection) }
+                    QuestionForm(approval: approval, busy: busy, answering: answering) { model.respond(approval, $0, on: host) }
                 } else if approval.isPlan {
-                    PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
+                    PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host) }
                 } else {
                     Card { toolApproval }
                 }
@@ -75,7 +75,7 @@ struct ApprovalCard: View {
             }
             // What it acts on always shows, at least its start: nobody allows a command unseen.
             if let subject = ask.subject { subjectBox(subject, lines: ask.whole ? 8 : 2) }
-            ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host.connection) }
+            ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host) }
         }
     }
 

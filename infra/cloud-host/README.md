@@ -289,7 +289,8 @@ K-R13).
 
 ## Not on Linux
 
-- **Not present:** keep-awake (a server does not sleep), desktop notifications, the browser pane,
+- **Not present:** keep-awake (a server does not sleep), desktop notifications, the browser pane
+  (agents get the same tools on a headless Chromium of the host's own: `packages/server/src/headless-shell/`),
   the Mac app's release update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
 - **Not started:** Bonjour, until remote access is turned on (Cloud 2).
 

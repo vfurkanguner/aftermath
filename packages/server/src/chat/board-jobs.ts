@@ -324,7 +324,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
         startedAt,
         state: "running",
       };
-      yield* deps.jobs.track(threadId, job);
+      yield* deps.jobs.track(threadId, job, command);
       child.once("error", (error) => {
         if (pid !== null) record?.remove(pid);
         Effect.runFork(finished(id, threadId, named, startedAtMs, logFile, null, null, `${DIED_REASONS.spawnError} (${error.message})`));

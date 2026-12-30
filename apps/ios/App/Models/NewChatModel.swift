@@ -100,7 +100,11 @@ final class NewChatModel: TakesAttachments {
         draft.choice = c
     }
 
-    var canSend: Bool { draft.canSend && choice != nil && !sending && attachingCount == 0 && host.isConnected }
+    /// A cloud host that sleeps is woken by Send; its choices are read then.
+    var canSend: Bool { draft.canSend && !sending && attachingCount == 0 && (host.isConnected ? choice != nil : host.cloud?.answersLater == true) }
+
+    /// Send waits for the host to wake. Nothing went yet: the sheet may still close.
+    private(set) var waking = false
 
     /// Incremented on host switch, send completion, or sheet dismiss so stale async file/photo
     /// attachment tasks never mutate another host's or the next chat's draft.
@@ -203,14 +207,22 @@ final class NewChatModel: TakesAttachments {
     /// result says which thread to open (and the words, when the first message didn't go). A text
     /// file the host found secrets in stops the first Send with a warning; the next one sends.
     func send() async -> (threadId: String, unsent: String?, unsentError: String?)? {
-        guard canSend, let choice else { return nil }
-        let projectId = draft.projectId
+        guard canSend else { return nil }
         sending = true
         error = nil
         defer { sending = false; status = nil }
-        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let client = try await host.connection.connectedClient()
+            let epoch = draftEpoch
+            waking = !host.isConnected
+            defer { waking = false }
+            let client = try await host.readyClient()
+            let known: NewChatOptions = if let read = options.options { read } else { try await NewChat.options(via: client) }
+            waking = false
+            // Closed, or its words taken out, while the host woke: nothing is sent.
+            guard draftEpoch == epoch, draft.canSend, attachingCount == 0 else { return nil }
+            let choice = known.resolve(draft.choice)
+            let projectId = draft.projectId
+            let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
             var ids: [String] = []
             let all = draft.attachments
             for (i, a) in all.enumerated() {
@@ -251,6 +263,9 @@ final class NewChatModel: TakesAttachments {
             return (result.threadId, result.sendError == nil ? nil : text, result.sendError.map { NewChat.words($0, hostName: host.name) })
         } catch let failed as AttachmentFailed {
             self.error = "\(failed.name): \(failed.words)"
+            return nil
+        } catch is WakeFailure {
+            // Said by the sheet's `CloudNotice`.
             return nil
         } catch {
             self.error = NewChat.words(error, hostName: host.name)

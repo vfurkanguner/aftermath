@@ -18,11 +18,17 @@ export interface StateInput {
   readonly link: RemoteLinkState | undefined;
   /** The workspace as seen over the live link; undefined until a view arrived. This Mac's own always. */
   readonly activity: ObservedActivity | undefined;
+  /** The last dial failed: `connecting` then only means that it was never online since the link was made. */
+  readonly dialFailed?: boolean | undefined;
   /** A cloud host its control plane reports stopped (Cloud 3). */
   readonly asleep?: boolean | undefined;
   /** It was reached from here before (a last-seen time exists). */
   readonly everSeen: boolean;
 }
+
+/** The link is being made: in its first dial, or up with its workspace not seen yet. */
+export const isConnecting = (input: Omit<StateInput, "kind" | "everSeen">): boolean =>
+  (input.link === "connecting" && input.dialFailed !== true && input.asleep !== true) || (input.link === "online" && input.activity === undefined);
 
 const fromActivity = (a: ObservedActivity): MachineState => (a.waiting > 0 ? "waiting" : a.running > 0 ? "working" : "done");
 
@@ -46,9 +52,11 @@ export const machineState = (input: StateInput): MachineState => {
   if (input.asleep === true) return "asleep";
   switch (input.link) {
     case undefined:
-    case "connecting":
-      // Nothing dialed it yet, or the first dial is under way: nobody knows (seen before or not).
+      // Nothing dialed it yet: nobody knows (seen before or not).
       return "unknown";
+    case "connecting":
+      // The first dial is under way: nobody knows. Once it failed, one reached before is not reached now.
+      return input.dialFailed === true && input.everSeen ? "offline" : "unknown";
     case "reconnecting":
     case "clock-skew":
       return "offline";

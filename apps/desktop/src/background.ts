@@ -82,6 +82,8 @@ export interface Background {
   openedAtLogin(): boolean;
   /** Opened at login: whether to stay in the menu bar with no window. */
   staysHidden(): Promise<boolean>;
+  /** The server did not start: with no menu bar item to start in, the Dock icon is the way back. */
+  startFailed(): void;
 }
 
 export const installBackground = (deps: BackgroundDeps): Background => {
@@ -250,6 +252,9 @@ export const installBackground = (deps: BackgroundDeps): Background => {
       loginStart = allowed && !hidden && app.isPackaged && (IS_MAC ? app.getLoginItemSettings().wasOpenedAtLogin : process.argv.includes(LOGIN_FLAG));
       if (loginStart) syncDock();
       return loginStart;
+    },
+    startFailed: () => {
+      loginStart = false;
     },
     staysHidden: async () => {
       await Promise.race([hasState, new Promise<void>((resolve) => setTimeout(resolve, FIRST_STATE_MS))]);

@@ -5,10 +5,8 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   ACCOUNT_KINDS,
-  type AccountKind,
   Actor,
   EventBody,
-  MEDIA_TYPES,
   MOVE_COPY,
   type MovePeer,
   type MoveRefusal,
@@ -21,6 +19,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
+import { accountNamed } from "../accounts/named-account.js";
 import { writeSessionFiles } from "../chat/session-bundle.js";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
@@ -28,7 +27,7 @@ import * as Moves from "../db/thread-moves.js";
 import { type Applied, applyBundle, makeRepo, MoveGitRefused, repoIdentity, rollbackApply } from "../git/move.js";
 import { rankAt } from "../kanban/ranks.js";
 import { boundFileName } from "../media/attachment-store.js";
-import { SNIFF_BYTES, sniffHead } from "../media/sniff.js";
+import { classifyHead, SNIFF_BYTES } from "../media/sniff.js";
 import { partPath, removeStaging, stagingDir } from "./staging.js";
 
 /*
@@ -82,6 +81,8 @@ export interface Imported {
   readonly startSeq?: number;
   /** Those attachments' ids here → on the source, which has them already. */
   readonly sentIds?: Readonly<Record<string, string>>;
+  /** The last messages the source sent, by its own key: one sent again after a lost answer is not said twice. */
+  readonly said?: ReadonlyArray<string>;
 }
 
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
@@ -101,25 +102,17 @@ export const findProject = (repo: ThreadBundleV1["repo"]) =>
     return matches[0] === undefined ? Option.none() : Option.some({ id: matches[0].id, path: matches[0].path });
   });
 
-/** The account of the same name here (a live Claude account), else the default. */
-export const mapAccount = (accounts: AccountServiceShape, name: string | null, isDefault: boolean) =>
-  Effect.gen(function* () {
-    const fallback = yield* accounts.defaultFor("claude");
-    if (isDefault || name === null) return fallback;
-    const all = yield* accounts.list();
-    return all.find((a) => a.kind === "claude" && a.name === name) ?? fallback;
-  });
-
 /**
- * AFT-644: whether this machine can run a chat of `agent`: its default account's CLI is not known
- * to be signed out (a check that cannot tell, or an agent without accounts, does not refuse).
+ * AFT-644: whether this machine can run a chat of `agent`: the CLI of the account its import would
+ * pick (`name`: the source's name for it, null its default) is there and not known to be signed out
+ * (a check that cannot tell, or an agent without accounts, does not refuse).
  */
-export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "checkLogin">, agent: string) =>
+export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "list" | "checkLogin" | "cliMissing">, agent: string, name: string | null) =>
   Effect.gen(function* () {
     if (!(ACCOUNT_KINDS as ReadonlyArray<string>).includes(agent)) return true;
-    const account = yield* accounts.defaultFor(agent as AccountKind);
+    const account = yield* accountNamed(accounts, agent, name);
     const checked = yield* accounts.checkLogin(account.id).pipe(Effect.orElseSucceed(() => account));
-    return checked.status !== "needs-login";
+    return checked.status !== "needs-login" && !accounts.cliMissing(account.id);
   });
 
 /** Replaces every JSON string equal to an old attachment id by its new id. */
@@ -285,12 +278,11 @@ export const importBundle = (
             await handle.close();
           }
         });
-        const sniffed = yield* Effect.promise(() => sniffHead(head));
-        if (sniffed === null) continue;
+        const sniffed = yield* Effect.promise(() => classifyHead(head, a.name, a.size > head.byteLength));
         const id = attachmentIds.get(a.id)!;
         const threadId = a.threadId === null ? null : (threadIds.get(a.threadId) ?? null);
         // A sent one goes into its thread's folder (the only part its sandboxed turns may read).
-        const flatName = `${id}.${MEDIA_TYPES[sniffed.mime]}`;
+        const flatName = `${id}.${sniffed.ext}`;
         const fileName = threadId === null ? flatName : boundFileName(threadId, flatName);
         const to = join(deps.attachmentsDir, fileName);
         yield* Effect.promise(() => mkdir(dirname(to), { recursive: true, mode: 0o700 }).then(() => copyFile(from, to)));
@@ -313,7 +305,7 @@ export const importBundle = (
       // Accounts and sessions.
       const accountOf = new Map<string, string>();
       for (const t of manifest.threads) {
-        const account = yield* mapAccount(deps.accounts, t.accountName, t.accountIsDefault);
+        const account = yield* accountNamed(deps.accounts, t.agent, t.accountIsDefault ? null : t.accountName);
         accountOf.set(t.id, account.id);
         const session = t.sessionId === null ? undefined : manifest.sessions.find((s) => s.sessionId === t.sessionId);
         if (session !== undefined) {
@@ -325,7 +317,7 @@ export const importBundle = (
       }
 
       const peer = manifest.source;
-      const movedNote = fill(applied === null ? MOVE_COPY.rootChatNotice : MOVE_COPY.arrivedNotice, { name: peer.name, cwd });
+      const movedNote = fill(applied === null ? MOVE_COPY.rootChatNotice : MOVE_COPY.arrivedNotice, { name: peer.name });
       const agentNote = (handoff: string) =>
         JSON.stringify({
           note: `This conversation was moved from ${peer.name} to ${deps.me().name}. The working directory is now ${cwd}.`,
@@ -385,7 +377,7 @@ export const importBundle = (
                 VALUES (${a.id}, ${a.threadId}, ${a.threadId === null ? null : a.turnId}, ${a.name}, ${a.mime}, ${a.kind}, ${a.size}, ${a.fileName}, ${a.createdAt}, NULL)`;
             }
             if (cardEntry !== null && cardId !== null) {
-              const account = yield* mapAccount(deps.accounts, cardEntry.accountName, cardEntry.accountIsDefault);
+              const account = yield* accountNamed(deps.accounts, cardEntry.agent, cardEntry.accountIsDefault ? null : cardEntry.accountName);
               const ranks = yield* Cards.neighbours(projectId, cardEntry.column);
               yield* Cards.insert({
                 id: cardId,

@@ -9,15 +9,20 @@ export const threadMoveHandlersLayer = ThreadMoveRpcs.toLayer(
     const moves = yield* ThreadMoveService;
     return {
       MoveThreadTo: ({ threadId, hostId, start, running, home }) => moves.moveTo(threadId, hostId, { ...(start === undefined ? {} : { start }), ...(running === undefined ? {} : { running }), ...(home === undefined ? {} : { home }) }).pipe(dbBoundary("MoveThreadTo")),
-      MessageMovedThread: ({ threadId, text }) => moves.message(threadId, text).pipe(dbBoundary("MessageMovedThread")),
+      MessageMovedThread: ({ threadId, text, attachmentIds, sendAt, key }) => moves.message(threadId, text, { attachmentIds: attachmentIds ?? [], ...(sendAt === undefined ? {} : { sendAt }), ...(key === undefined ? {} : { key }) }).pipe(dbBoundary("MessageMovedThread")),
+      TakeBackMovedMessage: ({ key }) => moves.takeBack(key),
       StopMovedThread: ({ threadId }) => moves.stop(threadId).pipe(dbBoundary("StopMovedThread")),
+      AnswerMovedThread: ({ threadId, ...answer }) => moves.answer(threadId, answer).pipe(dbBoundary("AnswerMovedThread")),
       BringThreadBack: ({ threadId }) => moves.bringBack(threadId).pipe(dbBoundary("BringThreadBack")),
       WatchThreadMoves: () => moves.watch.pipe(dbBoundaryStream("WatchThreadMoves")),
       CancelThreadMove: ({ moveId }) => moves.cancel(moveId).pipe(dbBoundary("CancelThreadMove")),
-      StartAgentSignIn: ({ hostId, agent }) => moves.startSignIn(hostId, agent).pipe(dbBoundary("StartAgentSignIn")),
+      StartAgentSignIn: ({ hostId, agent, ...of }) => moves.startSignIn(hostId, agent, of).pipe(dbBoundary("StartAgentSignIn")),
       GetAgentSignIn: ({ hostId, signInId }) => moves.getSignIn(hostId, signInId).pipe(dbBoundary("GetAgentSignIn")),
       SendAgentSignInCode: ({ hostId, signInId, code }) => moves.sendSignInCode(hostId, signInId, code).pipe(dbBoundary("SendAgentSignInCode")),
       GetHostAgentSignIns: ({ hostId }) => moves.agentSignIns(hostId).pipe(dbBoundary("GetHostAgentSignIns")),
+      GetHostGithub: ({ hostId }) => moves.github(hostId, "get").pipe(dbBoundary("GetHostGithub")),
+      ConnectHostGithub: ({ hostId }) => moves.github(hostId, "connect").pipe(dbBoundary("ConnectHostGithub")),
+      DisconnectHostGithub: ({ hostId }) => moves.github(hostId, "disconnect").pipe(dbBoundary("DisconnectHostGithub")),
     };
   }),
 );

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import type { MoveAway, MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import type { MoveArtifactMark, MoveAway, MovePeer, MoveThreadNow, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+import { waitingWords } from "../chat/waiting.js";
 import type { Pause } from "./queued-messages.js";
 
 /*
@@ -79,6 +80,10 @@ export const startOf = (r: Pick<MoveRow, "start">): MoveStart | null => {
 /** `away` as stored: the view plus how far this machine's copy of the conversation is. */
 export interface AwayRow extends MoveAway {
   readonly seq: number;
+  /** Its settings, queue and jobs there as last seen, with what was set here and has gone there. */
+  readonly thread?: MoveThreadNow;
+  /** The artifacts both machines had after the last look. */
+  readonly artifacts?: ReadonlyArray<MoveArtifactMark>;
 }
 export const awayOf = (r: Pick<MoveRow, "away">): AwayRow | null => {
   try {
@@ -217,6 +222,10 @@ export const update = (
     return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/** The threads on `hostId` no longer come back by themselves. */
+export const stayOn = (hostId: string, now: number) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE thread_moves SET home = 0, updated_at = ${now} WHERE direction = 'out' AND peer_host_id = ${hostId} AND home = 1`).pipe(Effect.asVoid, Effect.orDie);
+
 /** Sets a thread's move state and peer (null state clears both). */
 export const setThreadMove = (threadId: string, state: ThreadMoveState | null, peer: MovePeer | null) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -260,11 +269,15 @@ export const takeAgentNote = (threadId: string) =>
     ),
   ).pipe(Effect.orDie);
 
+const asksOf = ({ asks }: AwayRow): Pick<MoveAway, "asks" | "waiting"> => {
+  const first = asks?.[0];
+  return asks === undefined ? {} : { asks, ...(first === undefined ? {} : { waiting: { requestId: first.requestId, ...waitingWords(first.toolName, first.input) } }) };
+};
 const awayView = (r: MoveRow): Pick<ThreadMoveView, "away" | "home"> => {
   const away = r.direction === "out" ? awayOf(r) : null;
   // It was sent working: that is what it does until the first look there.
   const first = away === null && r.follow && r.direction === "out" && (r.state === "committed" || r.state === "done");
-  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line } }), ...(r.home ? { home: true } : {}) };
+  return { ...(first ? { away: { state: "working" as const, line: null } } : away === null ? {} : { away: { state: away.state, line: away.line, ...asksOf(away) } }), ...(r.home ? { home: true } : {}) };
 };
 const messageOf = (r: MoveRow): Pick<ThreadMoveView, "message"> => {
   const text = r.direction === "out" && r.state === "moving" ? startOf(r)?.first?.text : undefined;
@@ -292,7 +305,8 @@ const viewState = (r: MoveRow): MoveViewState => {
   if (r.direction === "out") {
     const start = r.state === "moving" ? startOf(r) : null;
     if (start?.running === true && start.stopped === undefined) return "finishing";
-    if (r.state === "moving") return r.bytesDone > 0 ? "transferring" : "preparing";
+    // Sent whole: the other machine sets it up, which takes minutes for a big repository.
+    if (r.state === "moving") return r.bytesTotal > 0 && r.bytesDone >= r.bytesTotal ? "importing" : r.bytesDone > 0 ? "transferring" : "preparing";
     if (r.state === "aborted") return r.error === null ? "cancelled" : "failed";
     return "done";
   }

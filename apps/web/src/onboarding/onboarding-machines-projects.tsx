@@ -1,4 +1,4 @@
-import { type FoundRepo, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type FoundRepo, type HostAgentSignIn, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
 import { CloneForm } from "@/components/clone-form";
 import { Effect, Stream } from "effect";
 import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
@@ -15,7 +15,7 @@ import { CloudNotice } from "@/machines/cloud-notice";
 import { CloudPromo } from "@/machines/cloud-promo";
 import { connectAgentsOn, openCloudWindow, useCloudWindow, useHostAgents } from "@/machines/cloud-setup";
 import { MachineStateMark } from "@/machines/machine-card";
-import { machineSubtitle, stateBadge } from "@/machines/machine-words";
+import { CONNECTING, machineSubtitle, stateBadge } from "@/machines/machine-words";
 import { RowNote } from "@/settings/row-note";
 import { useSignIn } from "@/settings/sign-in-section";
 import { boardWorkspaceOf, currentWorkspaceOf, useWorkspaceState, workspaceLetter } from "@/shell/workspace-store";
@@ -47,11 +47,21 @@ const COPY_SIGNED_IN_AS = (email: string) => `Signed in as ${email}`;
 const COPY_MANAGE = "Manage it in Settings › Machines";
 const COPY_CLOUD = "Aftermath Cloud";
 const COPY_CLOUD_READY = "Works when your Macs are asleep or busy";
-const COPY_CLOUD_STARTING = "Ready in about a minute. You can continue.";
+const COPY_CLOUD_STARTING = "Ready in a few minutes. You can continue.";
 const COPY_CLOUD_PAY = "Finish paying in your browser";
 const COPY_CLOUD_CONTINUE = "Continue";
 const COPY_AGENTS = "Connect your agents on your cloud host";
-const COPY_AGENTS_NOTE = "Once, with your own accounts.";
+const COPY_AGENTS_DONE = "Your agents are connected on your cloud host";
+const COPY_AGENTS_MANAGE = "Manage";
+const COPY_AGENTS_SLOW = "Your cloud host doesn’t answer yet. Still trying; you can continue and do this later.";
+const AGENTS_SLOW_MS = 20_000;
+const COPY_AGENTS_NOTES = {
+  connect: "Once, with your own accounts.",
+  manage: "New threads can run there.",
+  checking: "Checking which agents are signed in…",
+  off: "Turn Aftermath Cloud on first.",
+  away: "When your cloud host is awake.",
+} as const;
 const COPY_AGENTS_GO = "Connect";
 
 const connectFailure = (error: unknown): string => {
@@ -69,6 +79,17 @@ export function useMachines(): readonly Machine[] | null {
 /** The words after a machine's kind in the Machines view's subtitle ("" when it has none). */
 const subtitleRest = (m: Machine): string => machineSubtitle(m).split(" · ").slice(1).join(" · ");
 
+/** Whether the cloud host still needs an agent: none is connected there, or the one new threads start with is not. */
+export const needsAgents = (agents: readonly HostAgentSignIn[], defaultAgent: string | null): boolean =>
+  agents.every((a) => a.signedIn !== true) || agents.some((a) => a.agent === defaultAgent && a.signedIn === false);
+
+/**
+ * Where the box that connects agents on the cloud host is: always there with a host, so nobody waits
+ * for it to turn up. Its button works once the host said who is signed in (`null`: not yet).
+ */
+export const agentsBox = (host: Machine, needed: boolean | null): "connect" | "manage" | "checking" | "off" | "away" =>
+  host.cloud?.state !== "running" ? "away" : !host.connected ? "off" : needed === null ? "checking" : needed ? "connect" : "manage";
+
 export function MachinesStep() {
   const machines = useMachines();
   const { state: signIn } = useSignIn();
@@ -85,10 +106,41 @@ export function MachinesStep() {
       if (!r.ok) setError(connectFailure(r.error));
     });
   };
+  // On: this Mac uses it (connected). Turning one off is Settings › Machines' job.
+  const connectSwitch = (m: Machine) => busy === m.id || m.connecting === true ? <MachineStateMark badge={CONNECTING} /> : (
+    <Switch
+      data-testid="onboarding-machine-switch"
+      aria-label={m.name}
+      title={m.connected ? COPY_MANAGE : undefined}
+      checked={m.connected}
+      disabled={m.connected || busy !== null}
+      onCheckedChange={(on) => (on ? connect(m) : undefined)}
+    />
+  );
   const host = cloud[0] ?? null;
   const { bought } = useCloudWindow();
   const up = host !== null && host.connected && host.cloud?.state === "running";
   const [agents, refreshAgents] = useHostAgents(up ? host.id : null);
+  /** Null when it could not be read; undefined until then. */
+  const [defaultAgent, setDefaultAgent] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetNewChatOptions({})).then((r) => {
+      if (live) setDefaultAgent(r.ok ? r.value.defaults.agent : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const box = host === null ? null : agentsBox(host, agents === null || defaultAgent === undefined ? null : needsAgents(agents, defaultAgent));
+  // A host that does not answer is asked again; after a while the box says so.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (box !== "checking") return;
+    const timer = setTimeout(() => setSlow(true), AGENTS_SLOW_MS);
+    return () => clearTimeout(timer);
+  }, [box]);
   // Read again when the window that connects them closes.
   useEffect(() => {
     if (bought === null) refreshAgents();
@@ -125,17 +177,7 @@ export function MachinesStep() {
               icon={<MachineIcon name="monitor" />}
               title={m.name}
               meta={otherMachineMeta(m, who(m), subtitleRest(m))}
-              trailing={
-                // On: this Mac uses it (connected). Turning one off is Settings › Machines' job.
-                <Switch
-                  data-testid="onboarding-machine-switch"
-                  aria-label={m.name}
-                  title={m.connected ? COPY_MANAGE : undefined}
-                  checked={m.connected}
-                  disabled={m.connected || busy !== null}
-                  onCheckedChange={(on) => (on ? connect(m) : undefined)}
-                />
-              }
+              trailing={connectSwitch(m)}
             />
           ))
         )}
@@ -147,7 +189,8 @@ export function MachinesStep() {
             icon={<MachineIcon name="cloud" />}
             title={COPY_CLOUD}
             meta={host.cloud?.state === "waking" ? COPY_CLOUD_STARTING : COPY_CLOUD_READY}
-            trailing={<MachineStateMark badge={stateBadge(host)} />}
+            // One bought elsewhere (another Mac) runs, but nothing here connected to it yet.
+            trailing={host.cloud?.state === "running" && !host.connected && host.cloud.held === null ? connectSwitch(host) : <MachineStateMark badge={stateBadge(host)} />}
           />
         ) : bought === null ? null : (
           <ListItem
@@ -166,13 +209,19 @@ export function MachinesStep() {
         )}
       </Group>
       {host === null && bought === null && machines !== null ? <CloudPromo /> : null}
-      {up && agents !== null && agents.every((a) => a.signedIn === false) ? (
-        <CloudNotice data-testid="onboarding-cloud-agents" title={COPY_AGENTS} note={COPY_AGENTS_NOTE}>
-          <Button data-testid="onboarding-cloud-connect" variant="secondary" size="sm" onClick={() => connectAgentsOn(host.id)}>
-            {COPY_AGENTS_GO}
+      {host === null || box === null ? null : (
+        <CloudNotice
+          data-testid="onboarding-cloud-agents"
+          data-box={box}
+          icon={box === "manage" ? "success" : box === "connect" ? "warning" : box === "checking" ? <Icon name="spinner" size="sm" className="text-text-muted motion-safe:animate-spin" aria-hidden="true" /> : "cloud"}
+          title={box === "manage" ? COPY_AGENTS_DONE : COPY_AGENTS}
+          note={box === "checking" && slow ? COPY_AGENTS_SLOW : COPY_AGENTS_NOTES[box]}
+        >
+          <Button data-testid="onboarding-cloud-connect" variant="secondary" size="sm" disabled={box !== "connect" && box !== "manage"} onClick={() => connectAgentsOn(host.id)}>
+            {box === "manage" ? COPY_AGENTS_MANAGE : COPY_AGENTS_GO}
           </Button>
         </CloudNotice>
-      ) : null}
+      )}
       {error === null ? null : (
         <RowNote data-testid="onboarding-machines-error" tone="danger">
           {error}

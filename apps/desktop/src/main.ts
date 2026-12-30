@@ -15,16 +15,16 @@ import { linuxLogDir, pickedInLinux, pickerStart, windowsLinux } from "./windows
 import { SetupLeft } from "./wsl-setup.js";
 import { createShellWindow, e2eHidden, isAppPage, installEngineActions, installFolderPicker, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL, SHOW_MAIN_WINDOW_CHANNEL } from "./ipc.js";
-import { APP_BUNDLE_ID, appFolders, LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { APP_BUNDLE_ID, appFolders, BROWSER_COPY, LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installSpeechOutIpc } from "./speech-out.js";
 import { installBackground } from "./background.js";
 import { installPowerEvents } from "./power-events.js";
+import { makeRouteAsker, sessionFor } from "./browser/away-session.js";
 import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
-import { BROWSER_COPY } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
 import { APP_SCHEME, AppLinkInbox, handleAppLink, installAppLinks, linkInArgv, type AppLinkHandlers } from "./app-link.js";
 import { installChromeImportIpc } from "./browser/chrome-import/install.js";
@@ -258,6 +258,7 @@ const installShowMainWindowIpc = (win: BrowserWindow): void => {
 
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
+const browserRoutes = makeRouteAsker((m) => server?.post(m));
 
 /** The server's messages: the browser's commands go to the window's views, the rest to the notifier. */
 const onShellMessage = (m: SERVER_TO_SHELL): void => {
@@ -290,6 +291,10 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
     void drawPage(from?.endpoint.port ?? 0, m.url, m).then((drawn) => from?.post({ type: "draw-result", id: m.id, drawn }));
     return;
   }
+  if (m.type === "browser-route") {
+    browserRoutes.answered(m);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
@@ -317,7 +322,10 @@ const installWindow = (opened: BrowserWindow): void => {
   opened.webContents.send(APP_LINK_READY_CHANNEL);
   installDictationIpc(opened);
   installSpeechOutIpc(opened);
-  browserPanes = installBrowserIpc(opened);
+  browserPanes = installBrowserIpc(opened, {
+    sessionFor: (chatKey, projectId) => sessionFor(browserRoutes.ask, chatKey, projectId),
+    used: (threadId) => server?.post({ type: "browser-used", threadId }),
+  });
   installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {
     if (window !== opened) return;
@@ -559,6 +567,7 @@ if (!app.requestSingleInstanceLock()) {
       if (server !== undefined && bootWindow?.win.isDestroyed() !== false) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
+      background.startFailed();
       window = bootWindow === undefined || bootWindow.win.isDestroyed()
         ? await openWindow({ error: message })
         : await bootWindow.load({ error: message });

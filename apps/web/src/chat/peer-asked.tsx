@@ -6,7 +6,7 @@ import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { AgentPair, Exchange, useOpen } from "./consult-row";
 import { announceReaderJump } from "./reveal";
-import { ROW_SIZE } from "./step-row";
+import { useRowSize } from "./step-row";
 import { ThreadToken } from "./token";
 import { Fold } from "./turn-steps";
 
@@ -21,11 +21,12 @@ const SHOWN = 3;
 function PeerAskedNote({ threadId, note }: { threadId: string; note: PeerAskedView }) {
   const from = useThreadMeta(note.threadId);
   const [open, setOpen] = useOpen(`asked:${threadId}:${note.seq}`);
+  const size = useRowSize();
   const title = from?.title ?? note.title;
   const token = <ThreadToken title={title} agent={note.agent} />;
   return (
-    <Collapsible open={open} onOpenChange={setOpen} data-testid="peer-asked" className="not-prose flex w-full min-w-0 flex-col">
-      <div className={cn("group/asked relative -mx-2 flex min-w-0 items-center rounded-lg px-2 text-ui-md text-text-muted transition-colors duration-(--motion-fast) hover:bg-s3-fill", ROW_SIZE)}>
+    <Collapsible open={open} onOpenChange={setOpen} data-rail="step" data-testid="peer-asked" className="not-prose flex w-full min-w-0 flex-col">
+      <div className={cn("group/asked relative -mx-2 flex min-w-0 items-center rounded-lg px-2 text-ui-md text-text-muted transition-colors duration-(--motion-fast) hover:bg-s3-fill", size)}>
         <AgentPair from={note.agent} to={note.answeredBy} />
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="shrink-0">Asked by</span>

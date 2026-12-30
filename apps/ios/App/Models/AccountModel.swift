@@ -72,6 +72,9 @@ final class AccountModel {
         return { hostId in try await service.relayTicket(hostId: hostId) }
     }
 
+    /// Wakes the account's cloud hosts (nil without an account set up); one for all of them.
+    @ObservationIgnored private(set) lazy var waker: CloudWaker? = service.map { CloudWaker(control: CloudControl($0)) }
+
     /// The directory's Macs against this iPhone's hosts.
     func entries(paired: [PairedHost]) -> [MacListEntry] { MacListEntry.entries(directory, paired: paired) }
 
@@ -204,7 +207,7 @@ final class AccountModel {
         do {
             let idToken = try await service.idToken()
             guard let sub = await service.session?.sub else { return .failed(AccountError.signedOut.message) }
-            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets)
+            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets, hostTokens: { try await service.hostToken(hostId: $0, nonce: $1) })
             let result = try await admission.admit(mac, idToken: idToken, account: sub)
             guard signedIn else { return .failed(AccountError.signedOut.message) }
             admitted(result.host, result.pushKey, switchTab)

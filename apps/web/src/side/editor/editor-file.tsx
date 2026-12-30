@@ -242,13 +242,17 @@ export function DocPane({ tabId, doc, s, className }: { tabId: string; doc: Edit
           data-testid="editor-readonly-file"
           icon={doc.kind === "binary" ? "file" : "fileLock"}
           title={doc.kind === "binary" ? "Binary file" : "Too large to edit here"}
-          description="It opens read-only in its own app."
-          action={
-            <Button size="sm" variant="secondary" onClick={() => void reveal(tabId, doc.path, "open")}>
-              <Icon name="external" />
-              Open externally
-            </Button>
-          }
+          {...(s.target?.kind === "thread"
+            ? {}
+            : {
+                description: "It opens read-only in its own app.",
+                action: (
+                  <Button size="sm" variant="secondary" onClick={() => void reveal(tabId, doc.path, "open")}>
+                    <Icon name="external" />
+                    Open externally
+                  </Button>
+                ),
+              })}
         />
       )}
     </section>

@@ -1,9 +1,9 @@
-// A simpler thread (owner 2026-12-30, canvas "A simpler thread"), on the real built app: the agent's
-// words stay on show, all its work is one line, and the line opens to a row for each kind of work.
+// A simpler thread, on the real built app: the agent's words stay on show, all its work is one live
+// line, and the line opens to a plain row for each thing done; a task list has the line's place.
 //
 // How this can fail (written before the code was run): a command shows beside the words; the line
-// opens by itself when something fails; the box closes or loses its place as steps land; a kind has
-// two rows; a waiting turn still looks at work.
+// opens by itself when something fails; the box closes or loses its rows as steps land; a waiting
+// turn still looks at work.
 import { dirname } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { disposeP13, newP13Tracker, UI_MS } from "./helpers/phase13";
@@ -37,7 +37,7 @@ const open = async (): Promise<Page> => {
   return launched.page;
 };
 const activity = (page: Page) => page.getByTestId("turn-activity");
-const row = (page: Page, words: string) => page.getByTestId("turn-steps").getByRole("button", { name: words });
+const box = (page: Page) => page.getByTestId("turn-steps-box");
 
 test("all-the-work-is-one-line", async () => {
   const page = await open();
@@ -52,44 +52,37 @@ test("all-the-work-is-one-line", async () => {
   await screenshot(page, "all-the-work-is-one-line", "working");
 
   // Checks that did not pass open nothing: the agent is on it.
-  await expect(activity(page)).toContainText("Fixing what the checks found", { timeout: UI_MS });
-  await expect(page.getByTestId("turn-steps")).toHaveCount(0);
-  await page.getByTestId("turn-work-toggle").click();
-  await expect(row(page, "Read 4 files")).toHaveCount(1);
-  await expect(row(page, "Edited 2 files")).toContainText("+3");
-  await expect(row(page, "Ran 2 commands")).toHaveCount(1);
-  await expect(row(page, "Ran the queue checks")).toContainText("2 did not pass");
+  await expect(activity(page)).toContainText("Reading retry.ts", { timeout: UI_MS });
+  await expect(box(page)).toHaveCount(0);
+  await page.getByTestId("turn-steps-live").click();
+  await expect(box(page)).toContainText("Read 2 files");
+  await expect(box(page)).toContainText("queue.ts");
   await screenshot(page, "all-the-work-is-one-line", "opened");
 
-  // A step opens to its commands and how each ended; it stays open as the work goes on.
-  await row(page, "Ran 2 commands").click();
-  await expect(page.getByTestId("command-group").first()).toContainText("ls src/jobs | head");
-  await expect(page.getByTestId("command-group").first()).toContainText("ship.ts");
-  await expect(activity(page)).toContainText("Running the queue checks", { timeout: UI_MS });
-  await expect(page.getByTestId("command-group").first()).toContainText("ship.ts");
-  await screenshot(page, "all-the-work-is-one-line", "step-opened");
+  // It stays open as the work goes on.
+  await expect(activity(page)).toContainText("Running the queue checks", { timeout: 20_000 });
+  await expect(box(page)).toContainText("Read 2 files");
 
   // Done: one quiet line over the words and the answer; what failed before it was fixed is not told.
   await expect(page.getByTestId("turn-running")).toHaveCount(0, { timeout: UI_MS });
   await expect(page.getByTestId("message-assistant")).toContainText("A job keeps its time limit when it is tried again.");
-  await expect(page.getByTestId("turn-steps")).toHaveCount(0);
+  await expect(box(page)).toHaveCount(0);
+  await expect(page.getByTestId("turn-steps-toggle")).toContainText("Worked for");
   await screenshot(page, "all-the-work-is-one-line", "done");
   await page.getByTestId("turn-steps-toggle").click();
-  await expect(page.getByTestId("command-group").filter({ hasText: "Ran the queue checks" })).toContainText("48 passed");
+  await expect(box(page)).toContainText("Read 2 files");
   await screenshot(page, "all-the-work-is-one-line", "done-opened");
 });
 
 test("a-task-list-is-the-line", async () => {
   const page = await open();
   await send(page, "simple-tasks");
-  await expect(activity(page)).toContainText("Updating the checks", { timeout: UI_MS });
-  await expect(activity(page)).toContainText("3 of 4");
-  await expect(page.getByTestId("turn-task")).toHaveCount(0);
-  await screenshot(page, "a-task-list-is-the-line", "working");
-  await page.getByTestId("turn-work-toggle").click();
-  await expect(page.getByTestId("turn-task")).toHaveCount(4);
+  const card = page.getByTestId("turn-tasks");
+  await expect(card).toContainText("Updating the checks", { timeout: UI_MS });
+  await expect(card).toContainText("2 of 4");
   await expect(page.locator('[data-testid="turn-task"][data-state="done"]')).toHaveCount(2);
-  await screenshot(page, "a-task-list-is-the-line", "opened");
+  await screenshot(page, "a-task-list-is-the-line", "working");
+  await expect(page.getByTestId("composer-stop")).toHaveCount(0, { timeout: 30_000 });
   await expect(page.getByTestId("turn-running")).toHaveCount(0, { timeout: UI_MS });
   await expect(page.getByTestId("message-assistant")).toContainText("Invoices show the tax now.");
 });
@@ -99,7 +92,7 @@ test("it-says-when-it-waits-for-you", async () => {
   await page.getByTestId("permission-toggle").click();
   await expect(page.getByTestId("permission-toggle")).toHaveText("Ask");
   await send(page, "edit-inside");
-  await expect(page.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for you", { timeout: UI_MS });
+  await expect(page.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for your approval", { timeout: UI_MS });
   await expect(page.getByTestId("turn-running").locator("svg path").first()).toBeVisible();
   await expect(activity(page)).toHaveCount(0);
   await screenshot(page, "it-says-when-it-waits-for-you", "waiting");

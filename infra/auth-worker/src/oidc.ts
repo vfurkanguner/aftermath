@@ -1,4 +1,4 @@
-import { accountById, type Account, type Provider } from "./accounts.js";
+import { accountById, mayStay, type Account, type Provider } from "./accounts.js";
 import { isClient, redirectAllowed, IOS_CLIENT, SHARE_CLIENT } from "./clients.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered, providers, type WebProvider } from "./env.js";
@@ -309,7 +309,7 @@ const refreshGrant = async (ctx: Ctx, form: URLSearchParams, clientId: string): 
   }
   const claimed = await ctx.env.DB.prepare("UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL").bind(ctx.nowS, hash).run();
   const account = await accountById(ctx.env.DB, row.account_id);
-  if (claimed.meta.changes !== 1 || account === null) {
+  if (claimed.meta.changes !== 1 || account === null || !(await mayStay(ctx.env, account.id))) {
     await revokeFamily(ctx, row.family_id);
     return oauthError(400, "invalid_grant", "refresh_token is not valid");
   }
@@ -380,6 +380,7 @@ export const bearer = async (ctx: Ctx, scope = DIRECTORY_SCOPE): Promise<{ sub: 
   if (payload === null || payload.iss !== ctx.issuer || payload.aud !== ctx.issuer) return null;
   if (typeof payload.sub !== "string" || typeof payload.client_id !== "string") return null;
   if (typeof payload.scope !== "string" || !payload.scope.split(" ").includes(scope)) return null;
+  if (!(await mayStay(ctx.env, payload.sub))) return null;
   return { sub: payload.sub, clientId: payload.client_id };
 };
 

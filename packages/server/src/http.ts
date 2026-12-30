@@ -42,8 +42,8 @@ import { type ControlAnswer, type ControlClient, makeControlClient, spendHooks, 
 import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { cloudHostId, controlToken } from "./cloud-host/control-token.js";
-import { hostActive } from "./cloud-host/activity.js";
-import { cloneFolder } from "./remote/clone-repo.js";
+import { hostActive, makeAsks } from "./cloud-host/activity.js";
+import { cloneFolder, cloneRepo } from "./remote/clone-repo.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
@@ -66,11 +66,14 @@ import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
 import { makeRemoteDialer } from "./remote/dialer.js";
 import { nodeDirectNet } from "./remote/direct/net.js";
+import { hostShareRequest } from "./auth/account-client.js";
+import type { Elsewhere } from "./remote/access-guard.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
 import { isHiddenFrom } from "./db/remote-grants.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
+import { workdirFor } from "./workdir.js";
 import * as Events from "./db/events.js";
 import * as Projects from "./db/projects.js";
 import * as Threads from "./db/threads.js";
@@ -155,7 +158,8 @@ import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
 import { makePortsHandlers } from "./handlers/ports.js";
 import { resourceHandlersLayer } from "./handlers/resources.js";
-import { terminalHandlersLayer } from "./handlers/terminal.js";
+import { reserveLocalPort } from "./ports/local-connect.js";
+import { makeTerminalHandlers } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
 import { outsideSessionsLayer } from "./outside-sessions/service.js";
@@ -177,7 +181,7 @@ import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.j
 import { makeReport } from "./db/board-reports.js";
 import { stuckOf } from "./kanban/board-report.js";
 import { followUngrants, Presence, presenceLayer } from "./notify/presence.js";
-import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
+import { browserPortOf, type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
@@ -825,9 +829,14 @@ export const startServer = (
     );
     // The browser pane (spec 2026-12-07): `aftermath-browser` on an owner chat's turn while "Let
     // Claude use the browser" is on; each call reaches the calling chat's own browser in the main.
-    const shellBrowser = makeShellBrowser(opts.shellPort);
-    if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
-    chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
+    const browserPort = browserPortOf(opts.shellPort);
+    const shellBrowser = makeShellBrowser(browserPort);
+    if (browserPort.connected) yield* followShellBrowser(shellBrowser, browserPort.messages).pipe(Effect.forkIn(scope));
+    chatService.addTurnTools(browserToolsProvider({
+        browser: shellBrowser,
+        prefs: () => appSettings.get().browser,
+        folderOf: (projectId, threadId) => Effect.runPromise(workdirFor(projectId, threadId).pipe(Effect.map((w) => w.path), Effect.provide(db), Effect.catchCause(() => Effect.succeed(undefined)))),
+      }));
     // Computer use (card 2026-12-11): `aftermath-computer` on an owner chat's turn while "Let Claude
     // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
     // audited under the data dir.
@@ -871,21 +880,23 @@ export const startServer = (
     // for what the owner must type (a command only typed at its prompt, never run by the agent).
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // Artifacts: what any agent makes for the owner to look at, kept in the data folder by version.
-    const printer = makePagePrinter(opts.shellPort.post);
-    if (opts.shellPort.connected) yield* Stream.runForEach(opts.shellPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
+    const printer = makePagePrinter(browserPort.post);
+    if (browserPort.connected) yield* Stream.runForEach(browserPort.messages, (m) => Effect.sync(() => printer.onMessage(m))).pipe(Effect.forkIn(scope));
     const designLive = makeDesignLive();
     const artifacts = makeArtifacts({
       changed: designLive.changed,
       dataDir: opts.dataDir,
       sql: Context.get(db, SqlClient.SqlClient),
       renders: Context.get(renders, HtmlRenders),
-      printer: opts.shellPort.connected ? printer.run : undefined,
-      drawer: opts.shellPort.connected ? printer.draw : undefined,
+      printer: browserPort.connected ? printer.run : undefined,
+      drawer: browserPort.connected ? printer.draw : undefined,
     });
     yield* artifacts.sweep;
     const designStickies = makeDesignStickies({ sql: Context.get(db, SqlClient.SqlClient), artifacts });
-    // Shared by link through the signed-in account; links whose artifact went with its project are ended.
-    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, stickies: designStickies, request: (...args) => Context.get(auth, AuthService).shareRequest(...args) });
+    const shareToken = controlToken();
+    const shareAsHost = shareToken === undefined || opts.authUrl === undefined ? undefined : hostShareRequest(opts.authUrl, shareToken);
+    // Shared by link through the signed-in account (a cloud host's: its owner's); links whose artifact went with its project are ended.
+    const artifactShares = makeArtifactShares({ sql: Context.get(db, SqlClient.SqlClient), artifacts, stickies: designStickies, request: (...args) => Context.get(auth, AuthService).shareRequest(...args).pipe(Effect.flatMap((r) => (r === undefined && shareAsHost !== undefined ? Effect.promise(() => shareAsHost(...args)) : Effect.succeed(r)))) });
     yield* artifactShares.sweep.pipe(Effect.forkIn(scope));
     // A design's comments: sent to the agent that follows it, whose turn's last words are the reply.
     const designComments = yield* makeDesignComments({ sql: Context.get(db, SqlClient.SqlClient), artifacts, chat: chatService });
@@ -1002,7 +1013,8 @@ export const startServer = (
     const access = yield* Layer.buildWithScope(accessRegistryLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
       Effect.onError(() => close),
     );
-    const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs });
+    let elsewhere: Elsewhere | undefined;
+    const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs, elsewhere: () => elsewhere });
     // Task 12: the capability routes and the device panel ask the caller's grants here.
     const capAccess = yield* Layer.buildWithScope(
       capAccessLayer({ checkDelayMs: opts.testAccessCheckDelayMs }).pipe(Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(db))),
@@ -1055,6 +1067,7 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    let threadsStay = (_hostId: string): Effect.Effect<void> => Effect.void;
     let receivingThread: Effect.Effect<boolean> = Effect.succeed(false);
     /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
     let runnerHost: RunnerHost | undefined;
@@ -1248,6 +1261,7 @@ export const startServer = (
     const links = yield* Layer.buildWithScope(
       linkManagerLayer({
         mayDial: cloudGate.mayDial,
+        waking: cloudGate.waking,
         sealer: opts.secrets?.sealer,
         // AFT-546: away from the LAN and the tailnet, the host's relay room (with this account's tickets).
         // AFT-551: a direct path through the NATs first, when the room offers signalling.
@@ -1324,6 +1338,10 @@ export const startServer = (
         gate: cloudGate,
         wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
         create: (name, size) => Context.get(auth, AuthService).createCloudHost(name, size),
+        sleep: (hostId) =>
+          Context.get(auth, AuthService)
+            .sleepCloudHost(hostId)
+            .pipe(Effect.tap((r) => (r?.ok === true ? threadsStay(hostId) : Effect.void))),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
         billing: (teamId) => Context.get(auth, AuthService).cloudBilling(teamId),
@@ -1342,7 +1360,8 @@ export const startServer = (
         setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });
-    yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
+    const asks = makeAsks();
+    yield* followLocalActivity(machines, (view) => asks.see(view, Date.now())).pipe(Effect.ignore, Effect.forkIn(scope));
     // SSH hosts (AFT-525): this Mac's SSH setup as machines; saved hosts' tunnels come back now.
     const sshHosts = makeSshHostsService({ dataDir: opts.dataDir, version: opts.version, addServer: machines.addServer, isPaired: machines.isPaired });
     sshHosts.resume();
@@ -1381,7 +1400,7 @@ export const startServer = (
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
           const receiving = await Effect.runPromise(receivingThread);
-          return { active: receiving || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          return { active: receiving || asks.waitedFor(Date.now()) || hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         noisePub: () => directHost?.noisePub,
         log: (line) => console.error(line),
@@ -1430,17 +1449,29 @@ export const startServer = (
         accounts: accountService,
         managed: controlToken() !== undefined,
         projectsFolder: () => cloneFolder(homedir()),
+        clone: (repo, timeoutMs) => cloneRepo(repo, { timeoutMs }).then((made) => made.path),
+        ownCloud: (hostId) =>
+          machines.snapshot.pipe(
+            Effect.map((all) => all.some((m) => m.id === hostId && m.kind === "cloud" && m.cloud != null && m.cloud.teamId == null)),
+            Effect.catchCause(() => Effect.succeed(false)),
+          ),
         wake: (hostId) => machines.wake(hostId).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
-        hostName: (hostId) => machines.snapshot.pipe(Effect.map((all) => all.find((m) => m.id === hostId)?.name ?? null), Effect.orElseSucceed(() => null)),
+        resting: (hostId) => machines.resting(hostId).pipe(Effect.catchCause(() => Effect.succeed(false))),
+        wakeFailed: (hostId) => machines.wakeFailed(hostId).pipe(Effect.catchCause(() => Effect.succeed(false))),
+        hostName: (hostId) => machines.nameNow(hostId).pipe(Effect.orElseSucceed(() => null)),
         me: () => moveMe,
         peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
         cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,
         boardChanged: (projectId) => Context.get(kanban, KanbanEngine).changed(projectId),
+        artifacts,
+        turnEnded: designComments.ended,
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    elsewhere = Context.get(threadMove, ThreadMoveService).elsewhere;
     receivingThread = Context.get(threadMove, ThreadMoveService).receiving;
+    threadsStay = Context.get(threadMove, ThreadMoveService).stayOn;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
     const runnerRouter = makeRunnerRouter({
@@ -1661,7 +1692,10 @@ export const startServer = (
           }),
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
-      terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
+      makeTerminalHandlers({
+        projectOf: (threadId) => chatService.threadNow(threadId).pipe(Effect.map((t) => t.projectId)),
+        there: Context.get(threadMove, ThreadMoveService).terminalThere,
+      }).pipe(Layer.provide(Layer.succeedContext(terminals))),
       // The status bar's Resources: process sampling and attribution (2026-12-15).
       resourceHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
@@ -1678,11 +1712,10 @@ export const startServer = (
       ),
       // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder:
       // each `open` it would run is logged to `test-opens.log` in the data dir, for the test.
-      makeEditorHandlers(
-        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
-          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
-          : {},
-      ).pipe(
+      makeEditorHandlers({
+        watchThere: Context.get(threadMove, ThreadMoveService).watchThere,
+        ...(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) } : {}),
+      }).pipe(
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),
@@ -1955,6 +1988,8 @@ export const startServer = (
         const hub = Context.get(engine, ThreadHub);
         const settings = Context.get(engine, SettingsService);
         const cardsChanged = yield* PubSub.sliding<void>(1);
+        // Before the tracker runs: what its first pass finds is never lost.
+        const cardChanges = yield* PubSub.subscribe(cardsChanged).pipe(Scope.provide(scope));
         const tracker = new NeedsYouTracker(() => void PubSub.publishUnsafe(cardsChanged, undefined));
         const activeThread = ({ threadId, status }: ReturnType<typeof hub.activeThreads>[number]) =>
           Effect.gen(function* () {
@@ -1988,7 +2023,7 @@ export const startServer = (
             [
               hub.watchWorkspace(Effect.void),
               settings.changes,
-              Stream.fromPubSub(cardsChanged),
+              Stream.fromSubscription(cardChanges),
               Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
             ],
             { concurrency: "unbounded" },
@@ -2089,10 +2124,20 @@ export const startServer = (
           silent: true,
         });
       });
+      const browserAway = Context.get(threadMove, ThreadMoveService).browser;
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "check-release"
             ? Effect.asVoid(Effect.forkIn(checkNow, scope))
+            : message.type === "browser-route-ask"
+            ? Effect.promise(() =>
+                browserAway.route(message.threadId, message.projectId).then(
+                  (route) => opts.shellPort.post({ type: "browser-route", id: message.id, ok: true, route }),
+                  () => opts.shellPort.post({ type: "browser-route", id: message.id, ok: false, route: null }),
+                ),
+              ).pipe(Effect.forkIn(scope), Effect.asVoid)
+            : message.type === "browser-used"
+            ? Effect.sync(() => browserAway.used(message.threadId))
             : message.type === "window-open"
             ? Effect.sync(() => terminalService.setWindowOpen(message.open))
             : message.type === "power"
@@ -2117,6 +2162,8 @@ export const startServer = (
     // the same port on `::1` hands its requests to the same server.
     let localhostTaken = false;
     if (nodeServer !== null) {
+      // A tunnel to this machine's localhost never reaches the app itself.
+      reserveLocalPort(port);
       const mirror = yield* Effect.promise(() => mirrorOnIpv6Loopback(nodeServer as Server, port));
       localhostTaken = mirror.taken;
       const listening = mirror.server;

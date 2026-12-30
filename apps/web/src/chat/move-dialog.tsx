@@ -13,7 +13,7 @@ import { sshCallFailureText } from "@/machines/ssh-host-words";
 import { localCall } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
 import { sshFailureAction } from "./machine-groups";
-import type { MoveTarget } from "./move-targets";
+import { type MoveTarget, useMachines } from "./move-targets";
 import { canOpenTerminal, openTerminalWith, signInCommand, sshCommand } from "./ssh-terminal";
 import { fill, refusalOf } from "./moves";
 
@@ -27,9 +27,11 @@ const COPY = MOVE_COPY.confirm;
 const PICKER = MOVE_COPY.picker;
 /** Right after an SSH connect the new machine's link may still be coming up: the move is retried this long. */
 const LINK_WAIT_MS = 30_000;
-/** A cloud host wakes in about a minute. */
-const WAKE_WAIT_MS = 150_000;
+/** A cloud host wakes in one to three minutes: well past that, so a slow one is not given up on. */
+const WAKE_WAIT_MS = 6 * 60_000;
 const LINK_RETRY_MS = 1000;
+/** The list of machines has heard of the wake by then: a failure it shows is this one. */
+const WAKE_HEARD_MS = 5000;
 
 /** What the move came to so far: progress, or a refusal with its way out. */
 type Note = { readonly text: string; readonly tone: "error" | "info"; readonly action?: { readonly label: string; readonly run: () => void } };
@@ -39,6 +41,9 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
   const [busy, setBusy] = useState(false);
   // AFT-645: the agent's link sign-in on the machine that refused; `retry` moves again once done.
   const [signIn, setSignIn] = useState<{ readonly target: AgentSignInTarget; readonly retry: () => void; readonly terminal?: () => void } | null>(null);
+  const machines = useMachines(target?.how === "wake");
+  const seen = useRef(machines);
+  seen.current = machines;
   /** Raised when the dialog closes or opens on another target: work of an earlier one stops there. */
   const turn = useRef(0);
   useEffect(() => {
@@ -58,7 +63,7 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
     const agent = getThreadMeta(threadId)?.agent ?? "claude";
     const viaTerminal = alias === null ? undefined : terminal(signInCommand(alias, agent), PICKER.signInThere);
     if (!(SIGN_IN_AGENTS as ReadonlyArray<string>).includes(agent)) return { text: MOVE_COPY.errors["agent-signed-out"], tone: "error", ...(viaTerminal === undefined ? {} : { action: viaTerminal }) };
-    const to: AgentSignInTarget = { hostId, machine, agent: agent as SignInAgent };
+    const to: AgentSignInTarget = { hostId, machine, agent: agent as SignInAgent, threadId };
     return {
       text: signInText(SIGN_IN_COPY.action, to),
       tone: "error",
@@ -117,12 +122,14 @@ export function MoveThreadDialog({ threadId, target, onClose }: { readonly threa
     }
 
     // Asked again while its link comes up (right after a connect or a wake).
-    const until = Date.now() + waitMs;
+    const began = Date.now();
+    const until = began + waitMs;
     for (;;) {
       const moved = await call((c) => c.MoveThreadTo({ threadId, hostId }));
       if (stopped()) return;
       if (moved.ok) return onClose();
       const reason = (moved.error as Partial<ThreadMoveRefused> | undefined)?.reason;
+      if (reason === "offline" && to.how === "wake" && Date.now() - began > WAKE_HEARD_MS && seen.current?.find((m) => m.id === hostId)?.cloud?.state === "wake_failed") return fail({ text: MOVE_COPY.errors["no-wake"], tone: "error" });
       if (reason !== "offline" || Date.now() >= until) {
         return fail(reason === "agent-signed-out" ? signedOut(hostId, to.name, to.alias, () => void run({ how: "move", name: to.name, hostId, alias: to.alias })) : { text: refusalOf(moved.error), tone: "error" });
       }

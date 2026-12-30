@@ -340,6 +340,7 @@ extension HostModel {
         guard case let .connected(route) = state else { return stateText.replacingOccurrences(of: "…", with: "") }
         switch RouteKind(route: route) {
         case .lan: return "On the same network"
+        case .cloud: return "In Aftermath Cloud"
         default: return "Over \(RouteKind(route: route).label)"
         }
     }

@@ -585,7 +585,7 @@ test("onboarding-sign-in-fake-worker", async () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("onboarding-cloud")).toContainText("Finish paying in your browser", { timeout: UI_MS });
     issuer.payCloud();
-    await expect(page.getByTestId("onboarding-cloud")).toContainText("Ready in about a minute. You can continue.", { timeout: 45_000 });
+    await expect(page.getByTestId("onboarding-cloud")).toContainText("Ready in a few minutes. You can continue.", { timeout: 45_000 });
     await expect(page.getByTestId("onboarding-cloud").getByTestId("machine-state")).toHaveText("Starting");
     await shot(page, "sign-in-cloud-starting");
   }

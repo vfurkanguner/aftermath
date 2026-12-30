@@ -130,6 +130,18 @@ describe("cloud hosts: lifecycle", () => {
     expect((await t.host(host.hostId)).state).toBe("running");
   });
 
+  it("two wakes at once make one server", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    const answers = await Promise.all([1, 2, 3].map(() => t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")));
+    for (const a of answers) expect(((await a.json()) as { host: Host }).host.state).toBe("waking");
+    expect(t.fake.calls.filter((c) => c.op === "start")).toHaveLength(1);
+    await awake(t);
+    expect((await t.host(host.hostId)).state).toBe("running");
+  });
+
   it("a provider that bills every started hour in full: idle, it sleeps near the end of the hour already paid; asked to, at once", async () => {
     const t = await world({ billedUnitS: 3600 });
     const { host } = await t.create();
@@ -284,6 +296,19 @@ describe("cloud hosts: lifecycle", () => {
     const updated = ((await (await t.api(t.ada, `/cloud/hosts/${second.hostId}/update`, "POST")).json()) as { host: Host }).host;
     expect(updated).toMatchObject({ state: "waking", updateAvailable: false });
     expect(t.fake.calls.at(-1)).toEqual({ op: "update", id: "m-4", image: "registry.example.test/aftermath-host:2026.12.2" });
+  });
+
+  it("a wake cut off by the runtime still says which image the host is on", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    t.w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.2";
+    t.w.deferred.cutOff = true;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    t.w.deferred.cutOff = false;
+    await t.beat(t.controlToken(), { active: false });
+    expect(await t.host(host.hostId)).toMatchObject({ state: "running", image: "registry.example.test/aftermath-host:2026.12.2", updateAvailable: false });
   });
 
   it("snapshots its disk and removes it with its volume; a removed host's control token stops working", async () => {
@@ -755,6 +780,16 @@ describe("cloud hosts: what a sleeping host costs", () => {
 });
 
 describe("cloud hosts: a run the client cuts off", () => {
+  it("a create cut off before it stored the address: the host's first report completes it, without waiting for the tick", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    t.w.sqlite.prepare("UPDATE cloud_hosts SET volume_id = NULL, machine_id = NULL, public_host = NULL WHERE id = ?").run(host.hostId);
+    expect((await t.beat(t.controlToken())).status).toBe(200);
+    const after = await t.host(host.hostId);
+    expect(after.state).toBe("running");
+    expect(after.endpoint).toMatch(/^wss:\/\//);
+  });
+
   it("a create cut off after the provider made the host: the host reports in and the tick adopts it, so it sleeps", async () => {
     const t = await world();
     t.w.deferred.cutOff = true;

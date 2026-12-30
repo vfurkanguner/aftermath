@@ -52,10 +52,14 @@ export class PagePicker {
     return this.on;
   }
 
-  /** The page was replaced: what was in it is gone, and is put back when anything needs it. */
-  loaded(): void {
+  /** Another page has its place: what was in the old one is gone, and what it still says is not heard. */
+  replaced(): void {
     this.load += 1;
     this.page = null;
+  }
+
+  /** It is done loading: what belongs on it is put back. It may say so more than once for one page, which keeps its side. */
+  loaded(): void {
     if (this.on || this.kept.length > 0) void this.sync();
   }
 

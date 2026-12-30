@@ -51,6 +51,8 @@ export interface BrowserToolsOptions {
   readonly browser: ShellBrowser;
   /** The browser settings now, read on every turn start and every call. */
   readonly prefs: () => BrowserPrefs;
+  /** The chat's checkout, when there is one. */
+  readonly folderOf?: (projectId: string, threadId: string) => Promise<string | undefined>;
 }
 
 /** The turn the tools are made for (`TurnToolsProvider`'s input, the fields used here). */
@@ -88,6 +90,7 @@ export const browserToolServer = (opts: BrowserToolsOptions, turn: BrowserToolsT
       const answer: BrowserAnswer = await opts.browser.run({
         chatKey: turn.threadId,
         projectId: turn.projectId,
+        folder: await opts.folderOf?.(turn.projectId, turn.threadId),
         op,
         args,
         allowlist: prefs.agentAllowlist,

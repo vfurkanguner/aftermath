@@ -7,7 +7,7 @@ import { SqlClient } from "effect/sql";
  * phone wants on it. Like every push secret it goes when the device or its account is revoked.
  */
 
-/** Migration `0112_push_live`. Idempotent. */
+/** Migration `0113_push_live`. Idempotent. */
 export const pushLiveMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE TABLE IF NOT EXISTS push_live (

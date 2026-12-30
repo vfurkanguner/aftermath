@@ -59,7 +59,7 @@ export const macBusy = (work: ReadonlyArray<SlowingWork>, threads: ReadonlyArray
   const cards = work.filter((w) => w.cardId !== null).length;
   const slow = new Set(work.flatMap((w) => (w.cardId === null && w.threadId !== null ? [w.threadId] : [])));
   const chats = running.filter((t) => slow.has(t.id) && t.card === undefined);
-  const goes = cloud ? chats.filter((t) => (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(t.agent) && !t.hidden && t.parentThreadId === null) : [];
+  const goes = cloud ? chats.filter((t) => (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(t.agent) && !t.hidden && t.parentThreadId === null && t.repos === undefined) : [];
   if (goes.length === 0 && !(cards > 0 && boardRuns > 1)) return null;
   return { agents: chats.length + cards, goes, cards, boardRuns };
 };

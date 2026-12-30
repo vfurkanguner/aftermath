@@ -1,12 +1,21 @@
+import type { AgentId } from "@aftermath/contracts";
+import { agentLogoId } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useNow } from "@/lib/use-now";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Icon } from "@/components/ui/icon";
+import { Kbd } from "@/components/ui/kbd";
+import { Elapsed, LiveWords } from "./live-words";
+import { useFoldChoice } from "./turn-steps";
 import { SwapIcon } from "@/components/ui/swap-icon";
 
 /*
- * The turn's chrome around its parts: the one line its work is while it runs, when it ended, and the copy action under each message.
+ * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
+ * agent is doing, for how long), when it ended, and the copy action under each message.
  */
 
 /**
@@ -34,6 +43,72 @@ export function useElapsed(turnId: string, startedAt: number | undefined): numbe
     return () => clearInterval(timer);
   }, []);
   return now - (startedAt ?? seen);
+}
+
+/**
+ * The running turn's one live line: the agent's logo, breathing, what it is doing now in plain words
+ * (`label`) and how long the turn has run. Pressed, it opens what was done so far (`steps`). The way to
+ * stop it (`onStop`; the composer's button and Esc do the same) shows at the far end once pointed at. While
+ * it waits for the owner (`waiting`) it says for what, in amber, and the logo is still.
+ * Testids `turn-running` / `turn-activity` are the ones e2e reads.
+ */
+export function TurnRunning({ turnId, agent, startedAt, label, waiting, steps, onStop, onCancel }: { turnId: string; agent: AgentId; startedAt?: number; label: string; waiting?: string | undefined; steps?: ReactNode; onStop?: () => void; /** In place of Stop, for what has not begun. */ onCancel?: (() => void) | undefined }) {
+  const elapsed = useElapsed(turnId, startedAt);
+  const [open = false, setOpen] = useFoldChoice(`${turnId}:live`);
+  const able = steps !== undefined && steps !== null;
+  const line = (
+    <>
+      <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
+        <BrandLogo id={agentLogoId(agent)} size="md" className={waiting === undefined ? "am-breathe" : "opacity-55"} />
+      </span>
+      <span data-testid={waiting === undefined ? "turn-activity" : "turn-awaiting-approval"} className={cn("flex min-w-0 items-center gap-1.5", waiting !== undefined && "text-status-waiting")}>
+        <LiveWords label={waiting ?? label} />
+      </span>
+      {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
+          re-rendered every second would be announced every second. The activity label speaks. */}
+      <span data-testid="turn-elapsed" aria-hidden="true" className="-ml-0.5 shrink-0 text-ui-sm text-text-muted tabular-nums">
+        <Elapsed ms={elapsed} />
+      </span>
+    </>
+  );
+  return (
+    <Collapsible open={able && open} onOpenChange={setOpen} data-testid="turn-running" className="group/live not-prose w-full min-w-0">
+      <div className="flex h-7 min-w-0 items-center gap-2.5 text-ui-md text-text">
+        {able ? (
+          <CollapsibleTrigger data-testid="turn-steps-live" className="-mx-1 flex h-7 min-w-0 items-center gap-2.5 rounded-sm px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring">
+            {line}
+            <Icon name="chevronRight" size="sm" aria-hidden className="-ml-1 shrink-0 text-text-muted transition-transform duration-(--motion-fast) group-data-[state=open]/live:rotate-90" />
+          </CollapsibleTrigger>
+        ) : (
+          line
+        )}
+        {onStop === undefined ? null : (
+          <span className="ml-auto flex shrink-0 opacity-0 transition-opacity duration-(--motion-fast) group-hover/live:opacity-100 focus-within:opacity-100">
+            <StopTurn onStop={onStop} />
+          </span>
+        )}
+        {onCancel === undefined ? null : <StopTurn onStop={onCancel} label="Cancel" testId="thread-move-cancel" />}
+      </div>
+      <CollapsibleContent className="pt-2">{steps}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** The way to stop the turn (Esc does the same). */
+export function StopTurn({ onStop, label = "Stop", testId = "turn-stop" }: { onStop: () => void; label?: string; testId?: string }) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+      onClick={onStop}
+    >
+      <Kbd aria-hidden="true" className="h-4 border-0 bg-s3-fill px-1.25 text-inherit">
+        esc
+      </Kbd>
+      {label}
+    </button>
+  );
 }
 
 const MINUTE_MS = 60_000;

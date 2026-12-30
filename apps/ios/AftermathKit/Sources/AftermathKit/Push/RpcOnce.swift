@@ -85,7 +85,7 @@ public enum RpcOnce {
     public static func send(host: PairedHost, key: any DeviceKey, call: Call, includeRelay: Bool = false, post: Post) async -> Outcome {
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key)
         var routes = host.dialOrder
-        if includeRelay, host.hostNoisePub != nil, !routes.contains(RelayRoute.route) {
+        if includeRelay, host.hostNoisePub != nil, !host.isCloud, !routes.contains(RelayRoute.route) {
             routes.append(RelayRoute.route)
         }
         for route in routes {

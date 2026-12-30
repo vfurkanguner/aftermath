@@ -3,11 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage } from "./map-messages.js";
 
 /** A `system/api_retry` frame as the CLI sends it while it backs off. */
-const apiRetry = (error: string, status: number | null): SDKMessage =>
+const apiRetry = (error: string, status: number | null, attempt = 1): SDKMessage =>
   ({
     type: "system",
     subtype: "api_retry",
-    attempt: 1,
+    attempt,
     max_retries: 10,
     retry_delay_ms: 30_000,
     error_status: status,
@@ -27,11 +27,26 @@ describe("api_retry frames", () => {
     expect(mapSdkMessage(apiRetry("server_error", 529), state)).toEqual([{ type: "heartbeat" }]);
   });
 
-  it("a rejected credential still ends the turn (no heartbeat)", () => {
+  it("a credential refused once is renewed by the CLI; refused again, it ends the turn", () => {
     const state = makeMapState({ usageBaseline: null, resumed: false });
-    const out = mapSdkMessage(apiRetry("authentication_failed", 401), state);
+    expect(mapSdkMessage(apiRetry("authentication_failed", 401), state)).toEqual([{ type: "session", sessionId: "s1" }, { type: "heartbeat" }]);
+    const out = mapSdkMessage(apiRetry("authentication_failed", 401, 2), state);
     expect(out.some((e) => e.type === "heartbeat")).toBe(false);
     expect(out).toContainEqual(expect.objectContaining({ type: "turn-failed", message: LOGIN_REQUIRED_MESSAGE }));
+  });
+
+  it("only refusals count: a retry for another reason before the first one does not", () => {
+    const state = makeMapState({ usageBaseline: null, resumed: false });
+    mapSdkMessage(apiRetry("server_error", 529, 1), state);
+    expect(mapSdkMessage(apiRetry("authentication_failed", 401, 2), state)).toEqual([{ type: "heartbeat" }]);
+    expect(mapSdkMessage(apiRetry("authentication_failed", 401, 3), state)).toContainEqual(expect.objectContaining({ type: "turn-failed" }));
+  });
+
+  it("an answer in between starts the count again", () => {
+    const state = makeMapState({ usageBaseline: null, resumed: false });
+    mapSdkMessage(apiRetry("authentication_failed", 401), state);
+    mapSdkMessage({ type: "stream_event", event: { type: "message_start", message: { id: "m1" } }, parent_tool_use_id: null, uuid: "u", session_id: "s1" } as unknown as SDKMessage, state);
+    expect(mapSdkMessage(apiRetry("authentication_failed", 401), state)).toEqual([{ type: "heartbeat" }]);
   });
 });
 

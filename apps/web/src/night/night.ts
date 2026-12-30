@@ -44,8 +44,8 @@ export const workingThreads = (projects: ReadonlyArray<{ readonly threads: Reado
   projects.flatMap(({ threads }) => threads).filter((t) => t.status === "running" && t.move === undefined && t.parentThreadId === null && !t.hidden);
 
 /** Why a thread can't go, in words; null: it can. */
-export const staysBecause = (thread: Pick<Thread, "agent" | "card">, agentLabel: string): string | null =>
-  thread.card !== undefined ? choose.card : (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(thread.agent) ? null : fill(choose.agent, { agent: agentLabel });
+export const staysBecause = (thread: Pick<Thread, "agent" | "card" | "repos">, agentLabel: string): string | null =>
+  thread.card !== undefined ? choose.card : thread.repos !== undefined ? choose.repos : (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(thread.agent) ? null : fill(choose.agent, { agent: agentLabel });
 
 /** The turn drives the simulator (or a device) that is on this Mac. */
 export const usesSimulator = (parts: ReadonlyArray<PartView>): boolean => parts.some((p) => p.kind === "tool" && p.name.startsWith("mcp__aftermath-device__"));

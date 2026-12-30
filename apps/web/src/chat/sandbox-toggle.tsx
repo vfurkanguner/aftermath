@@ -6,6 +6,8 @@ import { setThreadSandbox, useThreadMeta } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
 import { GUEST_COPY } from "@aftermath/contracts";
 import { GuestLinkDialog } from "./guest-links";
+import { fill } from "./moves";
+import { useThreadPlace } from "./thread-place";
 import { useIsHostOwner } from "@/remote/remote-config";
 
 const COPY = {
@@ -14,7 +16,7 @@ const COPY = {
   turnOn: "Turn sandbox on",
   title: "Turn off the sandbox?",
   warning:
-    "Shell commands in this thread can write anywhere on your Mac, without asking in Auto mode. This takes effect from the next turn.",
+    "Shell commands in this thread can write anywhere on {machine}, without asking in Auto mode. This takes effect from the next turn.",
   confirm: "Turn off sandbox",
 } as const;
 
@@ -36,6 +38,7 @@ export const requestSandboxToggle = (threadId: string): void => {
  */
 export function SandboxControl({ threadId }: { threadId: string }) {
   const off = useThreadMeta(threadId)?.sandbox === "off";
+  const place = useThreadPlace(threadId);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -105,7 +108,7 @@ export function SandboxControl({ threadId }: { threadId: string }) {
         open={confirming}
         testId="sandbox-confirm"
         title={COPY.title}
-        description={COPY.warning}
+        description={fill(COPY.warning, { machine: place?.name ?? "your Mac" })}
         confirmLabel={COPY.confirm}
         danger
         busy={busy}

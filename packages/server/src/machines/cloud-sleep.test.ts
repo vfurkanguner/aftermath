@@ -10,7 +10,7 @@ import { afterEach, describe, expect, test } from "vite-plus/test";
 import { cloudHostOf, type CloudHostRow } from "../auth/account-client.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { CLOUD_EVERY_MS, makeCloudGate } from "./cloud-gate.js";
+import { CLOUD_EVERY_MS, CLOUD_WAKING_EVERY_MS, makeCloudGate } from "./cloud-gate.js";
 import { makeMachinesService } from "./machines-service.js";
 
 /*
@@ -80,7 +80,7 @@ const setup = async () => {
     },
   });
   const machine = async () => (await Effect.runPromise(service.snapshot)).find((m) => m.id === HOST_ID)!;
-  return { host, control, gate, service, machine, advance: (ms: number) => (clock += ms) };
+  return { host, control, gate, service, sql, machine, advance: (ms: number) => (clock += ms) };
 };
 
 describe("Cloud 3: a sleeping cloud host is never dialed", () => {
@@ -122,6 +122,19 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
     expect(t.host.connections()).toBeGreaterThan(0);
   });
 
+  test("resting (woken without a try to reach it): only a paired cloud host that is not running", async () => {
+    const t = await setup();
+    const resting = (id: string) => Effect.runPromise(t.service.resting(id));
+    // Not paired: a try to reach it says so at once, and it must not be woken for nothing.
+    expect(await resting(HOST_ID)).toBe(false);
+    for (const id of [HOST_ID, "some-mac-host"]) await Effect.runPromise(t.sql`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, paired_as, paired_at) VALUES (${id}, 'Host', 'pub', 'd', 'k', 'owner', '2026-12-01T00:00:00.000Z')`);
+    expect(await resting(HOST_ID)).toBe(true);
+    expect(await resting("some-mac-host")).toBe(false);
+    t.control.state = row("running");
+    t.advance(CLOUD_EVERY_MS);
+    expect(await resting(HOST_ID)).toBe(false);
+  });
+
   test("the dial gate: no for a cloud host not running, yes for others; reads the control plane at most every 15 s", async () => {
     const t = await setup();
     expect(await t.gate.mayDial(HOST_ID)).toBe(false);
@@ -132,6 +145,39 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
     expect(t.control.reads).toBe(reads);
     t.advance(CLOUD_EVERY_MS);
     expect(await t.gate.mayDial(HOST_ID)).toBe(true);
+  });
+
+  test("while a host starts the control plane is read every 2 s, so it is dialed as soon as it is up; not for good", async () => {
+    const t = await setup();
+    await Effect.runPromise(t.service.wake(HOST_ID));
+    expect(t.gate.waking(HOST_ID)).toBe(true);
+    expect(t.gate.waking("some-mac-host")).toBe(false);
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    expect(await t.gate.mayDial(HOST_ID)).toBe(false);
+    t.control.state = row("running");
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    expect(await t.gate.mayDial(HOST_ID)).toBe(true);
+    expect(t.gate.waking(HOST_ID)).toBe(false);
+    // Up: back to the slow pace.
+    const reads = t.control.reads;
+    t.advance(CLOUD_WAKING_EVERY_MS);
+    await t.gate.mayDial(HOST_ID);
+    expect(t.control.reads).toBe(reads);
+    // One that never comes up is not asked about like that for ever.
+    await Effect.runPromise(t.service.wake(HOST_ID));
+    t.advance(10 * 60_000);
+    expect(t.gate.waking(HOST_ID)).toBe(false);
+  });
+
+  test("a read begun before a wake does not undo it", async () => {
+    let answer: (rows: CloudHostRow[]) => void = () => undefined;
+    const gate = makeCloudGate({ read: () => new Promise((ok) => (answer = ok)), now: () => 0 });
+    const reading = gate.hosts();
+    gate.update(row("waking"));
+    answer([row("asleep")]);
+    await reading;
+    expect(gate.known().get(HOST_ID)?.state).toBe("waking");
+    expect(gate.waking(HOST_ID)).toBe(true);
   });
 
   test("an unreadable control plane keeps the last view (a sleeping host stays held back)", async () => {
@@ -205,6 +251,11 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
             control.set(host.hostId, host);
             return { ok: true as const, host };
           }),
+        sleep: (hostId) =>
+          Effect.sync(() => {
+            asked.push(`sleep ${hostId}`);
+            return refuse === undefined ? { ok: true as const } : { ok: false as const, ...refuse };
+          }),
         remove: (hostId) =>
           Effect.sync(() => {
             asked.push(`remove ${hostId}`);
@@ -255,6 +306,17 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     t.setRefuse({ status: 502, message: "The payment page did not open. You haven't paid anything. Try again in a minute." });
     expect(await Effect.runPromise(Effect.flip(t.service.buyCloudPackage({ size: "standard", autoAdd: true })))).toMatchObject({ reason: "provider", message: expect.stringContaining("You haven't paid anything") });
     expect(await Effect.runPromise(Effect.flip(t.service.wake(machineId)))).toMatchObject({ _tag: "MachineConnectFailed", reason: "no-hours" });
+  });
+
+  test("Sleep asks the control plane for a host it lists; a refusal says why, and the host stays in the list", async () => {
+    const t = await make();
+    await Effect.runPromise(t.service.createCloud("Team box"));
+    expect(await Effect.runPromise(Effect.flip(t.service.sleepCloud("c-not-mine00")))).toMatchObject({ _tag: "NotFound" });
+    await Effect.runPromise(t.service.sleepCloud("c-new0000001"));
+    t.setRefuse({ status: 403, message: "You may not use this host." });
+    expect(await Effect.runPromise(Effect.flip(t.service.sleepCloud("c-new0000001")))).toMatchObject({ _tag: "CloudHostFailed", message: "You may not use this host." });
+    expect(t.asked).toEqual(["create Team box", "sleep c-new0000001", "sleep c-new0000001"]);
+    expect((await Effect.runPromise(t.service.snapshot)).some((m) => m.id === "c-new0000001")).toBe(true);
   });
 
   test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,7 +49,7 @@ beforeEach(async () => {
   store = OUTSIDE_STORE_EMPTY;
   calls = [];
   answers = {};
-  dir = mkdtempSync(join(tmpdir(), "outside it's-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "outside it's-")));
   registry = new OutsideRegistry(store, () => clock, (next) => void (store = next));
   await open();
 });

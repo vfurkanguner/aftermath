@@ -504,6 +504,11 @@ export interface AgentAdapter {
    * project's allowed hosts do nothing for this agent.
    */
   readonly limitsHosts?: boolean;
+  /**
+   * The agent's models come from its CLI, so `info.models` may not list one yet (a turn right after
+   * a restart). The adapter then gets the chat's effort as stored and drops what the model does not take.
+   */
+  readonly checksEffort?: boolean;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
   /**

@@ -20,7 +20,7 @@ export const PULL_REQUEST_WHEN = ["check-fails", "opened", "changes-requested"] 
 export type PullRequestWhen = (typeof PULL_REQUEST_WHEN)[number];
 
 /** `owner/name`, on GitHub or where the project's repository lives (GitLab: with every group). */
-export const GithubRepo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/));
+export const GithubRepoName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/));
 
 export const EventSource = Schema.Union([
   Schema.Struct({
@@ -36,14 +36,14 @@ export const EventSource = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("issue"),
-    repo: GithubRepo,
+    repo: GithubRepoName,
     label: Schema.NullOr(Schema.String),
     who: Schema.Literals(EVENT_WHO),
     askFirst: Schema.Boolean,
   }),
   Schema.Struct({
     kind: Schema.Literal("pull-request"),
-    repo: GithubRepo,
+    repo: GithubRepoName,
     when: Schema.Literals(PULL_REQUEST_WHEN),
     who: Schema.Literals(EVENT_WHO),
     skipDrafts: Schema.Boolean,

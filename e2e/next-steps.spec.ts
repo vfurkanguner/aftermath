@@ -67,6 +67,24 @@ test("next-steps-follow-the-reply", async () => {
   await screenshot(page, "next-steps-follow-the-reply", "failed-job");
 });
 
+/** The answer it suggests, then what can be done with its changes: one row, or one under the other. */
+test("next-steps-share-the-row-of-the-changes", async () => {
+  const page = await open();
+  await send(page, "suggest-write");
+  const row = page.getByTestId("turn-foot").getByRole("button");
+  await expect(row).toHaveText(["Run the tests", "Review changes", "Undo"], { timeout: UI_TIMEOUT_MS });
+  const lines = () => row.evaluateAll((all) => new Set(all.map((b) => Math.round(b.getBoundingClientRect().top))).size);
+  expect(await lines()).toBe(1);
+  await screenshot(page, "next-steps-share-the-row-of-the-changes", "row");
+  // Where they do not all fit, none shares a line; and back.
+  const foot = page.getByTestId("turn-foot");
+  await foot.evaluate((el) => (el.style.width = "270px"));
+  await expect.poll(lines).toBe(3);
+  await screenshot(page, "next-steps-share-the-row-of-the-changes", "narrow");
+  await foot.evaluate((el) => (el.style.width = ""));
+  await expect.poll(lines).toBe(1);
+});
+
 /** Its picture is there: an image's pixels, or a video's first frame. */
 const drawn = (thumb: Locator) =>
   thumb.evaluate((el) => (el instanceof HTMLImageElement ? el.naturalWidth > 0 : el instanceof HTMLVideoElement && el.videoWidth > 0 && el.readyState >= 2));

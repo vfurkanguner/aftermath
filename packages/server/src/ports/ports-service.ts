@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { type LsofListen, parseLsofCwd, parseLsofListen } from "./lsof.js";
-import { readProc } from "./proc.js";
+import { readProcPorts } from "./proc-ports.js";
 
 /*
- * The status bar's Ports (2026-12-15): `lsof` run without a shell, its fields parsed (`lsof.ts`); on Linux, `/proc` (`proc.ts`).
+ * The status bar's Ports (2026-12-15): `lsof` run without a shell, its fields parsed (`lsof.ts`); on Linux, `/proc` (`proc-ports.ts`).
  * Two reads per ask: the listening TCP sockets, then the working directory of the processes that
  * hold them. Reading only: nothing here signals or touches a process. Asks that arrive together (two
  * windows, the popover and the bar) share one read, and a read stays fresh for `FRESH_MS`.
@@ -32,7 +32,7 @@ const runLsof = (args: ReadonlyArray<string>): Promise<string> =>
   });
 
 export const readLsof = async (): Promise<LsofSnapshot> => {
-  if (process.platform === "linux") return readProc();
+  if (process.platform === "linux") return readProcPorts();
   if (!existsSync(LSOF)) return { listens: [], cwds: new Map() };
   const listens = parseLsofListen(await runLsof(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]));
   const pids = [...new Set(listens.map((l) => l.pid))];

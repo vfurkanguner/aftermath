@@ -50,6 +50,40 @@
 
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
+  /* A cloud machine's card (chat/cloud-card.css): the panel behind its window, by state. Only the month's own follows the theme. */
+  --cc-paper: #ffffff;
+  --cc-ink: #1d1c1a;
+  --cc-edge: rgb(0 0 0 / 12%);
+  --cc-amber: #f7d3a1;
+  --cc-amber-deep: #2b1d12;
+  --cc-amber-text: #f3dfc8;
+  --cc-amber-mark: #f0a35c;
+  --cc-red: #f1beb8;
+  --cc-red-deep: #2c1514;
+  --cc-red-text: #f4d9d5;
+  --cc-red-mark: #f28b82;
+  --cc-red-line: #c4453a;
+  --cc-pink: #f1c6da;
+  --cc-pink-mark: #a83f77;
+  --cc-green: #a9ddd0;
+  --cc-green-soft: #e4f4ef;
+  --cc-green-deep: #17483f;
+  --cc-green-mark: #12806e;
+  --cc-violet: #bcc4f3;
+  --cc-violet-deep: #1f2450;
+  --cc-violet-text: #a4acdf;
+  --cc-blue: #b4d0f7;
+  --cc-blue-deep: #1d3f7d;
+  --cc-blue-text: #cfe0fb;
+  --cc-blue-mark: #2f6fdb;
+  --cc-cyan: #acd6e6;
+  --cc-cyan-soft: #dfeff6;
+  --cc-month-panel: #383532;
+  --cc-month-paper: #262422;
+  --cc-month-ink: #d6d3ce;
+  --cc-month-bar: #55504b;
+  --cc-month-last: #e3a03f;
+
   /*
    * The interface type (UI v3: Inter, bundled above). settings/fonts.ts sets it on `html` from the
    * owner's choice at start; this is the value before that, and the same stack as its default.
@@ -581,6 +615,11 @@
  * above 4.5:1 on --surface-2 and links above 4.5:1 on --bg.
  */
 :root[data-scheme="light"] {
+  --cc-month-panel: #e2dfda;
+  --cc-month-paper: #ffffff;
+  --cc-month-ink: #1d1c1a;
+  --cc-month-bar: #cfcac3;
+
   color-scheme: light;
   --shell-chrome: var(--sidebar);
   /* On a light chrome the cards keep their ring; the shadow is softer (a dark one reads as grime). */

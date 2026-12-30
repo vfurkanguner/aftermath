@@ -589,6 +589,9 @@ export const notifierLayer = (params: NotifierParams) =>
               case "power":
               // The browser pane's answers are the browser tools' (`browser/shell-browser.ts`).
               case "browser-result":
+              // Its tabs' routes to another machine are the thread moves' (`http.ts`).
+              case "browser-route-ask":
+              case "browser-used":
               // The artifacts' own printer's (`artifacts/printer.ts`).
               case "print-result":
               case "draw-result":

@@ -123,6 +123,9 @@ const link = (h: RunnerHost, online: () => boolean = () => true): (() => Effect.
       await sink(createReadStream(a.file) as unknown as IncomingMessage);
       return 200;
     },
+    rpc: () => Promise.reject(new Error("offline")),
+    stream: () => () => undefined,
+    tunnel: () => Promise.reject(new Error("offline")),
     release: () => {},
   };
   return () => Effect.succeed(online() ? peer : null);

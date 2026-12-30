@@ -151,7 +151,7 @@ export const googleCallback = async (ctx: Ctx): Promise<Response> => {
     return failed([clearFlow]);
   }
   const account = await resolveAccount(
-    ctx.env.DB,
+    ctx.env,
     { provider: "google", subject: claims.sub, email: typeof claims.email === "string" ? claims.email : undefined, emailVerified: claims.email_verified === true },
     ctx.nowS,
   );
@@ -203,7 +203,7 @@ export const appleCallback = async (ctx: Ctx): Promise<Response> => {
   ) {
     return failed([clearFlow]);
   }
-  const account = await resolveAccount(ctx.env.DB, appleIdentity(claims), ctx.nowS);
+  const account = await resolveAccount(ctx.env, appleIdentity(claims), ctx.nowS);
   return finishSignIn(ctx, flow.request, account, "apple", [clearFlow]);
 };
 
@@ -247,5 +247,5 @@ export const nativeApple = async (ctx: Ctx, idToken: string, nonce: string): Pro
   const claims = await verifyRs256(await appleKeys(ctx, kidOf(idToken)), idToken);
   if (claims === null || !freshClaims(claims, ctx.nowS) || claims.iss !== APPLE_ISSUER || !audienceIs(claims.aud, ctx.env.APPLE_BUNDLE_ID)) return null;
   if (typeof claims.nonce !== "string" || !sameString(claims.nonce, await sha256Hex(nonce))) return null;
-  return resolveAccount(ctx.env.DB, appleIdentity(claims), ctx.nowS);
+  return resolveAccount(ctx.env, appleIdentity(claims), ctx.nowS);
 };

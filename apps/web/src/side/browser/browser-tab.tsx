@@ -165,10 +165,14 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
   }, [state?.url, editing]);
 
+  // Where its thread works: gone to another machine or back, the view is shown anew, and asked for that one's session.
+  const move = useThreadMeta(chat.key)?.move;
+  const machine = move?.state === "moved" ? (move.peer?.hostId ?? "") : null;
+  // On another machine the page's own error says it: what runs there is not started from here.
   // Asked again and again until something answers: that keeps the note, and the page off, meanwhile.
   const [downAt, setDownAt] = useState<string | null>(null);
   const unanswered = state?.error?.includes(REFUSED_CONNECTION) === true && isLocalPage(state.url) ? state.url : null;
-  const down = unanswered ?? (state?.loading === true && state.error === null && state.url === downAt ? downAt : null);
+  const down = machine !== null ? null : unanswered ?? (state?.loading === true && state.error === null && state.url === downAt ? downAt : null);
   if (down !== downAt) setDownAt(down);
   const notRunning = down !== null;
   const visible = b !== undefined && hasPage(state?.url) && !covered && windowShown && !notRunning;
@@ -227,7 +231,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       window.removeEventListener("transitionend", report, true);
       b.hide(chat.key, tab.id);
     };
-  }, [b, visible, chat.key, tab.id, chat.projectId]);
+  }, [b, visible, chat.key, tab.id, chat.projectId, machine]);
 
   if (b === undefined) {
     return (
@@ -365,13 +369,13 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           <Icon name="bug" size="auto" />
         </Button>
       </form>
-      {refused ? (
-        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
-          {REFUSED_COPY}
-        </div>
-      ) : state?.error != null && state.error !== "" && !notRunning ? (
+      {state?.error != null && state.error !== "" && !notRunning && !(refused && editing) ? (
         <div data-testid="browser-error" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
           {state.error}
+        </div>
+      ) : refused ? (
+        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
+          {REFUSED_COPY}
         </div>
       ) : null}
       {download !== undefined ? (

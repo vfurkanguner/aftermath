@@ -181,6 +181,8 @@ export interface AccountClient {
    * not signed in; `message`: the control plane's words).
    */
   readonly createCloudHost: (name: string, size?: CloudSize) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Asks the control plane to put a running cloud host to sleep (it does so after its answer). */
+  readonly sleepCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
@@ -255,6 +257,33 @@ interface Discovered {
   readonly token: string;
   readonly revocation: string | undefined;
 }
+
+type ShareRequest = AccountClient["shareRequest"];
+type ShareMethod = Parameters<ShareRequest>[0];
+const sendShare = (doFetch: Fetch, authUrl: string, token: string, method: ShareMethod, id: string | null, body?: Uint8Array): Promise<Response | undefined> =>
+  doFetch(`${authUrl}${ACCOUNT_SHARES_PATH}${id === null ? "" : `/${encodeURIComponent(id)}`}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/octet-stream" }) },
+    ...(body === undefined ? {} : { body: body as RequestInit["body"] }),
+    signal: AbortSignal.timeout(method === "GET" ? FETCH_TIMEOUT_MS : UPLOAD_TIMEOUT_MS),
+  }).catch(() => undefined);
+const readShare = async (method: ShareMethod, response: Response): ReturnType<ShareRequest> => {
+  if (method === "GET" || method === "PATCH") {
+    const sharing = response.ok ? readSharing(await response.json().catch(() => null)) : Option.none();
+    return Option.isSome(sharing) ? { status: response.status, sharing: sharing.value } : { status: response.ok ? 0 : response.status };
+  }
+  const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
+  const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
+  return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };
+};
+
+/** A cloud host shares in its owner's name, with its own token (`shareRequest` of a host no account is signed in on). */
+export const hostShareRequest =
+  (authUrl: string, token: string, doFetch: Fetch = (input, init) => fetch(input, init)): ShareRequest =>
+  async (method, id, body) => {
+    const response = await sendShare(doFetch, authUrl, token, method, id, body);
+    return response === undefined ? { status: 0 } : readShare(method, response);
+  };
 
 export const makeAccountClient = (opts: {
   readonly authUrl: string;
@@ -344,26 +373,23 @@ export const makeAccountClient = (opts: {
     return undefined;
   };
 
+  /** One request about a cloud host: that it was accepted, or why not. */
+  const cloudHostCall = async (method: "POST" | "DELETE", hostId: string, verb = "") => {
+    const response = await withAccess((token) =>
+      call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}${verb}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+    );
+    if (response?.ok === true) return { ok: true as const };
+    const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
+    const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
+    return { ok: false as const, status: response?.status ?? 0, message };
+  };
+
   return {
     shareRequest: async (method, id, body) => {
-      const url = `${opts.authUrl}${ACCOUNT_SHARES_PATH}${id === null ? "" : `/${encodeURIComponent(id)}`}`;
-      const response = await withAccess((token) =>
-        doFetch(url, {
-          method,
-          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/octet-stream" }) },
-          ...(body === undefined ? {} : { body: body as RequestInit["body"] }),
-          signal: AbortSignal.timeout(method === "GET" ? FETCH_TIMEOUT_MS : UPLOAD_TIMEOUT_MS),
-        }).catch(() => undefined),
-      );
+      const response = await withAccess((token) => sendShare(doFetch, opts.authUrl, token, method, id, body));
       // The refresh token was refused meanwhile: no longer signed in. Else the Worker did not answer.
       if (response === undefined) return { status: opts.tokens.get() === null ? HTTP_UNAUTHORIZED : 0 };
-      if (method === "GET" || method === "PATCH") {
-        const sharing = response.ok ? readSharing(await response.json().catch(() => null)) : Option.none();
-        return Option.isSome(sharing) ? { status: response.status, sharing: sharing.value } : { status: response.ok ? 0 : response.status };
-      }
-      const answer = (await response.json().catch(() => null)) as { id?: unknown; url?: unknown } | null;
-      const made = response.ok && typeof answer?.id === "string" && typeof answer.url === "string" && /^https?:\/\//.test(answer.url);
-      return made ? { status: response.status, share: { id: answer.id as string, url: answer.url as string } } : { status: response.status };
+      return readShare(method, response);
     },
     hookRequest: async (method, path, body) => {
       const response = await withAccess((token) =>
@@ -470,15 +496,8 @@ export const makeAccountClient = (opts: {
       if (host !== undefined) return { ok: true as const, host };
       return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
     },
-    removeCloudHost: async (hostId) => {
-      const response = await withAccess((token) =>
-        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}`, { method: "DELETE", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
-      );
-      if (response?.ok === true) return { ok: true as const };
-      const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
-      const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
-      return { ok: false as const, status: response?.status ?? 0, message };
-    },
+    sleepCloudHost: (hostId) => cloudHostCall("POST", hostId, "/sleep"),
+    removeCloudHost: (hostId) => cloudHostCall("DELETE", hostId),
     teamsRequest: async (method, path, body) => {
       if (!TEAMS_PATH.test(path)) return undefined;
       // 2026-12-23: "Aftermath's server could not be reached" (Create an organization) said nothing

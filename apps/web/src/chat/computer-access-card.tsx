@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Switch } from "@/components/ui/switch";
-import { respond } from "@/data/store";
+import { respond, useThreadMeta } from "@/data/store";
 import type { Decision, PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { ASK_CARD_CLASS } from "./ask-card";
@@ -21,6 +21,8 @@ const reasonOf = (input: unknown): string => {
  * the switched-on ones, for this chat, until revoked (Settings › Computer use). Never "always".
  */
 export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: string; part: ApprovalPart; agentLabel: string }) {
+  // A thread that works on another machine asks for that one.
+  const machine = useThreadMeta(threadId)?.move?.peer?.name;
   const apps = computerAccessApps(part.input);
   const [allowed, setAllowed] = useState<ReadonlySet<string>>(() => new Set(apps.filter((a) => computerTierOf(a) !== null)));
   const reason = reasonOf(part.input);
@@ -37,7 +39,7 @@ export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: s
         <Icon name="monitor" aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div data-testid="approval-title" data-tool={part.toolName} className="font-semibold text-text">
-            {agentLabel} wants to use {apps.length === 1 ? "an app" : `${apps.length} apps`} on this Mac
+            {agentLabel} wants to use {apps.length === 1 ? "an app" : `${apps.length} apps`} on {machine ?? "this Mac"}
           </div>
           {reason === "" ? null : (
             <div data-testid="computer-access-reason" className="text-ui-sm leading-5 text-text">

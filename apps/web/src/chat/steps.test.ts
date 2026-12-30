@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
-import { batchText, checksOf, checksText, describedStep, isCheckCommand, plainCommand, spentTime, stepText, stepTime, type ToolPart, workedText } from "./steps";
+import type { PartView } from "@/data/thread-view";
+import { activityLabel, batchText, checksOf, checksText, describedStep, isCheckCommand, plainCommand, spentTime, stepText, stepTime, type ToolPart, workedText } from "./steps";
 
 const tool = (name: string, input: unknown, output: string | null = "ok", isError = false): ToolPart => ({ kind: "tool", toolCallId: `${name}-1`, name, input, output, isError });
 
@@ -50,8 +51,13 @@ test("times read short", () => {
   expect([400, 24_000, 72_000, 7_500_000].map(spentTime)).toEqual(["1s", "24s", "1m 12s", "2h 05m"]);
   expect(stepTime([{ at: 0, endedAt: 900 }])).toBeNull();
   expect(stepTime([{ at: 0, endedAt: 4000 }, { at: 4000, endedAt: 19_000 }])).toBe("19s");
-  // Side by side counts once; what went on between them not at all.
-  expect(stepTime([{ at: 0, endedAt: 4000 }, { at: 1000, endedAt: 5000 }, { at: 60_000, endedAt: 62_000 }])).toBe("7s");
   expect(workedText({ startedAt: 1000, endedAt: 73_000, usage: null })).toBe("Worked for 1m 12s");
   expect(workedText({ usage: null })).toBe("Worked");
+});
+
+test("the live line says the running step", () => {
+  const parts: PartView[] = [tool("Bash", { command: "pnpm test" }, null)];
+  expect(activityLabel(parts)).toBe("Running the checks");
+  expect(activityLabel([...parts, { kind: "text", partId: "t", text: "x" }])).toBe("Writing");
+  expect(activityLabel([])).toBe("Thinking");
 });

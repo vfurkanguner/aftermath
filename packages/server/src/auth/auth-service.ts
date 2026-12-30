@@ -233,6 +233,7 @@ export interface AuthServiceShape {
   readonly wakeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["wakeCloudHost"]>>>;
   /** Cloud 3: creates / removes a cloud host on the control plane (undefined: not signed in). */
   readonly createCloudHost: (...args: Parameters<AccountClient["createCloudHost"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
+  readonly sleepCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["sleepCloudHost"]>> | undefined>;
   readonly removeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["removeCloudHost"]>> | undefined>;
   readonly cloudUsage: Effect.Effect<unknown>;
   readonly cloudBilling: (teamId?: string) => Effect.Effect<unknown>;
@@ -1116,6 +1117,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         teamPolicyToken: (teamId) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.teamPolicyToken(teamId))),
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
+        sleepCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sleepCloudHost(hostId))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         pushRelayReady: Effect.sync(() => worker !== undefined && tokens?.get() != null),
         hookRequest: (...args) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hookRequest(...args))),

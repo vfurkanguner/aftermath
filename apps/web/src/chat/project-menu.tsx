@@ -134,7 +134,7 @@ export function ProjectMenu({
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className={cn("flex flex-col overflow-hidden rounded-xl bg-surface p-0", before !== undefined && !on ? "w-67" : "w-89")} onKeyDown={onKeyDown}>
+      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className={cn("flex max-h-(--radix-popover-content-available-height) flex-col overflow-x-hidden overflow-y-auto rounded-xl bg-surface p-0", before !== undefined && !on ? "w-67" : "w-89")} onKeyDown={onKeyDown}>
         {before !== undefined && !on ? (
           before(() => setOn(true))
         ) : first ? (

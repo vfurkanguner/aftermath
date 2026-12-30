@@ -15,8 +15,10 @@ vi.mock("@/data/store", () => ({
   useHasProjects: () => state.hasProjects,
   useWorkspace: () => ({ projects: state.projects }),
   useAgents: () => [],
+  useAnsweredThere: () => [],
 }));
-vi.mock("@/remote/remote-config", () => ({ useIsHostOwner: () => true }));
+vi.mock("@/chat/use-moves", () => ({ useMoves: () => [] }));
+vi.mock("@/remote/remote-config", () => ({ isRemoteWindow: () => false, useIsHostOwner: () => true }));
 vi.mock("./global-lists", () => ({ useOutsideLists: () => state.outside }));
 vi.mock("@/dock/dock-store", () => ({ addProjectAndOpen: vi.fn(), openFromTerminal: vi.fn(), openThread: vi.fn() }));
 // The real composer needs the whole app; the stub shows what it was given.

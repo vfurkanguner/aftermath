@@ -44,15 +44,23 @@ interface Row {
 }
 
 let root: string;
-let tmpBefore: string[];
+/** This test's own `TMPDIR`: other runs on this Mac take their snapshots in the shared one meanwhile. */
+let tmp: string;
+const sharedTmp = process.env["TMPDIR"];
 
-const tmpEntries = (): string[] => readdirSync(os.tmpdir()).filter((n) => n.startsWith("aftermath-chrome-"));
+const tmpEntries = (): string[] => readdirSync(tmp);
 
 beforeEach(() => {
   root = mkdtempSync(path.join(os.tmpdir(), "chrome-fixture-"));
-  tmpBefore = tmpEntries();
+  tmp = mkdtempSync(path.join(os.tmpdir(), "chrome-tmp-"));
+  process.env["TMPDIR"] = tmp;
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  if (sharedTmp === undefined) delete process.env["TMPDIR"];
+  else process.env["TMPDIR"] = sharedTmp;
+  rmSync(root, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true });
+});
 
 const localState = (cache: Record<string, unknown>, order?: string[]): void =>
   writeFileSync(path.join(root, "Local State"), JSON.stringify({ profile: { info_cache: cache, ...(order ? { profiles_order: order } : {}) } }));
@@ -141,7 +149,7 @@ test("reads v10 values at the new path (DB 24+ hash prefix), skipping partitione
   });
   expect(read.cookies[1]).toMatchObject({ host: "github.com", value: "host-only", sameSite: "strict" });
   expect(read.cookies[2]).toMatchObject({ name: "sess", expires: null, sameSite: "no_restriction" });
-  expect(tmpEntries()).toEqual(tmpBefore); // the snapshot is gone
+  expect(tmpEntries()).toEqual([]); // the snapshot is gone
 });
 
 test("reads the old path (pre-96 Cookies, no hash prefix, no partition column) and filters by site", async () => {

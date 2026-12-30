@@ -1,5 +1,5 @@
 import type { AgentId } from "@aftermath/contracts";
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { agentLogoId } from "@/components/agent-logo";
 import { BrandLogo } from "@/components/brand-logo";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -8,6 +8,7 @@ import { useAgents, useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { TextOnlyImage } from "@/media/agent-media";
+import { useArrival } from "@/motion/arrivals";
 import { type Consult, consultOf } from "./consult";
 import { LiveTime } from "./live-time";
 import { StepTrigger } from "./step-row";
@@ -109,11 +110,13 @@ export function ConsultRow({ part, turnOpen }: { part: ToolPart; turnOpen: boole
   const from = useContext(TurnAgentContext);
   const asked = useAsked(part, turnOpen);
   const [open, setOpen] = useOpen(part.toolCallId);
+  const row = useRef<HTMLDivElement>(null);
+  useArrival(part.toolCallId, row);
   if (asked === null) return null;
   const failed = asked.state === "late" || asked.state === "denied" || asked.state === "failed" ? FAILED[asked.state] : null;
   const who = asked.title === null ? <b className="shrink-0 font-medium">{asked.name}</b> : <ThreadToken title={asked.title} agent={asked.agent ?? undefined} />;
   return (
-    <Collapsible open={open} onOpenChange={setOpen} data-testid="consult-row" data-state={asked.state} className="not-prose flex w-full min-w-0 flex-col">
+    <Collapsible ref={row} open={open} onOpenChange={setOpen} data-rail="step" data-testid="consult-row" data-state={asked.state} className="not-prose flex w-full min-w-0 flex-col">
       <StepTrigger
         glyph={<AgentPair from={from} to={asked.agent} state={asked.state} />}
         words={
@@ -172,7 +175,7 @@ export function ConsultGroup({ parts, turnOpen }: { parts: readonly ToolPart[]; 
   const from = useContext(TurnAgentContext);
   const asking = turnOpen && parts.some((p) => p.output === null);
   return (
-    <div data-testid="consult-group" className="not-prose flex w-full min-w-0 flex-col">
+    <div data-rail="step" data-testid="consult-group" className="not-prose flex w-full min-w-0 flex-col">
       <div className="flex h-11.5 items-center gap-3.5 text-ui-md text-text-muted">
         <Logo agent={from} />
         {`${asking ? "Asking" : "Asked"} ${parts.length} agents`}

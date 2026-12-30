@@ -15,7 +15,7 @@ const PROMPT_DELAY_MS = 600;
 const START = { cols: 100, rows: 30 } as const;
 
 /** The command a host's sign-in needs, per agent: ssh there and run the agent's own login. */
-const LOGIN: Readonly<Record<string, string>> = { claude: "claude auth login", codex: "codex login", antigravity: "agy login --no-browser" };
+const LOGIN: Readonly<Record<string, string>> = { claude: "claude auth login", codex: "codex login", antigravity: "agy login --no-browser", muse: "muse login" };
 export const signInCommand = (alias: string, agent: string): string => `ssh -t ${alias} ${LOGIN[agent] ?? LOGIN.claude}`;
 
 /** `ssh <alias>`, for a host that asks for a password or a second factor. */

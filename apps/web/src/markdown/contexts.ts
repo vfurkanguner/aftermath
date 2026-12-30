@@ -9,4 +9,6 @@ export const ReaderJumpContext = createContext<((from: Element) => void) | null>
 export const SourceNumbersContext = createContext<ReadonlyMap<string, number> | null>(null);
 /** One page, however it was written: no fragment, no slash at the end. */
 export const sourceKey = (url: string): string => url.replace(/#.*$/, "").replace(/\/+$/, "");
+/** In a thread that works on another machine: opens a page of that machine here; null for any other link. */
+export const PageThereContext = createContext<((href: string) => (() => void) | null) | null>(null);
 export const CodeRunThreadContext = createContext<string | null>(null);

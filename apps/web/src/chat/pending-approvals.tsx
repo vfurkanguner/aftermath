@@ -42,6 +42,11 @@ const sameApprovals = (a: ApprovalPart[], b: ApprovalPart[]): boolean => {
  */
 export function PendingApprovals({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
   const pending = useThreadSelector(threadId, selectPendingApprovals, sameApprovals);
+  return <ApprovalStack threadId={threadId} agentLabel={agentLabel} pending={pending} />;
+}
+
+/** The cards themselves: this machine's, or what a thread asks on the machine it went to (`MoveAway.asks`). */
+export function ApprovalStack({ threadId, agentLabel, pending }: { threadId: string; agentLabel: string; pending: ReadonlyArray<ApprovalPart> }) {
   // Voice "approve" / "deny" answer the oldest of these: permission requests only. A question or a
   // plan (AskUserQuestion, ExitPlanMode) is answered in its card, never by a spoken "approve".
   const requestIds = pending

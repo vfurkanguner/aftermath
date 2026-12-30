@@ -28,7 +28,7 @@ import { projectReposMigration } from "./project-repos-schema.js";
 import { pushLiveMigration } from "./push-live.js";
 import { threadPullsMigration } from "./thread-pulls-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
-import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
+import { backgroundJobPortMigration, backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { forgeAccountsMigration } from "./forge-accounts.js";
 import { guestLinksMigration } from "./guest-links.js";
@@ -1893,10 +1893,11 @@ export const migrations = {
   "0106_thread_position": threadPositionMigration,
   "0107_thread_move_start": threadMoveStartMigration,
   "0108_design_stickies": designStickiesMigration,
-  "0109_automation_events": automationEventsMigration,
-  "0110_project_repos": projectReposMigration,
-  "0111_thread_pulls": threadPullsMigration,
-  "0112_push_live": pushLiveMigration,
-  "0113_more_agents": moreAgentsMigration,
-  "0114_forge_accounts": forgeAccountsMigration,
+  "0109_background_job_port": backgroundJobPortMigration,
+  "0110_automation_events": automationEventsMigration,
+  "0111_project_repos": projectReposMigration,
+  "0112_thread_pulls": threadPullsMigration,
+  "0113_push_live": pushLiveMigration,
+  "0114_more_agents": moreAgentsMigration,
+  "0115_forge_accounts": forgeAccountsMigration,
 };

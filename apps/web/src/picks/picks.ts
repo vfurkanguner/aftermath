@@ -66,6 +66,11 @@ export const putPicksBack = (chatKey: string, list: ReadonlyArray<Picked>): void
   put(chatKey, all);
   keepOnPages(all.map((p) => p.tabId), all, null);
 };
+/** The server no longer has this picture: it is uploaded anew with the next message. */
+export const pictureRefused = (chatKey: string, attachmentId: string): void => {
+  const all = picksOf(chatKey);
+  if (all.some((p) => p.attachmentId === attachmentId)) put(chatKey, all.map((p) => (p.attachmentId === attachmentId ? { ...p, attachmentId: null } : p)));
+};
 /** A draft became a thread. */
 export const rekeyPicks = (from: string, to: string): void => {
   const list = picksOf(from);
@@ -110,8 +115,10 @@ export const pickedForMessage = async (list: ReadonlyArray<Picked>, first: numbe
       if (up !== null && !up.ok) ok = false;
       id = up?.ok === true ? up.ref.id : null;
     }
-    if (id !== null) ids.push(id);
     held.push({ ...p, attachmentId: id });
+    // One uploaded before (its message was taken back) may not fit any more: it goes without its picture.
+    if (first + ids.length > MAX_ATTACHMENTS_PER_MESSAGE) id = null;
+    if (id !== null) ids.push(id);
     picks.push({ target: { label: p.label, kind: p.kind, selector: p.selector }, page: p.title, url: p.url, html: p.html, image: id === null ? null : first + ids.length - 1 });
   }
   return { picks, held, ids, ok };

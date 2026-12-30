@@ -1,6 +1,7 @@
 import { createReadStream } from "node:fs";
 import { type Agent, type IncomingMessage, request as httpRequest } from "node:http";
-import { REMOTE_LINK_FINAL_STATES } from "@aftermath/contracts";
+import type { Duplex } from "node:stream";
+import { REMOTE_DIAL_TIMEOUT_MS, REMOTE_LINK_FINAL_STATES, THREAD_PORT_PATH, THREAD_PORT_PROTOCOL } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { HostLink } from "../remote/link-manager.js";
 
@@ -24,6 +25,12 @@ export interface PeerHttp {
   readonly download: (path: string, sink: (res: IncomingMessage) => Promise<void>) => Promise<number>;
   /** A PUT of `file` from `offset` to its end; the status and JSON body. Rejects on a transport failure. */
   readonly upload: (path: string, file: string, offset: number, length: number) => Promise<{ readonly status: number; readonly body: unknown }>;
+  /** One RPC there, payload and exit as the wire has them. Rejects on a transport failure. */
+  readonly rpc: HostLink["request"];
+  /** One streaming RPC there (`HostLink.stream`). */
+  readonly stream: HostLink["stream"];
+  /** A connection to the host's `THREAD_PORT_PATH`, handed over raw once it said yes. */
+  readonly tunnel: () => Promise<Duplex>;
   /** Lets the link go (the move holds it while it runs). */
   readonly release: () => void;
 }
@@ -58,7 +65,7 @@ const readJson = (res: IncomingMessage): Promise<unknown> =>
     res.once("aborted", () => resolve(null));
   });
 
-export const makePeerHttp = (target: RequestTarget, who: { readonly name: string; readonly hostId: string }, release: () => void): PeerHttp => {
+export const makePeerHttp = (target: RequestTarget, who: { readonly name: string; readonly hostId: string }, release: () => void, rpc: HostLink["request"], stream: HostLink["stream"], tunnel: PeerHttp["tunnel"]): PeerHttp => {
   const send = (method: string, path: string, headers: Record<string, string>, onReq: (req: ReturnType<typeof httpRequest>) => void) =>
     new Promise<IncomingMessage>((resolve, reject) => {
       const req = httpRequest({ method, path, host: target.host, ...(target.port === undefined ? {} : { port: target.port }), agent: target.agent, headers: { ...target.headers(method, path), ...headers } });
@@ -98,8 +105,40 @@ export const makePeerHttp = (target: RequestTarget, who: { readonly name: string
       });
       return { status: res.statusCode ?? 0, body: await readJson(res) };
     },
+    rpc,
+    stream,
+    tunnel,
     release,
   };
+};
+
+const openTunnel = async (link: HostLink): Promise<Duplex> => {
+  const { socket } = await link.verifiedSocket();
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      createConnection: (() => socket) as never,
+      host: "remote",
+      path: THREAD_PORT_PATH,
+      headers: { ...link.signedHeaders("GET", THREAD_PORT_PATH), connection: "Upgrade", upgrade: THREAD_PORT_PROTOCOL },
+    });
+    const timer = setTimeout(() => req.destroy(new Error("timeout")), REMOTE_DIAL_TIMEOUT_MS);
+    req.once("close", () => clearTimeout(timer));
+    req.once("error", (e) => {
+      socket.destroy();
+      reject(e);
+    });
+    req.once("response", (res) => {
+      res.resume();
+      socket.destroy();
+      reject(new Error("refused"));
+    });
+    req.once("upgrade", (_res, raw, head) => {
+      clearTimeout(timer);
+      if (head.length > 0) raw.unshift(head);
+      resolve(raw);
+    });
+    req.end();
+  });
 };
 
 /** The move's HTTP over a paired host's link, once the link is online (else `null`: offline). */
@@ -111,7 +150,7 @@ export const peerOverLink = (link: HostLink): Effect.Effect<PeerHttp | null> =>
       release();
       return null;
     }
-    return makePeerHttp({ agent: link.agent, headers: link.signedHeaders, host: "remote" }, { name: link.hostName, hostId: link.hostId }, release);
+    return makePeerHttp({ agent: link.agent, headers: link.signedHeaders, host: "remote" }, { name: link.hostName, hostId: link.hostId }, release, link.request, link.stream, () => openTunnel(link));
   });
 
 /** Whether a link state means it will not come back without the user (never worth a retry). */

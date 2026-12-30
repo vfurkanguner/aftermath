@@ -1,11 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
- * Opens what a turn folds away: a turn's work (its live line, or "Worked for 12s"), and each step that stands for several calls ("Read 4 files"). Closed content is not in the
+ * Opens what a turn folds away: a finished turn's work ("Worked for 12s"), a running turn's earlier
+ * steps, and each step that stands for several calls ("Read 4 files"). Closed content is not in the
  * page, so a spec that reads a tool row, a decision or a thought opens it first, on purpose.
  */
 export async function openSteps(scope: Page | Locator): Promise<void> {
-  for (const id of ["turn-work-toggle", "turn-steps-toggle", "turn-tasks-done-toggle", "turn-tasks-more", "turn-task-toggle"]) await openAll(scope.getByTestId(id));
+  for (const id of ["turn-steps-toggle", "turn-steps-so-far", "turn-steps-live", "turn-tasks-done-toggle", "turn-tasks-more", "turn-task-toggle"]) await openAll(scope.getByTestId(id));
   for (const id of ["command-group", "step-batch"]) await openAll(scope.getByTestId(id).locator(":scope > button"));
 }
 

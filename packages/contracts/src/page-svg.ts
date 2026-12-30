@@ -1,5 +1,5 @@
 /*
- * Scripts run in a page that is being drawn (`print.ts`): the box of one element, and the page as an
+ * Scripts run in a page that is being drawn (`page-draw.ts`): the box of one element, and the page as an
  * SVG whose shapes and words a drawing tool can edit. The SVG is written from what the browser laid
  * out: backgrounds, borders, corners, shadows, gradients, pictures and every line of text where it
  * stands. What SVG has no word for (a blur behind, a mask, a video) is left out.

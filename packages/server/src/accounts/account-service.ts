@@ -110,6 +110,8 @@ export interface AccountServiceShape {
   readonly relink: (id: string, entry: SharedSetupEntry) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
   /** Runs the agent's `auth status` (exit code only); under a test switch only the stand-in runs. */
   readonly checkLogin: (id: string, identityOnly?: boolean) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
+  /** Whether the last check found no CLI to ask: the account's status then says nothing, and nothing runs on it. */
+  readonly cliMissing: (id: string) => boolean;
   /** No write and no `changes` frame when nothing changes (a turn may report `ok` each time). */
   readonly markStatus: (id: string, status: AccountStatus, credentialWarning?: boolean) => Effect.Effect<void>;
   /**
@@ -632,6 +634,7 @@ export const accountServiceLayer = (
           }),
         );
 
+      const missingCli = new Set<string>();
       const runLoginCheck = (id: string, mode: "full" | "identity-only" | "promote-ok") =>
         Effect.gen(function* () {
           yield* Effect.promise(loginPathReady);
@@ -651,6 +654,8 @@ export const accountServiceLayer = (
           // Outside the write lock: the check may take up to its timeout.
           const epoch = identityEpochs.get(id) ?? 0;
           const status = yield* Effect.promise(() => runAuthStatus(command, row.kind));
+          if (status.missing === true) missingCli.add(id);
+          else missingCli.delete(id);
           const { ok } = status;
           // `auth status` reports no name: the login's own cached profile does (same email only).
           const known = identities.get(id) ?? null;
@@ -800,6 +805,7 @@ export const accountServiceLayer = (
         remove,
         relink,
         checkLogin,
+        cliMissing: (id) => missingCli.has(id),
         markStatus,
         identityNote,
         markApiKey,

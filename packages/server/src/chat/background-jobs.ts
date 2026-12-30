@@ -4,6 +4,7 @@ import type { AgentEvent, BackgroundJob, BackgroundShellSignal, EndedJob } from 
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Jobs from "../db/background-jobs.js";
+import { type FindJobPort, portsNamed, runsTests, SLACK_MS } from "../ports/job-port.js";
 
 /*
  * AFT-571: what an agent left running in the background. A background `Bash` command or a
@@ -77,6 +78,7 @@ export const endedJob = (row: Jobs.JobRow, end: Pick<EndedJob, "state" | "ranMs"
   ...(row.title === null ? {} : { title: row.title }),
   state: end.state,
   ranMs: Math.max(0, end.ranMs),
+  ...(row.port === null ? {} : { port: row.port }),
   ...(end.reason === undefined ? {} : { reason: end.reason }),
   ...(output === "" ? {} : { output }),
   ...(row.output_file === null ? {} : { logFile: row.output_file }),
@@ -125,6 +127,11 @@ export const readLogTail = async (path: string): Promise<string> => {
   }
 };
 
+const NO_PORTS: ReadonlyArray<number> = [];
+/** A job that serves on no port this long after it began is looked at every tenth time only. */
+const PORT_SOON_MS = 60_000;
+const PORT_LATER_EVERY = 10;
+
 export interface BackgroundJobsDeps {
   readonly withDb: <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.Effect<A, E>;
   /** A line in the thread's chat (and its card's activity, for a card's chat). */
@@ -136,6 +143,10 @@ export interface BackgroundJobsDeps {
   readonly log: (line: string) => Effect.Effect<void>;
   readonly now?: () => number;
   readonly readTail?: (path: string) => Promise<string>;
+  /** The port a job serves on, from those its command and output name; none is looked for without it. */
+  readonly findPort?: FindJobPort;
+  /** The turn of the thread that runs now. */
+  readonly turnOf?: (threadId: string) => string | undefined;
   /** Stops a task of the thread's agent (a background shell or subagent), by the agent's own id. */
   readonly stopTask?: (threadId: string, taskId: string) => Effect.Effect<void>;
 }
@@ -161,11 +172,11 @@ export interface BackgroundJobs {
   readonly running: (threadId: string) => ReadonlyArray<BackgroundJob>;
   /** AFT-657: how many jobs run now, over every thread. */
   readonly count: () => number;
-  /** Adds a running board job (board_run_job) to the thread's view. */
-  readonly track: (threadId: string, job: BackgroundJob) => Effect.Effect<void>;
+  /** Adds a running board job (board_run_job) to the thread's view; `command`: the whole of it. */
+  readonly track: (threadId: string, job: BackgroundJob, command?: string) => Effect.Effect<void>;
   /** Stops a running shell or subagent job; false when it is not one of the thread's. */
   readonly stop: (threadId: string, jobId: string) => Effect.Effect<boolean>;
-  /** Reads how far each running job is from the end of its output; the views change only when it moved. */
+  /** Reads how far each running job is from the end of its output, and the port a server serves on; the views change only when it moved. */
   readonly refreshProgress: Effect.Effect<void>;
   /** A job ended some other way (a board job finished or was stopped): out of the running view. */
   readonly untrack: (threadId: string, jobId: string) => Effect.Effect<void>;
@@ -185,6 +196,9 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
   const iso = () => new Date(now()).toISOString();
   /** The agent's own task id of a running shell or subagent job, by its tool call. */
   const tasks = new Map<string, string>();
+  /** The ports each running job's whole command (its row keeps only the start of it) and its output name. */
+  const named = new Map<string, ReadonlyArray<number>>();
+  const nameOf = (id: string, command: string): void => void (runsTests(command) ? named.delete(id) : named.set(id, portsNamed(command)));
   /** Tool calls whose job the owner asked to stop. */
   const stopping = new Set<string>();
 
@@ -198,12 +212,14 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
   const addLive = (threadId: string, job: BackgroundJob) => {
     const list = live.get(threadId) ?? [];
     if (list.some((j) => j.id === job.id)) return false;
-    live.set(threadId, [...list, job]);
+    const turnId = deps.turnOf?.(threadId);
+    live.set(threadId, [...list, turnId === undefined ? job : { ...job, turnId }]);
     return true;
   };
   const dropLive = (threadId: string, jobId: string) => {
     const list = live.get(threadId);
     if (list === undefined || !list.some((j) => j.id === jobId)) return false;
+    named.delete(jobId);
     const next = list.filter((j) => j.id !== jobId);
     if (next.length === 0) live.delete(threadId);
     else live.set(threadId, next);
@@ -211,13 +227,15 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
   };
 
   /** Records a running shell or subagent job (once per tool call); its row's id. */
-  const start = (threadId: string, kind: "shell" | "subagent", toolCallId: string, command: string, title?: string) =>
+  const start = (threadId: string, kind: "shell" | "subagent", toolCallId: string, whole: string, title?: string) =>
     Effect.gen(function* () {
       if (ended.has(toolCallId)) return;
       const existing = yield* deps.withDb(Jobs.byToolCall(threadId, toolCallId));
       if (existing !== undefined && existing.state === "running") return;
       const id = randomUUID();
       const startedAt = iso();
+      const command = shortCommand(whole);
+      if (kind === "shell") nameOf(id, whole);
       yield* deps.withDb(Jobs.insert({ id, threadId, kind, toolCallId, command, title, startedAt }));
       addLive(threadId, { id, kind, command, ...(title === undefined ? {} : { title }), startedAt, state: "running" });
       yield* deps.changed;
@@ -260,16 +278,17 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
         if (existing !== undefined) {
           // Its task frame came first: the command it lacked.
           if (existing.state === "running" && command.trim() !== "") {
-            const named = shortCommand(command);
+            const short = shortCommand(command);
+            nameOf(existing.id, command);
             const title = jobWords(input.description);
-            yield* deps.withDb(Jobs.setCommand(existing.id, named, title));
+            yield* deps.withDb(Jobs.setCommand(existing.id, short, title));
             const list = live.get(threadId);
-            if (list !== undefined) live.set(threadId, list.map((j) => (j.id === existing.id ? { ...j, command: named, ...(title === undefined ? {} : { title }) } : j)));
+            if (list !== undefined) live.set(threadId, list.map((j) => (j.id === existing.id ? { ...j, command: short, ...(title === undefined ? {} : { title }) } : j)));
             yield* deps.changed;
           }
           return;
         }
-        yield* start(threadId, "shell", event.toolCallId, shortCommand(command), jobWords(input.description));
+        yield* start(threadId, "shell", event.toolCallId, command, jobWords(input.description));
         return;
       }
       if (event.type === "tool-result") {
@@ -290,7 +309,7 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
         if (!event.background) return;
         if (event.state === "running") {
           tasks.set(event.toolCallId, event.taskId);
-          yield* start(threadId, "subagent", event.toolCallId, shortCommand(event.description || "Subagent"));
+          yield* start(threadId, "subagent", event.toolCallId, event.description || "Subagent");
           return;
         }
         yield* finish(threadId, event.toolCallId, event.state);
@@ -363,23 +382,60 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
       return true;
     }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} background job not stopped`).pipe(Effect.as(false))));
 
-  const refreshProgress: BackgroundJobs["refreshProgress"] = Effect.gen(function* () {
+  /**
+   * The port `job` serves on. One that began after a later job that names the port too is that job's:
+   * this one only waits for it, or asks it.
+   */
+  const portOf = (job: BackgroundJob): Effect.Effect<number | null> => {
+    const ports = named.get(job.id) ?? NO_PORTS;
+    const { findPort } = deps;
+    if (findPort === undefined || job.port !== undefined || ports.length === 0) return Effect.succeed(null);
+    const startedAt = Date.parse(job.startedAt);
+    // Most serve at once; one that has not yet is asked about now and then.
+    if (now() - startedAt > PORT_SOON_MS && looks % PORT_LATER_EVERY !== 0) return Effect.succeed(null);
+    return Effect.promise(async () => {
+      const found = await findPort(ports, startedAt).catch(() => null);
+      if (found === null) return null;
+      const others = [...live.values()].flat().filter((j) => j.id !== job.id && named.get(j.id)?.includes(found.port) === true);
+      return others.some((j) => Date.parse(j.startedAt) > startedAt && found.beganAt >= Date.parse(j.startedAt) - SLACK_MS) ? null : found.port;
+    });
+  };
+
+  let looks = 0;
+  let looking = false;
+  const look = Effect.gen(function* () {
+    looks += 1;
+    const jobs = [...live].flatMap(([threadId, list]) => list.filter((j) => j.kind !== "subagent").map((job) => ({ threadId, job })));
+    const notes = new Map<string, string>();
+    for (const { job } of jobs) {
+      const file = (yield* deps.withDb(Jobs.get(job.id)))?.output_file ?? null;
+      if (file === null) continue;
+      const output = yield* Effect.promise(() => readTail(file));
+      const progress = progressOf(output);
+      if (progress !== undefined && progress !== job.note) notes.set(job.id, progress);
+      // Ended meanwhile, or no server: nothing to keep.
+      const before = named.get(job.id);
+      const more = before === undefined || job.port !== undefined ? [] : portsNamed(output).filter((p) => !before.includes(p));
+      if (before !== undefined && more.length > 0) named.set(job.id, [...before, ...more]);
+    }
     let moved = false;
-    for (const [threadId, list] of [...live]) {
-      for (const job of list) {
-        if (job.kind === "subagent") continue;
-        const row = yield* deps.withDb(Jobs.get(job.id));
-        const file = row?.output_file ?? null;
-        if (file === null) continue;
-        const progress = progressOf(yield* Effect.promise(() => readTail(file)));
-        if (progress === undefined || progress === job.note) continue;
-        moved = true;
-        const now = live.get(threadId);
-        if (now !== undefined) live.set(threadId, now.map((j) => (j.id === job.id ? { ...j, note: progress } : j)));
-      }
+    for (const { threadId, job } of jobs) {
+      const port = yield* portOf(job);
+      if (port !== null) yield* deps.withDb(Jobs.setPort(job.id, port));
+      const note = notes.get(job.id);
+      const list = live.get(threadId);
+      if ((port === null && note === undefined) || list === undefined) continue;
+      moved = true;
+      live.set(threadId, list.map((j) => (j.id === job.id ? { ...j, ...(note === undefined ? {} : { note }), ...(port === null ? {} : { port }) } : j)));
     }
     if (moved) yield* deps.changed;
   }).pipe(Effect.catchCause(() => deps.log("background jobs' progress not read")));
+  // One at a time: a slow look is not joined by the timer's next.
+  const refreshProgress: BackgroundJobs["refreshProgress"] = Effect.suspend(() => {
+    if (looking) return Effect.void;
+    looking = true;
+    return look.pipe(Effect.ensuring(Effect.sync(() => void (looking = false))));
+  });
 
   const tailLines = (file: string | null) =>
     Effect.gen(function* () {
@@ -447,10 +503,15 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     turnNote,
     running: (threadId) => live.get(threadId) ?? [],
     count: () => [...live.values()].reduce((n, jobs) => n + jobs.length, 0),
-    track: (threadId, job) => Effect.suspend(() => (addLive(threadId, job) ? deps.changed : Effect.void)),
+    track: (threadId, job, command) =>
+      Effect.suspend(() => {
+        nameOf(job.id, command ?? job.command);
+        return addLive(threadId, job) ? deps.changed : Effect.void;
+      }),
     untrack: (threadId, jobId) => Effect.suspend(() => (dropLive(threadId, jobId) ? deps.changed : Effect.void)),
     forget: (threadId) =>
       Effect.suspend(() => {
+        for (const job of live.get(threadId) ?? []) named.delete(job.id);
         live.delete(threadId);
         expected.delete(threadId);
         return deps.withDb(Jobs.removeThread(threadId)).pipe(Effect.catchCause(() => Effect.void));

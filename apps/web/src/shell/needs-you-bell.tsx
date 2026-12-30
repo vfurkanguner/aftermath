@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { respond, useWorkspace } from "@/data/store";
+import { useMoves } from "@/chat/use-moves";
+import { respond, useAnsweredThere, useWorkspace } from "@/data/store";
 import { type Arrival } from "@aftermath/contracts";
 import { answerArrivals, arrivalWords, EVENT_ICON, useWaitingArrivals } from "@/automations/arrivals-store";
 import { openThread } from "@/dock/dock-store";
@@ -7,7 +8,8 @@ import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { NEEDS_YOU_ICON, type NeedsYouItem, needsYouItems } from "./needs-you-items";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { NEEDS_YOU_ICON, type NeedsYouItem, needsYouItems, withThere } from "./needs-you-items";
 import { shortAgo } from "./sidebar-details";
 import { SidebarIconButton } from "./sidebar-panel";
 
@@ -114,7 +116,9 @@ export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar"
   const topBar = place === "top-bar";
   const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
-  const waiting = useMemo(() => needsYouItems(workspace?.projects ?? [], Date.now()), [workspace]);
+  const moves = useMoves(!isRemoteWindow());
+  const answered = useAnsweredThere();
+  const waiting = useMemo(() => needsYouItems(withThere(workspace?.projects ?? [], moves, answered), Date.now()), [workspace, moves, answered]);
   const arrivals = useWaitingArrivals();
   const n = waiting.length + arrivals.length;
   const now = Date.now();

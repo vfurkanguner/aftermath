@@ -114,6 +114,7 @@ import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
+import { makeFindJobPort } from "../ports/job-port.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
 import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
@@ -213,14 +214,17 @@ export const turnStartedBody = (
  * AFT-642: the effort a turn hands its agent: the thread's when the agent offers it for the
  * thread's model, else none (the model's default). A board column's effort (low…max for any
  * provider) or a `SetThreadEffort` value the model does not take is dropped here, never sent: a
- * Codex model rejects an effort it does not list, and the turn would fail.
+ * Codex model rejects an effort it does not list, and the turn would fail. `adapterChecks`
+ * (`AgentAdapter.checksEffort`): a model not listed yet leaves that to the adapter.
  */
 export const turnEffort = (
   models: ReadonlyArray<AgentModel>,
   model: string,
   effort: string | undefined,
+  adapterChecks = false,
 ): { readonly effort?: string } => {
-  const offered = effortFor(models.find((m) => m.id === model), effort);
+  const listed = models.find((m) => m.id === model);
+  const offered = listed === undefined && adapterChecks ? effort : effortFor(listed, effort);
   return offered === undefined ? {} : { effort: offered };
 };
 
@@ -532,6 +536,8 @@ interface ThreadQueueView {
   readonly resumesAt: string | undefined;
   readonly switchesTo?: Thread["switchesTo"];
 }
+/** The parts of a thread's row that come from the machine it works on. */
+export type AwayThreadView = Pick<Thread, "queue" | "queuePaused" | "queueResumesAt" | "switchesTo" | "backgroundJobs">;
 const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined, resumesAt: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -1026,6 +1032,12 @@ export interface ChatServiceShape {
   readonly awayState: (threadId: string) => Effect.Effect<MoveAway>;
   /** Adds what a thread that moved away did there to this machine's read-only copy; `within` (how far it was read) goes with the last of them. */
   readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
+  /** What a thread that works on another machine has queued and running there: its row here shows it. Null: nothing. */
+  readonly setAwayView: (threadId: string, view: AwayThreadView | null) => Effect.Effect<void>;
+  /** Where a message queued for such a thread goes instead (an artifact's comment, an app's view). */
+  readonly routeAway: (send: (threadId: string, text: string, attachmentIds: ReadonlyArray<string>, sendAt?: string) => Effect.Effect<void, NotFound | AttachmentRejected>) => void;
+  /** The thread as its row shows it. */
+  readonly threadNow: (threadId: string) => Effect.Effect<Thread, NotFound>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
   readonly workspaceChanged: Effect.Effect<void>;
   /** The thread joined another repository: its running turn, if any, may work there from now on. */
@@ -1219,6 +1231,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
       changed: Effect.suspend(() => hub.workspaceChanged),
       stopTask: (threadId, taskId) => Effect.suspend(() => background.stopTask(threadId, taskId)),
+      findPort: makeFindJobPort(),
+      turnOf: (threadId) => turns.get(threadId)?.turnId,
       log,
     });
     const jobChatLine = (threadId: string, text: string, job?: EndedJob) =>
@@ -1516,18 +1530,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const to = switchesTo.get(threadId);
       return to === undefined ? {} : { switchesTo: { agent: to.agent, model: to.model } };
     };
-    const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => ({
-      queue: snapshot.queue(threadId),
-      paused: snapshot.paused(threadId),
-      resumesAt: snapshot.resumesAt(threadId),
-      ...switchView(threadId),
-    });
+    const awayViews = new Map<string, AwayThreadView>();
+    let sendAway: Parameters<ChatServiceShape["routeAway"]>[0] | undefined;
+    const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => {
+      const there = awayViews.get(threadId);
+      // What was queued here and has not gone there yet stands after it.
+      if (there !== undefined) return { queue: [...(there.queue ?? []), ...(snapshot.queue(threadId) ?? [])], paused: there.queuePaused, resumesAt: there.queueResumesAt, ...(there.switchesTo === undefined ? {} : { switchesTo: there.switchesTo }) };
+      return { queue: snapshot.queue(threadId), paused: snapshot.paused(threadId), resumesAt: snapshot.resumesAt(threadId), ...switchView(threadId) };
+    };
+    const jobsOf = (threadId: string) => awayViews.get(threadId)?.backgroundJobs ?? jobs.running(threadId);
 
     const threadView = (threadId: string) =>
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId), gate.waiting(threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobsOf(threadId), gate.waiting(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -1542,7 +1559,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           list = [];
           byProject.set(row.projectId, list);
         }
-        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id), gate.waiting(row.id)));
+        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobsOf(row.id), gate.waiting(row.id)));
       }
       return {
         projects: projects.map((project) => ({
@@ -2258,7 +2275,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               cwd,
               model: thread.model,
               // AFT-642: only an effort the thread's model offers (a board column's or an RPC's may not).
-              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort),
+              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort, registry.get(thread.agent).checksEffort),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
               ...(thread.permissionMode === "plan" ? { planMode: true } : thread.permissionMode === "ask" ? { askMode: true } : {}),
               resumeSessionId,
@@ -3096,11 +3113,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const notMoveHeld = (threadId: string) =>
       Effect.suspend(() => (moveHeld.has(threadId) ? Effect.fail(new ThreadBusy({ threadId })) : Effect.void));
 
+    /** For what may be set on a thread that works elsewhere too: it goes there after (`ThreadMoveShape.elsewhere`). */
+    const notMoving = (threadId: string) => Effect.suspend(() => (moveHeld.get(threadId) === "moved" ? Effect.void : notMoveHeld(threadId)));
+
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {
         const title = yield* validTitle(rawTitle);
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.rename(threadId, title).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3395,6 +3415,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }
         if (batches.length === 0) return yield* within;
         for (const [i, b] of batches.entries()) yield* hub.appendAll(threadId, b.turnId, b.bodies, undefined, i === batches.length - 1 ? within : Effect.void);
+        // Its row says when it last did something, there as here.
+        if (!events.some((e) => e.body.type === "user-message" || e.body.type === "turn-completed" || e.body.type === "turn-failed" || e.body.type === "turn-interrupted")) return;
+        yield* Threads.touch(threadId).pipe(withDb, Effect.andThen(hub.workspaceChanged), Effect.catchCause(() => log(`thread ${threadId} touch failed (database)`)));
       });
     const awayStateOf: ChatServiceShape["awayState"] = (threadId) =>
       Effect.gen(function* () {
@@ -3450,7 +3473,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setPermissionMode = (threadId: string, mode: PermissionMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.setPermissionMode(threadId, mode).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3460,7 +3483,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setEffort = (threadId: string, effort: string | null) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.setEffort(threadId, effort).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3488,6 +3511,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (p.whenDone === true && turns.has(threadId)) {
           if (agentChanges || p.model !== thread.model) switchesTo.set(threadId, { ...p, whenDone: false });
           else switchesTo.delete(threadId);
+          yield* hub.workspaceChanged;
+          return yield* threadView(threadId);
+        }
+        // It works on another machine: only its copy's row here; that machine makes the switch.
+        if (moveHeld.get(threadId) === "moved") {
+          const effort = p.effort === undefined ? (thread.effort ?? null) : p.effort;
+          if (agentChanges) {
+            const accountId = yield* accountFor(p.agent, undefined);
+            yield* Threads.switchAgent(threadId, { agent: p.agent, model: p.model, effort, accountId, pending: { fromAgent: thread.agent, fromModel: thread.model } }).pipe(withDb);
+          } else yield* Threads.setModel(threadId, p.model, effort).pipe(withDb);
           yield* hub.workspaceChanged;
           return yield* threadView(threadId);
         }
@@ -3958,6 +3991,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       continueAfterMove,
       awayState: awayStateOf,
       mirrorMoved,
+      setAwayView: (threadId, view) =>
+        Effect.suspend(() => {
+          if (view === null) awayViews.delete(threadId);
+          else awayViews.set(threadId, view);
+          return hub.workspaceChanged;
+        }),
+      routeAway: (send) => {
+        sendAway = send;
+      },
+      threadNow: threadView,
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
@@ -3995,12 +4038,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           { turnId: "" },
         ),
       queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner, sendAt) =>
-        fillIns.route(
-          { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
-          agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
-          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
-          { id: "" },
-        ),
+        moveHeld.get(threadId) === "moved" && sendAway !== undefined
+          ? // It runs there as the owner's: nobody else's words go.
+            actor !== undefined && actorIsOwner !== true
+            ? Effect.fail(new NotFound({ what: "machine", id: threadId }))
+            : sendAway(threadId, text, attachmentIds, sendAt).pipe(Effect.as({ id: "" }))
+          : fillIns.route(
+              { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
+              agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
+              queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
+              { id: "" },
+            ),
       removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),
       takeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.take(threadId, id, caller),
       sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER, stopTurn = false, actor) => queue.sendNow(threadId, caller, stopTurn, actor),

@@ -8,7 +8,11 @@ const settings = { browser: { claudeUsesBrowser: true, agentAllowlist: [], tabCa
 vi.mock("@/data/accounts", () => ({ appSettingsNow: () => settings, useAppSettings: () => settings }));
 /** The workspace's listeners (`onWorkspace`), fired by `workspaceOf`. */
 const workspaceListeners: ((w: { projects: { threads: { id: string }[] }[] }) => void)[] = [];
+const there = { opens: true };
+vi.mock("./there-page", () => ({ worksThere: (id: string) => id === "away", opensHere: () => there.opens, isPageThere: () => false }));
 vi.mock("@/data/store", () => ({
+  getThreadMeta: (id: string) => ({ id, projectId: "p1" }),
+  useThreadMeta: () => undefined,
   onWorkspace: (l: (w: { projects: { threads: { id: string }[] }[] }) => void) => {
     workspaceListeners.push(l);
     return () => void workspaceListeners.splice(workspaceListeners.indexOf(l), 1);
@@ -329,5 +333,24 @@ test("a page's download shows on its tab (saved, then done) until dismissed or t
   b.fire({ type: "download", chatKey: "t1", tabId: one, download });
   tabs.closeTab("t1", one);
   expect(store.browserDownloadOf("t1", one)).toBeUndefined();
+  stop();
+});
+
+test("an agent on another machine: what it opens to show loads in a tab here, its other calls touch none", async () => {
+  const b = makeBridge();
+  const { tabs, store, stop } = await boot(b);
+  const open = (name: string, input: unknown, show = true) => store.browserRevealTarget("away", { show, name: `mcp__aftermath-browser__${name}`, input });
+  expect(await open("browser_open", { url: "https://a.test/" }, false)).toBeNull();
+  expect(await open("browser_navigate", { url: "https://a.test/" })).toBeNull();
+  expect(b.bridge.navigate).not.toHaveBeenCalled();
+  const first = await open("browser_open", { url: "https://a.test/" });
+  expect(b.bridge.navigate).toHaveBeenLastCalledWith("away", first, "p1", "https://a.test/");
+  expect(await open("browser_open", { url: "https://b.test/" })).toBe(first);
+  const second = await open("browser_open", { url: "https://c.test/", newTab: "true" });
+  expect(second).not.toBe(first);
+  there.opens = false;
+  expect(await open("browser_open", { url: "http://10.0.0.1/" })).toBeNull();
+  expect(b.bridge.navigate).toHaveBeenCalledTimes(3);
+  expect(tabs.sideTabsOf("away").filter((t) => t.kind === "browser")).toHaveLength(2);
   stop();
 });

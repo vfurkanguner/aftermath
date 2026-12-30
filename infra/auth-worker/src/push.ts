@@ -1,4 +1,4 @@
-import { membersOf } from "./cloud/access.js";
+import { hostByToken, membersOf } from "./cloud/access.js";
 import { DESKTOP_CLIENT, IOS_CLIENT } from "./clients.js";
 import type { Ctx } from "./context.js";
 import { MAC_STALE_S } from "./directory.js";
@@ -283,16 +283,9 @@ interface Sender {
   readonly may: (hostId: string, device: DeviceRow) => Promise<boolean>;
 }
 
-const CONTROL_TOKEN = /^Bearer ([A-Za-z0-9_-]{20,100})$/;
-
 const cloudSender = async (ctx: Ctx): Promise<Sender | null> => {
-  const match = CONTROL_TOKEN.exec(ctx.request.headers.get("authorization") ?? "");
-  if (match === null) return null;
   const db = ctx.env.DB;
-  const row = await db
-    .prepare("SELECT id, owner_kind, owner_id FROM cloud_hosts WHERE control_hash = ? AND state <> 'removing'")
-    .bind(await sha256b64url(match[1]!))
-    .first<{ id: string; owner_kind: "account" | "team"; owner_id: string }>();
+  const row = await hostByToken(ctx);
   if (row === null) return null;
   return {
     key: `host:${row.id}`,

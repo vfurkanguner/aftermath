@@ -25,8 +25,9 @@ const LOADABLE = new Set(["http:", "https:", "ws:", "wss:", "data:", "blob:", "a
 /** The only permissions a browser page gets (a sanitized clipboard write: Copy buttons). */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
 
-export const browserPartition = (projectId: string): string =>
-  `${PARTITION_PREFIX}${createHash("sha256").update(projectId).digest("hex").slice(0, PARTITION_HASH_CHARS)}`;
+/** `machine`: the one the tabs' thread works on, when that is another one: its pages share nothing with the project's here. */
+export const browserPartition = (projectId: string, machine?: string): string =>
+  `${PARTITION_PREFIX}${createHash("sha256").update(machine === undefined ? projectId : `away\n${machine}\n${projectId}`).digest("hex").slice(0, PARTITION_HASH_CHARS)}`;
 
 /** Whether a request a browser page makes may go out (by scheme only). */
 export const browserRequestAllowed = (url: string): boolean => {
@@ -157,12 +158,13 @@ const harden = (ses: Session): void => {
   ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !browserRequestAllowed(details.url) }));
 };
 
-/** The project's browser session, hardened once. */
-export const browserSession = (projectId: string): Session => {
-  const ses = session.fromPartition(browserPartition(projectId));
+export const hardenOnce = (ses: Session): Session => {
   if (!configured.has(ses)) {
     harden(ses);
     configured.add(ses);
   }
   return ses;
 };
+
+/** The project's browser session, hardened once. */
+export const browserSession = (projectId: string): Session => hardenOnce(session.fromPartition(browserPartition(projectId)));

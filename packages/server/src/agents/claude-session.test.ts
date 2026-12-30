@@ -869,10 +869,10 @@ test("a tree end that rejects still closes the card turn's session", async () =>
 const OUTLIVES_SIGTERM = "process.on('SIGTERM', () => {}); setInterval(() => process.stdout.write('.'), 10); process.stdout.write('ready');";
 
 /** A 401 `api_retry` frame, as the CLI reports a rejected credential while it backs off. */
-const loginRetry = () => ({
+const loginRetry = (attempt: number) => ({
   type: "system",
   subtype: "api_retry",
-  attempt: 1,
+  attempt,
   max_retries: 10,
   retry_delay_ms: 2_000,
   error_status: 401,
@@ -886,7 +886,10 @@ const makeSpawningCli = () => {
   const cli = makeFakeCli((child) => {
     // The credential is refused once the child runs (its SIGTERM handler is in place).
     const proc = procs.at(-1)!;
-    proc.stdout!.once("data", () => child.emit(loginRetry()));
+    proc.stdout!.once("data", () => {
+      child.emit(loginRetry(1));
+      child.emit(loginRetry(2));
+    });
   });
   const query: QueryFn = (args) => {
     const spawnChild = args.options?.spawnClaudeCodeProcess;

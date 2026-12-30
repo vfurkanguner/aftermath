@@ -56,10 +56,12 @@ docker exec aftermath node -e 'const { DatabaseSync } = require("node:sqlite"); 
 code=0; restic cat config >/dev/null 2>&1 || code=$?
 [ "$code" != 10 ] || restic init
 restic unlock
+# The owner's GitHub sign-in is not kept: a restored host is connected again with one press.
 # 3: a file went away or could not be read meanwhile; the rest is stored.
 code=0
 restic backup --host aftermath --one-file-system \\
   --exclude node_modules --exclude .pnpm-store --exclude /home/aftermath/.cache --exclude /home/aftermath/.npm --exclude /home/aftermath/.local/share/pnpm \\
+  --exclude /home/aftermath/.config/gh \\
   --exclude "$DATA/aftermath.db" --exclude "$DATA/aftermath.db-wal" --exclude "$DATA/aftermath.db-shm" /home/aftermath || code=$?
 rm -f "$MNT/home/.aftermath/backup.db"
 [ "$code" = 0 ] || [ "$code" = 3 ]

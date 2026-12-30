@@ -15,6 +15,7 @@ import {
   lineCommentsText,
   pagePicksOf,
   pagePicksText,
+  MAX_ATTACHMENTS_PER_MESSAGE,
 } from "@aftermath/contracts";
 import { CommandMenu, commandOptionId, commandTone } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
@@ -54,7 +55,7 @@ import {
   setDraftWorktree,
 } from "@/dock/dock-store";
 import { AgentSwitchStrip } from "./agent-switch-strip";
-import { AgentModelPill, ProjectChip, UNDER_CLASS, UNDER_NAME_CLASS } from "./composer-controls";
+import { AgentModelPill, ProjectChip } from "./composer-controls";
 import { ACCOUNT_BUSY_HINT, AccountPicker, ComposerModeControls } from "./composer-under";
 import { type Box, boxOf, growFrom, leave, shrinkInto } from "./composer-fold";
 import { DraftMachinePicker, CLOUD_HOST, DraftPlaceNote, isSignInAgent } from "./draft-machine";
@@ -68,7 +69,6 @@ import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
-  sendThere,
   stopThere,
   useProject,
   sendQueuedNow,
@@ -93,22 +93,26 @@ import {
 } from "@/data/store";
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { HistoryBanner } from "./history-banner";
-import { getQuote, setQuote, useQuote, withQuote } from "./quote";
+import { getQuote, setQuote, splitQuote, useQuote, withQuote } from "./quote";
 import { QuoteRow } from "./quote-menu";
+import { ThereAccountPicker } from "./there-account";
+import { ThereChip } from "./there-chip";
+import type { There } from "./thread-move";
 import { ThreadRoom } from "./thread-room";
 import { TURN_SCROLL_CLASS } from "./turn-list";
 import { AttachmentTray } from "./attachment-tray";
 import { liftSentText } from "./sent-text-motion";
 import { swapIn } from "@/motion/small-motion";
-import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
+import { pushNoticeToast } from "@/board/toast-store";
+import { secretWarning, TRAY_FULL_ERROR, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
 import { CommentsAbove, CommentsChip } from "@/comments/composer-comments";
 import { addDrafts, clearDrafts, draftsNotSent, draftsOf, saveWriting, useDrafts } from "@/comments/drafts";
 import { PickChips, PicksChanged } from "@/picks/picks-view";
-import { pickedForMessage, picksBack, picksSent, putPicksBack, takePicks, usePicks } from "@/picks/picks";
+import { pickedForMessage, picksBack, pictureRefused, picksSent, putPicksBack, takePicks, usePicks } from "@/picks/picks";
 import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
-import { ComposerTray, type TrayTone } from "./composer-tray";
+import { COMPOSER_COLUMN, ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
 import { readPromptHistory, recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { MentionMenu, type MentionItem, mentionOptionId, MentionSearch, NO_HITS } from "./mention-menu";
@@ -122,6 +126,9 @@ import { DictationButton, DictationErrorHeader, DictationHeader, LiveWords, useD
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-mode";
 import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
+import { addLeaving, markLeaving, removeLeaving, useLeaving } from "./leaving";
+import { sendLeaving } from "./leaving-send";
+import { earlyWaker, sleeperOf } from "./wake-early";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 import { Icon } from "@/components/ui/icon";
@@ -188,7 +195,7 @@ export type ComposerTarget =
       /** A root chat: it can move to another machine (the machine picker). */
       movable?: boolean | undefined;
       /** It works on another machine: messages and Stop go there, its settings stay as they are. */
-      there?: { readonly name: string; readonly cloud: boolean } | undefined;
+      there?: Omit<There, "working"> | undefined;
     };
 
 
@@ -309,6 +316,19 @@ const dictatingInto = (panelId: string | null): boolean => {
   return panelId !== null && v.purpose === "dictate" && v.panelId === panelId && v.phase !== "idle";
 };
 
+/**
+ * What a message carried, put back where it was made: comments under their lines, what was selected on
+ * a page as chips (its pictures were the last of the files). Returns its own words and files.
+ */
+const unpack = <F extends { readonly id: string }>(threadId: string, text: string, files: ReadonlyArray<F>): { readonly text: string; readonly files: ReadonlyArray<F> } => {
+  const picked = pagePicksOf(text);
+  if (picked !== null) putPicksBack(threadId, picksBack(picked.picks, files));
+  const pictures = new Set(picked?.picks.map((p) => (p.image ?? 0) - 1));
+  const read = lineCommentsOf(text);
+  if (read !== null) addDrafts(threadId, read.comments);
+  return { text: read?.text ?? picked?.text ?? text, files: files.filter((_, i) => !pictures.has(i)) };
+};
+
 /*
  * Unsent text and the attachment tray are plain component state: a dock panel's composer stays
  * mounted while its tab is hidden or dragged to another group, and closing the panel unmounts
@@ -408,7 +428,15 @@ export function Composer({
             rejection: takeSendRejection(threadId),
             meta: takeUnsentAttachmentMeta(threadId),
           };
-    return { text: unsentText ?? "", restored };
+    // What was selected on a page goes back over the text, and its pictures with it, out of the tray.
+    const picked = unsentText === null ? null : pagePicksOf(unsentText);
+    if (threadId === null || restored === undefined || picked === null) return { text: unsentText ?? "", restored };
+    const refused = restored.rejection?.attachmentId;
+    const back = picksBack(picked.picks, restored.ids.map((id) => ({ id }))).map((p) => (p.attachmentId === refused ? { ...p, attachmentId: null } : p));
+    // Not while this renders: others read them too.
+    queueMicrotask(() => putPicksBack(threadId, back));
+    const files = (_: unknown, i: number): boolean => !picked.picks.some((p) => p.image === i + 1);
+    return { text: picked.text, restored: { ...restored, ids: restored.ids.filter(files), meta: restored.meta.filter(files) } };
   });
   const accounts = useAccounts();
   /** A thread's account move in flight: the picker waits for it. */
@@ -463,7 +491,7 @@ export function Composer({
   /** Where a file drag opens the drop overlay: the chat's panel, else the composer (set once mounted). */
   const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
   const addFiles = (files: File[]): void => {
-    if (startingRef.current || (target.kind === "thread" && target.there !== undefined)) return;
+    if (startingRef.current) return;
     const added = tray.add(files);
     if (added.length === 0) return;
     // A file dropped on a folded chat unfolds its composer: the tray is where it shows.
@@ -505,10 +533,15 @@ export function Composer({
   const place = useDraftPlace(placeable, values.agent);
   const draftRepos = useDraftRepos(target.kind === "draft" ? target.projectId : null, target.kind === "draft" && place.send === "here");
   const draftProject = useProject(target.kind === "draft" ? target.projectId : null);
-  // The picked machine cannot take it now: the note under the composer says why.
-  const noProject = place.send === "away";
+  // The picked machine cannot take it now: the note under the composer says why. Or the thread has not
+  // begun there yet (its first message says so): what is typed waits here.
+  const waitsThere = target.kind === "thread" && target.there?.waiting === true;
+  const noProject = place.send === "away" || waitsThere;
+  const sleeper = target.kind === "thread" ? (target.there?.sleeper ?? null) : place.send === "there" ? sleeperOf(place.machine) : null;
+  const [wakeEarly] = useState(() => earlyWaker());
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
+  const leaving = useLeaving(target.kind === "thread" ? target.threadId : null);
   const switchesTo = threadMeta?.switchesTo;
   const pending: PendingSwitch | null =
     target.kind !== "thread"
@@ -562,9 +595,10 @@ export function Composer({
   }, [queue, queueThreadId]);
 
   // Text typed during the send wins; tags of files attached during it alone do not, they follow.
-  const restore = (words: string) => {
+  // `both`: it was on its way for long, so it comes back in front of what was typed since.
+  const restore = (words: string, both = false) => {
     const body = book.collapse(words);
-    setText((t) => (t === "" ? body : onlyTags(book.expand(t)) ? `${body} ${t.trimStart()}` : t));
+    setText((t) => (t === "" ? body : onlyTags(book.expand(t)) ? `${body} ${t.trimStart()}` : both ? `${body}\n\n${t}` : t));
   };
 
   /** The input's last selection while it had focus; `null` until it ever had one. */
@@ -973,7 +1007,7 @@ export function Composer({
       if (target.kind === "thread") draftsNotSent(target.threadId, said);
       if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
       putPicksBack(chatKey, chosen);
-      restore(compacted.text);
+      restore(compacted.text, target.kind === "thread" && target.there !== undefined);
     };
     const attachmentIds = [...tray.readyIds];
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
@@ -984,17 +1018,18 @@ export function Composer({
     setText("");
     setMention(null);
     // On a failed send the held items return to the tray, the refused one marked.
-    const failed = (threadId: string | null) =>
-      tray.restore(held, threadId === null ? null : takeSendRejection(threadId));
+    const failed = (threadId: string | null) => {
+      const refused = threadId === null ? null : takeSendRejection(threadId);
+      if (refused?.attachmentId !== undefined) pictureRefused(chatKey, refused.attachmentId);
+      tray.restore(held, refused);
+    };
     let sent = spoken;
     if (chosen.length > 0) {
       if (target.kind === "draft") {
         startingRef.current = true;
         setStarting(true);
       }
-      // Another machine takes the words alone.
-      const away = target.kind === "thread" && target.there !== undefined;
-      const up = await pickedForMessage(away ? chosen.map((p) => ({ ...p, picture: null })) : chosen, attachmentIds.length + 1);
+      const up = await pickedForMessage(chosen, attachmentIds.length + 1);
       if (!up.ok) {
         startingRef.current = false;
         setStarting(false);
@@ -1003,7 +1038,7 @@ export function Composer({
         failed(null);
         return;
       }
-      if (!away) chosen = up.held;
+      chosen = up.held;
       attachmentIds.push(...up.ids);
       sent = pagePicksText(up.picks, spoken);
       picksSent(sent, chosen);
@@ -1048,11 +1083,33 @@ export function Composer({
         target.onThreadCreated(result.threadId, result.projectId);
       }
     } else if (target.there !== undefined) {
-      if (await sendThere(target.threadId, sent)) tray.release(held);
-      else {
+      // Seen at once: getting there takes a moment, longer when that machine has to wake.
+      const { threadId } = target;
+      const onItsWay = addLeaving(threadId, {
+        text: sent,
+        attachments: [
+          ...held.flatMap((item) => (item.attachmentId === null ? [] : [{ id: item.attachmentId, kind: item.kind, name: item.name, size: item.size }])),
+          // The pictures of what was selected come last, as the message counts them; one that did not fit stays out.
+          ...chosen.flatMap((p) => (p.attachmentId === null || !attachmentIds.includes(p.attachmentId) ? [] : [{ id: p.attachmentId, kind: "image" as const, name: p.label, size: 0 }])),
+        ],
+        queued: running,
+        turnsBefore: turnCount(threadId),
+        queueBefore: queue.map((q) => q.id),
+        sameBefore: queue.filter((q) => q.text === sent).length,
+      });
+      if (!running) announceMessageSent(threadId);
+      // The agent picked on the chip goes there first.
+      const switched = pending === null || switchesTo !== undefined || (await applySwitch(pending));
+      const went = switched ? await sendLeaving(threadId, onItsWay) : "refused";
+      // Back here as it was, a refused file marked. One that did not get there stays in the chat, with why.
+      if (went === "refused" && mounted.current) {
+        removeLeaving(threadId, [onItsWay]);
         putBack();
-        failed(target.threadId);
+        failed(threadId);
+        return;
       }
+      if (!switched) markLeaving(threadId, onItsWay, { reason: "The agent could not be switched." });
+      tray.release(held);
     } else if (running) {
       // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
       // comes when the server actually sends it (see `announceQueuedSends`).
@@ -1117,7 +1174,8 @@ export function Composer({
     if (target.kind !== "draft") return;
     const ask: CloudAsk = {
       project: draftProject?.name ?? null,
-      text: text.trim(),
+      text: book.expand(text).trim(),
+      ...(isSignInAgent(target.draft.agent) ? { wants: target.draft.agent } : {}),
       start: (hostId, signedIn) => void submitNow.current({ hostId, signedIn }),
     };
     const agentId = target.draft.agent;
@@ -1157,15 +1215,9 @@ export function Composer({
       handledQueued.current.delete(message.id);
       return;
     }
+    const own = unpack(target.threadId, taken.text, taken.attachments);
     // Its attachments join the draft's with new numbers; its text's tags follow them.
-    // Its comments go back under their lines.
-    // What was selected on a page comes back as chips; its pictures were the last of the files.
-    const picked = pagePicksOf(taken.text);
-    if (picked !== null) putPicksBack(target.threadId, picksBack(picked.picks, taken.attachments));
-    const pictures = new Set(picked?.picks.map((p) => (p.image ?? 0) - 1));
-    const read = lineCommentsOf(taken.text);
-    if (read !== null) addDrafts(target.threadId, read.comments);
-    const back = book.collapse(renameTags(read?.text ?? picked?.text ?? taken.text, tray.adopt(taken.attachments.filter((_, i) => !pictures.has(i)))));
+    const back = book.collapse(renameTags(own.text, tray.adopt(own.files)));
     // The queue shows while folded: an edited message must come back into a visible input.
     reveal(false);
     setText((t) => {
@@ -1174,6 +1226,32 @@ export function Composer({
       return joined;
     });
   };
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Edit on a message that was not sent: back here in front of what was typed since, its files with new
+  // numbers. Whichever composer the thread has by then takes it.
+  const wanted = leaving.find((m) => m.failed?.edit === true);
+  useEffect(() => {
+    if (wanted?.failed === undefined || target.kind !== "thread") return;
+    // Both sets of files do not fit: it stays where it is, with its own.
+    if (wanted.attachments.length > 0 && tray.items.length > 0 && tray.items.length + wanted.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      markLeaving(target.threadId, wanted.id, { reason: wanted.failed.reason });
+      pushNoticeToast(TRAY_FULL_ERROR);
+      return;
+    }
+    if (!removeLeaving(target.threadId, [wanted.id])) return;
+    const own = unpack(target.threadId, wanted.text, wanted.attachments);
+    const { quote, text: words } = getQuote(target.threadId) === null ? splitQuote(own.text) : { quote: null, text: own.text };
+    if (quote !== null) setQuote(target.threadId, quote);
+    restore(renameTags(words, tray.adopt(own.files.map((a) => ({ ...a, kind: a.kind ?? "file" })))), true);
+    reveal(false);
+  }, [wanted]);
 
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -1184,7 +1262,7 @@ export function Composer({
   const toggleMode = useCallback(() => {
     const cur = targetRef.current;
     if (cur.kind === "draft") cur.onDraft({ ...cur.draft, mode: nextMode(cur.draft.mode) });
-    else void setMode(cur.threadId, nextMode(cur.mode));
+    else if (cur.there?.waiting !== true) void setMode(cur.threadId, nextMode(cur.mode));
   }, []);
   const onDraftAccountChange = useCallback((accountId: string) => {
     const cur = targetRef.current;
@@ -1277,6 +1355,8 @@ export function Composer({
   const openCloudRef = useRef(openCloud);
   openCloudRef.current = openCloud;
   const there = target.kind === "thread" ? target.there : undefined;
+  const bringBackRef = useRef(there?.onBringBack);
+  bringBackRef.current = there?.onBringBack;
   // One element while nothing about it changed: the controls beside it are memoised.
   const machine = useMemo(
     () =>
@@ -1290,13 +1370,10 @@ export function Composer({
           }}
         />
       ) : there === undefined ? null : (
-        <span data-testid="thread-runs-there" title={there.name} className={cn(UNDER_CLASS, "inline-flex min-w-0 items-center")}>
-          <Icon name={there.cloud ? "cloud" : "server"} size="sm" aria-hidden="true" />
-          <span className={cn("min-w-0 truncate", UNDER_NAME_CLASS)}>{there.name}</span>
-        </span>
+        <ThereChip name={there.name} cloud={there.cloud} bringing={there.bringing} waiting={there.waiting} onBringBack={() => bringBackRef.current?.()} />
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `there` by its parts
-    [placeable, place, starting, there?.name, there?.cloud],
+    [placeable, place, starting, there?.name, there?.cloud, there?.bringing, there?.waiting],
   );
 
   // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.
@@ -1335,7 +1412,8 @@ export function Composer({
   return (
     <div
       className={cn(
-        "relative w-full max-w-190 px-6 @max-[480px]/panel:px-3",
+        "relative",
+        COMPOSER_COLUMN,
         // Folded, only the queue and pending approvals (if any) stay in the column.
         hidden ? "pb-3" : "pb-2",
         className,
@@ -1384,6 +1462,7 @@ export function Composer({
         <QueuedMessages
           threadId={target.threadId}
           queue={queue}
+          leaving={leaving}
           paused={threadMeta?.queuePaused}
           resumesAt={threadMeta?.queueResumesAt}
           canCutIn={running && threadMeta !== undefined && threadMeta.card === undefined}
@@ -1524,6 +1603,7 @@ export function Composer({
                 caret.current = { start: left.caret, end: left.text === input.value ? input.selectionEnd : left.caret };
                 setWalk(null);
                 setText(left.text);
+                wakeEarly(sleeper, text, left.text);
               }}
               onSelect={(e) => {
                 // The words land where the caret was when the dictation began.
@@ -1643,7 +1723,7 @@ export function Composer({
               data-testid="attach-button"
               data-fold-part=""
               aria-label="Attach files"
-              disabled={starting || blockedHint !== undefined || (target.kind === "thread" && target.there !== undefined)}
+              disabled={starting || blockedHint !== undefined}
               className="size-7.5 shrink-0 rounded-full bg-s3-fill text-text-muted hover:bg-s3-fill-2 hover:text-text"
               onClick={() => fileInput.current?.click()}
             >
@@ -1657,8 +1737,8 @@ export function Composer({
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
                 handsOverFrom={target.kind === "draft" ? undefined : target.agent}
                 // AFT-651: a thread's pick applies from its next turn.
-                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || target.there !== undefined ? undefined : onThreadModelChange}
-                onEffortChange={onEffortChange}
+                onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || waitsThere ? undefined : onThreadModelChange}
+                {...(waitsThere ? {} : { onEffortChange })}
               />
             </div>
             <div data-fold-part="" className="flex shrink-0 items-center gap-1">
@@ -1709,7 +1789,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && along === 0 && target.there === undefined && voiceModeAvailable() ? (
+                {target.kind === "thread" && !waitsThere && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && along === 0 && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1758,11 +1838,11 @@ export function Composer({
                 isDraft={target.kind === "draft"}
                 draftProjectId={target.kind === "draft" && place.send === "here" ? target.projectId : null}
                 machine={machine}
-                fixed={there !== undefined}
                 draftWorktree={target.kind === "draft" && target.worktree}
                 draftSeveralRepos={draftRepos.others.length > 0}
                 draftHasSideTerminal={draftHasSideTerminal}
                 starting={starting}
+                modeLocked={waitsThere}
                 threadId={target.kind === "thread" ? target.threadId : null}
                 running={running}
                 movable={target.kind === "thread" && target.movable === true}
@@ -1780,6 +1860,8 @@ export function Composer({
                   allowSwitchAgent
                   onChange={onDraftAccountChange}
                 />
+              ) : target.there !== undefined && !target.there.waiting ? (
+                <ThereAccountPicker threadId={target.threadId} agents={agents} agent={target.agent} running={target.running} />
               ) : target.accountId !== undefined && accounts !== null ? (
                 // A thread's account: switching moves the chat to it from the next turn. In a card's
                 // chat it moves the card too, with all its chats (the card's runs use its account).

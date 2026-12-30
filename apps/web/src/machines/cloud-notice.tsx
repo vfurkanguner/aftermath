@@ -19,6 +19,7 @@ export function CloudNotice({
   readonly className?: string;
   readonly children?: ReactNode;
   readonly "data-testid"?: string;
+  readonly "data-box"?: string;
 }) {
   const mark = icon ?? "warning";
   return (

@@ -1,5 +1,5 @@
 import { UNPROMPTED_TURN_NOTICE } from "@aftermath/contracts";
-import type { Actor, AgentId, EndedJob, InterruptReason, PeerAsked, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, AgentId, ApprovalRequest, EndedJob, InterruptReason, PeerAsked, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -51,6 +51,25 @@ export type PartView =
       /** MCP Apps: a view's own call, answerable after its turn ended. */
       app?: true;
     };
+
+/** A request nobody answered yet. */
+export const approvalPart = (body: typeof ApprovalRequest.Type): Extract<PartView, { kind: "approval" }> => ({
+  kind: "approval",
+  requestId: body.requestId,
+  toolName: body.toolName,
+  input: body.input,
+  reason: body.reason,
+  path: body.path,
+  allowAlways: body.allowAlways,
+  folder: body.folder ?? null,
+  worktreesFolder: body.worktreesFolder ?? null,
+  decision: null,
+  decidedBy: null,
+  answers: null,
+  planMode: null,
+  feedback: null,
+  ...(body.app === true ? { app: true as const } : {}),
+});
 
 export interface TurnView {
   turnId: string;
@@ -379,23 +398,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         );
         break;
       case "approval-request":
-        pushPart(turn, {
-          kind: "approval",
-          requestId: body.requestId,
-          toolName: body.toolName,
-          input: body.input,
-          reason: body.reason,
-          path: body.path,
-          allowAlways: body.allowAlways,
-          folder: body.folder ?? null,
-          worktreesFolder: body.worktreesFolder ?? null,
-          decision: null,
-          decidedBy: null,
-          answers: null,
-          planMode: null,
-          feedback: null,
-          ...(body.app === true ? { app: true as const } : {}),
-        });
+        pushPart(turn, approvalPart(body));
         break;
       case "approval-resolved":
         changeParts(

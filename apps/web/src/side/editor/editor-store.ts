@@ -5,6 +5,7 @@ import {
   type EditorGitMark,
   type EditorMatch,
   type EditorTarget,
+  MOVE_COPY,
   type EditorTargetInfo,
   editorTargetKey,
 } from "@aftermath/contracts";
@@ -137,6 +138,7 @@ export const errorText = (error: unknown): string => {
     const e = error as { _tag: unknown; message?: unknown; what?: unknown };
     if (e._tag === "EditorRefused" && typeof e.message === "string") return e.message;
     if (e._tag === "NotFound") return `That ${typeof e.what === "string" ? e.what : "item"} is gone`;
+    if (e._tag === "ThreadMoveRefused") return MOVE_COPY.panel.offline;
     if (e._tag === "Disconnected") return "Not connected to Aftermath";
   }
   return "Something went wrong";
@@ -651,7 +653,8 @@ export const deleteEntry = async (tabId: string, path: string): Promise<void> =>
   }
   for (const d of get(tabId)?.docs ?? []) if (d.path === path || d.path.startsWith(`${path}/`)) closeFile(tabId, d.path);
   await refreshTree(tabId);
-  say(tabId, `Moved ${path.split("/").at(-1) ?? path} to the Trash`);
+  const name = path.split("/").at(-1) ?? path;
+  say(tabId, b.target.kind === "thread" ? `Deleted ${name}` : `Moved ${name} to the Trash`);
 };
 
 export const reveal = async (tabId: string, path: string, how: "reveal" | "open"): Promise<void> => {

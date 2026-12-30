@@ -146,13 +146,6 @@ export const mcpWords = (name: string): string => {
   return `${sentence(server.replace(/^aftermath[-_]/, ""))}: ${tool.replaceAll(/[_-]+/g, " ").trim()}`;
 };
 
-/** The connected server a call went to ("Linear"); null for any other call. */
-export const mcpServer = (part: Pick<ToolPart, "name">): string | null => {
-  if (!part.name.startsWith("mcp__")) return null;
-  const words = mcpWords(part.name);
-  return words.slice(0, words.indexOf(": "));
-};
-
 export const quoted = (value: string): string => `“${value.length > 60 ? `${value.slice(0, 59)}…` : value}”`;
 
 /** One step in plain words, in the tense its state asks for. */
@@ -250,17 +243,12 @@ export const spentTime = (ms: number): string => {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 };
 
-/** How long calls took, without what went on between them; null while unknown or under a second. */
+/** How long a call took; null while unknown or under a second (nothing worth reading). */
 export const stepTime = (parts: readonly Pick<ToolPart, "at" | "endedAt">[]): string | null => {
-  let spent = 0;
-  let until = 0;
-  for (const p of parts) {
-    if (p.at === undefined || p.endedAt === undefined) continue;
-    // Calls that ran side by side count once.
-    spent += Math.max(0, p.endedAt - Math.max(p.at, until));
-    until = Math.max(until, p.endedAt);
-  }
-  return spent < SECOND ? null : spentTime(spent);
+  const from = parts[0]?.at;
+  const to = parts.reduce<number | undefined>((max, p) => (p.endedAt === undefined ? max : Math.max(max ?? 0, p.endedAt)), undefined);
+  if (from === undefined || to === undefined || to - from < SECOND) return null;
+  return spentTime(to - from);
 };
 
 /** The fold's words: how long a finished turn worked. */
@@ -272,13 +260,22 @@ export const workedText = (turn: Pick<TurnView, "startedAt" | "endedAt" | "usage
   return ms === null ? "Worked" : `Worked for ${spentTime(ms)}`;
 };
 
+/** What the turn is doing now, for its live line: the running step's own words. */
+export const activityLabel = (parts: readonly PartView[]): string => {
+  const last = parts.at(-1);
+  if (last?.kind === "text") return "Writing";
+  const running = parts.findLast((p) => p.kind === "tool" && p.output === null);
+  if (running?.kind === "tool") {
+    return running.name === "Agent" || running.name === "Task" ? "Working with a helper" : stepText(running, "running");
+  }
+  return "Thinking";
+};
+
 /** The turn's last run of the checks, when it ran any. */
 export interface ChecksResult {
   readonly ok: boolean;
   /** How many passed, when the output says it ("48 passed"). */
   readonly passed: number | null;
-  /** How many did not, when the output says it. */
-  readonly failed: number | null;
 }
 export const checksOf = (parts: readonly PartView[]): ChecksResult | null => {
   const last = parts.findLast(
@@ -286,10 +283,10 @@ export const checksOf = (parts: readonly PartView[]): ChecksResult | null => {
   );
   if (last === undefined) return null;
   const output = last.output ?? "";
-  const failed = [...output.matchAll(/\b([1-9]\d*) (?:failed|failing|errors?)\b/gi)].at(-1)?.[1];
+  const failed = /\b([1-9]\d*) (?:failed|failing|errors?)\b/i.test(output);
   // The last count is the total: a runner prints files first, then tests.
   const passed = [...output.matchAll(/\b(\d+) (?:passed|passing)\b/gi)].at(-1)?.[1];
-  return { ok: !last.isError && failed === undefined, passed: passed === undefined ? null : Number(passed), failed: failed === undefined ? null : Number(failed) };
+  return { ok: !last.isError && !failed, passed: passed === undefined ? null : Number(passed) };
 };
 export const checksText = (c: ChecksResult): string =>
   c.ok ? (c.passed === null ? "The checks pass" : c.passed === 1 ? "1 check passes" : `All ${c.passed} checks pass`) : "Some checks fail";

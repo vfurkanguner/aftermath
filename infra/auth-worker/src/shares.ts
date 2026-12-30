@@ -1,3 +1,4 @@
+import { hostByToken } from "./cloud/access.js";
 import type { Ctx } from "./context.js";
 import { DESKTOP_CLIENT } from "./clients.js";
 import type { Bucket } from "./env.js";
@@ -7,7 +8,7 @@ import { bearer, unauthorized } from "./oidc.js";
 import { accessView, changeAccess, isShareAccess, type ShareAccess } from "./share-access.js";
 
 /*
- * Shared artifacts, the owner's side (desktop app token only):
+ * Shared artifacts, the owner's side (the desktop app's token, or their own cloud host's):
  *
  * - `POST /shares`: stores an artifact's files and answers `{ id, url }`.
  * - `PUT /shares/<id>`: replaces them; the link stays.
@@ -153,13 +154,24 @@ const readBody = async (request: Request): Promise<Uint8Array | null> => {
   return all;
 };
 
+/**
+ * Who shares: a Mac by its account, or a person's own cloud host in its owner's name. Not a team's:
+ * its members would share in one of them's name.
+ */
+const sharerOf = async (ctx: Ctx): Promise<{ sub: string } | null> => {
+  const host = await hostByToken(ctx);
+  if (host !== null) return host.owner_kind === "account" ? { sub: host.owner_id } : null;
+  const who = await bearer(ctx);
+  return who === null || who.clientId !== DESKTOP_CLIENT ? null : { sub: who.sub };
+};
+
 export const sharesRoute = async (ctx: Ctx): Promise<Response> => {
   const { method } = ctx.request;
   const id = /^\/shares\/([^/]+)$/.exec(ctx.url.pathname)?.[1];
   const creates = ctx.url.pathname === "/shares" && method === "POST";
   if (!creates && !(id !== undefined && SHARE_ID.test(id) && ["GET", "PUT", "PATCH", "DELETE"].includes(method))) return notFound();
-  const who = await bearer(ctx);
-  if (who === null || who.clientId !== DESKTOP_CLIENT) return unauthorized();
+  const who = await sharerOf(ctx);
+  if (who === null) return unauthorized();
   const store = sharing(ctx);
   if (store === null) return refused(503, "unavailable", "sharing is not set up on this server");
   const limiter = ctx.env.SHARE_LIMITER;

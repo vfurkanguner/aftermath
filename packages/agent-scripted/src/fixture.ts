@@ -276,7 +276,7 @@ export type FailWithError = (typeof FAIL_WITH_ERRORS)[number];
 /**
  * How the failure arrives, both recorded from the bundled CLI 0.3.332:
  * - `api-retry` (default; Task 0's S3, a rejected key): `init`, then `system/api_retry` frames
- *   with the error and its HTTP status. A login error ends the turn on the first one (R9-2);
+ *   with the error and its HTTP status. A login error ends the turn on the second one (R9-2);
  *   for any other error the replay goes on with the assistant/result pair below.
  * - `assistant` (Task 3's fresh-config spike, no credential at all): `init` with
  *   `apiKeySource: "none"`, a synthetic assistant message carrying `error`, then an error result.

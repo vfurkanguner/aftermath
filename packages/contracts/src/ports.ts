@@ -5,7 +5,7 @@ import { DbError, NotFound } from "./errors.js";
 /*
  * The status bar's Ports (2026-12-15): the TCP ports listening on this Mac, each with the process
  * that holds it and the workspace folder (a project or one of its worktrees) its working directory
- * is in. Browser-safe: Schema and RPC definitions only. Host-only: the ports are the host's, and a
+ * is in. Browser-safe: Schema and RPC definitions only. The owner's: the ports are the host's, and a
  * row opens `http://localhost:<port>` on the Mac whose window shows it.
  *
  * The server reads them with `lsof` on each ask (no watcher of its own); the window asks only while
@@ -53,7 +53,8 @@ export const PortsList = Schema.Struct({
 export type PortsList = typeof PortsList.Type;
 
 export const PortRpcs = RpcGroup.make(
-  Rpc.make("ListPorts", { payload: {}, success: PortsList, error: DbError }),
+  /** `threadId`: only those of the folder that thread works in, on the machine it works on. */
+  Rpc.make("ListPorts", { payload: { threadId: Schema.optionalKey(Schema.String) }, success: PortsList, error: Schema.Union([NotFound, DbError]) }),
   /**
    * Finder shows the folder the process listening on `port` works in. The server reads it again
    * (the client's path is never used): `NotFound` when that process no longer listens there.

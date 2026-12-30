@@ -14,7 +14,7 @@ public enum RpcClientMessage: Equatable, Sendable {
     public var json: JSONValue {
         switch self {
         case let .request(id, tag, payload):
-            return .object(["_tag": .string("Request"), "id": .string(id), "tag": .string(tag), "payload": payload, "headers": .array([])])
+            return .object(["_tag": .string("Request"), "id": .string(id), "tag": .string(tag), "payload": payload, "headers": .array(RpcTag.ambient.contains(tag) ? [.array([.string("aftermath-background"), .string("1")])] : [])])
         case let .ack(id): return .object(["_tag": .string("Ack"), "requestId": .string(id)])
         case let .interrupt(id): return .object(["_tag": .string("Interrupt"), "requestId": .string(id)])
         case .ping: return .object(["_tag": .string("Ping")])

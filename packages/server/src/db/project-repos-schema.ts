@@ -14,7 +14,7 @@ export const PROJECT_REPOS_DDL = `CREATE TABLE IF NOT EXISTS project_repos (
     PRIMARY KEY (project_id, repo_id)
   )`;
 
-/** Migration `0110_project_repos`. Idempotent. */
+/** Migration `0111_project_repos`. Idempotent. */
 export const projectReposMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql.unsafe(PROJECT_REPOS_DDL);

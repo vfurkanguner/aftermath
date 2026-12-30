@@ -28,7 +28,7 @@ export const AUTOMATION_ARRIVALS_DDL = `CREATE TABLE IF NOT EXISTS automation_ar
     UNIQUE (task_id, dedupe)
   )`;
 
-/** Migration `0109_automation_events`. Idempotent. */
+/** Migration `0110_automation_events`. Idempotent. */
 export const automationEventsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql.unsafe(AUTOMATION_ARRIVALS_DDL);

@@ -10,13 +10,25 @@ const fake = vi.hoisted(() => ({
   quit: vi.fn(),
   ask: vi.fn(),
   closeWindow: vi.fn(),
+  windows: 1,
+  packaged: false,
+  dock: { show: vi.fn(async () => undefined), hide: vi.fn(), isVisible: () => false },
   power: new Map<string, () => void>(),
   signals: new Map<string, () => void>(),
   act: undefined as ((action: { type: "quit" }) => void | Promise<void>) | undefined,
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, quit: fake.quit, focus: () => undefined, getPath: () => fake.userData, dock: undefined },
-  BrowserWindow: { getAllWindows: () => [{ close: fake.closeWindow }] },
+  app: {
+    get isPackaged() {
+      return fake.packaged;
+    },
+    getLoginItemSettings: () => ({ wasOpenedAtLogin: true }),
+    quit: fake.quit,
+    focus: () => undefined,
+    getPath: () => fake.userData,
+    dock: fake.dock,
+  },
+  BrowserWindow: { getAllWindows: () => Array.from({ length: fake.windows }, () => ({ close: fake.closeWindow })) },
   dialog: { showMessageBox: fake.ask },
   powerMonitor: { on: (event: string, run: () => void) => fake.power.set(event, run) },
 }));
@@ -46,6 +58,8 @@ const started = (state: BackgroundState | null = idle) => {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  fake.windows = 1;
+  fake.packaged = false;
   Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   fake.userData = mkdtempSync(path.join(tmpdir(), "aft-657-"));
   vi.spyOn(process, "on").mockImplementation(((event: string, run: () => void) => {
@@ -74,6 +88,23 @@ describe("⌘Q", () => {
     const background = started(busy);
     background.onServerStopped();
     expect(background.keepOnQuit()).toBe(false);
+  });
+});
+
+describe("opened at login", () => {
+  it("keeps the Dock icon once the failed start's window is closed: there is no menu bar item", () => {
+    fake.packaged = true;
+    fake.windows = 0;
+    const background = started(null);
+    expect(background.openedAtLogin()).toBe(true);
+    expect(fake.dock.hide).toHaveBeenCalledTimes(1);
+    background.startFailed();
+    fake.windows = 1;
+    background.syncDock();
+    fake.windows = 0;
+    background.syncDock();
+    expect(fake.dock.show).toHaveBeenCalledTimes(1);
+    expect(fake.dock.hide).toHaveBeenCalledTimes(1);
   });
 });
 
