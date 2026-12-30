@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/parser.ts", "content": "export const parse = 1;\n" },
+      "output": "ok",
+      "apply": [{ "op": "write", "path": "src/parser.ts", "text": "export const parse = 1;\n" }]
+    },
+    { "type": "text", "text": "I added the parser. Want me to run the tests?" }
+  ],
+  "suggestion": "Run the tests"
+}

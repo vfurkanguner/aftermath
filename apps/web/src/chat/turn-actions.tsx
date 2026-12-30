@@ -13,6 +13,7 @@ import { openInBrowser } from "@/side/browser/browser-store";
 import { distinctPorts, portUrl } from "@/shell/status-ports-words";
 import { useThreadPlace } from "./thread-place";
 import { announceMessageSent } from "./sent-signal";
+import { NextSteps, useNextSteps } from "./next-steps";
 import { checksOf, checksText } from "./steps";
 import { CopyAction } from "./turn-chrome";
 import { startEdit } from "./turn-editing";
@@ -43,8 +44,13 @@ const useRootProject = (threadId: string): string | null =>
     return entry === undefined || thread === undefined || thread.worktree !== undefined || isGeneralProject(entry.project) ? null : entry.project.id;
   });
 
+interface TryProps {
+  threadId: string;
+  variant: "primary" | "chip";
+}
+
 /** "Try it" for a thread that works on another machine: its own dev server there (`localhost` in its Browser tab is that machine). */
-function TryItThere({ threadId }: { threadId: string }) {
+function TryItThere({ threadId, variant }: TryProps) {
   const projectId = useWorkspaceSelector((w) => w?.projects.find((p) => p.threads.some((t) => t.id === threadId))?.project.id ?? null);
   const up = useThreadPlace(threadId)?.state === "up";
   const [port, setPort] = useState<number | null>(null);
@@ -67,7 +73,7 @@ function TryItThere({ threadId }: { threadId: string }) {
   }, [able, up, threadId]);
   if (projectId === null || port === null) return null;
   return (
-    <Button data-testid="turn-try" variant="primary" size="sm" onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+    <Button data-testid="turn-try" variant={variant} size="sm" onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
       <Icon name="play" weight="fill" aria-hidden />
       Try it
     </Button>
@@ -75,7 +81,7 @@ function TryItThere({ threadId }: { threadId: string }) {
 }
 
 /** "Try it": the project's own running dev server, in the browser beside the thread. */
-function TryIt({ threadId }: { threadId: string }) {
+function TryIt({ threadId, variant }: TryProps) {
   const projectId = useRootProject(threadId);
   const [port, setPort] = useState<number | null>(null);
   const able = projectId !== null && !isRemoteWindow() && window.aftermathShell?.browser !== undefined;
@@ -98,7 +104,7 @@ function TryIt({ threadId }: { threadId: string }) {
   }, [able, projectId]);
   if (!able || port === null) return null;
   return (
-    <Button data-testid="turn-try" variant="primary" size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+    <Button data-testid="turn-try" variant={variant} size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
       <Icon name="play" weight="fill" aria-hidden />
       Try it
     </Button>
@@ -112,8 +118,38 @@ const changedText = (changes: NonNullable<TurnView["changes"]>): string => {
   return `${plural(changes.files.length + (changes.more ?? 0), "file")} changed, +${total("additions")} -${total("deletions")}`;
 };
 
-/** Under a turn that changed files (or ran the checks): what can be done with it, and how the checks went. */
-export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
+/**
+ * One row where all of it fits, else one under the other, never two and one. Set on the element
+ * itself, before it is drawn; what does not fit wraps, so a button that comes or goes is seen too.
+ */
+const stackWhenTight = (row: HTMLDivElement | null): (() => void) | undefined => {
+  if (row === null) return undefined;
+  const fit = (): void => {
+    const items = [...row.children].flatMap((group) => [...group.children]);
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+    const needed = items.reduce((sum, item) => sum + item.getBoundingClientRect().width, gap * (items.length - 1));
+    row.toggleAttribute("data-stacked", needed > row.getBoundingClientRect().width + 0.5);
+  };
+  const observer = new ResizeObserver(fit);
+  observer.observe(row);
+  fit();
+  return () => observer.disconnect();
+};
+
+/** Under a finished turn, in one row: the ways on, what can be done with its changes, how the checks went. */
+export function TurnFoot({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const steps = useNextSteps(threadId, turn);
+  if (steps.length === 0 && turn.changes === undefined && checksOf(turn.parts) === null) return null;
+  return (
+    <div ref={stackWhenTight} data-testid="turn-foot" className="group/foot flex min-h-8 flex-wrap items-center gap-2 data-stacked:flex-col data-stacked:flex-nowrap data-stacked:items-start">
+      <NextSteps threadId={threadId} steps={steps} />
+      <TurnActions threadId={threadId} turn={turn} led={steps.length > 0} />
+    </div>
+  );
+}
+
+/** What can be done with a turn that changed files (or ran the checks). `led`: a way on comes first, as the row's one bright button. */
+function TurnActions({ threadId, turn, led }: { threadId: string; turn: TurnView; led: boolean }) {
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
@@ -122,8 +158,9 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
   const undone = turn.undone !== undefined;
+  const tryIt = led ? "chip" : "primary";
   return (
-    <div data-testid="turn-actions" className="flex min-h-8 flex-wrap items-center gap-2 text-ui-base text-text-muted">
+    <div data-testid="turn-actions" className="contents text-ui-base text-text-muted">
       {changes === undefined ? null : undone ? (
         <span data-testid="turn-undone" className="inline-flex items-center gap-1.5">
           <Icon name="undo" size="sm" aria-hidden />
@@ -131,7 +168,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         </span>
       ) : (
         <>
-          {!last ? null : elsewhere ? <TryItThere threadId={threadId} /> : <TryIt threadId={threadId} />}
+          {!last ? null : elsewhere ? <TryItThere threadId={threadId} variant={tryIt} /> : <TryIt threadId={threadId} variant={tryIt} />}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             <Icon name="diff" aria-hidden />
             Review changes
@@ -154,7 +191,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         </>
       )}
       {checks === null ? null : (
-        <span data-testid="turn-checks" data-ok={checks.ok} className="ml-auto inline-flex items-center gap-1.5">
+        <span data-testid="turn-checks" data-ok={checks.ok} className="ml-auto inline-flex items-center gap-1.5 group-data-stacked/foot:ml-0">
           <Icon name={checks.ok ? "check" : "close"} size="sm" aria-hidden className={checks.ok ? "text-ok" : "text-danger"} />
           {checksText(checks)}
         </span>

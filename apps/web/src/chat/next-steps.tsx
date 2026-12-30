@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
@@ -14,6 +14,12 @@ import { composerSuggestion } from "./suggestion";
 
 const ICON: Readonly<Record<string, IconName>> = { "find-out-why": "search", "run-again": "retry" };
 
+export interface NextStep {
+  id: string;
+  label: string;
+  text: string;
+}
+
 /**
  * The ways on under a thread's last reply, by what that reply is about (`threadEnd`). Where the
  * agent asked something or a job failed, the reply it suggests itself comes first: sent at once
@@ -21,7 +27,7 @@ const ICON: Readonly<Record<string, IconName>> = { "find-out-why": "search", "ru
  * ("…"). Without one, a failure the agent only reported offers to look into it or run it again, one
  * it already looked into only to run it again, and a question nothing: the composer answers it.
  */
-export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView }) {
+export function useNextSteps(threadId: string, turn: TurnView): ReadonlyArray<NextStep> {
   const enabled = useAppSettings()?.chat.suggestNext ?? true;
   const move = useThreadMeta(threadId)?.move;
   // On its way: nobody to answer yet.
@@ -43,13 +49,17 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
       [turn.turnId, enabled, elsewhere],
     ),
   );
-  const [sending, setSending] = useState(false);
   // One pressed, or written, is on its way to the thread's machine: it shows below, and these are answered.
   const answered = useLeaving(threadId).some((m) => m.failed === undefined);
-  if (shown === null || answered) return null;
-  const steps = JSON.parse(shown) as ReadonlyArray<{ id: string; label: string; text: string }>;
+  return useMemo(() => (shown === null || answered ? [] : (JSON.parse(shown) as ReadonlyArray<NextStep>)), [shown, answered]);
+}
+
+/** Their buttons, in the row of the turn's own (`TurnFoot`). */
+export function NextSteps({ threadId, steps }: { threadId: string; steps: ReadonlyArray<NextStep> }) {
+  const [sending, setSending] = useState(false);
+  if (steps.length === 0) return null;
   return (
-    <div data-testid="next-steps" className="mt-2 flex flex-wrap gap-2">
+    <div data-testid="next-steps" className="contents">
       {steps.map((step, i) => (
         <Button
           key={step.id}
