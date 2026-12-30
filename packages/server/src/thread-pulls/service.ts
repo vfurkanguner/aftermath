@@ -15,7 +15,7 @@ import * as PrPage from "../git/scm/pr-page.js";
 import * as Scm from "../git/scm/scm-service.js";
 import { commitWorktreeChanges, uncommittedPaths } from "../git/worktree.js";
 import { mergingOf } from "../project-repos/service.js";
-import { mayMerge, needsOwner, viewOf } from "./state.js";
+import { checksSettled, mayMerge, needsOwner, viewOf } from "./state.js";
 
 /*
  * The pull requests of a thread that changed several repositories: opened together, and merged
@@ -77,6 +77,8 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
   const placesOf = (threadId: string) =>
     Effect.gen(function* () {
       const own = yield* Worktrees.byThread(threadId);
+      const thread = yield* Threads.get(threadId);
+      const names = new Map((Option.getOrUndefined(thread)?.repos ?? []).map((r) => [r.id, r.name]));
       const rows = [...(Option.isSome(own) ? [own.value] : []), ...(yield* Worktrees.reposOfThread(threadId))];
       const places: Place[] = [];
       for (const w of rows) {
@@ -85,7 +87,7 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
         if (Option.isNone(project)) continue;
         places.push({
           id: w.projectId,
-          name: basename(project.value.path),
+          name: names.get(w.projectId) ?? basename(project.value.path),
           repo: { projectId: w.projectId, dir: w.path, isProject: false, ...(deps.testAllowFileProtocol === true ? { testAllowFileProtocol: true } : {}) },
           branch: w.branch,
           baseRef: w.baseRef,
@@ -155,9 +157,16 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
       const places = yield* placesOf(threadId);
       const first = merging.first ?? thread.projectId;
       const ordered = [...places.filter((p) => p.id === first), ...places.filter((p) => p.id !== first)];
-      const repos = yield* Effect.filter(ordered, (p) => changed(p, had?.pulls.find((x) => x.repoId === p.id && x.state === "merged")?.sha ?? null), { concurrency: 4 });
-      return { thread, together: merging.together && repos.length > 1, repos, had };
+      // While a set is open: what it leaves out.
+      const open = had !== null && !had.pulls.every(Pulls.isSettled) ? had : null;
+      const repos = yield* Effect.filter(ordered, (p) => outside(p, open, had), { concurrency: 4 });
+      return { thread, together: merging.together && (open?.pulls.length ?? 0) + repos.length > 1, repos, had, open };
     });
+  /** The commit of each repository that a pull request of the thread last brought in. */
+  const doneOf = (s: StoredPulls | null): Readonly<Record<string, string>> => ({ ...s?.done, ...Object.fromEntries((s?.pulls ?? []).flatMap((p) => (p.state === "merged" ? [[p.repoId, p.sha]] : []))) });
+  /** Whether a repository has changes that are in no pull request, and none of `open` is for it. */
+  const outside = (p: Place, open: StoredPulls | null, had: StoredPulls | null) =>
+    open?.pulls.some((x) => x.repoId === p.id) === true ? Effect.succeed(false) : changed(p, doneOf(had)[p.id] ?? null);
 
   const shaped = { state: "checking", passed: 0, total: 0, note: "", fixing: false, unpushed: false, mergedAt: null, back: null, run: null } as const;
 
@@ -168,12 +177,12 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
         const named = title.trim();
         yield* PrPage.checkNewPr({ title: named, reviewers: [] });
         yield* idle(threadId);
-        const { together, repos, had } = yield* planOf(threadId);
-        if (had !== null && !had.pulls.every(Pulls.isSettled)) return yield* Effect.fail(refused("not-allowed", "This thread's pull requests are open already"));
+        const { together, repos, had, open: going } = yield* planOf(threadId);
+        if (going !== null && repos.length === 0) return yield* Effect.fail(refused("not-allowed", "This thread's pull requests are open already"));
         if (repos.length === 0) return yield* Effect.fail(refused("not-allowed", "There is nothing to open a pull request for"));
         // Every branch first: a repository that cannot be pushed to leaves nothing half opened.
         const pushed = yield* Effect.forEach(repos, (p) => pushAll(p, named).pipe(Effect.mapError((e) => refused(e.reason, `${p.name}: ${e.message}`)), Effect.map((sha) => ({ p, sha }))));
-        const names = repos.map((p) => p.name);
+        const names = [...(going?.pulls ?? []), ...repos].map((p) => p.name);
         const body = names.length === 1 ? "" : `Part of one change in ${names.slice(0, -1).join(", ")} and ${names.at(-1)}.${together ? " They merge together." : ""}`;
         const pulls: StoredPull[] = [];
         for (const { p, sha } of pushed) {
@@ -182,7 +191,11 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
           const pr = (yield* PrPage.openPrOf(p.repo, p.branch)) ?? (yield* PrPage.prCreate(p.repo, { head: p.branch, base, title: named, body, reviewers: [], draft: false }).pipe(Effect.mapError((e) => refused(e.reason, `${p.name}: ${e.message}`))));
           pulls.push({ ...shaped, repoId: p.id, name: p.name, number: pr.number, url: pr.url, branch: p.branch, base, sha, head: sha, pushedAt: deps.now() });
         }
-        yield* store(threadId, had, { title: named, together, asks: false, agreed: false, pulls });
+        yield* store(
+          threadId,
+          had,
+          going === null ? { title: named, together, asks: false, agreed: false, pulls, done: doneOf(had) } : { ...going, together, asks: false, agreed: false, more: [], pulls: [...going.pulls, ...pulls] },
+        );
         return yield* deps.chat.threadView(threadId);
       }),
     );
@@ -197,16 +210,17 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
         const files = yield* Scm.fetchBase(place.repo, pull.branch, pull.base).pipe(Effect.flatMap((sha) => Scm.conflictsWith(place.repo, sha)), Effect.orElseSucceed(() => []));
         next = { ...next, note: files[0] ?? "" };
       }
-      if (next.back !== null && !next.back.merged) next = { ...next, back: yield* finishBack(place, next.back) };
+      if (next.back !== null && !next.back.merged) next = { ...next, back: yield* finishBack(place, next.back, next.backAt ?? 0) };
       return busy || next.state === "merged" || next.state === "closed" ? { ...next, unpushed: false } : { ...next, unpushed: yield* changed(place, pull.sha) };
     }).pipe(Effect.catchTag("ScmRefused", () => Effect.succeed(pull)));
 
   /** Merges a pull request that undoes one, once nothing stands against it. */
-  const finishBack = (place: Place, back: NonNullable<StoredPull["back"]>) =>
+  const finishBack = (place: Place, back: NonNullable<StoredPull["back"]>, openedAt: number) =>
     Effect.gen(function* () {
       const standing = yield* PrPage.prStanding(place.repo, back.number);
       if (standing.state === "MERGED") return { ...back, merged: true };
       if (standing.state !== "OPEN" || standing.checks.some((c) => c.state === "failed" || c.state === "running")) return back;
+      if (!checksSettled(standing.checks.length, deps.now() - openedAt)) return back;
       yield* mergeOne(place, back.number, standing.headSha);
       return { ...back, merged: (yield* PrPage.prStanding(place.repo, back.number)).state === "MERGED" };
     }).pipe(Effect.catchTag("ScmRefused", () => Effect.succeed(back)));
@@ -245,7 +259,9 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
         const places = yield* placesOf(threadId);
         const busy = yield* running(threadId);
         const pulls = yield* Effect.forEach(set.pulls, (p) => refresh(p, places.find((x) => x.id === p.repoId), busy), { concurrency: 4 });
-        const next = { ...set, pulls, asks: set.together && !set.agreed && needsOwner(pulls) };
+        // Changed in no pull request: the rest would merge without it.
+        const more = set.together && !pulls.every(Pulls.isSettled) && !busy ? (yield* Effect.filter(places, (p) => outside(p, set, set), { concurrency: 4 }).pipe(Effect.orElseSucceed(() => []))).map((p) => p.name) : (set.more ?? []);
+        const next = { ...set, pulls, more, asks: set.together && !set.agreed && needsOwner(pulls) };
         yield* store(threadId, set, next);
         if (!busy && !(yield* running(threadId)) && mayMerge(next)) yield* mergeAll(threadId, next, places);
       }),
@@ -327,8 +343,7 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
         if (pull.state !== "merged" || pull.back !== null) return yield* Effect.fail(refused("changed", "It is not merged"));
         const back = { ...(yield* PrPage.prRevert(place.repo, pull.number)), merged: false };
         // The others were to go with it: they merge now only if the owner says so.
-        const next = yield* put(threadId, set, repoId, { back }, { agreed: false });
-        yield* put(threadId, next, repoId, { back: yield* finishBack(place, back) });
+        yield* put(threadId, set, repoId, { back, backAt: deps.now() }, { agreed: false });
         return yield* deps.chat.threadView(threadId);
       }),
     );
@@ -363,6 +378,9 @@ export const makeThreadPulls = (deps: ThreadPullsDeps): ThreadPullsShape => {
     takeBack,
     look,
     start: Effect.gen(function* () {
+      // Aftermath stopped in the middle of a fix: whether the agent was through is not known, so nothing is pushed.
+      const left = yield* Pulls.listOpen().pipe(withDb, Effect.catchCause(() => Effect.succeed([])));
+      yield* Effect.forEach(left, (id) => Effect.flatMap(running(id), (is) => (is ? Effect.void : fixed(id, false))), { discard: true });
       const completed = new Set<string>();
       yield* deps.chat.activity.pipe(
         Stream.runForEach((a) => {

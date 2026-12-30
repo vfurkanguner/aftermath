@@ -15,6 +15,10 @@ export const StoredPull = Schema.Struct({
   pushedAt: Schema.Number,
   /** The Actions run of the check that failed. */
   run: Schema.NullOr(Schema.Struct({ id: Schema.String, job: Schema.NullOr(Schema.String) })),
+  /** The commit and the number of checks the last look found passed: a second look that finds the same says so too. */
+  look: Schema.optionalKey(Schema.String),
+  /** Epoch ms the pull request that takes it back was opened. */
+  backAt: Schema.optionalKey(Schema.Number),
 });
 export type StoredPull = typeof StoredPull.Type;
 
@@ -25,6 +29,10 @@ export const StoredPulls = Schema.Struct({
   /** The owner said that they merge even so (`asks`). */
   agreed: Schema.Boolean,
   pulls: Schema.Array(StoredPull),
+  /** As `ThreadPulls.more`. */
+  more: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** repository id → the commit of it that a pull request of this thread last brought in, sets before this one too. */
+  done: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 export type StoredPulls = typeof StoredPulls.Type;
 
@@ -37,7 +45,8 @@ export const readPulls = (body: string): StoredPulls | null => Option.getOrNull(
 export const shownPulls = (s: StoredPulls): ThreadPulls => ({
   together: s.together,
   asks: s.asks,
-  pulls: s.pulls.map(({ branch: _b, base: _base, sha: _s, head: _h, pushedAt: _p, run: _r, ...shown }) => shown),
+  ...(s.more === undefined || s.more.length === 0 ? {} : { more: s.more }),
+  pulls: s.pulls.map(({ branch: _b, base: _base, sha: _s, head: _h, pushedAt: _p, run: _r, look: _l, backAt: _a, ...shown }) => shown),
 });
 
 export const isSettled = (p: Pick<StoredPull, "state" | "back">): boolean => (p.state === "merged" || p.state === "closed") && (p.back === null || p.back.merged);

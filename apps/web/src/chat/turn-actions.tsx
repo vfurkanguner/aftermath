@@ -95,7 +95,9 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
   const pulls = useThreadPulls(threadId);
   // What a thread changed in several repositories goes out as pull requests of one set; once that is through, the next.
   const mergedAt = Math.max(0, ...(pulls?.pulls.map((p) => p.mergedAt ?? 0) ?? []));
-  const openable = several.length > 1 && isOver(pulls) && (turn.endedAt ?? 0) > mergedAt;
+  // While one is open: a repository it leaves out.
+  const left = isOver(pulls) ? repos : repos.filter((r) => pulls?.pulls.every((p) => p.repoId !== r.id) === true);
+  const openable = several.length > 1 && left.length > 0 && (turn.endedAt ?? 0) > mergedAt;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
@@ -115,7 +117,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
       ) : (
         <>
           {last ? <TryIt threadId={threadId} /> : null}
-          {last && !busy && openable ? <OpenPulls threadId={threadId} count={repos.length} /> : null}
+          {last && !busy && openable ? <OpenPulls threadId={threadId} count={left.length} /> : null}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
             Review changes
           </Button>

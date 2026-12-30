@@ -13,7 +13,7 @@ import * as Bitbucket from "./bitbucket.js";
 import { httpClient, saidIn } from "./client.js";
 import * as Gitea from "./gitea.js";
 import * as Gitlab from "./gitlab.js";
-import { parseIncluded } from "./glab.js";
+import { glabEnv, parseIncluded } from "./glab.js";
 import { apiRoot, forgeOfRemote, placeOf, setForgeLogins } from "./index.js";
 
 let dir = "";
@@ -252,4 +252,12 @@ describe("the accounts", () => {
     expect(await world((a) => reason(a.connect("gitlab", "http://gitlab.acme.io", "", "12345678")))).toBe("address");
     expect(await world((a) => reason(a.connect("bitbucket", "", "ada", "12345678")))).toBe("token");
   });
+});
+
+it("a token of the environment goes to the host it was set for, never to another one", () => {
+  const env = { GITLAB_TOKEN: "t", PATH: "/bin" };
+  expect(glabEnv("gitlab.com", env)).toEqual(env);
+  expect(glabEnv("git.example.com", env)).toEqual({ PATH: "/bin" });
+  expect(glabEnv("git.example.com", { ...env, GITLAB_HOST: "https://git.example.com/" }).GITLAB_TOKEN).toBe("t");
+  expect(glabEnv("gitlab.com", { ...env, GITLAB_HOST: "git.example.com" }).GITLAB_TOKEN).toBeUndefined();
 });

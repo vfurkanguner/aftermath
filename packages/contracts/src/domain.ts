@@ -343,6 +343,8 @@ export const ThreadPulls = Schema.Struct({
   /** Only the owner can say that they merge now (a repository without checks, one closed on GitHub). */
   asks: Schema.Boolean,
   pulls: Schema.Array(ThreadPull),
+  /** The names of the thread's other repositories with changes in no pull request yet: nothing merges by itself meanwhile. */
+  more: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type ThreadPulls = typeof ThreadPulls.Type;
 

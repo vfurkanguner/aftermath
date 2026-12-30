@@ -14,6 +14,7 @@ import { makeCheckpoints, repoCheckpointId } from "../chat/checkpoints.js";
 import { changesInRepos, reposToUndo } from "../chat/repo-turns.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
+import { named } from "../db/repo-names.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { baseOf } from "../handlers/review.js";
@@ -96,8 +97,10 @@ test("a project of several folders: one row in the list, its own folder first; t
       // Added on its own as well: in the list, and still in Shop.
       yield* Projects.insertOrGet({ name: "api", path: p("shop/api") });
       expect((yield* Projects.list()).map((x) => x.name)).toEqual(["Shop", "api"]);
-      // Removed as a project it stays Shop's.
+      // Removed as a project it stays Shop's, archived or not.
+      yield* Projects.setArchived(api, true);
       yield* Projects.remove(api);
+      expect((yield* Projects.archivedIds).size).toBe(0);
       expect((yield* Projects.list()).map((x) => x.name)).toEqual(["Shop"]);
       expect((yield* Repos.read(project.id)).repos).toHaveLength(3);
 
@@ -107,6 +110,10 @@ test("a project of several folders: one row in the list, its own folder first; t
       expect(yield* Projects.list({ includeRepos: true })).toHaveLength(2);
     }),
   );
+});
+
+test("folders of the same name are told apart by the one above", () => {
+  expect(named([{ path: "/w/ios/app" }, { path: "/w/web/app" }, { path: "/w/api" }, { path: "/x/ios/app" }]).map((r) => r.name)).toEqual(["w/ios/app", "web/app", "api", "x/ios/app"]);
 });
 
 test("a moved folder reads as missing until it is found again", async () => {

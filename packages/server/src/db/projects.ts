@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { cardWorktreesDir } from "../git/worktree-location.js";
 import { ensureGeneralDir } from "../general-dir.js";
 import { realpathOrSelf } from "../sandbox/policy.js";
+import { named } from "./repo-names.js";
 
 const COLUMNS = "id, name, path, created_at AS createdAt";
 
@@ -72,8 +73,8 @@ const kinds = Effect.gen(function* () {
 }).pipe(Effect.orElseSucceed(() => new Map<string, ProjectKind>()));
 
 /** Several repositories (0110): which rows are only a part of other projects, and each project's further ones in order. */
-type Parts = { readonly only: ReadonlySet<string>; readonly of: ReadonlyMap<string, ReadonlyArray<{ readonly id: string; readonly path: string }>> };
-const NO_PARTS: Parts = { only: new Set(), of: new Map() };
+type Parts = { readonly only: ReadonlySet<string>; readonly held: ReadonlySet<string>; readonly of: ReadonlyMap<string, ReadonlyArray<{ readonly id: string; readonly path: string }>> };
+const NO_PARTS: Parts = { only: new Set(), held: new Set(), of: new Map() };
 const parts = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const only = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE repo_only = 1`;
@@ -81,7 +82,7 @@ const parts = Effect.gen(function* () {
     SELECT r.project_id AS projectId, p.id, p.path FROM project_repos r JOIN projects p ON p.id = r.repo_id ORDER BY r.position, r.rowid`;
   const of = new Map<string, Array<{ readonly id: string; readonly path: string }>>();
   for (const { projectId, ...repo } of rows) of.set(projectId, [...(of.get(projectId) ?? []), repo]);
-  return { only: new Set(only.map((r) => r.id)), of } satisfies Parts;
+  return { only: new Set(only.map((r) => r.id)), held: new Set(rows.map((r) => r.id)), of } satisfies Parts;
 }).pipe(Effect.orElseSucceed(() => NO_PARTS));
 
 const withKey = (
@@ -99,7 +100,7 @@ const withKey = (
   const located: Project = {
     ...p,
     ...(kind === "general" ? { kind } : {}),
-    ...(further === undefined ? {} : { repos: [{ id: p.id, path: p.path }, ...further].map((r) => ({ ...r, name: basename(r.path) })) }),
+    ...(further === undefined ? {} : { repos: named([{ id: p.id, path: p.path }, ...further]) }),
     worktreesDir: worktreesDirOf(p.path),
     ...(extra?.archivedAt === null || extra?.archivedAt === undefined ? {} : { archivedAt: extra.archivedAt }),
     ...(extra?.icon === null || extra?.icon === undefined || !isBoardIcon(extra.icon) ? {} : { icon: extra.icon }),
@@ -144,7 +145,7 @@ export const insertOrGet = (p: { readonly name: string; readonly path: string })
     return withKey(row, yield* keys, yield* extras, yield* kinds, yield* parts);
   }).pipe(Effect.orDie);
 
-/** `includeRepos`: also the folders that are only a repository of other projects. */
+/** `includeRepos`: also the folders that are only a repository of other projects (not one kept for a thread alone). */
 export const list = (opts?: { readonly includeGeneral?: boolean; readonly includeRepos?: boolean }) =>
   Effect.gen(function* () {
     const rows = yield* all(undefined);
@@ -152,7 +153,7 @@ export const list = (opts?: { readonly includeGeneral?: boolean; readonly includ
     const more = yield* extras;
     const kindMap = yield* kinds;
     const partMap = yield* parts;
-    const mapped = rows.filter((r) => opts?.includeRepos === true || !partMap.only.has(r.id)).map((r) => withKey(r, k, more, kindMap, partMap));
+    const mapped = rows.filter((r) => !partMap.only.has(r.id) || (opts?.includeRepos === true && partMap.held.has(r.id))).map((r) => withKey(r, k, more, kindMap, partMap));
     return opts?.includeGeneral === true ? mapped : mapped.filter((p) => p.kind !== "general");
   }).pipe(Effect.orDie);
 
@@ -270,7 +271,7 @@ export const unlinkRepo = (projectId: string, repoId: string) =>
 
 /** Repositories no project holds any more, and no thread's worktree needs. */
 const dropUnused = Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM projects WHERE repo_only = 1
-  AND id NOT IN (SELECT repo_id FROM project_repos) AND id NOT IN (SELECT project_id FROM worktrees WHERE state <> 'removed')`).pipe(Effect.asVoid);
+  AND id NOT IN (SELECT repo_id FROM project_repos) AND id NOT IN (SELECT project_id FROM worktrees WHERE state <> 'removed' AND COALESCE(card_id, thread_id, repo_thread_id) IS NOT NULL)`).pipe(Effect.asVoid);
 
 /** Deletes the project's row; its cards, threads and the rest of its rows go with it (ON DELETE CASCADE). */
 export const remove = (id: string) =>
@@ -280,7 +281,7 @@ export const remove = (id: string) =>
     const held = yield* sql`SELECT 1 FROM project_repos WHERE repo_id = ${id} LIMIT 1`;
     if (held.length > 0) {
       yield* sql`DELETE FROM project_repos WHERE project_id = ${id}`;
-      yield* sql`UPDATE projects SET repo_only = 1 WHERE id = ${id}`;
+      yield* sql`UPDATE projects SET repo_only = 1, archived_at = NULL WHERE id = ${id}`;
     } else yield* sql`DELETE FROM projects WHERE id = ${id} AND kind != 'general'`;
     yield* dropUnused;
   }).pipe(Effect.orDie);

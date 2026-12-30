@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, ThreadTriage, WORKTREE_ORIGINS } from "@aftermath/contracts";
@@ -6,6 +5,7 @@ import { readPulls, shownPulls } from "./thread-pulls.js";
 import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
+import { named } from "./repo-names.js";
 
 /**
  * A thread as stored: no derived `status`, no queue (its own tables, `queued-messages.ts`), plus
@@ -211,7 +211,7 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     ...fields,
     ...(triage === undefined ? {} : { triage }),
     ...(position === null ? {} : { position }),
-    ...(furtherRepos.length === 0 ? {} : { repos: [{ id: fields.projectId, path: projectPath }, ...furtherRepos].map((r) => ({ id: r.id, name: basename(r.path) })) }),
+    ...(furtherRepos.length === 0 ? {} : { repos: named([{ id: fields.projectId, path: projectPath }, ...furtherRepos]).map(({ id, name }) => ({ id, name })) }),
     ...(pulls === null ? {} : { pulls: shownPulls(pulls) }),
     ...(sharedAt === null ? { private: true as const } : {}),
     ...(starterId === null ? {} : { startedBy: { accountId: starterId, name: starterName ?? "" } }),

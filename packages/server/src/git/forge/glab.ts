@@ -16,6 +16,13 @@ export const parseIncluded = (out: string): { readonly status: number; readonly 
   return status === 0 || end === null ? null : { status, text: out.slice(end.index + end[0].length) };
 };
 
+const TOKEN_KEYS = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+/** `glab` sends a token of the environment to whatever host it is asked for: it is only for the host it was set for. */
+export const glabEnv = (host: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const own = (env.GITLAB_HOST ?? env.GL_HOST ?? "gitlab.com").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  return own === host ? env : Object.fromEntries(Object.entries(env).filter(([key]) => !TOKEN_KEYS.includes(key)));
+};
+
 export const glabClient =
   (bin: string, name: string, host: string): Client =>
   async (path, ask = {}) => {
@@ -34,7 +41,7 @@ export const glabClient =
           ...(ask.body === undefined ? [] : ["--header", "Content-Type: application/json", "--input", "-"]),
           withQuery(path, ask.query),
         ],
-        { ...cliEnv(), GLAB_NO_PROMPT: "1", GLAB_CHECK_UPDATE: "false", GLAB_SEND_TELEMETRY: "false", NO_COLOR: "1" },
+        { ...glabEnv(host, cliEnv()), GLAB_NO_PROMPT: "1", GLAB_CHECK_UPDATE: "false", GLAB_SEND_TELEMETRY: "false", NO_COLOR: "1" },
         { maxOutput: MAX_OUTPUT, ...(ask.timeoutMs === undefined ? {} : { timeoutMs: ask.timeoutMs }), ...(ask.body === undefined ? {} : { stdin: JSON.stringify(ask.body) }) },
       ),
     );

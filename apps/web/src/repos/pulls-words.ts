@@ -7,8 +7,9 @@ const upper = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const MIN_MS = 60_000;
 export const all = (n: number): string => (n === 1 ? "The pull request" : n === 2 ? "Both" : `All ${n}`);
 const are = (n: number): string => (n === 1 ? "is" : "are");
-const names = (pulls: ReadonlyArray<ThreadPull>): string => {
-  const [last, ...rest] = pulls.map((p) => p.name).reverse();
+const names = (pulls: ReadonlyArray<ThreadPull>): string => listed(pulls.map((p) => p.name));
+const listed = (all: ReadonlyArray<string>): string => {
+  const [last, ...rest] = [...all].reverse();
   return rest.length === 0 ? (last ?? "") : `${rest.reverse().join(", ")} and ${last}`;
 };
 
@@ -34,6 +35,7 @@ export const headline = (s: ThreadPulls): string => {
   const bad = broken(s);
   const start = went.length > 0 ? `${names(went)} ${are(went.length)} merged` : `${all(n)} ${are(n)} open`;
   if (bad === undefined) {
+    if (s.more !== undefined && s.more.length > 0) return `${start}. ${listed(s.more)} changed too and ${s.more.length === 1 ? "has" : "have"} no pull request yet, so nothing merges.`;
     if (went.length > 0) return `${start}. The rest ${s.together ? "follows once it passes" : "is open"}.`;
     if (s.asks) return `${start}. ${n === 1 ? "No checks ran, so you say when it merges." : "Not every one has checks, so you say when they merge."}`;
     return s.together ? `${start}. They merge together when the checks pass.` : `${start}.`;

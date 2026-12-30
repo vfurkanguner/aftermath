@@ -168,6 +168,8 @@ const world = <A, E>(body: (w: World) => Effect.Effect<A, E, SqlClient.SqlClient
       return yield* body(Object.assign(w, { pulls }));
     }).pipe(Effect.provide(dbLayer(p("data"))), Effect.scoped),
   );
+/** Two looks once the checks had time to show up. */
+const settled = (w: World) => Effect.suspend(() => ((w.now += 2 * 60_000), Effect.andThen(w.pulls.look, w.pulls.look)));
 const states = (s: Pulls.StoredPulls) => s.pulls.map((x) => `${x.name}:${x.state}`);
 const why = <A>(e: Effect.Effect<A, unknown>) => Effect.exit(e).pipe(Effect.map((x) => (Exit.isFailure(x) ? JSON.stringify(x.cause) : "")));
 const ended = (w: World, outcome: "completed" | "interrupted") =>
@@ -194,23 +196,34 @@ test("two pull requests open in the project's order and merge in it once both pa
       expect(state().web!.prs[212]!.body).toBe("Part of one change in api and web. They merge together.");
       // One still runs: neither merges.
       change("web", 212, { checks: [OK, RUNS] });
-      yield* w.pulls.look;
+      yield* settled(w);
       expect(states(yield* w.set)).toEqual(["api:passed", "web:checking"]);
       // Passed, but the thread works again, then has a change that is not in the pull request.
       change("web", 212, { checks: [OK] });
       w.running = true;
-      yield* w.pulls.look;
+      yield* settled(w);
       w.running = false;
       writeFileSync(join(w.dir("web"), "b.txt"), "more\n");
       yield* w.pulls.look;
       expect((yield* w.set).pulls.map((x) => x.unpushed)).toEqual([false, true]);
       expect((state() as unknown as { order?: string[] }).order).toBeUndefined();
       yield* w.pulls.push("th", w.id("web"));
+      // One check has passed right after the push; another may still show up.
       yield* w.pulls.look;
+      yield* w.pulls.look;
+      expect(states(yield* w.set)).toEqual(["api:passed", "web:checking"]);
+      yield* settled(w);
       expect((state() as unknown as { order?: string[] }).order).toEqual(["api", "web"]);
       expect(states(yield* w.set)).toEqual(["api:merged", "web:merged"]);
       // Nothing is left to ask GitHub about, nor to open.
       expect(yield* Pulls.listOpen()).toEqual([]);
+      expect((yield* w.pulls.plan("th")).repos).toEqual([]);
+      // The next set, for one of them: the other, merged two sets ago, is not proposed again.
+      writeFileSync(join(w.dir("web"), "c.txt"), "next\n");
+      yield* w.pulls.open("th", "Next");
+      yield* settled(w);
+      yield* w.pulls.merge("th");
+      expect(states(yield* w.set)).toEqual(["web:merged"]);
       expect((yield* w.pulls.plan("th")).repos).toEqual([]);
     }),
   ));
@@ -274,7 +287,9 @@ test("a failed check goes to the agent; what it changes is pushed when its turn 
       writeFileSync(join(w.dir("web"), "a.txt"), "one\nweb, fixed\n");
       change("web", 212, { checks: [OK] });
       yield* ended(w, "completed");
-      yield* until(Effect.map(w.set, (s) => s.pulls.every((x) => x.state === "merged")));
+      yield* until(Effect.map(w.set, (s) => !s.pulls[1]!.fixing));
+      yield* settled(w);
+      expect(states(yield* w.set)).toEqual(["api:merged", "web:merged"]);
       expect(git(p("web.git"), "show", "aftermath/photos:a.txt")).toBe("one\nweb, fixed");
     }),
   ));
@@ -301,21 +316,72 @@ test("one merged and the other in conflict: the merge is begun for the agent, or
       expect(git(p("web.git"), "show", "aftermath/photos:a.txt")).toBe("one\nsomeone else\nweb");
       expect(git(w.dir("web"), "log", "-1", "--format=%p").split(" ")).toHaveLength(2);
       yield* w.pulls.takeBack("th", w.id("api"));
+      // Its checks may still show up: it does not merge at once.
+      yield* w.pulls.look;
+      expect((yield* w.set).pulls[0]!.back).toMatchObject({ number: 85, merged: false });
+      yield* settled(w);
       expect((yield* w.set).pulls[0]!.back).toEqual({ number: 85, url: "https://github.com/o/api/pull/85", merged: true });
       // The other one passes: it was to go with the first, so it asks.
       change("web", 212, { checks: [OK] });
-      yield* w.pulls.look;
-      yield* w.pulls.look;
+      yield* settled(w);
       expect(yield* w.set).toMatchObject({ asks: true });
       expect(states(yield* w.set)).toEqual(["api:merged", "web:passed"]);
+    }),
+  ));
+
+test("a repository changed after the others' pull requests opened holds them, and gets one of its own", () =>
+  world((w) =>
+    Effect.gen(function* () {
+      const mine = readFileSync(join(w.dir("web"), "a.txt"), "utf8");
+      git(w.dir("web"), "checkout", "-q", "--", "a.txt");
+      yield* w.pulls.open("th", "Add photos");
+      expect((yield* w.set).pulls.map((x) => x.name)).toEqual(["api"]);
+      expect((yield* w.set).together).toBe(false);
+      // As when a third repository was in the set and had merged before.
+      yield* Pulls.set("th", { ...(yield* w.set), together: true });
+      writeFileSync(join(w.dir("web"), "a.txt"), mine);
+      yield* settled(w);
+      expect(yield* w.set).toMatchObject({ more: ["web"], pulls: [{ state: "passed" }] });
+      // Not even when the owner said that they merge.
+      yield* w.pulls.merge("th");
+      expect(states(yield* w.set)).toEqual(["api:passed"]);
+      expect((yield* w.pulls.plan("th")).repos.map((r) => r.name)).toEqual(["web"]);
+      yield* w.pulls.open("th", "The web part");
+      expect(state().web!.prs[212]!.body).toBe("Part of one change in api and web. They merge together.");
+      yield* settled(w);
+      expect(states(yield* w.set)).toEqual(["api:merged", "web:merged"]);
+    }),
+  ));
+
+test("a fix Aftermath stopped in is no longer being fixed after the start", () =>
+  world((w) =>
+    Effect.gen(function* () {
+      yield* w.pulls.open("th", "Add photos");
+      change("web", 212, { checks: [BAD] });
+      yield* w.pulls.look;
+      yield* w.pulls.fix("th", w.id("web"));
+      expect((yield* w.set).pulls[1]!.fixing).toBe(true);
+      const at = git(w.dir("web"), "rev-parse", "HEAD");
+      writeFileSync(join(w.dir("web"), "a.txt"), "one\nweb, half\n");
+      yield* w.pulls.start;
+      expect((yield* w.set).pulls[1]!.fixing).toBe(false);
+      expect(git(w.dir("web"), "rev-parse", "HEAD")).toBe(at);
     }),
   ));
 
 test("checks of the commit before a push are not the pull request's", () => {
   const pull = { repoId: "r", name: "web", number: 1, url: "", state: "checking", passed: 0, total: 0, note: "", fixing: false, unpushed: false, mergedAt: null, back: null, branch: "b", base: "main", sha: "new", head: "new", pushedAt: 0, run: null } as const;
   const standing = { state: "OPEN", headSha: "old", mergeable: "MERGEABLE", blocked: false, mergedAt: null, checks: [{ name: "t", state: "passed", url: "" }] } as const;
-  expect(viewOf(pull, standing, 1_000).state).toBe("checking");
-  expect(viewOf(pull, { ...standing, headSha: "new" }, 1_000).state).toBe("passed");
-  expect(viewOf(pull, { ...standing, headSha: "new", blocked: true }, 1_000).state).toBe("review");
-  expect(viewOf(pull, { ...standing, headSha: "new", mergeable: "UNKNOWN" }, 1_000).state).toBe("checking");
+  const passed = { ...standing, headSha: "new" };
+  const LATER = 90_000;
+  /** What the second of two looks says. */
+  const twice = (s: Parameters<typeof viewOf>[1], now: number) => viewOf(viewOf(pull, s, now), s, now).state;
+  expect(twice(standing, 1_000)).toBe("checking");
+  // Others may not have shown up yet.
+  expect(twice(passed, 1_000)).toBe("checking");
+  expect(viewOf(pull, passed, LATER).state).toBe("checking");
+  expect(twice(passed, LATER)).toBe("passed");
+  expect(viewOf(viewOf(pull, passed, LATER), { ...passed, checks: [...passed.checks, ...passed.checks] }, LATER).state).toBe("checking");
+  expect(twice({ ...passed, blocked: true }, LATER)).toBe("review");
+  expect(twice({ ...passed, mergeable: "UNKNOWN" }, LATER)).toBe("checking");
 });

@@ -12,6 +12,7 @@ test("each state in words", () => {
   const merged = set([pull("api", { state: "merged", mergedAt: 0 }), pull("web", { state: "merged", mergedAt: 61_000 })]);
   expect(said(merged)).toEqual(["Both are merged.", "Merged first", "Merged 1 minute later"]);
   expect(isOver(merged)).toBe(true);
+  expect(headline({ ...set([pull("api")]), more: ["web"] })).toBe("The pull request is open. web changed too and has no pull request yet, so nothing merges.");
   const half = set([pull("api", { state: "merged", mergedAt: 0 }), pull("web", { state: "conflict", note: "src/api.ts" })]);
   expect(said(half)).toEqual(["api is merged, but web no longer fits. Someone else changed the same lines.", "Merged first", "Conflict in src/api.ts"]);
   expect(canTakeBack(half).map((p) => p.name)).toEqual(["api"]);
