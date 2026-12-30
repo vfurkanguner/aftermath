@@ -67,6 +67,7 @@ const CARD_TRIGGERS = [
   "cards_transitions_column",
   "cards_transitions_merge",
   "cards_transitions_owner",
+  "worktree_slots_release_on_card_delete",
 ];
 /** The board header's quiet meta (unslop audit item 5). */
 const RUNNING_META = "Running 0 of 3";

@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0114_forge_accounts: `forge_accounts`;
+ * - 0113_more_agents: nothing (its rows are added only when absent);
  * - 0112_push_live: the triggers `push_live_device_ended` and `push_live_account_ended`, then `push_live`;
  * - 0111_thread_pulls: `thread_pulls`;
  * - 0110_project_repos: the index `worktrees_repo_thread`, then `project_repos` (its index goes with it),
@@ -137,8 +139,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0112_push_live`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 112;
+/** The newest migration this helper undoes (`0114_forge_accounts`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 114;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -201,7 +203,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   // 0101: a column of `cards`.
   dropColumns([["cards", "keep_sandboxed"]]);
   // 0100, 0099, then 0098: each table before the one it references.
-  for (const table of ["push_live", "thread_pulls", "project_repos", "automation_arrivals", "design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
+  for (const table of ["forge_accounts", "push_live", "thread_pulls", "project_repos", "automation_arrivals", "design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
