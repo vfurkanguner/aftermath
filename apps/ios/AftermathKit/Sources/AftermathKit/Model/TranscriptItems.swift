@@ -59,7 +59,12 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
         /// `title`: the asking chat's now, from the screen; nil once it is gone.
         case peerAsked(PeerAsked, title: String?)
         case turnEnding(turn: TurnView, last: Bool, queueStopped: Bool, agentName: String, answerText: String?)
+        case bot(BotRow, Bot, turn: TurnView, place: BotPlace)
     }
+
+    /// What only a bot's conversation has: what set a turn off, who wrote it, how it will work, the keys
+    /// it used, the list it shows, and what it still asks before it is on.
+    public enum BotRow: String, Equatable, Sendable { case cause, who, plan, keys, shown, after }
 
     public let id: String
     public let turnId: String
@@ -124,6 +129,13 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
             if turn.state == .failed { return 140.0 }
             if answerText != nil, turn.changes?.count ?? 0 > 0 { return 88.0 }
             return 44.0
+        case let .bot(row, _, turn, _):
+            switch row {
+            case .shown: return 60.0 * Double(max(1, turn.botItems.count))
+            case .after: return 240.0
+            case .cause, .plan: return 44.0
+            case .who, .keys: return 24.0
+            }
         }
     }
 
@@ -154,6 +166,8 @@ public final class TranscriptBuilder {
         let queueStopped: Bool
         let agentName: String
         let isFirstTurn: Bool
+        let bot: Bot?
+        let place: BotPlace?
         let items: [TranscriptItem]
     }
 
@@ -177,7 +191,9 @@ public final class TranscriptBuilder {
     }
 
     /// Builds the flattened virtual list of rows for `turns`, reusing cached rows for unchanged turns.
-    public func build(turns: [TurnView], queueStopped: Bool, agentName: String) -> [TranscriptItem] {
+    /// `bot`: whose conversation it is.
+    public func build(turns: [TurnView], queueStopped: Bool, agentName: String, bot: Bot? = nil) -> [TranscriptItem] {
+        let places = bot == nil ? [] : turns.botPlaces
         var all: [TranscriptItem] = []
         all.reserveCapacity(turns.count * 4)
         let lastId = turns.last?.id
@@ -187,22 +203,27 @@ public final class TranscriptBuilder {
             liveIds.insert(turn.id)
             let isFirst = idx == 0
             let isLast = turn.id == lastId
+            let place = places.isEmpty ? nil : places[idx]
             if let hit = turnCache[turn.id],
                hit.turn == turn,
                hit.last == isLast,
                hit.queueStopped == queueStopped,
                hit.agentName == agentName,
-               hit.isFirstTurn == isFirst {
+               hit.isFirstTurn == isFirst,
+               hit.bot == bot,
+               hit.place == place {
                 all.append(contentsOf: hit.items)
                 continue
             }
-            let built = buildTurn(turn, isFirst: isFirst, last: isLast, queueStopped: queueStopped, agentName: agentName)
+            let built = buildTurn(turn, isFirst: isFirst, last: isLast, queueStopped: queueStopped, agentName: agentName, bot: bot, place: place)
             turnCache[turn.id] = CachedTurn(
                 turn: turn,
                 last: isLast,
                 queueStopped: queueStopped,
                 agentName: agentName,
                 isFirstTurn: isFirst,
+                bot: bot,
+                place: place,
                 items: built
             )
             all.append(contentsOf: built)
@@ -222,10 +243,11 @@ public final class TranscriptBuilder {
         return all
     }
 
-    private func buildTurn(_ turn: TurnView, isFirst: Bool, last: Bool, queueStopped: Bool, agentName: String) -> [TranscriptItem] {
+    private func buildTurn(_ turn: TurnView, isFirst: Bool, last: Bool, queueStopped: Bool, agentName: String, bot: Bot?, place: BotPlace?) -> [TranscriptItem] {
         var rows: [TranscriptItem] = []
         let running = turn.state == .running
-        let blocks = turn.blocks
+        let planning = bot != nil && place?.plan == true
+        let blocks = planning ? [] : turn.blocks
         var wroteFirstRow = false
 
         func spacing(_ inside: TranscriptRowSpacing) -> TranscriptRowSpacing {
@@ -236,14 +258,25 @@ public final class TranscriptBuilder {
             return inside
         }
 
-        if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
+        func add(_ row: TranscriptItem.BotRow) {
+            guard let bot, let place else { return }
+            rows.append(TranscriptItem(id: "b:\(turn.id):\(row.rawValue)", turnId: turn.id, topSpacing: spacing(.block), kind: .bot(row, bot, turn: turn, place: place)))
+        }
+
+        if let cause = turn.cause {
+            // The try stands by itself: nobody asked for it, and nothing outside did.
+            if cause.kind != "try" { add(.cause) }
+        } else if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
+            if bot?.shared == true { add(.who) }
             rows.append(TranscriptItem(
                 id: "u:\(turn.id)",
                 turnId: turn.id,
                 topSpacing: spacing(.block),
-                kind: .userBubble(text: turn.userText, attachments: turn.userAttachments, actor: turn.userActor)
+                kind: .userBubble(text: turn.userText, attachments: turn.userAttachments, actor: bot?.shared == true ? nil : turn.userActor)
             ))
         }
+
+        if planning, running || turn.state == .completed { add(.plan) }
 
         let writing = turn.writing
         for block in blocks {
@@ -300,6 +333,9 @@ public final class TranscriptBuilder {
                     topSpacing: spacing(.block),
                     kind: .workFold(turn: turn, steps: steps)
                 ))
+            case let .approval(_, approval) where bot.map { $0.owner != nil || approval.botQuestion != nil } == true:
+                // Asked under the conversation.
+                break
             case let .approval(blockId, approval):
                 rows.append(TranscriptItem(
                     id: "a:\(turn.id):\(blockId)",
@@ -317,7 +353,7 @@ public final class TranscriptBuilder {
             }
         }
 
-        let answer = running ? nil : lastAnswerText(turn)
+        let answer = running || planning ? nil : lastAnswerText(turn)
         let showsEnding: Bool = {
             switch turn.state {
             // Its line of work says how it is.
@@ -335,6 +371,12 @@ public final class TranscriptBuilder {
                 topSpacing: spacing(.block),
                 kind: .turnEnding(turn: turn, last: last, queueStopped: queueStopped, agentName: agentName, answerText: answer)
             ))
+        }
+
+        if let bot, let place {
+            if !running, !turn.keysUsed.isEmpty { add(.keys) }
+            if !planning, !turn.botItems.isEmpty || !turn.handed.isEmpty { add(.shown) }
+            if bot.follows(turn, place) { add(.after) }
         }
 
         for (i, note) in (turn.asked ?? []).enumerated() {

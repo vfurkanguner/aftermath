@@ -151,6 +151,8 @@ public struct TurnView: Codable, Equatable, Sendable, Identifiable {
     /// Other chats' questions about this one, answered while this turn was its last; nil when none
     /// (optional, so a copy saved before it still reads).
     public var asked: [PeerAskedNote]?
+    /// What set a bot off, when nobody wrote.
+    public var cause: BotCause?
 
     public var id: String { turnId }
 
@@ -188,10 +190,11 @@ public struct ThreadView: Codable, Equatable, Sendable {
         guard !rewound.contains(e.turnId) else { return }
         let t = turnIndex(e.turnId)
         switch e.body {
-        case let .userMessage(text, attachments):
+        case let .userMessage(text, attachments, cause):
             turns[t].userText = text
             turns[t].userActor = e.actor
             turns[t].userAttachments = attachments
+            turns[t].cause = cause
             if turns[t].startedAt == nil { turns[t].startedAt = e.at.flatMap(ThreadList.date) }
         case .turnStarted:
             turns[t].startedAt = e.at.flatMap(ThreadList.date) ?? turns[t].startedAt
@@ -475,6 +478,7 @@ public extension TurnView {
                 if let step = Self.step(segment) { add(step) }
             case let .part(part, index):
                 switch part {
+                case let .tool(t) where t.isShownElsewhere: break
                 case let .text(_, text, _):
                     if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.text(id: index, text)) }
                 case let .approval(a) where waits(a): out.append(.approval(id: index, a))

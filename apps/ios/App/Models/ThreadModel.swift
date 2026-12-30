@@ -202,6 +202,8 @@ final class ThreadModel {
     /// The composer's text.
     var draft = ""
     let tray = AttachmentTray()
+    /// What is asked of the bot whose conversation this is.
+    let bot = BotAsker()
     private(set) var sending = false
     /// The last steering failure, shown over the composer until the next action.
     private(set) var actionError: String?

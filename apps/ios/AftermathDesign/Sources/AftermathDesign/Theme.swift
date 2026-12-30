@@ -258,6 +258,21 @@ public enum Theme {
         public static let composerFade: CGFloat = 22
         /// The composer pill's insets (Calm `.cmp`: 12 top, 16 leading, 8 bottom and trailing).
         public static let composerInsets = EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 8)
+        /// A bot's figure: in the header, in the list and where it asks, as a choice, on the new bot
+        /// screen, where it is changed, and where it is picked.
+        public static let botHeader: CGFloat = 34
+        public static let botChoice: CGFloat = 34
+        public static let botHeroSide: CGFloat = 48
+        public static let botHero: CGFloat = 76
+        public static let botEdit: CGFloat = 96
+        public static let botLook: CGFloat = 112
+        /// Someone's round over their message, a colour to pick, the line around what is picked.
+        public static let face: CGFloat = 22
+        public static let botDot: CGFloat = 24
+        public static let pickedLine: CGFloat = 2
+        /// A bot's row in the list, and the most a card under its conversation takes.
+        public static let botRow: CGFloat = 68
+        public static let askCard: CGFloat = 420
         /// The composer's room at the screen's sides (Calm `.composer`: 10).
         public static let composerSide: CGFloat = 12
     }
@@ -355,6 +370,16 @@ public enum Theme {
     }
 
     // MARK: helpers
+
+    /// A bot's own colour (`BotFigures`), the same in the light and the dark.
+    public static func paint(_ rgb: UInt32) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
+    }
+
+    /// The line inside a bot's square.
+    public static let figureEdge = Color(.sRGB, white: 1, opacity: 0.09)
+    /// How much of a bot's colour a day of the month takes, by how busy it was.
+    public static let dayTones: [Double] = [0, 0.45, 0.7, 1, 1]
 
     static func dynamic(_ key: KeyPath<Palette, RGB>) -> Color { resolve { $0[keyPath: key] } }
 

@@ -129,7 +129,7 @@ public enum ThreadList {
         var visible: [ThreadSummary] = []
         for entry in workspace.projects {
             projects[entry.project.id] = entry.project
-            visible += entry.threads.filter { !$0.hidden }
+            visible += entry.threads.filter { !$0.hidden && $0.bot == nil }
         }
         let ids = Set(visible.map(\.id))
         var under: [String: [ThreadSummary]] = [:]

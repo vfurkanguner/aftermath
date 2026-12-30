@@ -107,7 +107,16 @@ final class HostModel: Identifiable {
         tasks.append(Task { [weak self] in
             await conn.followChatPrefs { prefs in await MainActor.run { self?.suggestNext = prefs.suggestNext } }
         })
+        tasks.append(Task { [weak self] in
+            await conn.followBots { all in await MainActor.run { self?.bots = all } }
+        })
     }
+
+    /// Its bots, or those shared with this person; nil: it has none to give.
+    private(set) var bots: [Bot]?
+    /// Someone no bot is shared with has the threads only.
+    var hasBots: Bool { bots.map { !$0.isEmpty || paired.owner } ?? false }
+    func bot(of threadId: String) -> Bot? { bots?.first { $0.threadId == threadId } }
 
     /// The host's Settings › Chat "Suggest next message" (AFT-539): on until the host says otherwise,
     /// as the desktop composer reads it.
@@ -317,7 +326,8 @@ final class HostModel: Identifiable {
             for thread in entry.threads {
                 byThread[thread.id] = thread
                 guard !thread.hidden else { continue }
-                if thread.status == .awaitingApproval { waiting += 1 }
+                // A shared bot waits for its owner, not for this person.
+                if thread.status == .awaitingApproval, thread.bot == nil || paired.owner { waiting += 1 }
                 if thread.status == .running { running += 1 }
             }
         }

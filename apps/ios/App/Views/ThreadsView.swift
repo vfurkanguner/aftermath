@@ -49,6 +49,9 @@ struct ThreadsView: View {
     @State private var lastMove: Task<Void, Never>?
     @FocusState private var searching: Bool
     @AppStorage("ThreadListOptions") private var saved = ""
+    /// The bots show in place of the threads.
+    @AppStorage("ThreadListBots") private var choseBots = false
+    @State private var newBot = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var options: ThreadListOptions {
@@ -68,15 +71,21 @@ struct ThreadsView: View {
         return o
     }
 
-    private var searchOpen: Bool { searching || !query.isEmpty }
+    private var searchOpen: Bool { !onBots && (searching || !query.isEmpty) }
     private var stale: Bool { host.reach != .ready }
+    private var onBots: Bool { choseBots && host.hasBots }
 
     var body: some View {
         let items = items(Date())
         List {
             Group {
                 header.background { ThreadDropProbe(drag: drag) }
-                if host.workspace == nil || host.nodes.isEmpty {
+                if onBots {
+                    ForEach(host.bots ?? []) { bot in
+                        BotRow(bot: bot, thread: host.thread(bot.threadId)) { opened = OpenedThread(hostId: host.id, threadId: bot.threadId) }
+                    }
+                    .opacity(stale ? Theme.dimmedOpacity : 1)
+                } else if host.workspace == nil || host.nodes.isEmpty {
                     EmptyView()
                 } else if items.isEmpty {
                     nothing
@@ -114,6 +123,9 @@ struct ThreadsView: View {
         .fullScreenCover(item: $newChat) { target in
             NewChatSheet(hosts: [host], host: host, projectId: target.projectId) { opened = $0 }
         }
+        .fullScreenCover(isPresented: $newBot) {
+            NewBotView(host: host) { opened = OpenedThread(hostId: host.id, threadId: $0) }
+        }
         .sheet(isPresented: $viewing) {
             ThreadsViewSheet(host: host, options: shownOptions, change: set)
         }
@@ -137,15 +149,22 @@ struct ThreadsView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !searchOpen {
-                ScreenHeader("Threads") {
+                ScreenHeader("Threads", other: host.hasBots ? "Bots" : nil, onOther: onBots, mark: botsNeedYou) { choseBots = $0 } trailing: {
                     MacPicker(host: host, identifier: "chats-mac-picker")
-                    if host.offersNewChat {
+                    if onBots {
+                        if host.paired.owner {
+                            CircleButton(.add, label: "New bot", filled: true, side: Theme.Size.chip) { newBot = true }
+                                .accessibilityIdentifier("new-bot-button")
+                        }
+                    } else if host.offersNewChat {
                         CircleButton(.add, label: "New thread", filled: true, side: Theme.Size.chip) { startThread() }
                             .accessibilityIdentifier("new-chat-button")
                     }
                 }
             }
-            if host.workspace != nil, !host.nodes.isEmpty {
+            if onBots {
+                ReachNotice(host: host)
+            } else if host.workspace != nil, !host.nodes.isEmpty {
                 HStack(spacing: Theme.Space.s2 + Theme.Space.s0_5) {
                     SearchField(text: $query, prompt: "Search", focused: $searching)
                     if searchOpen {
@@ -178,6 +197,8 @@ struct ThreadsView: View {
         .themeAnimation(value: searchOpen)
         .themeAnimation(value: host.reach)
     }
+
+    private var botsNeedYou: Bool { (host.bots ?? []).contains { $0.line(host.thread($0.threadId)).state == .needsYou } }
 
     // MARK: rows
 
@@ -567,7 +588,13 @@ struct ThreadsView: View {
 
     /// The Mac has no threads, or no list was ever read from it.
     @ViewBuilder private var blank: some View {
-        if host.workspace != nil {
+        if onBots {
+            if host.bots?.isEmpty == true {
+                EmptyState(.icon(.agent), title: "No bots yet", message: "Give one a job.") {
+                    EmptyStateActions(primary: "New bot", primaryIdentifier: "bots-new", onPrimary: { newBot = true })
+                }
+            }
+        } else if host.workspace != nil {
             if host.nodes.isEmpty {
                 EmptyState(.shape(.needsYou), title: "No threads yet") {
                     if host.offersNewChat {

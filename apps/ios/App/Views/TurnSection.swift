@@ -716,6 +716,8 @@ struct BubbleText: View {
 /// The owner's message, on the right.
 struct UserBubble: View {
     let turn: AftermathKit.TurnView
+    /// Under it, who wrote it when that is not the owner.
+    var named = true
 
     var body: some View {
         TrailingFraction {
@@ -724,7 +726,7 @@ struct UserBubble: View {
                 ForEach(turn.userAttachments, id: \.id) { a in
                     if a.kind == "image" { AttachmentImage(attachment: a) } else { AttachmentFileRow(attachment: a) }
                 }
-                if let actor = turn.userActor {
+                if named, let actor = turn.userActor {
                     Text(actor.name).messageFont(.meta).foregroundStyle(Theme.textTertiary)
                 }
             }

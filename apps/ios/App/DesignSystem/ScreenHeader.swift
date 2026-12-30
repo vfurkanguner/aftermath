@@ -5,11 +5,26 @@ import SwiftUI
 /// a Mac or a project) and the white plus that makes something new.
 struct ScreenHeader<Trailing: View>: View {
     let title: String
+    /// A second list beside the first ("Bots"), whether it is the one shown, and whether something in it
+    /// needs a look meanwhile.
+    var other: String?
+    var onOther = false
+    var mark = false
+    var choose: (Bool) -> Void = { _ in }
     let trailing: Trailing
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.title = title
+        self.trailing = trailing()
+    }
+
+    init(_ title: String, other: String?, onOther: Bool, mark: Bool, choose: @escaping (Bool) -> Void, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.other = other
+        self.onOther = onOther
+        self.mark = mark
+        self.choose = choose
         self.trailing = trailing()
     }
 
@@ -37,7 +52,37 @@ struct ScreenHeader<Trailing: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var name: some View {
+    @ViewBuilder private var name: some View {
+        if let other {
+            HStack(spacing: Theme.Space.s3) {
+                tab(title, on: !onOther) { choose(false) }
+                tab(other, on: onOther) { choose(true) }
+                    .overlay(alignment: .topTrailing) {
+                        if mark, !onOther { StateShape(.needsYou, size: Theme.Size.dot).offset(x: Theme.Space.s2) }
+                    }
+                    .accessibilityValue(mark && !onOther ? "Needs you" : "")
+            }
+        } else {
+            heading
+        }
+    }
+
+    private func tab(_ words: String, on: Bool, pick: @escaping () -> Void) -> some View {
+        Button(action: pick) {
+            Text(words)
+                .font(Theme.Typeface.start)
+                .foregroundStyle(on ? Theme.text : Theme.iconMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(minHeight: Theme.Size.touch)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? [.isHeader, .isSelected] : [])
+        .accessibilityIdentifier("list-\(words)")
+    }
+
+    private var heading: some View {
         Text(title)
             .font(Theme.Typeface.largeTitle)
             .foregroundStyle(Theme.text)

@@ -211,6 +211,7 @@ public extension WorkRow {
 public extension ToolPart {
     /// One call in plain words: never a raw command or a tool's own name.
     var plain: String {
+        if let botWords { return botWords }
         let going = output == nil
         func about(_ now: String, _ done: String, _ verb: String, _ what: String) -> String {
             going ? "\(now) \(what)" : isError ? "Could not \(verb) \(what)" : "\(done) \(what)"
@@ -259,7 +260,7 @@ extension ToolPart {
         case "Edit", "MultiEdit", "NotebookEdit", "Write": return .edit
         case "Grep", "Glob": return .search
         case "WebSearch", "WebFetch": return .web
-        default: return name.hasPrefix("mcp__") && !name.hasPrefix("mcp__aftermath-consult__") ? .server : .other
+        default: return name.hasPrefix("mcp__") && !name.hasPrefix("mcp__aftermath-consult__") && botTool(name) == nil ? .server : .other
         }
     }
 

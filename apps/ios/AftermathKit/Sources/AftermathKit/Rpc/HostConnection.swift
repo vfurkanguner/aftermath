@@ -1001,6 +1001,33 @@ public extension HostConnection {
         }
     }
 
+    /// Its bots, or those shared with this person, on every connection. A Mac from before the bots refuses: it has none.
+    nonisolated func followBots(apply: @escaping @Sendable ([Bot]) async -> Void) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchBots) {
+                    if let last = batch.last { await apply(Bot.all(last)) }
+                }
+            } catch {}
+        }
+    }
+
+    /// The owner's keys while a screen shows them.
+    nonisolated func followKeys(apply: @escaping @Sendable ([BotKey]) async -> Void) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchVaultKeys) {
+                    if let last = batch.last { await apply(BotKey.all(last)) }
+                }
+            } catch {}
+        }
+    }
+
+    @discardableResult
+    func bot(_ id: String, _ what: BotCall) async throws -> JSONValue? { try await connectedClient().bot(id, what) }
+
     /// Follows the workspace: each snapshot as it comes, on every connection.
     nonisolated func followWorkspace(apply: @escaping @Sendable (Workspace) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
         for await client in clients() {

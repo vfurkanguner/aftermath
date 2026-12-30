@@ -9,6 +9,8 @@ struct ComposerBar: View {
     let model: ThreadModel
     let options: NewChatOptions?
     let projectName: String?
+    /// Whose conversation it is, when a bot's.
+    var bot: Bot?
     /// Voice mode or the camera covers the thread (it stays followed meanwhile).
     @Binding var covered: Bool
     @FocusState private var focused: Bool
@@ -40,6 +42,16 @@ struct ComposerBar: View {
         guard empty, host.suggestNext else { return nil }
         if model.turnRunning || summary?.status == .running { return nil }
         return model.suggestedPrompt
+    }
+
+    /// In these steps of a bot's set-up the words are its name, or what it should do differently.
+    private var step: (hint: String, call: (String) -> BotCall)? {
+        guard let bot, bot.owner == nil, !model.turnRunning else { return nil }
+        switch bot.step {
+        case .name: return ("Or type a name", { .name($0) })
+        case .tried: return ("Or tell me what to change", { .tell($0) })
+        default: return nil
+        }
     }
 
     var empty: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.tray.items.isEmpty }
@@ -111,6 +123,8 @@ struct ComposerBar: View {
         }
         // The field went away: nothing is heard that can't be seen.
         .onChange(of: model.writingInCard) { _, writing in if writing { dictation.done() } }
+        // "Custom": its name is typed here.
+        .onChange(of: model.bot.naming) { focused = true }
         .onDisappear { dictation.done() }
     }
 
@@ -199,7 +213,7 @@ struct ComposerBar: View {
                         .padding(.horizontal, Theme.Space.s4)
                         .padding(.vertical, Theme.Space.s2)
                 }
-                MessageField(placeholder: dictation.on ? "Listening" : queues ? "Queue a message" : "Message \(agent.shortName)", text: draft, focused: $focused, finder: dictation.field)
+                MessageField(placeholder: dictation.on ? "Listening" : step?.hint ?? (queues ? "Queue a message" : "Message \(bot?.title ?? agent.shortName)"), text: draft, focused: $focused, finder: dictation.field)
                 if let listener = dictation.listener {
                     DictationRow(listener: listener, startedAt: dictation.startedAt, sendLabel: queues ? "Queue" : "Send", canSend: sendable) {
                         dictation.cancel()
@@ -212,12 +226,12 @@ struct ComposerBar: View {
                     }
                 } else {
                     HStack(spacing: Theme.Space.s1) {
-                        AttachMenu(to: model.tray, covered: $covered)
-                        if let mode = agent.mode {
+                        if step == nil { AttachMenu(to: model.tray, covered: $covered) }
+                        if step == nil, let mode = agent.mode {
                             ModeButton(mode: mode, open: agent.canChange && host.isConnected ? { sheet = .mode } : nil)
                         }
                         Spacer(minLength: Theme.Space.s1)
-                        if let name = agent.model {
+                        if step == nil, let name = agent.model {
                             let open: (() -> Void)? = host.paired.owner && host.isConnected && options != nil ? { sheet = .model } : nil
                             ModelButton(agent: summary?.agent, model: name, effort: agent.effort, open: open)
                         }
@@ -234,7 +248,7 @@ struct ComposerBar: View {
         }
     }
 
-    private var sendable: Bool { !empty && !model.sending && model.tray.preparing == 0 && canSend }
+    private var sendable: Bool { !empty && !model.sending && model.tray.preparing == 0 && canSend && (step == nil || host.isConnected && !model.bot.busy) }
 
     /// One round button: Stop while a turn runs and nothing is written, Send or Queue once something
     /// is, and voice mode when the thread is idle and the field empty.
@@ -243,14 +257,14 @@ struct ComposerBar: View {
             RoundAction(icon: .stop, label: "Stop", destructive: true) { model.stopTurn(on: host.connection) }
                 .disabled(model.stopping || !host.isConnected)
                 .accessibilityIdentifier("composer-stop")
-        } else if empty, !queues, !model.sending, host.isConnected, VoiceSupport.available {
+        } else if empty, !queues, !model.sending, host.isConnected, VoiceSupport.available, step == nil {
             RoundAction(icon: .waveform, label: "Voice") {
                 covered = true
                 voice = true
             }
             .accessibilityIdentifier("composer-voice")
         } else {
-            RoundAction(icon: .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) { send() }
+            RoundAction(icon: .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending || step != nil && model.bot.busy) { send() }
                 .disabled(!sendable)
                 .accessibilityIdentifier("composer-send")
         }
@@ -262,7 +276,10 @@ struct ComposerBar: View {
     }
 
     private func send() {
-        if host.isConnected {
+        if let bot, let step {
+            let text = model.draft
+            model.bot.ask(bot, step.call(text), on: host) { if model.draft == text { model.draft = "" } }
+        } else if host.isConnected {
             model.send(on: host.connection, summary: summary)
         } else {
             host.outbox.add(model.draft.trimmingCharacters(in: .whitespacesAndNewlines), threadId: model.threadId)

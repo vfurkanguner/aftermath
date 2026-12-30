@@ -50,6 +50,9 @@ public enum IconName: String, CaseIterable, Sendable {
     /// The iPhone redesign: Pinned, the filter, a suggested next message, the text size, Archive.
     case thread, asleep, group, calendar, share
     case pin, unpin, filter, suggestion, textSize, archive
+    /// Bots: what starts one, what it shows, asks and uses (the desktop's names where it has them).
+    case github, pullRequest, slack, webhook, play, key, bug, tip, shapeNote, tag, usage, hide
+    case people, starts, palm, uses
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -161,6 +164,22 @@ public enum IconName: String, CaseIterable, Sendable {
         case .suggestion: return .arrowElbowDownRight
         case .textSize: return .textAa
         case .archive: return .archive
+        case .github: return .githubLogo
+        case .pullRequest: return .gitPullRequest
+        case .slack: return .slackLogo
+        case .webhook: return .webhooksLogo
+        case .play: return .play
+        case .key: return .key
+        case .bug: return .bug
+        case .tip: return .lightbulb
+        case .shapeNote: return .note
+        case .tag: return .tag
+        case .usage: return .chartBar
+        case .hide: return .eyeSlash
+        case .people: return .usersThree
+        case .starts: return .lightning
+        case .palm: return .handPalm
+        case .uses: return .plugs
         }
     }
 }

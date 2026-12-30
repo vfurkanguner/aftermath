@@ -24,6 +24,8 @@ struct TranscriptCollectionView: UIViewRepresentable {
     let error: String?
     let queueStopped: Bool
     let agentName: String
+    /// Whose conversation it is, when a bot's.
+    let bot: Bot?
     let children: [ThreadNode]
     let waiting: [WaitingMessage]
     let dictating: Bool
@@ -349,7 +351,8 @@ extension TranscriptCollectionView {
                 let items = builder.build(
                     turns: parent.turns,
                     queueStopped: parent.queueStopped,
-                    agentName: parent.agentName
+                    agentName: parent.agentName,
+                    bot: parent.bot
                 )
                 out.reserveCapacity(items.count + parent.waiting.count + 4)
                 for item in items {
@@ -512,9 +515,9 @@ extension TranscriptCollectionView {
                     return AnyView(WaitingBubble(message: message, hostName: hostName, editable: editable) { editWaiting(message) })
                 case let .item(item):
                     switch item.kind {
-                    case .userBubble:
+                    case let .userBubble(_, _, actor):
                         if let turn = parent.turns.first(where: { $0.id == item.turnId }) {
-                            return AnyView(UserBubble(turn: turn))
+                            return AnyView(UserBubble(turn: turn, named: actor != nil))
                         }
                         return AnyView(EmptyView())
                     case let .prose(blocks, streaming):
@@ -561,6 +564,8 @@ extension TranscriptCollectionView {
                         )
                     case let .peerAsked(asked, title):
                         return AnyView(PeerAskedRow(asked: asked, title: title, open: foldBinding(id)) { openChild(asked.threadId) })
+                    case let .bot(row, bot, turn, place):
+                        return AnyView(BotTranscriptRow(row: row, bot: bot, turn: turn, place: place, open: openChild).id(id))
                     case let .turnEnding(turn, last, queueStopped, agentName, answerText):
                         return AnyView(
                             TurnEndingView(

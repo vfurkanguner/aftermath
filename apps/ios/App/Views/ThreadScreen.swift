@@ -34,6 +34,7 @@ struct ThreadScreen: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var openedChild: OpenedThread?
+    @State private var editing = false
     /// The tab it was opened in.
     @State private var home = AppTab.chats
     /// Goes with the screen, however it closes.
@@ -53,6 +54,7 @@ struct ThreadScreen: View {
     }
 
     private var summary: ThreadSummary? { host.thread(threadId) }
+    private var bot: Bot? { host.bot(of: threadId) }
 
     var body: some View {
         let hideChrome = chromeHidden && !finding && !model.dictating && !model.writingInCard
@@ -97,7 +99,7 @@ struct ThreadScreen: View {
                                 .padding(.bottom, Theme.Space.s2)
                         }
                     }
-                    ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, covered: $covered)
+                    bottom
                         .onGeometryChange(for: CGFloat.self) { proxy in
                             proxy.size.height
                         } action: { newHeight in
@@ -133,6 +135,22 @@ struct ThreadScreen: View {
         .navigationDestination(item: $openedChild) { o in
             ThreadScreen(host: host, threadId: o.threadId).hidesTabBar()
         }
+        .navigationDestination(isPresented: $editing) {
+            if let bot { BotEditView(host: host, botId: bot.id).hidesTabBar() }
+        }
+        .sheet(item: Binding(get: { model.bot.sheet }, set: { model.bot.sheet = $0 })) { which in
+            FittedSheet {
+                SheetHeader(which == .starts ? "Starts" : "Asks first", identifier: "bot-sheet-close") { model.bot.sheet = nil }
+                Group {
+                    if let bot, which == .starts { BotWishes(bot: bot, host: host, asker: model.bot) }
+                    if let bot, which == .asks { BotAsksRows(bot: bot, host: host, asker: model.bot, fill: Theme.hover) }
+                }
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.vertical, Theme.Space.s3)
+            }
+        }
+        .onChange(of: model.bot.failure) { _, why in if let why { toast = why } }
+        .onChange(of: bot?.step) { if atBottom { issueScroll(.bottom(animated: true)) } }
         .onAppear {
             home = app.tab
             closing.then = { [model, host] in model.leave(host) }
@@ -147,13 +165,63 @@ struct ThreadScreen: View {
             guard !covered else { return }
             model.stop()
             // Under another thread, or behind another tab, it is still open: its files stay.
-            if openedChild == nil, app.tab == home { model.leave(host) }
+            if openedChild == nil, !editing, app.tab == home { model.leave(host) }
         }
     }
 
     // MARK: header
 
-    private var header: some View {
+    /// Under the conversation: the composer, or what a bot waits for in its place.
+    private var bottom: some View {
+        VStack(spacing: 0) {
+            let approval = bot == nil ? nil : model.view.turns.last?.pendingApprovals.first
+            if let bot, let approval, bot.owner != nil {
+                BotWaits(host: host, model: model, bot: bot, needs: approval.botQuestion?.needs ?? "This")
+            } else if let bot, let approval, let question = approval.botQuestion {
+                BotPermission(host: host, model: model, bot: bot, approval: approval, question: question).id(approval.requestId)
+            } else {
+                if let bot, bot.owner == nil, approval == nil {
+                    // A key typed for one address is never kept for another.
+                    BotWants(host: host, model: model, bot: bot).id(bot.keyWish.map { "\($0.host) \($0.name)" })
+                }
+                ComposerBar(host: host, model: model, options: options.options, projectName: host.project(for: summary?.projectId)?.name, bot: bot, covered: $covered)
+            }
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        if let bot { botHeader(bot) } else { threadHeader }
+    }
+
+    private func botHeader(_ bot: Bot) -> some View {
+        HStack(spacing: Theme.Space.s3) {
+            CircleButton(.chevronLeft, label: "Back") { dismiss() }
+                .accessibilityIdentifier("thread-back")
+            HStack(spacing: Theme.Space.s3) {
+                BotAvatar(look: bot.look, side: Theme.Size.botHeader, grey: bot.grey)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(bot.title).font(Theme.Typeface.title).foregroundStyle(Theme.text)
+                    if !bot.under.isEmpty { Text(bot.under).font(Theme.Typeface.base).foregroundStyle(Theme.textTertiary) }
+                }
+                .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("thread-title")
+            if bot.owner == nil, bot.isSetUp {
+                CircleButton(.more, label: "Edit \(bot.title)") { editing = true }
+                    .accessibilityIdentifier("bot-edit")
+            } else {
+                // The name stays in the middle.
+                Color.clear.frame(width: Theme.Size.touch, height: Theme.Size.touch)
+            }
+        }
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.vertical, Theme.Space.s1_5)
+    }
+
+    private var threadHeader: some View {
         HStack(spacing: Theme.Space.s3) {
             CircleButton(.chevronLeft, label: "Back") { dismiss() }
                 .accessibilityIdentifier("thread-back")
@@ -251,6 +319,7 @@ struct ThreadScreen: View {
             error: model.error,
             queueStopped: queueStopped,
             agentName: agent,
+            bot: bot,
             children: children,
             waiting: waiting,
             dictating: model.dictating,

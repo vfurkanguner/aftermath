@@ -41,10 +41,12 @@ public enum RpcTag {
     public static let setThreadEffort = "SetThreadEffort"
     public static let renameThread = "RenameThread"
     public static let undoTurn = "UndoTurn"
+    public static let watchBots = "WatchBots"
+    public static let watchVaultKeys = "WatchVaultKeys"
 
     /// What the app asks every host by itself while it is open (`BACKGROUND_CALL` on the host): no
     /// sign that someone uses that one, so a cloud host still goes to sleep. An open chat is one.
-    static let ambient: Set<String> = [getHostInfo, getHostRoutes, watchWorkspace, watchBoard, watchSettings, registerPush, getPushPrefs, getNewChatOptions, setLiveActivity, readGlance]
+    static let ambient: Set<String> = [getHostInfo, getHostRoutes, watchWorkspace, watchBoard, watchSettings, watchBots, registerPush, getPushPrefs, getNewChatOptions, setLiveActivity, readGlance]
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
@@ -241,9 +243,13 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let triage: ThreadTriage?
     /// Its own worktree; nil when it works in the project's folder.
     public let worktree: ThreadWorktree?
+    /// The bot whose one conversation this is: it is listed with the bots.
+    public let bot: String?
+    /// What a bot's conversation waits with.
+    public let waiting: ThreadWaiting?
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, position, parentThreadId, hidden, card, queue, queuePaused, subagents, backgroundJobs, lastTurnErrored, triage, worktree
+        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, position, parentThreadId, hidden, card, queue, queuePaused, subagents, backgroundJobs, lastTurnErrored, triage, worktree, bot, waiting
     }
 
     public init(from decoder: Decoder) throws {
@@ -272,9 +278,13 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         lastTurnErrored = (try? c.decodeIfPresent(Bool.self, forKey: .lastTurnErrored)) ?? false
         triage = try? c.decodeIfPresent(ThreadTriage.self, forKey: .triage)
         worktree = try? c.decodeIfPresent(ThreadWorktree.self, forKey: .worktree)
+        bot = try? c.decodeIfPresent(String.self, forKey: .bot)
+        waiting = try? c.decodeIfPresent(ThreadWaiting.self, forKey: .waiting)
     }
 
-    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, position: Int? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = [], parentThreadId: String? = nil, lastTurnErrored: Bool = false, triage: ThreadTriage? = nil) {
+    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, position: Int? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = [], parentThreadId: String? = nil, lastTurnErrored: Bool = false, triage: ThreadTriage? = nil, bot: String? = nil, waiting: ThreadWaiting? = nil) {
+        self.bot = bot
+        self.waiting = waiting
         self.lastTurnErrored = lastTurnErrored
         self.triage = triage
         worktree = nil
@@ -298,6 +308,17 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         self.parentThreadId = parentThreadId
         self.hidden = hidden
         card = nil
+    }
+}
+
+/// What a conversation asks, in a few words; `by`: someone a bot is shared with wants it.
+public struct ThreadWaiting: Codable, Equatable, Sendable {
+    public let text: String
+    public let by: String?
+
+    public init(text: String, by: String?) {
+        self.text = text
+        self.by = by
     }
 }
 
@@ -344,7 +365,7 @@ public struct ThreadSection: Equatable, Sendable, Identifiable {
 public extension Workspace {
     var sections: [ThreadSection] {
         projects.compactMap { entry in
-            let visible = entry.threads.filter { !$0.hidden }
+            let visible = entry.threads.filter { !$0.hidden && $0.bot == nil }
             guard !visible.isEmpty else { return nil }
             let sorted = visible.enumerated().sorted { a, b in
                 let wa = a.element.status == .awaitingApproval, wb = b.element.status == .awaitingApproval
@@ -423,7 +444,8 @@ public enum AllowAlways: Codable, Equatable, Sendable {
 
 /// A thread event's body. Unknown types are `.unknown(type)`, folded as nothing.
 public enum EventBody: Equatable, Sendable {
-    case userMessage(text: String, attachments: [AttachmentRef])
+    /// `cause`: what set a bot off, when nobody wrote.
+    case userMessage(text: String, attachments: [AttachmentRef], cause: BotCause? = nil)
     case turnStarted
     case session(sessionId: String)
     case textDelta(partId: String, text: String, parent: String?)
@@ -552,7 +574,7 @@ extension EventBody {
                 guard case let .array(items)? = b["attachments"] else { return [] }
                 return items.compactMap { try? $0.decode(AttachmentRef.self) }
             }()
-            return .userMessage(text: text, attachments: attachments)
+            return .userMessage(text: text, attachments: attachments, cause: BotCause(b["cause"]))
         case "turn-started": return .turnStarted
         case "session":
             guard let id = s("sessionId") else { break }
