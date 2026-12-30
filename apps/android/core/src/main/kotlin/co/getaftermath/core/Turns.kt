@@ -16,7 +16,7 @@ enum class TurnState { RUNNING, COMPLETED, FAILED, INTERRUPTED }
 
 sealed interface Part {
     data class Text(val id: String, val text: String, val parent: String?, val thought: Boolean) : Part
-    data class Tool(val id: String, val name: String, val input: JsonObject, val output: String?, val isError: Boolean, val parent: String?) : Part
+    data class Tool(val id: String, val name: String, val input: JsonObject, val output: String?, val isError: Boolean, val parent: String?, val startedAt: Instant? = null, val endedAt: Instant? = null) : Part
     data class Approval(
         val requestId: String,
         val toolName: String,
@@ -59,13 +59,19 @@ sealed interface Block {
     data class Note(val text: String) : Block
 }
 
-/** While it runs, work folds between the words around it; once it ended, all of it folds over the last words. */
+/** While it runs, all its work is one line under its words; once it ended, that line is over the last of them. */
 fun Turn.blocks(): List<Block> {
     val calls = parts.filterIsInstance<Part.Tool>().mapTo(HashSet()) { it.id }
+    val running = state == TurnState.RUNNING
     val out = ArrayList<Block>()
+    val live = ArrayList<Part>()
     fun work(p: Part) {
         val last = out.lastOrNull()
-        if (last is Block.Work) out[out.size - 1] = Block.Work(last.steps + p) else out += Block.Work(listOf(p))
+        when {
+            running -> live += p
+            last is Block.Work -> out[out.size - 1] = Block.Work(last.steps + p)
+            else -> out += Block.Work(listOf(p))
+        }
     }
     for (p in parts) when (p) {
         is Part.Text -> if (p.text.isNotBlank()) if (p.thought || p.parent in calls) work(p) else out += Block.Words(p.text.trim())
@@ -74,7 +80,8 @@ fun Turn.blocks(): List<Block> {
         is Part.Approval -> if (waits(p)) out += Block.Ask(p) else work(p)
         is Part.Notice -> out += Block.Note(p.text)
     }
-    if (state == TurnState.RUNNING || out.none { it is Block.Work }) return out
+    if (running) return out + Block.Work(live)
+    if (out.none { it is Block.Work }) return out
     val last = out.indexOfLast { it is Block.Words }
     if (last < 0) return out
     var answer = last
@@ -135,10 +142,10 @@ class ThreadView private constructor(val lastSeq: Long, val turns: List<Turn>, p
             if (i < 0) copy(parts = parts + Part.Text(id, more, b.str("parentToolCallId"), thought))
             else replace(i, (parts[i] as Part.Text).let { it.copy(text = it.text + more) })
         }
-        "tool-call" -> copy(parts = parts + Part.Tool(b.str("toolCallId").orEmpty(), b.str("name").orEmpty(), b["input"].obj() ?: JsonObject(emptyMap()), null, false, b.str("parentToolCallId")))
+        "tool-call" -> copy(parts = parts + Part.Tool(b.str("toolCallId").orEmpty(), b.str("name").orEmpty(), b["input"].obj() ?: JsonObject(emptyMap()), null, false, b.str("parentToolCallId"), startedAt = at))
         "tool-result" -> {
             val i = parts.indexOfLast { it is Part.Tool && it.id == b.str("toolCallId") }
-            if (i < 0) this else replace(i, (parts[i] as Part.Tool).copy(output = b.str("output") ?: b["output"]?.toString().orEmpty(), isError = b.bool("isError") ?: false))
+            if (i < 0) this else replace(i, (parts[i] as Part.Tool).copy(output = b.str("output") ?: b["output"]?.toString().orEmpty(), isError = b.bool("isError") ?: false, endedAt = at))
         }
         "approval-request" -> copy(
             parts = parts + Part.Approval(
@@ -179,27 +186,12 @@ fun shortDuration(d: Duration): String {
     }
 }
 
-/** A step in plain words, and what it is about: "Ran" · `npm test`. */
+/** A step in plain words, and what it is about: "You allowed" · `npm test`. */
 fun Part.words(): Pair<String, String> = when (this) {
     is Part.Text -> (if (thought) "Thought" else "Said") to text.trim()
     is Part.Notice -> "" to text
     is Part.Approval -> (if (decision?.startsWith("approve") == true) "You allowed" else "You didn't allow") to about(toolName, input)
-    is Part.Tool -> {
-        val running = output == null
-        val verb = when (name) {
-            "Bash" -> if (running) "Running" else "Ran"
-            "Read" -> if (running) "Reading" else "Read"
-            "Edit", "MultiEdit", "NotebookEdit" -> if (running) "Editing" else "Edited"
-            "Write" -> if (running) "Writing" else "Wrote"
-            "Grep", "Glob" -> if (running) "Searching for" else "Searched for"
-            "WebSearch" -> if (running) "Searching the web for" else "Searched the web for"
-            "WebFetch" -> if (running) "Opening" else "Opened"
-            "Agent", "Task" -> if (running) "Asking an agent" else "Asked an agent"
-            "TodoWrite" -> "Updated the plan"
-            else -> if (running) "Using" else "Used"
-        }
-        verb to if (name == "TodoWrite") "" else about(name, input)
-    }
+    is Part.Tool -> plain() to ""
 }
 
 /** What a tool call is about: its command, file, search or address; else the tool's own name. */

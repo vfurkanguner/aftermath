@@ -23,23 +23,44 @@ class TurnsTest {
         assertEquals(listOf("a.png"), turn.attachments)
         val live = turn.blocks()
         assertEquals("Looking.", assertIs<Block.Words>(live[0]).text)
-        assertEquals(listOf("Ran" to "ls", "Running" to "npm test"), assertIs<Block.Work>(live[1]).steps.map { it.words() })
+        assertEquals(listOf("Looked through the files", "Running the checks"), assertIs<Block.Work>(live[1]).steps.rows(true).map { it.label })
+        assertEquals("Running the checks", turn.now())
         v = v.fold(listOf(result("2"), words("q", "Done."), event("t1", """{"type":"usage","durationMs":72000}"""), event("t1", """{"type":"turn-completed"}""")))
         val done = v.turns.single().blocks()
         assertEquals(2, done.size)
-        assertEquals(listOf("Said", "Ran", "Ran"), assertIs<Block.Work>(done[0]).steps.map { it.words().first })
+        assertEquals(listOf("Said one more thing", "Looked through the files", "Ran the checks"), assertIs<Block.Work>(done[0]).steps.rows(false).map { it.label })
         assertEquals("Done.", assertIs<Block.Words>(done[1]).text)
         assertEquals("1m 12s", shortDuration(v.turns.single().worked!!))
     }
 
     @Test fun `an approval waits, then joins the work`() {
         var v = ThreadView().fold(start + bash("1", "rm x") + event("t1", """{"type":"approval-request","requestId":"r","toolName":"Bash","input":{"command":"rm x"},"reason":"","allowAlways":true}"""))
-        val ask = assertIs<Block.Ask>(v.turns.single().blocks().single()).approval
+        val ask = assertIs<Block.Ask>(v.turns.single().blocks().first()).approval
         assertEquals("always", ask.remember)
         assertEquals(1, v.turns.single().pending.size)
+        assertEquals("Waiting for you", v.turns.single().now())
         v = v.fold(listOf(event("t1", """{"type":"approval-resolved","requestId":"r","decision":"deny"}""")))
         assertEquals("You didn't allow" to "rm x", assertIs<Block.Work>(v.turns.single().blocks().single()).steps.last().words())
         assertTrue(v.turns.single().pending.isEmpty())
+    }
+
+    @Test fun `each kind of work is one row, and the newest checks count`() {
+        fun call(id: String, name: String, input: String) = event("t1", """{"type":"tool-call","toolCallId":"$id","name":"$name","input":$input}""")
+        fun out(id: String, output: String, bad: Boolean = false) = event("t1", """{"type":"tool-result","toolCallId":"$id","output":"$output","isError":$bad}""")
+        var v = ThreadView().fold(
+            start + listOf(
+                call("1", "Read", """{"file_path":"/a/x.ts"}"""), out("1", "x"), bash("2", "./go.sh"), out("2", "ok"), call("3", "Read", """{"file_path":"/a/y.ts"}"""), out("3", "y"),
+                call("4", "Edit", """{"file_path":"/a/x.ts","old_string":"a\nb","new_string":"a\nc\nd"}"""), out("4", "ok"), bash("5", "cd /a && pnpm test"), out("5", "Tests 2 failed | 46 passed", true),
+            ),
+        )
+        fun rows() = v.turns.single().let { t -> (t.blocks().first { it is Block.Work } as Block.Work).steps.rows(t.state == TurnState.RUNNING) }
+        assertEquals(listOf("Read 2 files", "Ran a command", "Edited x.ts", "Ran the checks"), rows().map { it.label })
+        assertEquals(listOf(null, null, RowEnd("−1", added = 2), RowEnd("2 did not pass", bad = true)), rows().map { it.end(false) })
+        assertEquals("Fixing what the checks found", v.turns.single().now())
+        v = v.fold(listOf(bash("6", "pnpm test"), out("6", "Tests 48 passed"), call("7", "TodoWrite", """{"todos":[{"content":"Fix it","activeForm":"Fixing it","status":"in_progress"},{"content":"Ship it","status":"pending"}]}""")))
+        assertEquals("Fixing it" to "1 of 2", v.turns.single().let { it.now() to it.tasks().place() })
+        v = v.fold(listOf(words("z", "Done."), event("t1", """{"type":"turn-completed"}""")))
+        assertEquals(RowEnd("48 passed"), rows().last().end(true))
     }
 
     @Test fun `seen events are skipped and a rewind drops its turns`() {

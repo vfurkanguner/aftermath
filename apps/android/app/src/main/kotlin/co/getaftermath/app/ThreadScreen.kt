@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import co.getaftermath.core.Block
 import co.getaftermath.core.Link
 import co.getaftermath.core.Md
@@ -75,7 +79,18 @@ import co.getaftermath.core.Turn
 import co.getaftermath.core.TurnState
 import co.getaftermath.core.WorkState
 import co.getaftermath.core.answer
+import co.getaftermath.core.Task
+import co.getaftermath.core.WorkKind
+import co.getaftermath.core.WorkRow
 import co.getaftermath.core.blocks
+import co.getaftermath.core.end
+import co.getaftermath.core.label
+import co.getaftermath.core.now
+import co.getaftermath.core.place
+import co.getaftermath.core.plain
+import co.getaftermath.core.rows
+import co.getaftermath.core.tasks
+import co.getaftermath.core.words
 import co.getaftermath.core.isPlan
 import co.getaftermath.core.isQuestion
 import co.getaftermath.core.markdown
@@ -83,7 +98,6 @@ import co.getaftermath.core.pick
 import co.getaftermath.core.questions
 import co.getaftermath.core.shortDuration
 import co.getaftermath.core.str
-import co.getaftermath.core.words
 import co.getaftermath.core.write
 import kotlinx.coroutines.delay
 import java.time.Duration
@@ -176,18 +190,17 @@ private fun TurnView(turn: Turn) {
                 Text((listOf(turn.said.trim()).filter { it.isNotEmpty() } + turn.attachments).joinToString("\n"), Modifier.padding(start = 48.dp).widthIn(max = 480.dp).background(c.fill, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(horizontal = 16.dp, vertical = 11.dp), style = Type.body, color = c.text)
             }
         }
-        for ((i, b) in blocks.withIndex()) when (b) {
+        for (b in blocks) when (b) {
             is Block.Words -> Words(b.text)
-            is Block.Work -> Work(b.steps, turn, live = turn.state == TurnState.RUNNING && i == blocks.lastIndex)
+            is Block.Work -> Work(b.steps, turn)
             // The panel below asks it.
             is Block.Ask -> Unit
             is Block.Note -> Text(b.text, style = Type.small, color = c.text3)
         }
         when (turn.state) {
-            TurnState.RUNNING -> if (blocks.isEmpty() || blocks.last() is Block.Words) Line(Shape.WORKING, "Working")
             TurnState.FAILED -> Line(Shape.FAILED, turn.error?.ifBlank { null } ?: "It stopped with an error.")
             TurnState.INTERRUPTED -> Text("Stopped", style = Type.label, color = c.text3)
-            TurnState.COMPLETED -> Unit
+            TurnState.RUNNING, TurnState.COMPLETED -> Unit
         }
     }
 }
@@ -198,26 +211,96 @@ private fun Line(shape: Shape, text: String) = Row(horizontalArrangement = Arran
     Text(text, style = Type.label, color = colors.text2)
 }
 
-/** All the work between two answers, as one line; touched, its steps. */
+/** All the work of a turn, as one line; touched, a row for each kind of it. */
 @Composable
-private fun Work(steps: List<Part>, turn: Turn, live: Boolean) {
+private fun Work(steps: List<Part>, turn: Turn) {
     val c = colors
     var open by rememberSaveable(turn.id) { mutableStateOf(false) }
-    val done = turn.state != TurnState.RUNNING
+    val live = turn.state == TurnState.RUNNING
+    val tasks = remember(turn) { turn.tasks() }
+    val rows = remember(steps, live) { steps.rows(live) }
+    val opens = rows.isNotEmpty() || tasks.isNotEmpty()
+    if (!live && !opens) return
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (open) "Hide the steps" else "Show the steps") { open = !open }.padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            if (live) StateShape(Shape.WORKING)
-            val text = when {
-                done -> turn.worked?.let { "Worked for ${shortDuration(it)}" } ?: "Worked"
-                live -> steps.last().words().let { (verb, about) -> "$verb ${about.lineSequence().firstOrNull().orEmpty()}" }.trim()
-                else -> if (steps.size == 1) "1 step" else "${steps.size} steps"
-            }
-            Text(text, Modifier.weight(1f, fill = false), style = Type.label, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.clip(RoundedCornerShape(12.dp)).then(if (opens) Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide the steps" else "Show the steps") { open = !open } else Modifier).padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            val waits = turn.pending.isNotEmpty()
+            if (live) StateShape(if (waits) Shape.NEEDS_YOU else Shape.WORKING)
+            val text = if (live) turn.now() else turn.worked?.let { "Worked for ${shortDuration(it)}" } ?: "Worked"
+            Text(text, Modifier.weight(1f, fill = false), style = Type.label, color = if (live) c.text else c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (live && !waits && tasks.isNotEmpty()) Text("${tasks.place()} ·", style = Type.small, color = c.muted)
             if (live) turn.startedAt?.let { Clock(it) }
-            Glyph(if (open) Icons.CaretDown else Icons.CaretRight, 14.dp, c.text3)
+            if (opens) Glyph(if (open) Icons.CaretDown else Icons.CaretRight, 14.dp, c.text3)
         }
-        if (open) Column(Modifier.fillMaxWidth().border(1.dp, c.line, RoundedCornerShape(18.dp)).padding(vertical = 6.dp)) { for (s in steps) Step(s) }
+        if (open && opens) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, c.line, RoundedCornerShape(18.dp))) {
+            tasks.forEachIndexed { i, t ->
+                if (i > 0) Divider()
+                TaskRow(t, live)
+            }
+            rows.forEachIndexed { i, r ->
+                if (i > 0 || tasks.isNotEmpty()) Divider()
+                key(r.key) { Kind(r, over = !live) }
+            }
+        }
     }
+}
+
+@Composable
+private fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+
+@Composable
+private fun TaskRow(task: Task, live: Boolean) {
+    val c = colors
+    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp).padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        StateShape(if (task.done) Shape.DONE else if (task.running && live) Shape.WORKING else Shape.QUEUED, 14.dp)
+        Text(if (task.running && live) task.now else task.text, style = Type.small, color = if (task.running && live) c.text else c.text3)
+    }
+}
+
+/** One kind of work; touched, what it was. */
+@Composable
+private fun Kind(row: WorkRow, over: Boolean) {
+    val c = colors
+    var open by rememberSaveable(row.key) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide" else "Show") { open = !open }.defaultMinSize(minHeight = 46.dp).padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Text(row.label, Modifier.weight(1f, fill = false), style = Type.small, color = if (open || row.live) c.text else c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Glyph(if (open) Icons.CaretDown else Icons.CaretRight, 12.dp, c.muted)
+            }
+            row.end(over)?.let { end ->
+                Text(buildAnnotatedString {
+                    if (end.added > 0) withStyle(SpanStyle(c.done)) { append("+${end.added} ") }
+                    append(end.text)
+                }, style = Type.small, color = if (end.bad) c.danger else c.muted)
+            }
+        }
+        if (open) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
+            if (row.kind == WorkKind.COMMAND || row.kind == WorkKind.CHECKS) Commands(row.calls)
+            else for (s in row.steps) when (s) {
+                is Part.Tool -> {
+                    if (row.steps.size > 1) Text(s.plain(), style = Type.small, color = c.text2)
+                    s.output?.trim()?.ifEmpty { null }?.let { Mono(it.take(if (row.steps.size > 1) 800 else 8_000)) }
+                }
+                else -> Text(s.words().second, style = Type.small, color = c.text3)
+            }
+        }
+    }
+}
+
+/** Commands and what they printed, as in a terminal. */
+@Composable
+private fun Commands(calls: List<Part.Tool>) {
+    val c = colors
+    Mono(buildAnnotatedString {
+        calls.forEachIndexed { i, call ->
+            if (i > 0) append("\n")
+            withStyle(SpanStyle(c.text)) { append((call.input["command"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()) }
+            val lines = call.output.orEmpty().trimEnd().lines().filter { it.isNotBlank() }
+            // Of several, how each ended.
+            val said = (if (calls.size > 1) lines.takeLast(2) else lines).joinToString("\n").takeLast(8_000)
+            if (said.isNotEmpty()) withStyle(SpanStyle(c.text3)) { append("\n$said") }
+        }
+    })
 }
 
 @Composable
@@ -233,23 +316,10 @@ private fun Clock(since: Instant) {
 }
 
 @Composable
-private fun Step(step: Part) {
-    val c = colors
-    var open by remember { mutableStateOf(false) }
-    val (verb, about) = step.words()
-    val output = (step as? Part.Tool)?.output?.trim()
-    val failed = (step as? Part.Tool)?.isError == true
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }.padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(8.dp)) {
-        Text(buildAnnotatedString {
-            withStyle(SpanStyle(if (failed) c.danger else c.text2)) { append(verb) }
-            if (about.isNotEmpty()) withStyle(SpanStyle(c.text3)) { append(" $about") }
-        }, style = Type.small, maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-        if (open && !output.isNullOrEmpty()) Mono(output.take(8_000))
-    }
-}
+private fun Mono(text: String) = Mono(AnnotatedString(text))
 
 @Composable
-private fun Mono(text: String) = SelectionContainer {
+private fun Mono(text: AnnotatedString) = SelectionContainer {
     Text(text, Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(14.dp)).heightIn(max = 320.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(12.dp), style = Type.small.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp), color = colors.text2)
 }
 
