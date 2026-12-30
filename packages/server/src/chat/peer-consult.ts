@@ -18,6 +18,7 @@ import {
   type TurnContext,
   type TurnToolResult,
   type TurnToolServer,
+  MORE_AGENTS,
 } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Stream } from "effect";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
@@ -188,7 +189,7 @@ export interface PeerConsultDeps {
 export const offersPeerConsult = (turn: Pick<PeerConsultTurnInfo, "caller" | "unattended">): boolean =>
   turn.caller !== "remote-non-owner" && !turn.unattended;
 
-const CONSULT_AGENT_IDS: ReadonlyArray<AgentId> = ["claude", "codex", "antigravity", "muse"];
+const CONSULT_AGENT_IDS: ReadonlyArray<AgentId> = ["claude", "codex", "antigravity", "muse", ...MORE_AGENTS];
 
 const isAgentId = (value: unknown): value is AgentId =>
   typeof value === "string" && (CONSULT_AGENT_IDS as ReadonlyArray<string>).includes(value);
@@ -812,7 +813,7 @@ export const makePeerConsultTools = (deps: PeerConsultDeps, turn: PeerConsultTur
       {
         name: AGENT_CONSULT_TOOL,
         description:
-          "Consults another AI agent provider (e.g. codex, claude, antigravity, muse, or 'other' to auto-pick a different ready provider) for a strictly read-only second opinion, debugging help, or design review when stuck. Never edits files or disrupts any active workflow.",
+          "Consults another AI agent provider (e.g. codex, claude, antigravity, muse, opencode, copilot, cursor, grok, kiro, or 'other' to auto-pick a different ready provider) for a strictly read-only second opinion, debugging help, or design review when stuck. Never edits files or disrupts any active workflow.",
         params: [
           {
             name: "agent",

@@ -20,6 +20,7 @@ import { nextReset } from "@/usage/plan-math";
 import { AUTO_CHECK_EVERY_MS, NO_PLAN_RECHECK_MS, checkableAccounts, dueChecks } from "@/usage/auto-check";
 import { updateTile } from "./rail-update";
 import { useUpdatePutOff } from "./update-toast";
+import { releaseNotesUrl } from "./update-toast-words";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { closeKeyboardShortcuts, openKeyboardShortcuts, useKeyboardShortcutsOpen } from "./keyboard-shortcuts-open";
 import { shortAgo } from "./sidebar-details";
@@ -46,6 +47,7 @@ import {
   usageHint,
   usageUpdatedAt,
 } from "./status-bar-words";
+import { noPlanCopy, reportsNoPlan } from "@/usage/plan-left";
 
 /*
  * The status bar (UI v3, StatusBarSlack.dc.html): 32 px of muted 12 px Inter on the window's
@@ -261,7 +263,7 @@ function UsagePopover({
               </div>
               {a.meters.length === 0 ? (
                 <div data-testid="status-usage-no-reading" className="text-ui-xs text-text-muted">
-                  {a.kind === "muse" ? "Muse does not report plan limits" : "No usage reading yet"}
+                  {reportsNoPlan(a.kind) ? noPlanCopy(a.kind) : "No usage reading yet"}
                 </div>
               ) : (
                 a.meters.map((m) => <UsageMeterRow key={m.window} meter={m} />)
@@ -537,7 +539,7 @@ export function StatusBar() {
               data-testid="status-update"
               aria-label={update.label}
               aria-disabled={update.clickable ? undefined : true}
-              onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
+              onClick={update.clickable ? () => (update.byHand === true && release?.version !== undefined ? void window.open(releaseNotesUrl(release.version)) : void call((c) => c.InstallReleaseUpdate({}))) : undefined}
               className={cn(
                 "inline-flex h-5.5 shrink-0 items-center gap-1.25 rounded-full bg-signal-soft px-2.5 text-tint",
                 update.clickable ? "cursor-pointer hover:bg-signal-soft/80" : "cursor-default",

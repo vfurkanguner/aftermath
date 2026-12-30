@@ -1,3 +1,4 @@
+import { IS_MAC, modHeld } from "@/lib/os";
 import { type Artifact, awaitsReply, DESIGN_LABEL_MAX, DESIGN_NAME_MAX, DESIGN_SIZE, type DesignComments, type DesignEdit, type DesignGrid, type DesignGuide, type DesignTarget, type DesignTweak, gridColumns, type GrantedScreen, pageOfPlace, placeOnPage, targetText, withGroups } from "@aftermath/contracts";
 import { type CSSProperties, Fragment, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
@@ -563,14 +564,14 @@ export function DesignCanvas({
       return { kind: "size-screens", screens: sizable, handle };
     }
     if (screen !== null && (named || screen.locked !== true)) {
-      const ids = tools.taken.includes(screen.id) ? tools.taken : e.metaKey ? [screen.id] : withGroups(screens, [screen.id]);
+      const ids = tools.taken.includes(screen.id) ? tools.taken : modHeld(e) ? [screen.id] : withGroups(screens, [screen.id]);
       if (!e.shiftKey) tools.setTaken(ids);
       return { kind: "carry", screens: screen.locked === true ? [] : screens.filter((s) => ids.includes(s.id) && s.locked !== true) };
     }
     if (mode === "comment") return pan;
     const p = toCanvas({ x: e.clientX, y: e.clientY });
     const { seen } = styles;
-    if (mode === "select" && canStyle && seen !== null && !e.shiftKey && !e.metaKey && seen.length === elements.length && elements.some((t, i) => hasPoint(onCanvas(t.screenId, boxAt(i)) ?? NOWHERE, p))) {
+    if (mode === "select" && canStyle && seen !== null && !e.shiftKey && !modHeld(e) && seen.length === elements.length && elements.some((t, i) => hasPoint(onCanvas(t.screenId, boxAt(i)) ?? NOWHERE, p))) {
       const boxes = elements.map((t, i) => onCanvas(t.screenId, seen[i]!.full) ?? NOWHERE);
       if (seen.every(isFree)) {
         const act: Act = { kind: "place", seen, box: boundsOf(boxes)!, others: [], sets: [] };
@@ -587,13 +588,13 @@ export function DesignCanvas({
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
     // Control-click is the menu's.
-    if ((e.button !== 0 && e.button !== 1) || (e.button === 0 && e.ctrlKey) || gesture.current !== null) return;
+    if ((e.button !== 0 && e.button !== 1) || (IS_MAC && e.button === 0 && e.ctrlKey) || gesture.current !== null) return;
     const name = e.target instanceof Element ? e.target.closest("[data-screen-handle]")?.getAttribute("data-screen-handle") : undefined;
     const named = name == null ? undefined : screens.find((s) => s.id === name);
     const under = mode === "move" && view !== null ? screenAt(screens, view, at(e))?.screen : undefined;
     const screen = tools === null || e.button !== 0 || space || mode === "hand" ? null : (named ?? under ?? null);
     const down = { x: e.clientX, y: e.clientY };
-    gesture.current = { id: e.pointerId, down, from: toCanvas(down), last: down, held: { shiftKey: e.shiftKey, metaKey: e.metaKey, altKey: e.altKey }, moved: false, screen, act: actOf(e, screen, named !== undefined) };
+    gesture.current = { id: e.pointerId, down, from: toCanvas(down), last: down, held: { shiftKey: e.shiftKey, metaKey: modHeld(e), altKey: e.altKey }, moved: false, screen, act: actOf(e, screen, named !== undefined) };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   /** What an area over the screens takes; with Shift, on top of what is taken. */
@@ -717,7 +718,7 @@ export function DesignCanvas({
         e.stopPropagation();
         return abandon.current(true);
       }
-      g.held = { shiftKey: e.shiftKey, metaKey: e.metaKey, altKey: e.altKey };
+      g.held = { shiftKey: e.shiftKey, metaKey: modHeld(e), altKey: e.altKey };
       latest.current();
     };
     const onBlur = (): void => {
@@ -756,7 +757,7 @@ export function DesignCanvas({
       if (found === null) return setHover(null);
       // One question at a time: the pointer's next move asks again.
       asking.current = true;
-      void pickAt(frames.current.get(found.screen.id), found.screen, found.point, e.metaKey).then((picked) => {
+      void pickAt(frames.current.get(found.screen.id), found.screen, found.point, modHeld(e)).then((picked) => {
         asking.current = false;
         setHover(picked === null ? null : { screenId: found.screen.id, picked });
       });
@@ -776,7 +777,7 @@ export function DesignCanvas({
       }
     }
     g.last = { x: e.clientX, y: e.clientY };
-    g.held = { shiftKey: e.shiftKey, metaKey: e.metaKey, altKey: e.altKey };
+    g.held = { shiftKey: e.shiftKey, metaKey: modHeld(e), altKey: e.altKey };
     if (g.act.kind !== "pan") return follow();
     canvas.change((v) => ({ ...v, x: v.x + g.last.x - before.x, y: v.y + g.last.y - before.y }));
   };
@@ -839,7 +840,7 @@ export function DesignCanvas({
     if (g.screen !== null) {
       if (e.shiftKey) toggle(g.screen.id);
       // One of several, pressed and not moved: that one alone. Command leaves its group out.
-      else tools.setTaken(e.metaKey ? [g.screen.id] : withGroups(screens, [g.screen.id]));
+      else tools.setTaken(modHeld(e) ? [g.screen.id] : withGroups(screens, [g.screen.id]));
       return;
     }
     if (mode === "move") return e.shiftKey ? undefined : tools.setTaken([]);
@@ -849,7 +850,7 @@ export function DesignCanvas({
       return tools.setSpot(null);
     }
     const { screen, point } = found;
-    void pickAt(frames.current.get(screen.id), screen, point, e.metaKey).then((picked) => {
+    void pickAt(frames.current.get(screen.id), screen, point, modHeld(e)).then((picked) => {
       const had = pickedIn(spotNow.current);
       const go = (next: Spot | null): void => {
         spotNow.current = next;
@@ -869,7 +870,7 @@ export function DesignCanvas({
     if (found === null || found.screen.rev === null || e.shiftKey) return;
     const { screen, point } = found;
     const goIn = mode === "move";
-    void pickAt(frames.current.get(screen.id), screen, point, e.metaKey).then((picked) => {
+    void pickAt(frames.current.get(screen.id), screen, point, modHeld(e)).then((picked) => {
       if (goIn) tools.setMode("select");
       tools.setSpot({ screenId: screen.id, point, picked });
       if (!goIn && picked !== null && hasWords(picked.target) && screen.locked !== true) tools.write({ ...picked, screenId: screen.id });

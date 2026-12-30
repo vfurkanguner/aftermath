@@ -22,6 +22,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
+import { CommentCount, CommentedDiff, CommentsOf } from "@/comments/line-notes";
 import { call } from "@/data/connection";
 import { type DiffError, useDiff } from "@/data/diff";
 import { refreshProjectGit } from "@/data/project-git";
@@ -29,7 +30,7 @@ import { useThreadMeta } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
 import { openScm } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
-import { type DiffStyle, FileDiffBody } from "@/review/file-diff";
+import type { DiffStyle } from "@/review/file-diff";
 import { Counts, HeadButton } from "@/scm/git-diff-head";
 import { ChangeLetter } from "@/scm/git-file";
 import { GitRowMenu } from "@/scm/git-row-menu";
@@ -41,8 +42,9 @@ import { errorText, fileRowsOf, type ScmFileRow, splitPath } from "@/scm/scm-vie
 import { openInEditorLater } from "../editor/open-later";
 import type { SideTab } from "../side-tabs-store";
 import { baseText, canDiscard, discardConfirmText, emptyText, firstChangedLine, inStatus } from "./changes-view";
+import { ReviewPane } from "@/review/review-pane";
 import { CommitLine, type CommitWay } from "./commit-line";
-import { memoryOf } from "./open-changes";
+import { memoryOf, onChangesOf } from "./open-changes";
 
 /*
  * The side panel's Changes tab: the current thread's checkout (the project root, or its card's or
@@ -216,6 +218,7 @@ function FileRow({
         <span className={cn("max-w-full shrink-0 truncate", change === "deleted" ? "text-s3-muted line-through" : "text-text")}>{name}</span>
         {nested || dir === "" ? null : <span className="min-w-0 truncate text-ui-sm text-s3-muted">{dirLabel(dir)}</span>}
       </button>
+      <CommentCount path={file.path} />
       <span className="flex shrink-0 items-center">
         {file.status === "deleted" ? null : <HeadButton icon="fileCode" label="Open file" size="icon-xs" data-testid="changes-open-editor" className={action} onClick={onOpen} />}
         {onDiscard === null ? null : <HeadButton icon="undo" label="Discard changes" size="icon-xs" data-testid="changes-discard" disabled={readOnly} className={action} onClick={onDiscard} />}
@@ -288,6 +291,8 @@ function ChangesBody({
     },
     [mem],
   );
+
+  useEffect(() => onChangesOf((thread, path) => thread === threadId && setSelected(path)), [threadId, setSelected]);
 
   const checkout = useCheckout(projectId, threadId);
   const scmStatus = useScmStatus(projectId, checkout?.scm ?? null, statusNonce);
@@ -570,6 +575,7 @@ function ChangesBody({
                 <span data-testid="changes-file-counts">
                   <Counts additions={selected.additions} deletions={selected.deletions} />
                 </span>
+                <CommentCount path={selected.path} />
                 <span className="flex-1" />
                 <HeadButton icon="chevronUp" label="Previous change" data-testid="changes-previous" onClick={() => scroller.current !== null && scrollToChange(scroller.current, -1)} />
                 <HeadButton icon="chevronDown" label="Next change" data-testid="changes-next" onClick={() => scroller.current !== null && scrollToChange(scroller.current, 1)} />
@@ -590,8 +596,8 @@ function ChangesBody({
               </div>
               {/* The diff's code box takes focus inside its shadow root; the host (what the page sees
                   as focused) draws the ring, so keyboard focus is always visible. */}
-              <div ref={scroller} className="min-h-0 flex-1 overflow-auto py-2 [&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text">
-                <FileDiffBody file={selected} diffStyle={diffStyle} signs />
+              <div ref={scroller} className="min-h-0 flex-1 overflow-auto py-2 [&_diffs-container:focus-within:not(:has(:focus))]:outline-2 [&_diffs-container:focus-within:not(:has(:focus))]:-outline-offset-2 [&_diffs-container:focus-within:not(:has(:focus))]:outline-text">
+                <CommentedDiff file={selected} diffStyle={diffStyle} signs />
               </div>
             </section>
           ) : null}
@@ -633,17 +639,26 @@ export function ChangesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     return <EmptyState className="h-full" illustration="noChanges" title="No changes yet" description="This thread's changes show here after its first message." />;
   }
   const worktree = meta.worktree !== undefined;
+  // Several repositories: each with its own files, one after another.
+  if ((meta.repos?.length ?? 0) > 1)
+    return (
+      <div data-testid="changes-tab" data-repos={meta.repos?.length} className="-ml-4 h-full min-h-0">
+        <ReviewPane threadId={meta.id} projectId={meta.projectId} visible />
+      </div>
+    );
   return (
-    <ChangesBody
-      // Another chat (or the chat's checkout changing kind) starts over: its own base and selection.
-      key={`${meta.id}:${worktree ? "w" : "r"}`}
-      chat={chat}
-      tab={tab}
-      threadId={meta.id}
-      projectId={meta.projectId}
-      worktree={worktree}
-      // Only a running turn edits files; one waiting on an approval (maybe for hours) does not.
-      running={meta.status === "running"}
-    />
+    <CommentsOf threadId={meta.id}>
+      <ChangesBody
+        // Another chat (or the chat's checkout changing kind) starts over: its own base and selection.
+        key={`${meta.id}:${worktree ? "w" : "r"}`}
+        chat={chat}
+        tab={tab}
+        threadId={meta.id}
+        projectId={meta.projectId}
+        worktree={worktree}
+        // Only a running turn edits files; one waiting on an approval (maybe for hours) does not.
+        running={meta.status === "running"}
+      />
+    </CommentsOf>
   );
 }

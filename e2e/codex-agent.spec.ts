@@ -306,8 +306,8 @@ test("codex-account-in-settings-and-usage", async () => {
   const plan = e.page.getByTestId("rate-limits-account-codex-default");
   await expect(plan).toBeVisible({ timeout: UI_MS });
   await expect(plan.locator('[data-agent-mark="codex"]')).toBeVisible();
-  await expect(plan.getByTestId("usage-plan-empty")).toContainText("No limits yet. They appear after the first turn.");
-  await expect(plan.getByTestId("usage-plan-empty")).toHaveAttribute("title", /Not available with an API key\./);
+  // Codex says its limits before the first turn.
+  await expect(plan).toContainText("70% left", { timeout: UI_MS });
   // Claude's card stays first.
   await expect(e.page.locator('[data-testid^="rate-limits-account-"]').first()).toHaveAttribute(
     "data-testid",

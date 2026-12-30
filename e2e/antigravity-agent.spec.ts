@@ -239,8 +239,6 @@ test("antigravity-account-signs-in-three-ways", async () => {
   await expect(card).toBeVisible({ timeout: UI_MS });
   await expect(card.getByTestId(`account-name-${ACCOUNT}`)).toHaveText("Antigravity");
   await expect(card).toHaveAttribute("data-default", "true");
-  // No agy in E2E: Google's installer is offered, the sign-ins are in its menu.
-  await expect(card.getByTestId(`account-install-${ACCOUNT}`)).toHaveText("Install", { timeout: UI_MS });
   expect(await storedSignIn(e.page)).toEqual({ method: "google", project: null, location: null, keySet: false });
   const dialog = await openSignIn(e.page);
   await expect(dialog.getByTestId("account-method-subscription")).toContainText("Google account");

@@ -67,6 +67,8 @@ import {
   ARTIFACTS_SERVER_NAME,
   designNoteOf,
   designNotePrompt,
+  withCommentGuidance,
+  withPickGuidance,
   PROMPT_FILL_INS,
   promptFillInOf,
   type CommandsSignal,
@@ -101,7 +103,7 @@ import {
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
-import { agentCliInstalled } from "../accounts/detect-agents.js";
+import { agentCliInstalled, agentOffered } from "../accounts/detect-agents.js";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
@@ -112,6 +114,7 @@ import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
+import { makeFindJobPort } from "../ports/job-port.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
 import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
@@ -166,7 +169,8 @@ import { awayState } from "./away.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
-import { makeCheckpoints } from "./checkpoints.js";
+import { makeCheckpoints, repoCheckpointId } from "./checkpoints.js";
+import { changesInRepos, type RepoFolder, reposGuidance, reposToUndo } from "./repo-turns.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
   unpromptedLostNotice,
@@ -210,14 +214,17 @@ export const turnStartedBody = (
  * AFT-642: the effort a turn hands its agent: the thread's when the agent offers it for the
  * thread's model, else none (the model's default). A board column's effort (low…max for any
  * provider) or a `SetThreadEffort` value the model does not take is dropped here, never sent: a
- * Codex model rejects an effort it does not list, and the turn would fail.
+ * Codex model rejects an effort it does not list, and the turn would fail. `adapterChecks`
+ * (`AgentAdapter.checksEffort`): a model not listed yet leaves that to the adapter.
  */
 export const turnEffort = (
   models: ReadonlyArray<AgentModel>,
   model: string,
   effort: string | undefined,
+  adapterChecks = false,
 ): { readonly effort?: string } => {
-  const offered = effortFor(models.find((m) => m.id === model), effort);
+  const listed = models.find((m) => m.id === model);
+  const offered = listed === undefined && adapterChecks ? effort : effortFor(listed, effort);
   return offered === undefined ? {} : { effort: offered };
 };
 
@@ -250,6 +257,7 @@ export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started 
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 /** A worktree thread whose folder is gone (deleted by hand), or a worktree chat's removed one. */
 export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
+const repoMissingMessage = (name: string) => `The folder this thread uses for ${name} is missing. Recreate its worktree to go on.`;
 /** A card thread whose worktree the owner removed: Recreate (or a move back to In progress) restores it. */
 export const WORKTREE_REMOVED_MESSAGE =
   "This card's worktree was removed. Press Recreate, or move the card back to In progress.";
@@ -477,6 +485,10 @@ interface RunningTurn {
    * no user message, and the adapter streams the agent's own work (`TurnContext.unprompted`).
    */
   readonly unprompted: boolean;
+  /** An outside agent wrote its message (`sendOutside`): the owner answers its asks, it gets nothing of theirs. */
+  readonly outside: boolean;
+  /** Takes in a repository the thread joined while it runs; unset until it is in its folder. */
+  joinRepos?: Effect.Effect<void>;
 }
 
 
@@ -524,6 +536,8 @@ interface ThreadQueueView {
   readonly resumesAt: string | undefined;
   readonly switchesTo?: Thread["switchesTo"];
 }
+/** The parts of a thread's row that come from the machine it works on. */
+export type AwayThreadView = Pick<Thread, "queue" | "queuePaused" | "queueResumesAt" | "switchesTo" | "backgroundJobs">;
 const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined, resumesAt: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -554,6 +568,8 @@ export const toThread = (
   ...(row.lastTurnErrored === true && status === "idle" ? { lastTurnErrored: true as const } : {}),
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
+  ...(row.repos === undefined ? {} : { repos: row.repos }),
+  ...(row.pulls === undefined ? {} : { pulls: row.pulls }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),
@@ -648,10 +664,14 @@ export type TurnToolsProvider = (turn: {
   readonly starterAccountId: string | undefined;
   /** C1 §7: the thread is a card's (its implement thread, or a review or test run's: `Threads.isCardThread`). */
   readonly cardTurn: boolean;
-  /** Scheduled tasks §2: an unattended scheduled chat (no card): never the owner's own chat. */
+  /** Scheduled tasks §2: an unattended scheduled chat (no card), or an outside agent's message: never the owner's own chat. */
   readonly unattended: boolean;
+  /** An outside agent wrote the turn's message (`sendOutside`). */
+  readonly outside?: boolean | undefined;
   /** Who started the turn: the owner's own message, a board run, or the agent unprompted. */
   readonly origin: TurnOrigin;
+  /** The project's repositories the thread is not in and could join (it has a worktree of its own). */
+  readonly moreRepos?: ReadonlyArray<{ readonly id: string; readonly name: string }> | undefined;
 }) => ReadonlyArray<TurnToolServer>;
 
 /** Kanban agent pipeline: what a turn adds to its agent's options (see `addTurnPrompt`). */
@@ -741,7 +761,7 @@ export interface ChatServiceShape {
   readonly isIdle: (threadId: string) => boolean;
   readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
   /** Puts back the files a finished turn changed (`UndoTurn`); see `checkpoints.ts`. */
-  readonly undoTurn: (threadId: string, turnId: string) => Effect.Effect<void, NotFound | TurnUndoRefused>;
+  readonly undoTurn: (threadId: string, turnId: string, repos?: ReadonlyArray<string>) => Effect.Effect<void, NotFound | TurnUndoRefused>;
   /** Sends `text` in the place of the message that opened `turnId` (`EditMessage`). */
   readonly editMessage: (
     p: { readonly threadId: string; readonly turnId: string; readonly text: string; readonly undoChanges: boolean },
@@ -1012,8 +1032,18 @@ export interface ChatServiceShape {
   readonly awayState: (threadId: string) => Effect.Effect<MoveAway>;
   /** Adds what a thread that moved away did there to this machine's read-only copy; `within` (how far it was read) goes with the last of them. */
   readonly mirrorMoved: (threadId: string, events: ReadonlyArray<{ readonly turnId: string; readonly body: EventBody }>, within: Effect.Effect<void>) => Effect.Effect<void>;
+  /** What a thread that works on another machine has queued and running there: its row here shows it. Null: nothing. */
+  readonly setAwayView: (threadId: string, view: AwayThreadView | null) => Effect.Effect<void>;
+  /** Where a message queued for such a thread goes instead (an artifact's comment, an app's view). */
+  readonly routeAway: (send: (threadId: string, text: string, attachmentIds: ReadonlyArray<string>, sendAt?: string) => Effect.Effect<void, NotFound | AttachmentRejected>) => void;
+  /** The thread as its row shows it. */
+  readonly threadNow: (threadId: string) => Effect.Effect<Thread, NotFound>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
   readonly workspaceChanged: Effect.Effect<void>;
+  /** The thread joined another repository: its running turn, if any, may work there from now on. */
+  readonly reposJoined: (threadId: string) => Effect.Effect<void>;
+  /** The thread as clients see it now. */
+  readonly threadView: (threadId: string) => Effect.Effect<Thread, NotFound>;
   /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
@@ -1096,6 +1126,14 @@ export interface ChatServiceShape {
    * it leaves the chat unattended.
    */
   readonly sendScheduled: (
+    threadId: string,
+    text: string,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /**
+   * An outside agent's message (internal): the turn is not the owner's own chat (none of their
+   * other threads, browser, terminal, MCP servers or environment), but its asks are theirs to answer.
+   */
+  readonly sendOutside: (
     threadId: string,
     text: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
@@ -1193,6 +1231,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
       changed: Effect.suspend(() => hub.workspaceChanged),
       stopTask: (threadId, taskId) => Effect.suspend(() => background.stopTask(threadId, taskId)),
+      findPort: makeFindJobPort(),
+      turnOf: (threadId) => turns.get(threadId)?.turnId,
       log,
     });
     const jobChatLine = (threadId: string, text: string, job?: EndedJob) =>
@@ -1490,18 +1530,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const to = switchesTo.get(threadId);
       return to === undefined ? {} : { switchesTo: { agent: to.agent, model: to.model } };
     };
-    const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => ({
-      queue: snapshot.queue(threadId),
-      paused: snapshot.paused(threadId),
-      resumesAt: snapshot.resumesAt(threadId),
-      ...switchView(threadId),
-    });
+    const awayViews = new Map<string, AwayThreadView>();
+    let sendAway: Parameters<ChatServiceShape["routeAway"]>[0] | undefined;
+    const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => {
+      const there = awayViews.get(threadId);
+      // What was queued here and has not gone there yet stands after it.
+      if (there !== undefined) return { queue: [...(there.queue ?? []), ...(snapshot.queue(threadId) ?? [])], paused: there.queuePaused, resumesAt: there.queueResumesAt, ...(there.switchesTo === undefined ? {} : { switchesTo: there.switchesTo }) };
+      return { queue: snapshot.queue(threadId), paused: snapshot.paused(threadId), resumesAt: snapshot.resumesAt(threadId), ...switchView(threadId) };
+    };
+    const jobsOf = (threadId: string) => awayViews.get(threadId)?.backgroundJobs ?? jobs.running(threadId);
 
     const threadView = (threadId: string) =>
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId), gate.waiting(threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobsOf(threadId), gate.waiting(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -1516,7 +1559,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           list = [];
           byProject.set(row.projectId, list);
         }
-        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id), gate.waiting(row.id)));
+        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobsOf(row.id), gate.waiting(row.id)));
       }
       return {
         projects: projects.map((project) => ({
@@ -1591,6 +1634,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let turnMaxTurns: number | null = null;
       /** Set once the turn is in its folder (`checkpoints.begin`). */
       let turnCwd: string | null = null;
+      /** The thread's worktrees in the project's other repositories. */
+      let further: ReadonlyArray<RepoFolder> = [];
+      let moreRepos: ReadonlyArray<{ readonly id: string; readonly name: string }> = [];
       /** The files its calls named: whose changes they are when another turn shared the folder. */
       const editedPaths = new Set<string>();
       let terminalWritten = false;
@@ -1670,6 +1716,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         cardTurn,
         configRoots,
         deniedDirs,
+        folders: further.map((f) => f.cwd),
         ownMcpServers,
         writableRoots,
         projectRoot: project.path,
@@ -1726,6 +1773,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // denied that `.git`'s `commondir`, `config`, `hooks` and each worktree's `commondir`.
           let commonDir: string | null = null;
           let gitDeny: ReadonlyArray<string> = [];
+          const furtherDirs: Array<{ readonly path: string; readonly gitDir: string }> = [];
           if (isGeneralProject(project)) {
             yield* Effect.promise(() => mkdir(cwd, { recursive: true })).pipe(Effect.ignore);
           }
@@ -1764,31 +1812,44 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
               // working tree) refuses the turn; the first attempt's state is what the turn's end
               // compares against (a turn that adds or repoints one gets a warning).
-              const scanStarted = performance.now();
-              const state = yield* nestedReposOf(cwd);
-              scanMs = performance.now() - scanStarted;
-              // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
-              // (an oversized or corrupt index, say) must not switch the check off.
-              if (state === null) {
-                yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
-                return yield* done({
-                  ok: false as const,
-                  terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
-                });
+              const checked = [{ cwd, gitDir: check.gitDir }];
+              for (const f of further) {
+                const linked = worktreeGitDir(f.root, f.cwd);
+                if (!linked.ok) {
+                  yield* log(`turn ${turnId} sandbox refused (git ${linked.issue})`);
+                  return yield* done({ ok: false as const, terminal: failedWith("sandbox-unavailable", gitRefusedMessage(linked), thread.accountId) });
+                }
+                furtherDirs.push({ path: realpathCached(f.cwd), gitDir: linked.gitDir });
+                gitDeny = [...gitDeny, ...projectGitDenyPaths(linked.gitDir), worktreePointerDenyPath(f.cwd)];
+                checked.push({ cwd: f.cwd, gitDir: linked.gitDir });
               }
-              const nestedPath = nestedRepoPath(cwd, check.gitDir, state);
-              if (nestedPath !== null) {
-                yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
-                return yield* done({
-                  ok: false as const,
-                  terminal: failedWith(
-                    "sandbox-unavailable",
-                    `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
-                    thread.accountId,
-                  ),
-                });
+              for (const { cwd, gitDir } of checked) {
+                const scanStarted = performance.now();
+                const state = yield* nestedReposOf(cwd);
+                scanMs += performance.now() - scanStarted;
+                // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
+                // (an oversized or corrupt index, say) must not switch the check off.
+                if (state === null) {
+                  yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
+                  return yield* done({
+                    ok: false as const,
+                    terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
+                  });
+                }
+                const nestedPath = nestedRepoPath(cwd, gitDir, state);
+                if (nestedPath !== null) {
+                  yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
+                  return yield* done({
+                    ok: false as const,
+                    terminal: failedWith(
+                      "sandbox-unavailable",
+                      `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
+                      thread.accountId,
+                    ),
+                  });
+                }
+                if (!nested.has(cwd)) nested.set(cwd, state);
               }
-              if (nested === undefined) nested = { cwd, before: state };
             }
           }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
@@ -1807,7 +1868,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const realCwd = realpathCached(cwd);
           // R9-1 at turn time: an account config dir that is, holds or sits in one of this turn's
           // write roots ends the turn, whatever the sandbox mode.
-          const cwdRoots = commonDir === null ? [realCwd] : [realCwd, commonDir];
+          const cwdRoots = [realCwd, ...(commonDir === null ? [] : [commonDir]), ...(sandboxOn ? furtherDirs.flatMap((f) => [f.path, f.gitDir]) : further.map((f) => realpathCached(f.cwd)))];
           if (accounts.accountDirConflicts(account.value.id, { cwdRoots, extraWritePaths: prefs.extraWritePaths })) {
             yield* log(`turn ${turnId} sandbox refused (account dir)`);
             const message = !sandboxOn ? ACCOUNT_DIR_IN_FOLDER_MESSAGE : SANDBOX_UNAVAILABLE_MESSAGE;
@@ -1834,6 +1895,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // AFT-615: sockets in the cwd only for a worktree turn (its row says so), never a root chat's.
               cwdSockets: commonDir !== null,
               worktreeGitCommonDir: commonDir,
+              folders: furtherDirs,
               // `excluded` entries are denied writes: the root thread's `.aftermath`, then R9-8's.
               excluded: [...excluded, ...gitDeny],
               prefs,
@@ -1846,7 +1908,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Its own attachment folder only (bound into it after this, by `bindForTurn`).
               threadId,
               // Review P9-I2: the project's Claude settings, in the root and in every worktree.
-              projectRoots: [project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))],
+              projectRoots: configRoots,
             });
             if (!policy.ok) {
               yield* log(`turn ${turnId} sandbox refused (${policy.issue.list} ${policy.issue.issue})`);
@@ -1873,7 +1935,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let ranOn: AccountContext | undefined;
 
       /** R9-8d: the workdir's gitlink state before the first attempt (sandboxed turns only). */
-      let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> } | undefined;
+      const nested = new Map<string, ReadonlyMap<string, string>>();
       /** Set when the turn made or repointed a nested repository (turn-ended carries it). */
       let nestedRepoAdded: NestedRepoSignal | undefined;
       /**
@@ -1890,12 +1952,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         );
       });
       const checkNestedRepos = Effect.suspend(() => {
-        if (nested === undefined) return Effect.void;
-        const { cwd, before } = nested;
+        if (nested.size === 0) return Effect.void;
         return Effect.gen(function* () {
-          const after = yield* nestedReposOf(cwd);
-          if (after === null) return yield* nestedCheckFailed;
-          const changed = [...after].filter(([path, sig]) => sig !== "none" && before.get(path) !== sig).map(([path]) => path);
+          const changed: string[] = [];
+          for (const [cwd, before] of nested) {
+            const after = yield* nestedReposOf(cwd);
+            if (after === null) return yield* nestedCheckFailed;
+            for (const [path, sig] of after) if (sig !== "none" && before.get(path) !== sig) changed.push(path);
+          }
           if (changed.length === 0) return;
           nestedRepoAdded = "added";
           yield* log(`turn ${turnId} nested repositories changed: ${changed.length}`);
@@ -1979,14 +2043,36 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const chat = Option.isSome(row) && row.value.origin === "chat";
           return failed(chat ? WORKTREE_MISSING_MESSAGE : WORKTREE_REMOVED_MESSAGE);
         }
+        const others = yield* repoFolders(threadId);
+        for (const f of others) if (!f.active || !(yield* folderExists(f.cwd))) return failed(repoMissingMessage(f.name));
         yield* checkpoints.begin({ threadId, turnId, folder: { root: project.path, cwd }, keep: turn.origin !== "board" });
+        const beginIn = (f: RepoFolder) =>
+          checkpoints.begin({ threadId, turnId: repoCheckpointId(turnId, f.id), folder: { root: f.root, cwd: f.cwd }, keep: turn.origin !== "board" });
+        yield* Effect.forEach(others, beginIn, { discard: true });
+        further = others;
+        const workRow = yield* Worktrees.byThread(threadId).pipe(withDb);
+        moreRepos =
+          Option.isSome(workRow) && workRow.value.origin === "chat"
+            ? (project.repos ?? []).filter((r) => r.id !== project.id && !others.some((f) => f.id === r.id)).map(({ id, name }) => ({ id, name }))
+            : [];
         turnCwd = cwd;
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
         // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
+        for (const f of further) toolRoots.push(f.cwd, f.root, ...(yield* Worktrees.heldPaths(f.id).pipe(withDb)));
         configRoots = toolRoots;
-        deniedDirs = [join(project.path, AFTERMATH_DIR)];
+        const deniedIn = () => [project.path, ...further.map((f) => f.root)].map((root) => join(root, AFTERMATH_DIR));
+        deniedDirs = deniedIn();
+        turn.joinRepos = Effect.gen(function* () {
+          for (const f of yield* repoFolders(threadId)) {
+            if (turn.ending || !f.active || further.some((had) => had.id === f.id)) continue;
+            yield* beginIn(f);
+            further = [...further, f];
+            toolRoots.push(f.cwd, f.root);
+            deniedDirs = deniedIn();
+          }
+        });
         // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
         // An extra path into project Claude config (saved before that was refused) is skipped.
         writableRoots = nonOwnerTurn
@@ -2006,6 +2092,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // folder remembered mid-turn). A non-owner's turn keeps today's check, unchanged.
         const outsideScope = () => ({
           deniedDirs,
+          folders: further.map((f) => f.cwd),
           projectRoot: project.path,
           configRoots,
           rememberedFolders: AllowedPaths.cachedPaths(project.id) ?? [],
@@ -2037,7 +2124,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
          */
-        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn);
+        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn || turn.outside);
         const agentEnvAllow = allowlisted
           ? parseAgentEnvAllow(
               Option.getOrUndefined(
@@ -2139,8 +2226,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               agent: thread.agent,
               starterAccountId: turn.accountId,
               cardTurn: cardThread,
-              unattended: unattendedChat,
+              unattended: unattendedChat || turn.outside,
+              outside: turn.outside,
               origin: turn.origin,
+              moreRepos,
             });
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
@@ -2167,8 +2256,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // AFT-611: the deny rules the gate itself applies to every ask (built-in ones always).
             const denyRules = turnDenyRules(turnPrompt.disallowedTools ?? []);
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
-            // (never a card's, a scheduled chat's or a remote non-owner's turn).
-            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
+            // (never a card's, a scheduled chat's, an outside agent's or a remote non-owner's turn).
+            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat && !turn.outside;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             // Settings › Agent account: the host's key, for every turn on the default agent account
             // (its owner pays for them). A Claude account added in Settings › Accounts has its own key, or its own login.
@@ -2186,9 +2275,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               cwd,
               model: thread.model,
               // AFT-642: only an effort the thread's model offers (a board column's or an RPC's may not).
-              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort),
+              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort, registry.get(thread.agent).checksEffort),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
-              ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
+              ...(thread.permissionMode === "plan" ? { planMode: true } : thread.permissionMode === "ask" ? { askMode: true } : {}),
               resumeSessionId,
               usageBaseline,
               input: turnInput,
@@ -2235,7 +2324,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
-              ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
+              ...(!cardTurn && !nonOwnerTurn && !turn.outside && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
               // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
@@ -2457,10 +2546,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const noteChanges = Effect.suspend(() => {
         if (shuttingDown || turnCwd === null) return Effect.void;
         const cwd = turnCwd;
-        const named = new Set([...editedPaths].map((path) => relative(cwd, resolve(cwd, path))));
-        return checkpoints
-          .end({ turnId, named })
-          .pipe(Effect.flatMap((changes) => (changes === null ? Effect.void : hub.append(threadId, turnId, changes))));
+        const changesIn = (id: string, folder: string) =>
+          checkpoints.end({ turnId: id, named: new Set([...editedPaths].map((path) => relative(folder, resolve(cwd, path)))) });
+        return Effect.gen(function* () {
+          const own = yield* changesIn(turnId, cwd);
+          if (further.length === 0) return own;
+          const found = [{ repo: project.id, changes: own }];
+          for (const f of further) found.push({ repo: f.id, changes: yield* changesIn(repoCheckpointId(turnId, f.id), f.cwd) });
+          return changesInRepos(found);
+        }).pipe(Effect.flatMap((changes) => (changes === null ? Effect.void : hub.append(threadId, turnId, changes))));
       });
 
       return produce.pipe(
@@ -2491,7 +2585,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
         Effect.ensuring(
           Effect.suspend(() => {
-            const left = checkpoints.leave(threadId, turnId);
+            const left = Effect.forEach([turnId, ...further.map((f) => repoCheckpointId(turnId, f.id))], (id) => checkpoints.leave(threadId, id), { discard: true });
             // Whatever the path (a DB defect skips `markAccount`): the registry never keeps this
             // turn's credential warning (taking it again after `markAccount` is a no-op).
             registry.takeCredentialWarning(turnId);
@@ -2570,6 +2664,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       internalPrompt = false,
       /** An edited message (`editMessage`): the turn it takes the place of, and its attachments, which go again. */
       rewind?: { readonly fromTurnId: string; readonly attachments: ReadonlySet<string> },
+      /** An outside agent's message (`sendOutside`), or its session's own later work. */
+      outside = false,
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -2607,6 +2703,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // person (or the owner, for an owner's run) answers its asks.
           accountId: callerOverride === undefined ? actor?.accountId : starterAccountId,
           unprompted,
+          outside,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -2614,7 +2711,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turns.set(threadId, turn);
           // The agent's own later work answers to whoever started this turn (an unprompted turn).
           if (!unprompted) {
-            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers });
+            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers, outside });
           }
           return Effect.void;
         });
@@ -2656,7 +2753,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // A note from a design's canvas (a comment, a picked element): the chat keeps its label and the
           // owner's words, the agent is told where it is and what to do with it.
           const note = turn.caller === "remote-non-owner" ? null : designNoteOf(text);
-          const told = note === null ? text : designNotePrompt(note);
+          const told = note === null ? withPickGuidance(withCommentGuidance(text)) : designNotePrompt(note);
           const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
@@ -2699,7 +2796,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote
                 // non-owner's turn: the context is the owner's, and the reply goes to that person.
                 {
-                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner"
+                  text: !unprompted && !outside && origin === "owner" && turn.caller !== "remote-non-owner"
                     ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? told}${undone === 0 || isSlashCommand(text) ? "" : undoneNote(undone)}`
                     : (handoff?.prompt ?? told),
                   attachments: turnAttachments,
@@ -2753,6 +2850,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           starter?.accountId,
           undefined,
           true,
+          false,
+          false,
+          undefined,
+          starter?.outside === true,
         ),
       taskIdOf: (threadId, runId) => hub.subagentTaskId(threadId, runId),
       log,
@@ -3012,11 +3113,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const notMoveHeld = (threadId: string) =>
       Effect.suspend(() => (moveHeld.has(threadId) ? Effect.fail(new ThreadBusy({ threadId })) : Effect.void));
 
+    /** For what may be set on a thread that works elsewhere too: it goes there after (`ThreadMoveShape.elsewhere`). */
+    const notMoving = (threadId: string) => Effect.suspend(() => (moveHeld.get(threadId) === "moved" ? Effect.void : notMoveHeld(threadId)));
+
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {
         const title = yield* validTitle(rawTitle);
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.rename(threadId, title).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3311,6 +3415,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }
         if (batches.length === 0) return yield* within;
         for (const [i, b] of batches.entries()) yield* hub.appendAll(threadId, b.turnId, b.bodies, undefined, i === batches.length - 1 ? within : Effect.void);
+        // Its row says when it last did something, there as here.
+        if (!events.some((e) => e.body.type === "user-message" || e.body.type === "turn-completed" || e.body.type === "turn-failed" || e.body.type === "turn-interrupted")) return;
+        yield* Threads.touch(threadId).pipe(withDb, Effect.andThen(hub.workspaceChanged), Effect.catchCause(() => log(`thread ${threadId} touch failed (database)`)));
       });
     const awayStateOf: ChatServiceShape["awayState"] = (threadId) =>
       Effect.gen(function* () {
@@ -3366,7 +3473,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setPermissionMode = (threadId: string, mode: PermissionMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.setPermissionMode(threadId, mode).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3376,7 +3483,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setEffort = (threadId: string, effort: string | null) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
-        yield* notMoveHeld(threadId);
+        yield* notMoving(threadId);
         yield* Threads.setEffort(threadId, effort).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -3404,6 +3511,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (p.whenDone === true && turns.has(threadId)) {
           if (agentChanges || p.model !== thread.model) switchesTo.set(threadId, { ...p, whenDone: false });
           else switchesTo.delete(threadId);
+          yield* hub.workspaceChanged;
+          return yield* threadView(threadId);
+        }
+        // It works on another machine: only its copy's row here; that machine makes the switch.
+        if (moveHeld.get(threadId) === "moved") {
+          const effort = p.effort === undefined ? (thread.effort ?? null) : p.effort;
+          if (agentChanges) {
+            const accountId = yield* accountFor(p.agent, undefined);
+            yield* Threads.switchAgent(threadId, { agent: p.agent, model: p.model, effort, accountId, pending: { fromAgent: thread.agent, fromModel: thread.model } }).pipe(withDb);
+          } else yield* Threads.setModel(threadId, p.model, effort).pipe(withDb);
           yield* hub.workspaceChanged;
           return yield* threadView(threadId);
         }
@@ -3523,25 +3640,55 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return { root: project.value.path, cwd: workdir.value.path };
       });
 
-    /** Under the thread's hold: the files go back, and the thread says so. */
-    const undoHeld = (thread: ThreadRow, turnId: string) =>
+    /** The thread's worktrees in the project's other repositories. */
+    const repoFolders = (threadId: string) =>
+      Effect.gen(function* () {
+        const rows = yield* Worktrees.reposOfThread(threadId).pipe(withDb);
+        const names = new Map(Option.match(yield* Threads.get(threadId).pipe(withDb), { onNone: () => [], onSome: (t) => t.repos ?? [] }).map((r) => [r.id, r.name]));
+        const out: RepoFolder[] = [];
+        for (const w of rows) {
+          const repo = yield* Projects.get(w.projectId).pipe(withDb);
+          if (Option.isSome(repo)) out.push({ id: w.projectId, name: names.get(w.projectId) ?? basename(repo.value.path), root: repo.value.path, cwd: w.path, active: w.state === "active" });
+        }
+        return out;
+      });
+    turnPromptProviders.push(({ threadId }) =>
+      Effect.map(repoFolders(threadId), (repos) => (repos.length === 0 ? {} : { systemPromptAppend: reposGuidance(repos) })),
+    );
+
+    /** Under the thread's hold: the files go back, and the thread says so. `repos`: only there. */
+    const undoHeld = (thread: ThreadRow, turnId: string, repos?: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const folder = yield* folderOf(thread);
         if (folder === null) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+        const left = reposToUndo((yield* allEvents(thread.id)).filter((e) => e.turnId === turnId).map((e) => e.body));
+        const others = left.length === 0 ? [] : yield* repoFolders(thread.id);
+        const chosen = repos === undefined ? left : left.filter((id) => repos.includes(id));
+        if (left.length > 0 && chosen.length === 0) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+        const parts: Array<Parameters<typeof checkpoints.undo>[0]> = left.length === 0 ? [{ threadId: thread.id, turnId, folder }] : [];
+        for (const id of chosen) {
+          const at = id === thread.projectId ? folder : others.find((f) => f.id === id);
+          if (at === undefined) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
+          parts.push({ threadId: thread.id, turnId: id === thread.projectId ? turnId : repoCheckpointId(turnId, id), folder: { root: at.root, cwd: at.cwd } });
+        }
+        // Every repository can go back, or none does.
+        if (parts.length > 1) for (const part of parts) yield* checkpoints.undo({ ...part, check: true });
         // Once the files moved, the record follows whatever happens to the caller.
         yield* Effect.uninterruptible(
-          checkpoints
-            .undo({ threadId: thread.id, turnId, folder })
-            .pipe(Effect.flatMap((files) => hub.append(thread.id, turnId, { type: "turn-undone", files }))),
+          Effect.forEach(parts, checkpoints.undo).pipe(
+            Effect.flatMap((files) =>
+              hub.append(thread.id, turnId, { type: "turn-undone", files: files.reduce((a, b) => a + b, 0), ...(chosen.length === left.length ? {} : { repos: chosen }) }),
+            ),
+          ),
         );
         yield* log(`thread ${thread.id} turn ${turnId} changes undone`);
       });
 
-    const undoTurn: ChatServiceShape["undoTurn"] = (threadId, turnId) =>
+    const undoTurn: ChatServiceShape["undoTurn"] = (threadId, turnId, repos) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         yield* claimIdle(threadId).pipe(Effect.mapError(() => new TurnUndoRefused({ reason: "busy" })));
-        yield* undoHeld(thread, turnId).pipe(Effect.ensuring(releaseHold(threadId)));
+        yield* undoHeld(thread, turnId, repos).pipe(Effect.ensuring(releaseHold(threadId)));
       });
 
     const editMessage: ChatServiceShape["editMessage"] = (p, actor) =>
@@ -3557,7 +3704,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (edited?.type !== "user-message" || gone.has(p.turnId)) return yield* Effect.fail(new NotFound({ what: "message", id: p.turnId }));
         if (p.undoChanges) {
           const from = events.findIndex((e) => e.turnId === p.turnId);
-          const undone = new Set(events.filter((e) => e.body.type === "turn-undone").map((e) => e.turnId));
+          const undone = new Set(events.filter((e) => e.body.type === "turn-undone" && e.body.repos === undefined).map((e) => e.turnId));
           const changed = events.slice(from).filter((e) => e.body.type === "turn-changes" && !undone.has(e.turnId) && !gone.has(e.turnId));
           // One that cannot be undone stops it before any file moves.
           if (changed.some((e) => e.body.type === "turn-changes" && !e.body.undo)) return yield* Effect.fail(new TurnUndoRefused({ reason: "gone" }));
@@ -3821,7 +3968,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }),
       getAgents: () => {
         const allowed = modelAllowed;
-        return allowed === null ? registry.list() : registry.list().map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
+        const offered = registry.list().filter((a) => agentOffered(a.id));
+        return allowed === null ? offered : offered.map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
       },
       watchWorkspace: () =>
         hub
@@ -3843,9 +3991,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       continueAfterMove,
       awayState: awayStateOf,
       mirrorMoved,
+      setAwayView: (threadId, view) =>
+        Effect.suspend(() => {
+          if (view === null) awayViews.delete(threadId);
+          else awayViews.set(threadId, view);
+          return hub.workspaceChanged;
+        }),
+      routeAway: (send) => {
+        sendAway = send;
+      },
+      threadNow: threadView,
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
+      sendOutside: (threadId, text) =>
+        sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, false, false, undefined, true),
       renameThread,
       setPinned,
       placeThread,
@@ -3860,6 +4020,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setAgent,
       deleteThread: (threadId) => deleteThread(threadId).pipe(Effect.tap(() => checkpoints.forget(threadId))),
       undoTurn,
+      threadView,
+      reposJoined: (threadId) => Effect.suspend(() => turns.get(threadId)?.joinRepos ?? Effect.void),
       editMessage,
       forkThread,
       sumUpThread,
@@ -3876,12 +4038,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           { turnId: "" },
         ),
       queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner, sendAt) =>
-        fillIns.route(
-          { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
-          agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
-          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
-          { id: "" },
-        ),
+        moveHeld.get(threadId) === "moved" && sendAway !== undefined
+          ? // It runs there as the owner's: nobody else's words go.
+            actor !== undefined && actorIsOwner !== true
+            ? Effect.fail(new NotFound({ what: "machine", id: threadId }))
+            : sendAway(threadId, text, attachmentIds, sendAt).pipe(Effect.as({ id: "" }))
+          : fillIns.route(
+              { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
+              agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
+              queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
+              { id: "" },
+            ),
       removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),
       takeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.take(threadId, id, caller),
       sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER, stopTurn = false, actor) => queue.sendNow(threadId, caller, stopTurn, actor),

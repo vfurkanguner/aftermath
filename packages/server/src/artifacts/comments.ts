@@ -58,6 +58,8 @@ export interface DesignCommentsShape {
   readonly agentOf: (threadId: string) => Effect.Effect<AgentId, ArtifactFailed>;
   /** Puts each finished turn's last message under the comment it answers. Runs until interrupted. */
   readonly follow: Effect.Effect<void>;
+  /** One such turn, also one that ended on the machine its thread works on. */
+  readonly ended: (turn: { readonly threadId: string; readonly turnId: string; readonly outcome: "completed" | "failed" | "interrupted" }) => Effect.Effect<void>;
 }
 
 interface CommentRow {
@@ -232,6 +234,33 @@ export const makeDesignComments = (opts: {
         return { id: input.screenId, name: beside === null ? page.name : `${page.name}, ${beside}`, ...at, page: true };
       });
 
+    const ended: DesignCommentsShape["ended"] = (a) =>
+      Effect.gen(function* () {
+        const said = yield* db(
+          sql<{ text: string | null }>`SELECT json_extract(body, '$.text') AS text FROM messages
+            WHERE type = 'user-message' AND thread_id = ${a.threadId} AND turn_id = ${a.turnId} LIMIT 1`,
+        );
+        const note = designNoteOf(said[0]?.text ?? "");
+        if (note?.commentId === undefined) return;
+        const commentId = note.commentId;
+        const row = yield* rowOf(commentId);
+        const count = yield* db(sql<{ unanswered: number }>`SELECT SUM(agent IS NULL) - SUM(agent IS NOT NULL) AS unanswered FROM design_comment_messages WHERE comment_id = ${commentId}`);
+        const unanswered = Number(count[0]?.unanswered ?? 0) > 0;
+        const thread = Option.getOrUndefined(yield* db(Threads.get(a.threadId)));
+        // Not when it replied through its tool already.
+        if (unanswered && a.outcome === "completed") {
+          const text = yield* db(Events.lastReplyOfTurn(a.threadId, a.turnId));
+          const agent = yield* db(sql<{ agent: AgentId }>`SELECT json_extract(body, '$.agent') AS agent FROM messages
+            WHERE type = 'turn-started' AND thread_id = ${a.threadId} AND turn_id = ${a.turnId} LIMIT 1`);
+          const by = agent[0]?.agent ?? thread?.agent;
+          if (by !== undefined) yield* db(insertMessage(commentId, by, cleanText(text ?? "Done."), artifacts.drawnIn(row.artifactId, a.turnId)));
+        } else if (a.outcome !== "completed") {
+          // Stopped or failed: the canvas offers to send it again.
+          yield* db(sql`UPDATE design_comments SET sent = 0 WHERE id = ${commentId}`);
+        }
+        yield* changed(row.artifactId);
+      }).pipe(Effect.catchCause(() => Effect.void));
+
     return {
       watch,
       list,
@@ -311,33 +340,8 @@ export const makeDesignComments = (opts: {
       agentOf: (threadId) => db(Threads.get(threadId)).pipe(Effect.flatMap((t) => (Option.isSome(t) ? Effect.succeed(t.value.agent) : fail("not-found")))),
       follow: chat.activity.pipe(
         Stream.filter((a) => a.type === "turn-ended"),
-        Stream.runForEach((a) =>
-          Effect.gen(function* () {
-            const said = yield* db(
-              sql<{ text: string | null }>`SELECT json_extract(body, '$.text') AS text FROM messages
-                WHERE type = 'user-message' AND thread_id = ${a.threadId} AND turn_id = ${a.turnId} LIMIT 1`,
-            );
-            const note = designNoteOf(said[0]?.text ?? "");
-            if (note?.commentId === undefined) return;
-            const commentId = note.commentId;
-            const row = yield* rowOf(commentId);
-            const count = yield* db(sql<{ unanswered: number }>`SELECT SUM(agent IS NULL) - SUM(agent IS NOT NULL) AS unanswered FROM design_comment_messages WHERE comment_id = ${commentId}`);
-            const unanswered = Number(count[0]?.unanswered ?? 0) > 0;
-            const thread = Option.getOrUndefined(yield* db(Threads.get(a.threadId)));
-            // Not when it replied through its tool already.
-            if (unanswered && a.outcome === "completed") {
-              const text = yield* db(Events.lastReplyOfTurn(a.threadId, a.turnId));
-              const agent = yield* db(sql<{ agent: AgentId }>`SELECT json_extract(body, '$.agent') AS agent FROM messages
-                WHERE type = 'turn-started' AND thread_id = ${a.threadId} AND turn_id = ${a.turnId} LIMIT 1`);
-              const by = agent[0]?.agent ?? thread?.agent;
-              if (by !== undefined) yield* db(insertMessage(commentId, by, cleanText(text ?? "Done."), artifacts.drawnIn(row.artifactId, a.turnId)));
-            } else if (a.outcome !== "completed") {
-              // Stopped or failed: the canvas offers to send it again.
-              yield* db(sql`UPDATE design_comments SET sent = 0 WHERE id = ${commentId}`);
-            }
-            yield* changed(row.artifactId);
-          }).pipe(Effect.catchCause(() => Effect.void)),
-        ),
+        Stream.runForEach(ended),
       ),
+      ended,
     };
   });

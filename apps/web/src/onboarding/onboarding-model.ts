@@ -1,11 +1,4 @@
-import {
-  type AccountStatus,
-  type DetectableAgent,
-  ONBOARDING_STEPS,
-  type OnboardingPrefs,
-  type OnboardingStep,
-  type OnboardingWorkspaceChoice,
-} from "@aftermath/contracts";
+import { ACCOUNT_KINDS, type AccountStatus, type DetectableAgent, ONBOARDING_STEPS, type OnboardingPrefs, type OnboardingStep, type OnboardingWorkspaceChoice } from "@aftermath/contracts";
 
 /*
  * Desktop onboarding (spec 2026-12-11, "Desktop"): which of its views shows, and how its steps
@@ -98,7 +91,7 @@ export const pickedWorkspace = (stored: OnboardingWorkspaceChoice | undefined, m
  */
 
 /** Agents Aftermath can run (and so sign in / make ready). */
-export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude", "codex", "antigravity", "muse"]);
+export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(ACCOUNT_KINDS);
 
 /**
  * `ready`: installed and logged in. `needs-login`: runnable, but no account is logged in.

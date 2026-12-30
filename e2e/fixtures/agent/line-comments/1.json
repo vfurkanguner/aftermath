@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-comments", "tool": "comment_answer", "input": { "comment": "1", "state": "done", "text": "Done as you said" } },
+    { "type": "text", "text": "It is fixed." }
+  ]
+}

@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
 import { PHOSPHOR_DEFS, stripPhosphorWeightsForGlyph } from "./src/components/ui/icon-weights";
 import { launchFailScript, launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
+import { osWords } from "../../scripts/os-words.mjs";
 import { THEME_STORAGE_KEY, THEMES } from "./src/settings/theme-list";
 
 const DEFAULT_DEV_PORT = 5173;
@@ -94,7 +95,7 @@ export default defineConfig({
   base: "./",
   // What pdf.js reads (`side/artifacts/pdf-cmaps.ts` and beside it).
   assetsInclude: ["**/pdfjs-dist/**/*.{bcmap,pfb,wasm}"],
-  plugins: [react(), tailwindcss(), phosphorWeights(), launchScreen(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
+  plugins: [osWords(), react(), tailwindcss(), phosphorWeights(), launchScreen(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

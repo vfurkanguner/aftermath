@@ -1,3 +1,4 @@
+import { mayStay } from "../accounts.js";
 import type { Ctx } from "../context.js";
 import type { Env } from "../env.js";
 import { json } from "../http.js";
@@ -160,6 +161,8 @@ const pageFailed = () => json(502, { error: "payment_page_failed", error_descrip
 /** Opens one of Stripe's payment pages; null when it could not. */
 const openPage = async (ctx: Pick<Ctx, "env" | "fetch" | "issuer">, form: Record<string, string>): Promise<{ id: string; url: string } | null> => {
   const all = new URLSearchParams({ success_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=${form.mode === "setup" ? "card" : "paid"}`, cancel_url: `${ctx.issuer}${BILLING_DONE_PATH}?result=cancelled`, ...form });
+  // Everyone pays the price the app shows, in dollars: Stripe would turn it into the buyer's currency.
+  if (form.mode !== "setup") all.set("adaptive_pricing[enabled]", "false");
   const answer = await stripeCall(ctx.env, ctx.fetch, "POST", "/checkout/sessions", all).catch(() => null);
   const url = answer?.ok === true ? text(answer.body.url) : null;
   const id = answer?.ok === true ? text(answer.body.id) : null;
@@ -216,7 +219,7 @@ export const buy = async (ctx: Ctx): Promise<Response> => {
     size,
     purchase,
     auto_add: body.autoAdd === false || !chargesCard(env) ? "0" : "1",
-    ...(host === null ? { host_name: typeof body.name === "string" ? body.name.trim() : "My cloud host" } : { host_id: host.id }),
+    ...(host === null ? { host_name: typeof body.name === "string" ? body.name.trim() : "Aftermath Cloud" } : { host_id: host.id }),
   };
   const page = await openPage(ctx, {
     mode: "subscription",
@@ -277,6 +280,8 @@ const storePackage = async (c: Call, sub: Json): Promise<PackageRow | null> => {
   const cancels = sub.cancel_at_period_end === true || typeof sub.cancel_at === "number" ? 1 : 0;
   const before = await byId(env, id);
   if (before === null && status !== "active" && status !== "trialing") return null;
+  // Stripe's test mode is shared with the tests: what they buy gets no real host on the test deployment.
+  if (before === null && !(await mayStay(env, account))) return null;
   // An hour begun in the month that ended is that month's.
   if (before?.host_id != null) await countHours(env, before.host_id, nowS, false);
   const db = env.DB;

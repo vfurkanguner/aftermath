@@ -718,7 +718,7 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     try {
       expect((await session.call("RegisterPush", { token: APNS_TOKEN, env: "sandbox" })).ok).toBe(true);
       const prefs = await session.call("GetPushPrefs", {});
-      expect(prefs).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true } });
+      expect(prefs).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true, live: { on: true, threads: true, cards: false } } });
       expect(await session.call("SetApnsKey", { keyId: KEY_ID, teamId: TEAM_ID, p8 })).toMatchObject({ ok: false, tag: "NotFound" });
       expect(await session.call("GetApnsStatus", {})).toMatchObject({ ok: false, tag: "NotFound" });
       const ws = session.stream("WatchWorkspace", {});
@@ -829,6 +829,92 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
   }
 });
 
+// The phone's Live Activity: the phone gives the host its start token, a question starts one, changes
+// go to the activity's own token, and its buttons answer the question and end it all.
+// How this can fail: SetLiveActivity or ReadGlance missing from the access table; Apple's copy carrying
+// a title or a question in clear; a content the phone's key can't open; the offered answer reaching the
+// agent as something else; the end never sent, so a dead activity stays on the lock screen.
+const LIVE_START_TOKEN = "12".repeat(40);
+const LIVE_TOKEN = "34".repeat(64);
+const LIVE_THREAD_TITLE = "Lock screen thread";
+/** The scripted agent's `lock-question` fixture. */
+const LIVE_QUESTION_PROMPT = "lock-question please";
+const LIVE_QUESTION = "How should people sign in?";
+const LIVE_CHOICES = ["Email link", "Google"];
+
+test("phone-live-activity-shows-a-question-and-answers-it", async () => {
+  const t = "phone-live-activity-shows-a-question-and-answers-it";
+  const capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
+  try {
+    const { a, url, host } = await openPhoneWindow(t, { AFTERMATH_TEST_APNS: `capture:${capture}` });
+    const phone = makePhone();
+    const q = url.searchParams;
+    const { socket, step2, clientNonce } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+    const prompt = a.page.getByTestId("pairing-prompt");
+    await expect(prompt).toBeVisible({ timeout: UI_MS });
+    socket.send({ confirm: "match" });
+    await expect(prompt.getByTestId("pairing-prompt-approve")).toBeEnabled({ timeout: UI_MS });
+    await prompt.getByTestId("pairing-prompt-approve").click();
+    const deviceId = (await socket.next()).deviceId as string;
+    socket.close();
+    const port = host.port!;
+    const hostId = host.hostId!;
+    const pushKey = phonePushKey(phone, step2, clientNonce, hostId, deviceId);
+    const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await rpcValue(a.page, "SetApnsKey", { keyId: KEY_ID, teamId: TEAM_ID, p8 });
+
+    const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+    try {
+      expect((await session.call("RegisterPush", { token: APNS_TOKEN, env: "sandbox" })).ok).toBe(true);
+      expect((await session.call("SetLiveActivity", { startToken: LIVE_START_TOKEN })).ok).toBe(true);
+      expect(await session.call("GetPushPrefs", {})).toMatchObject({ ok: true, value: { live: { on: true, threads: true, cards: false } } });
+      expect(await session.call("ReadGlance", {})).toMatchObject({ ok: true, value: { hostId, threads: [], working: 0, needs: 0 } });
+      const ws = session.stream("WatchWorkspace", {});
+      const projectId = ((await ws.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace).projects[0]!.project.id;
+      ws.interrupt();
+
+      const live = () => capturedPushes(capture).filter((c) => c.headers["apns-push-type"] === "liveactivity");
+      const state = (c: Captured) => openEnvelope(pushKey, deviceId, (c.body.aps["content-state"] as { e: string }).e) as unknown as { needs: number; working: number; threads: { id: string; title: string; state: string; line?: string; ask?: { requestId: string; choices?: string[] } }[] };
+      const thread = await createThread(a.page, projectId, LIVE_THREAD_TITLE, { permissionMode: "ask" });
+      const turnId = await sendRpc(a.page, thread.id, LIVE_QUESTION_PROMPT);
+
+      // It waits for an answer: one starts at once, and Apple reads no word of it.
+      await expect.poll(() => live().length, { timeout: PUSH_WAIT_MS }).toBe(1);
+      const started = live()[0]!;
+      expect(started.path).toBe(`/3/device/${LIVE_START_TOKEN}`);
+      expect(started.headers).toMatchObject({ "apns-topic": `${APNS_TOPIC}.push-type.liveactivity`, "apns-priority": "10" });
+      expect(started.body.aps).toMatchObject({ event: "start", "attributes-type": "ThreadsAttributes", attributes: { hostId } });
+      for (const secret of [LIVE_THREAD_TITLE, LIVE_QUESTION, thread.id]) expect(JSON.stringify(started)).not.toContain(secret);
+      const seen = state(started);
+      expect(seen).toMatchObject({ needs: 1, threads: [{ id: thread.id, title: LIVE_THREAD_TITLE, state: "needs", line: LIVE_QUESTION }] });
+      // The widgets read the same, over the phone's own connection.
+      expect(await session.call("ReadGlance", {})).toMatchObject({ ok: true, value: { threads: seen.threads } });
+
+      // The activity's own token comes through the signed one-off call, as the woken app sends it.
+      const once = (tag: string, payload: unknown) => rpcOnce(port, hostId, deviceId, phone.key, JSON.stringify({ tag, payload }));
+      expect((await once("SetLiveActivity", { token: LIVE_TOKEN })).status).toBe(200);
+      const ask = seen.threads[0]!.ask!;
+      expect(ask.choices).toEqual(LIVE_CHOICES);
+      expect((await once("AnswerQuestion", { threadId: thread.id, requestId: ask.requestId, choice: 9 })).status).toBe(400);
+      expect((await once("AnswerQuestion", { threadId: thread.id, requestId: ask.requestId, choice: 1 })).status).toBe(200);
+      expect((await waitTurnEnd(a.dataDir, thread.id, turnId)).type).toBe("turn-completed");
+      const resolved = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")!;
+      expect(resolved.body.answers).toEqual({ [LIVE_QUESTION]: LIVE_CHOICES[1] });
+
+      // Done: the last word goes to that token, and it is spent.
+      await expect.poll(() => live().at(-1)?.body.aps.event, { timeout: PUSH_WAIT_MS }).toBe("end");
+      expect(live().at(-1)!.path).toBe(`/3/device/${LIVE_TOKEN}`);
+      expect(state(live().at(-1)!)).toMatchObject({ needs: 0, working: 0, threads: [{ state: "done" }] });
+      await expect.poll(() => query(join(a.dataDir, DB_FILE), `SELECT token FROM push_live WHERE device_id = ?`, deviceId)).toEqual([{ token: null }]);
+      await screenshot(a.page, t, "a-answered-from-the-phone");
+    } finally {
+      session.close();
+    }
+  } finally {
+    rmSync(capture, { recursive: true, force: true });
+  }
+});
+
 // AFT-552: push through the account's auth Worker. A Mac signed in to the account, with no APNs key
 // of its own, sends a production phone's pushes to the Worker's `POST /push/send` (the fake issuer
 // answers like the real route: same account, the real `contentFree` payload check, fake APNs behind
@@ -885,7 +971,7 @@ test("phone-push-through-the-account-worker", async () => {
     let projectId: string;
     try {
       expect((await session.call("RegisterPush", { token: WORKER_TOKEN, env: "production" })).ok).toBe(true);
-      expect(await session.call("GetPushPrefs", {})).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true } });
+      expect(await session.call("GetPushPrefs", {})).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true, live: { on: true, threads: true, cards: false } } });
       const ws = session.stream("WatchWorkspace", {});
       projectId = ((await ws.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace).projects[0]!.project.id;
       ws.interrupt();

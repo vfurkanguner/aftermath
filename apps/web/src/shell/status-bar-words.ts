@@ -1,14 +1,4 @@
-import {
-  type Account,
-  type AccountKind,
-  accountLabel,
-  accountSignedIn,
-  FIVE_HOUR_MODEL_WINDOW_PREFIX,
-  type Machine,
-  type McpServersList,
-  MODEL_WINDOW_PREFIX,
-  type RateLimitStatus,
-} from "@aftermath/contracts";
+import { type Account, type AccountKind, accountLabel, accountSignedIn, AGENT_NAMES, FIVE_HOUR_MODEL_WINDOW_PREFIX, type Machine, type McpServersList, MODEL_WINDOW_PREFIX, type RateLimitStatus } from "@aftermath/contracts";
 import { LEFT_LOW_BELOW, planName, windowLabel, windowView } from "@/usage/plan-math";
 import { chipAccounts, selectedAccountOf } from "@/usage/selected-account";
 
@@ -17,7 +7,7 @@ import { chipAccounts, selectedAccountOf } from "@/usage/selected-account";
  * read from a source the app already has; nothing here is stored.
  */
 
-const KIND_NAME: Readonly<Record<AccountKind, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
+const KIND_NAME: Readonly<Record<AccountKind, string>> = AGENT_NAMES;
 
 /** The usage chip's tooltip: the chip reads the first agent's 5-hour window. */
 export const usageHint = (kind: AccountKind): string => `${KIND_NAME[kind]} usage left in this 5-hour window`;

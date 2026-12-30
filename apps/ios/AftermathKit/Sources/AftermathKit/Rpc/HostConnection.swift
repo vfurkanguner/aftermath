@@ -248,6 +248,47 @@ public actor HostConnection {
         if let client { await client.close() } else { restartDial() }
     }
 
+    /// A cloud host is up, at `route`: dialed there now, not when the backoff wait ends. The server
+    /// behind it may be a new one, so its earlier addresses go.
+    func dialNow(at route: String?) {
+        var moved = false
+        if let route, CloudRoute.isCloud(route) {
+            moved = host.dialOrder.first != route
+            let routes = [route] + host.routes.filter { !CloudRoute.isCloud($0) }
+            if moved || host.routes != routes {
+                host.routes = routes
+                host.lastGoodRoute = route
+                onHostChange?(host)
+            }
+        }
+        guard client == nil else { return }
+        backoff.reset()
+        if wakeUp() { return }
+        spare?.cancel()
+        // One begun before it was up may wait for an answer that never comes.
+        if moved || ContinuousClock.now - dialBegan > .seconds(1) { restartDial() }
+    }
+
+    var isOpen: Bool { client != nil }
+
+    /// Still dialing: not stopped, unpaired or waiting for an update.
+    var mayConnect: Bool {
+        switch state {
+        case .connecting, .connected, .unreachable: return true
+        case .updateNeeded, .unpaired, .stopped: return false
+        }
+    }
+
+    /// Whether a connection is open within `limit`.
+    func connects(within limit: Duration) async -> Bool {
+        let began = ContinuousClock.now
+        while client == nil {
+            guard mayConnect, ContinuousClock.now - began < limit, !Task.isCancelled else { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+
     /// The app came back or the network changed: skips the backoff wait. A live connection stays while
     /// the host answers on it; one that does not within `limit` stays too until another is open.
     /// Away from mobile data a relay connection also looks for a direct way: the Mac may be nearby now.
@@ -537,7 +578,7 @@ public actor HostConnection {
     /// closed. A contract or unpaired answer ends the attempt at once (another route would say the same).
     func dialAny() async throws -> (RpcClient, String) {
         let direct = host.dialOrder.filter { !RelayRoute.isRelay($0) }
-        let relay = noise?.relay == true && host.hostNoisePub != nil ? RelayRoute.route : nil
+        let relay = noise?.relay == true && host.hostNoisePub != nil && !host.isCloud ? RelayRoute.route : nil
         // The first connection registers this iPhone's key: one route at a time.
         let oneByOne = noise != nil && host.hostNoisePub == nil && !host.viaAccount
         let (client, route) = try await race(direct, relay: relay, oneByOne: oneByOne)

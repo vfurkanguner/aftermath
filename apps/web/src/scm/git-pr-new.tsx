@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { ConnectForgeButton } from "@/settings/connect-forge";
 import { personName } from "./git-pr-view";
 import { FILLED } from "./git-ui";
 import { errorText } from "./scm-view";
@@ -132,9 +133,10 @@ export function GitNewPullRequest({
         </div>
 
         {start?.hint !== undefined ? (
-          <p role="alert" data-testid="new-pull-request-hint" className="mt-4 text-ui-sm text-status-warning">
+          <div role="alert" data-testid="new-pull-request-hint" className="mt-4 flex items-center gap-3 text-ui-sm text-status-warning">
             {start.hint}
-          </p>
+            {start.connect === undefined ? null : <ConnectForgeButton place={start.connect} variant="secondary" size="xs" onConnected={() => void read()} />}
+          </div>
         ) : start?.existing !== undefined ? (
           <p data-testid="new-pull-request-existing" className="mt-4 flex items-center gap-2 text-ui-sm text-s3-muted">
             This branch already has a pull request.
@@ -181,7 +183,7 @@ export function GitNewPullRequest({
             align="start"
             contentClassName="w-72"
             searchPlaceholder="Find a person…"
-            emptyText={start?.people === undefined ? "Type a GitHub user name" : "Nobody else can review"}
+            emptyText={start?.people === undefined ? `Type a ${start?.place ?? "GitHub"} user name` : "Nobody else can review"}
             value={null}
             onValueChange={(login) => setReviewers((r) => (r.includes(login) ? r : [...r, login]))}
             {...(start?.people === undefined ? { onCreate: (login: string) => setReviewers((r) => (r.includes(login.trim()) ? r : [...r, login.trim()])), createLabel: (q: string) => `Ask ${q}` } : {})}

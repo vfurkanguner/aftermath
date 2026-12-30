@@ -14,6 +14,11 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
+	<!-- The Live Activity (Widgets/ThreadsLiveActivity.swift): the host changes it as its threads go on. -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<!-- Account sign-in (spec 2026-12-11): the auth Worker's public URL, from AFTERMATH_AUTH_URL
 	     (Config/Aftermath.xcconfig). Empty: https://auth.getaftermath.co; none: QR pairing only. -->
 	<key>AftermathAuthURL</key>

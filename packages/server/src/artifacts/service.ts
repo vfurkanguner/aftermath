@@ -30,6 +30,9 @@ import {
   type HtmlRenderGrant,
   PDF_FILE,
   type PrintPaper,
+  type MoveArtifact,
+  type MoveArtifactMark,
+  type MoveArtifactShare,
   parseSystem,
   SHEET_FILE,
   SYSTEM_FILE,
@@ -235,9 +238,25 @@ export interface ArtifactsShape {
   readonly rename: (projectId: string, id: string, title: string) => Effect.Effect<Artifact, ArtifactFailed>;
   /** Deletes the artifact, every version of it and their files. */
   readonly remove: (projectId: string, id: string) => Effect.Effect<Artifact, ArtifactFailed>;
+  /** A thread that works on another machine: what it has here, to compare with there. */
+  readonly marks: (threadId: string) => Effect.Effect<ReadonlyArray<MoveArtifactMark>, ArtifactFailed>;
+  /** One version whole, to send there; null: there is none. */
+  readonly copyOf: (id: string, version: number) => Effect.Effect<MoveArtifact | null, ArtifactFailed>;
+  /**
+   * Stores a version made there under its own id and number, in this machine's own project and
+   * thread. `replace`: also in the place of another version of that number. Without it one that was
+   * made here since is left alone, and this fails (`refused`).
+   */
+  readonly receive: (copy: MoveArtifact, place: { readonly projectId: string; readonly threadId: string }, replace: boolean) => Effect.Effect<void, ArtifactFailed>;
+  readonly setShare: (id: string, share: MoveArtifactShare | null) => Effect.Effect<void, ArtifactFailed>;
   /** Boot: removes the folders of artifacts that are gone (their project was removed). */
   readonly sweep: Effect.Effect<void>;
 }
+
+/** A file inside the version's own folder, whatever machine names it. */
+const safeRelative = (path: string): boolean =>
+  // eslint-disable-next-line no-control-regex -- a name with one is refused
+  path.length <= 1024 && !/[\\\u0000-\u001f]/.test(path) && path.split("/").every((s) => s !== "" && s !== "." && s !== ".." && s.length <= 255 && !s.startsWith(".partial-"));
 
 /** One line, trimmed, at most `max` characters. */
 const oneLine = (text: string, max: number): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, max).join("");
@@ -844,6 +863,46 @@ export const makeArtifacts = (opts: {
       return artifact;
     }).pipe(Effect.uninterruptible, publishing.withPermits(1));
 
+  const copyOf: ArtifactsShape["copyOf"] = (id, version) =>
+    Effect.gen(function* () {
+      const artifact = Option.getOrUndefined(yield* db(store.get(id)));
+      const row = artifact === undefined ? undefined : (yield* db(store.versions(id))).find((v) => v.version === version);
+      if (artifact === undefined || row === undefined) return null;
+      const files = yield* Effect.tryPromise({ try: () => filesOf(versionDir(id, version)), catch: () => new ArtifactFailed({ reason: "storage" }) });
+      return { artifact, version: row, files };
+      // Not while a turn draws into this version.
+    }).pipe(publishing.withPermits(1));
+
+  const receive: ArtifactsShape["receive"] = (copy, place, replace) =>
+    Effect.gen(function* () {
+      const { version, files } = copy;
+      const paths = new Set(files.map((f) => f.path));
+      const sound =
+        ID.test(copy.artifact.id) && Number.isInteger(version.version) && version.version >= 1 && version.version <= copy.artifact.version && files.length > 0 && paths.size === files.length &&
+        files.every((f) => safeRelative(f.path)) && files.reduce((sum, f) => sum + f.bytes.byteLength, 0) <= ARTIFACT_MAX_BYTES;
+      if (!sound) return yield* Effect.fail(new ArtifactFailed({ reason: "refused" }));
+      const now = Option.getOrUndefined(yield* db(store.get(copy.artifact.id)));
+      // Another project's artifact is never reached through this thread.
+      if (now !== undefined && (now.projectId !== place.projectId || now.kind !== copy.artifact.kind)) return yield* Effect.fail(new ArtifactFailed({ reason: "refused" }));
+      // Nor another thread's, unless that one left this machine (it came back under a new id).
+      if (now !== undefined && now.threadId !== null && now.threadId !== place.threadId) {
+        const held = yield* db(opts.sql<{ moveState: string | null }>`SELECT move_state AS "moveState" FROM threads WHERE id = ${now.threadId}`);
+        if (held[0] !== undefined && held[0].moveState !== "moved") return yield* Effect.fail(new ArtifactFailed({ reason: "refused" }));
+      }
+      const newest = version.version === copy.artifact.version;
+      if (now !== undefined && !replace) {
+        const held = (yield* db(store.versions(now.id))).find((v) => v.version === version.version);
+        const goesOn = held === undefined ? version.version > now.version || !newest : held.createdMs === version.createdMs && (!newest || (version.version === now.version && copy.artifact.updatedMs >= now.updatedMs));
+        if (!goesOn) return yield* Effect.fail(new ArtifactFailed({ reason: "refused" }));
+      }
+      const artifact: Artifact = { ...copy.artifact, title: oneLine(copy.artifact.title, ARTIFACT_TITLE_MAX) || UNTITLED, projectId: place.projectId, threadId: place.threadId };
+      yield* Effect.tryPromise({ try: () => writeVersion(artifact.id, version.version, files), catch: () => new ArtifactFailed({ reason: "storage" }) });
+      yield* db(store.receive(artifact, { ...version, note: oneLine(version.note, ARTIFACT_NOTE_MAX) }, newest));
+      // What a turn or the owner drew into here is not the newest state any more.
+      drawing.delete(artifact.id);
+      yield* tell({ id: artifact.id, by: null, screens: [] });
+    }).pipe(Effect.uninterruptible, publishing.withPermits(1));
+
   const sweep = Effect.gen(function* () {
     // The folders first: one made after this read is not looked at.
     const names = yield* Effect.promise(() => readdir(root).then((n) => n, () => [] as string[]));
@@ -854,5 +913,5 @@ export const makeArtifacts = (opts: {
     }
   }).pipe(publishing.withPermits(1), Effect.ignore);
 
-  return { publish, design, editDesign, projectFile, doc, editDoc, docText, pdf, editPdf, pdfFile, print, exportAs, find, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, sweep };
+  return { publish, design, editDesign, projectFile, doc, editDoc, docText, pdf, editPdf, pdfFile, print, exportAs, find, canvas, list: (projectId) => db(store.list(projectId)), get, read, grant, pack, drawnIn, restore, rename: retitle, remove, marks: (threadId) => db(store.marks(threadId)), copyOf, receive, setShare: (id, share) => db(store.setShare(id, share)), sweep };
 };

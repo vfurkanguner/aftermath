@@ -1,13 +1,24 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
-import { send, useThreadMeta } from "@/data/store";
+import { useThreadMeta } from "@/data/store";
 import { focusComposerIn } from "@/dock/dock-store";
 import type { ThreadView, TurnView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { findOutWhy, runAgain } from "./job-text";
+import { useLeaving } from "./leaving";
+import { say } from "./leaving-send";
 import { shortReply, threadEnd } from "./next-step";
 import { composerSuggestion } from "./suggestion";
+
+const ICON: Readonly<Record<string, IconName>> = { "find-out-why": "search", "run-again": "retry" };
+
+export interface NextStep {
+  id: string;
+  label: string;
+  text: string;
+}
 
 /**
  * The ways on under a thread's last reply, by what that reply is about (`threadEnd`). Where the
@@ -16,9 +27,11 @@ import { composerSuggestion } from "./suggestion";
  * ("…"). Without one, a failure the agent only reported offers to look into it or run it again, one
  * it already looked into only to run it again, and a question nothing: the composer answers it.
  */
-export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView }) {
+export function useNextSteps(threadId: string, turn: TurnView): ReadonlyArray<NextStep> {
   const enabled = useAppSettings()?.chat.suggestNext ?? true;
-  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
+  const move = useThreadMeta(threadId)?.move;
+  // On its way: nobody to answer yet.
+  const elsewhere = move !== undefined && move.state !== "moved";
   // One string for what is shown, so the thread's other events never render this again.
   const shown = useThreadSelector(
     threadId,
@@ -36,11 +49,17 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
       [turn.turnId, enabled, elsewhere],
     ),
   );
+  // One pressed, or written, is on its way to the thread's machine: it shows below, and these are answered.
+  const answered = useLeaving(threadId).some((m) => m.failed === undefined);
+  return useMemo(() => (shown === null || answered ? [] : (JSON.parse(shown) as ReadonlyArray<NextStep>)), [shown, answered]);
+}
+
+/** Their buttons, in the row of the turn's own (`TurnFoot`). */
+export function NextSteps({ threadId, steps }: { threadId: string; steps: ReadonlyArray<NextStep> }) {
   const [sending, setSending] = useState(false);
-  if (shown === null) return null;
-  const steps = JSON.parse(shown) as ReadonlyArray<{ id: string; label: string; text: string }>;
+  if (steps.length === 0) return null;
   return (
-    <div data-testid="next-steps" className="mt-2 flex flex-wrap gap-2">
+    <div data-testid="next-steps" className="contents">
       {steps.map((step, i) => (
         <Button
           key={step.id}
@@ -55,9 +74,10 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
             // The side panel's thread has no such composer: there it is sent, its whole text in the title.
             if (panel !== null && focusComposerIn(panel, { text: step.text })) return;
             setSending(true);
-            void send(threadId, step.text).finally(() => setSending(false));
+            void say(threadId, step.text).finally(() => setSending(false));
           }}
         >
+          <Icon name={ICON[step.id] ?? "reply"} aria-hidden />
           <span className="truncate">{step.label}</span>
         </Button>
       ))}

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { cloneRepo, parseGithubRepo } from "./clone-repo.js";
+import { cloneRepo, parseCloneSource, parseGithubRepo } from "./clone-repo.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -40,14 +40,47 @@ describe("parseGithubRepo", () => {
   });
 });
 
+describe("parseCloneSource", () => {
+  it("keeps the way in that was given, for any other place", () => {
+    const urlOf = (s: string) => parseCloneSource(s)?.url;
+    expect(urlOf("acme/api")).toBe("https://github.com/acme/api.git");
+    expect(urlOf("https://gitlab.com/acme/tools/api/-/tree/main")).toBe("https://gitlab.com/acme/tools/api.git");
+    expect(urlOf("codeberg.org/acme/api")).toBe("https://codeberg.org/acme/api.git");
+    expect(urlOf("git@bitbucket.org:acme/api.git")).toBe("git@bitbucket.org:acme/api.git");
+    expect(urlOf("ssh://git@git.acme.io:2222/acme/api")).toBe("ssh://git@git.acme.io:2222/acme/api.git");
+    expect(parseCloneSource("git@gitlab.com:acme/tools/api.git")?.name).toBe("api");
+  });
+
+  it("refuses options, paths, other transports and passwords in an address", () => {
+    for (const bad of [
+      "", "api", "-oProxyCommand=x@gitlab.com:a/b", "git@-oProxyCommand=x:a/b", "https://gitlab.com/acme", "https://gitlab.com/acme/..", "https://gitlab.com/acme/--upload-pack=x", "http://git.acme.io/a/b",
+      "https://me:secret@gitlab.com/a/b", "file:///etc/x/y", "ext::sh -c x/y", "/etc/passwd/x", "git@github.com:acme/api/tree", "https://github.com/acme",
+    ]) {
+      expect(parseCloneSource(bad), bad).toBeNull();
+    }
+  });
+});
+
 describe("cloneRepo", () => {
   it("clones into the existing code folder after `--` and answers the repository", async () => {
     const home = scratch();
     mkdirSync(join(home, "Development"));
     const git = fakeGit(scratch());
-    const repo = await cloneRepo("https://github.com/Acme/api", { home, git: git.bin });
+    const repo = await cloneRepo("https://github.com/Acme/api", { home, git: git.bin, gh: null });
     expect(git.args()).toEqual(["clone", "--quiet", "--", "https://github.com/Acme/api.git", join(home, "Development", "api")]);
     expect(repo).toMatchObject({ name: "api", path: realpathSync(join(home, "Development", "api")), remote: "github.com/acme/api" });
+  });
+
+  it("tries the GitHub CLI's sign-in when git's own fails, without git's helpers (they would keep its token)", async () => {
+    const home = scratch();
+    const dir = scratch();
+    const bin = join(dir, "git");
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(dir, "args")}"\n[ "$1" = -c ] || exit 128\nfor last; do :; done; mkdir -p "$last/.git"\n`);
+    chmodSync(bin, 0o755);
+    await cloneRepo("acme/.github", { home, git: bin, gh: "/opt/my tools/gh" });
+    const [plain, withGh] = readFileSync(join(dir, "args"), "utf8").trim().split("\n");
+    expect(plain).toMatch(/^clone /);
+    expect(withGh).toMatch(/^-c credential\.https:\/\/github\.com\.helper= -c credential\.https:\/\/github\.com\.helper=!'\/opt\/my tools\/gh' auth git-credential clone /);
   });
 
   it("makes ~/Developer when there is no code folder, and refuses a folder that is there", async () => {
@@ -61,7 +94,7 @@ describe("cloneRepo", () => {
   it("fails as invalid without running git, and as failed when git fails", async () => {
     const home = scratch();
     await expect(cloneRepo("not a repo", { home, git: "/nonexistent" })).rejects.toMatchObject({ reason: "invalid" });
-    await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin })).rejects.toMatchObject({ reason: "failed" });
+    await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin, gh: null })).rejects.toMatchObject({ reason: "failed" });
   });
 
   it("two clones of the same name at once: one wins, the other is refused and never removes its folder", async () => {
@@ -81,8 +114,8 @@ describe("cloneRepo", () => {
   it("removes the half-cloned folder a failed clone leaves, so a retry clones again", async () => {
     const home = scratch();
     const partial = fakeGit(scratch(), "partial");
-    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
+    await expect(cloneRepo("acme/big", { home, git: partial.bin, gh: null })).rejects.toMatchObject({ reason: "failed" });
     expect(existsSync(join(home, "Developer", "big"))).toBe(false);
-    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
+    await expect(cloneRepo("acme/big", { home, git: partial.bin, gh: null })).rejects.toMatchObject({ reason: "failed" });
   });
 });

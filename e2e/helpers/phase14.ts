@@ -29,10 +29,6 @@ export const ACCOUNT_TOKEN_FILE = "account-token.bin";
 export const DB_FILE = "aftermath.db";
 /** contracts `DATA_KEY_BYTES`: the data key is an AES-256 key. */
 export const DATA_KEY_BYTES = 32;
-/** The main's ready line (`apps/desktop/src/main.ts`). */
-const READY_LINE = /\[desktop\] server ready on port (\d+)/g;
-const PORT_WAIT_MS = 10_000;
-const PORT_POLL_MS = 100;
 const here = dirname(fileURLToPath(import.meta.url));
 /** Test-only main-process probe (loaded with `preload`, i.e. `-r`) that counts and refuses every real `safeStorage` call. */
 export const SAFE_STORAGE_PROBE = resolve(here, "safe-storage-probe.cjs");
@@ -46,7 +42,7 @@ export type Instance = Launched & {
   home: string;
   keychainDir: string;
   repo: string;
-  /** The loopback server's port, read from the main's ready line (the newest one: a respawn reprints it). */
+  /** The loopback server's port, as the instance's first window knows it. */
   serverPort(): Promise<number>;
 };
 
@@ -72,15 +68,12 @@ const launchOn = async (
     },
     { dataDir: paths.dataDir, home: paths.home, preload },
   );
+  // The window's own endpoint: the main prints its ready line before Playwright reads the pipes.
   const serverPort = async (): Promise<number> => {
-    const deadline = Date.now() + PORT_WAIT_MS;
-    for (;;) {
-      const ports = [...launched.output().matchAll(READY_LINE)].map((m) => Number(m[1]));
-      const port = ports.at(-1);
-      if (port !== undefined && Number.isInteger(port) && port > 0) return port;
-      if (Date.now() > deadline) throw new Error(`instance ${name}: no server ready line`);
-      await new Promise((r) => setTimeout(r, PORT_POLL_MS));
-    }
+    const url = await launched.page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+    const port = Number(new URL(url).port);
+    if (!Number.isInteger(port) || port <= 0) throw new Error(`instance ${name}: no server port in ${url}`);
+    return port;
   };
   const instance: Instance = {
     ...launched,
@@ -196,7 +189,7 @@ const encodings = (secret: string): Buffer[] => [Buffer.from(secret, "utf8"), Bu
  * Every place one of `secrets` appears in plain text: `data:<relative path>` for a file of the data
  * dir (the database, its WAL, logs, the Electron profile, the Keychain ciphertexts),
  * `stand-in:<relative path>` for the Keychain stand-in dir, and `output` for the main's and the
- * server's stdout/stderr. Empty when none does.
+ * server's stdout/stderr or the server's log. Empty when none does.
  */
 export function scanForSecrets(inst: Instance, secrets: string[]): string[] {
   const hits: string[] = [];
@@ -214,6 +207,6 @@ export function scanForSecrets(inst: Instance, secrets: string[]): string[] {
   };
   scan("data", inst.dataDir);
   scan("stand-in", inst.keychainDir);
-  if (secrets.some((s) => s.length > 0 && inst.output().includes(s))) hits.push("output");
+  if (secrets.some((s) => s.length > 0 && (inst.output().includes(s) || inst.bootLog().includes(s)))) hits.push("output");
   return hits;
 }

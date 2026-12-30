@@ -54,6 +54,7 @@ import { isDirectPath } from "./direct/punch.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { makeFailover } from "../machines/failover.js";
 import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
+import { BACKGROUND_CALL } from "./remote-stats.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
@@ -111,8 +112,11 @@ const HOST_ROUTES_REQUEST_ID = "3";
 /** Cloud 2: the host's memory, disk and load (`GetHostHealth`), asked when online and every `LINK_HEALTH_MS`. */
 const HOST_HEALTH_REQUEST_ID = "4";
 export const LINK_HEALTH_MS = 30 * 1000;
+const LINK_WAKING_MS = 1000;
 /** AFT-627: what the host can run (`GetHostCapabilities`), asked when online and every `CAPABILITIES_REFRESH_MS`. */
 const HOST_CAPABILITIES_REQUEST_ID = "5";
+/** `HostLink.request`'s ids count up from here. */
+const FIRST_ASKED_ID = 1_000;
 
 /** A `GetHostCapabilities` answer, checked loosely (an older host answers an error: none). */
 export const capabilitiesOf = (value: unknown): MachineCapabilities | undefined => {
@@ -263,7 +267,7 @@ export const learnedOf = (value: unknown): RemoteRoute[] =>
       })
     : [];
 
-const sameRoute = (a: RemoteRoute, b: RemoteRoute): boolean => a.address === b.address && a.port === b.port;
+export const sameRoute = (a: RemoteRoute, b: RemoteRoute): boolean => a.address === b.address && a.port === b.port;
 const routeKey = (r: RemoteRoute): string => `${r.address}|${r.port}`;
 /** Each list in turn, skipping what an earlier one already holds. */
 export const mergeRoutes = (...lists: readonly (readonly RemoteRoute[])[]): RemoteRoute[] => {
@@ -272,6 +276,12 @@ export const mergeRoutes = (...lists: readonly (readonly RemoteRoute[])[]): Remo
   return out;
 };
 const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
+
+export interface LinkStreamEvents {
+  readonly chunk: (values: ReadonlyArray<unknown>) => Promise<void>;
+  readonly exit: (exit: unknown) => void;
+  readonly fail: (e: Error) => void;
+}
 
 export interface HostLink {
   readonly hostId: string;
@@ -302,6 +312,18 @@ export interface HostLink {
   /** What a window shows of it now: every published value has this shape. */
   readonly view: () => RemoteLink;
   readonly activity: () => ObservedActivity | undefined;
+  /**
+   * One RPC on the online control socket, its payload as the wire has it: the host's exit, encoded.
+   * Rejects when the link is not online, or goes down before the answer. `background`: asked by the
+   * app itself, no sign of a person using the host.
+   */
+  readonly request: (tag: string, payload: unknown, background?: boolean) => Promise<unknown>;
+  /**
+   * One streaming RPC on it: each chunk is acked once `chunk` has settled, so a slow reader holds the
+   * host back. Ends with `exit` (the host's, encoded) or `fail`. The returned stop (idempotent) says
+   * nothing more. It is no sign of a person using the host.
+   */
+  readonly stream: (tag: string, payload: unknown, on: LinkStreamEvents) => () => void;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
   /** AFT-627: what the host last said it can run (kept while it is offline); undefined: never said. */
@@ -309,6 +331,8 @@ export interface HostLink {
   /** AFT-627: asks the host again now (no-op while it is not online). */
   readonly refreshCapabilities: () => void;
   readonly failingRoutes: () => ReadonlySet<string>;
+  /** The last dial did not come online (a link that never did stays `connecting` through all of them). */
+  readonly dialFailed: () => boolean;
   /** "Try now" in the host's window: dials at once instead of waiting out the backoff (no-op while online or ended). */
   readonly dialNow: () => void;
 }
@@ -364,6 +388,8 @@ export interface LinkManagerConfig {
    * the link stays `reconnecting` until it is woken.
    */
   readonly mayDial?: ((hostId: string) => Promise<boolean>) | undefined;
+  /** That host is starting: `mayDial` is asked again every `LINK_WAKING_MS`. */
+  readonly waking?: ((hostId: string) => boolean) | undefined;
   /**
    * AFT-546: whether the host's relay room is tried, after every other route (this Mac is signed
    * in, so its dialer can get relay tickets). Read at each dial: signing in or out takes effect on
@@ -379,7 +405,7 @@ const NOISE_ANSWER_MAX = 1024;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const askCapabilities = (ws: WebSocket): void => {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_CAPABILITIES_REQUEST_ID, tag: "GetHostCapabilities", payload: {}, headers: [] }));
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_CAPABILITIES_REQUEST_ID, tag: "GetHostCapabilities", payload: {}, headers: BACKGROUND_CALL }));
 };
 /** `ms` spread by up to `RECONNECT_JITTER` either way. */
 const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
@@ -630,6 +656,33 @@ const makeLink = (
   }
   const agent = new VerifiedAgent({ keepAlive: true, maxSockets: REMOTE_HTTP_SOCKETS_MAX });
 
+  let askedId = FIRST_ASKED_ID;
+  const asked = new Map<string, { readonly answer: (exit: unknown) => void; readonly fail: (e: Error) => void; readonly chunk?: LinkStreamEvents["chunk"] }>();
+  const request: HostLink["request"] = (tag, payload, background = false) =>
+    new Promise((answer, fail) => {
+      if (state !== "online" || control?.readyState !== WebSocket.OPEN) return fail(new Error("offline"));
+      const id = String(askedId++);
+      asked.set(id, { answer, fail });
+      control.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: background ? BACKGROUND_CALL : [] }));
+    });
+  const stream: HostLink["stream"] = (tag, payload, on) => {
+    const ws = control;
+    if (state !== "online" || ws?.readyState !== WebSocket.OPEN) {
+      queueMicrotask(() => on.fail(new Error("offline")));
+      return () => undefined;
+    }
+    const id = String(askedId++);
+    asked.set(id, { answer: on.exit, fail: on.fail, chunk: on.chunk });
+    ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: BACKGROUND_CALL }));
+    return () => {
+      if (asked.delete(id) && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+    };
+  };
+  const failAsked = () => {
+    for (const a of asked.values()) a.fail(new Error("offline"));
+    asked.clear();
+  };
+
   type Outcome = { readonly kind: "final"; readonly state: RemoteLinkState } | { readonly kind: "down"; readonly wasOnline: boolean; readonly skew?: true };
 
   /** One control socket: a proven connection, a signed upgrade, `GetAppInfo`, then held until it closes. */
@@ -695,7 +748,7 @@ const makeLink = (
       let healthPoll: ReturnType<typeof setInterval> | undefined;
       let capabilitiesPoll: ReturnType<typeof setInterval> | undefined;
       const askHealth = () => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: [] }));
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: BACKGROUND_CALL }));
       };
       let dead: ReturnType<typeof setTimeout> | undefined;
       const alive = () => {
@@ -712,6 +765,7 @@ const makeLink = (
         if (capabilitiesPoll !== undefined) clearInterval(capabilitiesPoll);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        failAsked();
         observed = undefined;
         hostHealth = undefined;
         if (online) for (const l of [...downs]) l();
@@ -729,10 +783,12 @@ const makeLink = (
       ws.on("pong", alive);
       ws.once("open", () => {
         alive();
+        // A large answer on a slow link comes as one message: its bytes are a sign of life too.
+        socket.on("data", alive);
         pinger = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.ping();
         }, LINK_PING_MS);
-        ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: [] }));
+        ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: BACKGROUND_CALL }));
       });
       ws.on("message", (data) => {
         alive();
@@ -748,6 +804,20 @@ const makeLink = (
           if (m._tag === "Chunk" && m.requestId === WORKSPACE_REQUEST_ID) {
             ws.send(JSON.stringify({ _tag: "Ack", requestId: WORKSPACE_REQUEST_ID }));
             for (const v of m.values ?? []) seeWorkspace(v);
+            continue;
+          }
+          const reads = m._tag === "Chunk" && m.requestId !== undefined ? asked.get(m.requestId)?.chunk : undefined;
+          if (reads !== undefined) {
+            const { requestId } = m;
+            void reads(m.values ?? []).then(() => {
+              if (asked.has(requestId!) && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Ack", requestId }));
+            });
+            continue;
+          }
+          const waits = m._tag === "Exit" && m.requestId !== undefined ? asked.get(m.requestId) : undefined;
+          if (waits !== undefined) {
+            asked.delete(m.requestId!);
+            waits.answer(m.exit);
             continue;
           }
           if (m._tag === "Exit" && m.requestId === HOST_HEALTH_REQUEST_ID) {
@@ -769,7 +839,7 @@ const makeLink = (
             // AFT-551: a relay route that punched through the NATs runs on the direct path: "Direct".
             via = route.kind === "relay" && isDirectPath(socket) ? "direct" : route.kind;
             setState("online");
-            ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
+            ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: BACKGROUND_CALL }));
             // Cloud 2: the Machines list's health notices for this host.
             askHealth();
             healthPoll = setInterval(askHealth, LINK_HEALTH_MS);
@@ -777,7 +847,7 @@ const makeLink = (
             askCapabilities(ws);
             capabilitiesPoll = setInterval(() => askCapabilities(ws), CAPABILITIES_REFRESH_MS);
             if (config.onHostActivity !== undefined)
-              ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
+              ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: BACKGROUND_CALL }));
           } else {
             ws.close(NORMAL_CLOSE);
             finish({ kind: "final", state: "version-mismatch" });
@@ -805,11 +875,12 @@ const makeLink = (
       };
     });
 
+  /** Dials in a row that never came online (the reset hint after `LINK_RESET_HINT_AFTER_DIALS`). */
+  let failed = 0;
   const loop = async () => {
     running = true;
     let attempt = 0;
-    /** Dials in a row that never came online (the reset hint after `LINK_RESET_HINT_AFTER_DIALS`). */
-    let failed = 0;
+    failed = 0;
     while (!stopped) {
       const outcome = await controlOnce();
       if (stopped) break;
@@ -821,6 +892,12 @@ const makeLink = (
         attempt = 0;
         failed = 0;
         setHint(undefined);
+      }
+      // Starting: nothing was dialed, so nothing failed, and the first dials once it is up come quickly.
+      if (!outcome.wasOnline && config.waking?.(row.hostId) === true) {
+        attempt = 0;
+        await wait(LINK_WAKING_MS);
+        continue;
       }
       // A clock difference is not a host that went away: it never counts toward the reset hint.
       if (outcome.skew !== true) failed += 1;
@@ -896,6 +973,8 @@ const makeLink = (
     held: () => users > 0 && !stopped,
     settled: settledState,
     verifiedSocket,
+    request,
+    stream,
     signedHeaders,
     agent,
     acquire,
@@ -920,6 +999,7 @@ const makeLink = (
     activity: () => (state === "online" ? observed : undefined),
     health: () => (state === "online" ? hostHealth : undefined),
     capabilities: () => hostCapabilities,
+    dialFailed: () => state !== "online" && failed > 0,
     refreshCapabilities: () => {
       if (state === "online" && control !== undefined) askCapabilities(control);
     },

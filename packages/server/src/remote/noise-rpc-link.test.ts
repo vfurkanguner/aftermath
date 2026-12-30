@@ -14,7 +14,7 @@ import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { LanTcpDialer } from "./dialer.js";
 import type { LanCapRoutes, LanRpcRoute } from "./lan-listener.js";
-import { type HostLink, LinkManager, linkManagerLayer } from "./link-manager.js";
+import { type HostLink, LinkManager, type LinkManagerConfig, linkManagerLayer } from "./link-manager.js";
 import { copyHostReport } from "./report-copy.js";
 import type { TestReportCapsShape } from "../kanban/test-report-route.js";
 import { RemoteService, remoteServiceLayer } from "./remote-service.js";
@@ -92,7 +92,7 @@ const rpcRoute: LanRpcRoute = Effect.gen(function* () {
 /** A Mac-kind link from a fresh client to a real host; `revoked`: the host ended the device first. */
 const runMacLink = async (
   revoked: boolean,
-  o: { readonly capRoutes?: LanCapRoutes; readonly online?: (link: HostLink) => Promise<void> } = {},
+  o: { readonly capRoutes?: LanCapRoutes; readonly online?: (link: HostLink) => Promise<void>; readonly gate?: Pick<LinkManagerConfig, "mayDial" | "waking"> } = {},
 ): Promise<{ readonly states: RemoteLinkState[]; readonly heardFrom: string[]; readonly deviceId: string }> => {
   const tn = fakeTailnet();
   const hostDir = scratch("noise-rpc-host-");
@@ -140,7 +140,7 @@ const runMacLink = async (
 
       const clientDir = scratch("noise-rpc-client-");
       const sealer = makeSealer(randomBytes(32));
-      const clientLayer = linkManagerLayer({ sealer, dialer: LanTcpDialer, appVersion: APP_VERSION, discover: async () => [] }).pipe(Layer.provideMerge(dbLayer(clientDir)));
+      const clientLayer = linkManagerLayer({ sealer, dialer: LanTcpDialer, appVersion: APP_VERSION, discover: async () => [], ...o.gate }).pipe(Layer.provideMerge(dbLayer(clientDir)));
       yield* Effect.gen(function* () {
         const c = new DatabaseSync(join(clientDir, DB_FILE));
         c.prepare(`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at) VALUES (?, 'Host', ?, ?, ?, ?, 'owner', ?)`).run(
@@ -170,6 +170,22 @@ test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over
   const { states, heardFrom, deviceId } = await runMacLink(false);
   expect(heardFrom).toContain(deviceId);
   expect(states.at(-1)).toBe("online");
+}, 20_000);
+
+/** A cloud host that is starting is not dialed; once it is up the link comes at once, however long that took. */
+test.skipIf(!SH_WORKS)("a link to a host that is starting comes online within moments of it being up", async () => {
+  const UP_AFTER_MS = 5_000;
+  const began = Date.now();
+  let onlineAt = 0;
+  const up = () => Date.now() - began >= UP_AFTER_MS;
+  const { states } = await runMacLink(false, {
+    gate: { mayDial: async () => up(), waking: () => !up() },
+    online: async () => void (onlineAt = Date.now() - began),
+  });
+  expect(states.at(-1)).toBe("online");
+  expect(states).not.toContain("reconnecting");
+  expect(onlineAt).toBeGreaterThanOrEqual(UP_AFTER_MS);
+  expect(onlineAt).toBeLessThan(UP_AFTER_MS + 3_000);
 }, 20_000);
 
 /**

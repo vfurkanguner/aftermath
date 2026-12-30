@@ -53,7 +53,7 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
         case quote(blocks: [MarkdownBlock], streaming: Bool)
         case table(text: String)
         case rule
-        case workFold(steps: [TurnStep], worked: TimeInterval?, live: Bool, turnRunning: Bool)
+        case workFold(turn: TurnView, steps: [TurnStep])
         case approval(ApprovalPart, turnRunning: Bool)
         case notice(text: String)
         /// `title`: the asking chat's now, from the screen; nil once it is gone.
@@ -112,8 +112,8 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
             return Double(rows) * (fontSize * 1.15) + 16.0
         case .rule:
             return 8.0
-        case let .workFold(steps, _, live, _):
-            return live ? max(44.0, Double(min(steps.count, 3)) * 44.0 + 36.0) : 44.0
+        case .workFold:
+            return 44.0
         case .approval:
             return 160.0
         case .notice:
@@ -245,11 +245,11 @@ public final class TranscriptBuilder {
             ))
         }
 
-        let lastBlockId = blocks.last?.id
+        let writing = turn.writing
         for block in blocks {
             switch block {
             case let .text(blockId, text):
-                let isStreamingBlock = running && blockId == lastBlockId
+                let isStreamingBlock = blockId == writing
                 let chunks = markdownChunks(turnId: turn.id, blockId: blockId, text: text, streaming: isStreamingBlock)
                 for (runIndex, chunk) in chunks.enumerated() {
                     let rowSpacing = runIndex == 0 ? spacing(.block) : spacing(.prose)
@@ -298,7 +298,7 @@ public final class TranscriptBuilder {
                     id: "w:\(turn.id):\(blockId)",
                     turnId: turn.id,
                     topSpacing: spacing(.block),
-                    kind: .workFold(steps: steps, worked: turn.worked, live: running && blockId == lastBlockId, turnRunning: running)
+                    kind: .workFold(turn: turn, steps: steps)
                 ))
             case let .approval(blockId, approval):
                 rows.append(TranscriptItem(
@@ -317,12 +317,11 @@ public final class TranscriptBuilder {
             }
         }
 
-        let waitsInCard = blocks.contains { if case let .approval(_, a) = $0 { a.decision == nil } else { false } }
         let answer = running ? nil : lastAnswerText(turn)
         let showsEnding: Bool = {
-            if running && waitsInCard { return false }
             switch turn.state {
-            case .running: return true
+            // Its line of work says how it is.
+            case .running: return false
             case .failed: return true
             case .interrupted: return !(last && queueStopped)
             case .completed: return answer != nil

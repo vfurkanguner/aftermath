@@ -10,6 +10,7 @@ import {
   isGeneralProject,
   NotFound,
   type PermissionMode,
+  RepoRefused,
   SLUG_MAX,
   type Thread,
   type Timing,
@@ -23,6 +24,7 @@ import { ChatService, validTitle } from "../chat/chat-service.js";
 import { makeTimingRing } from "../chat/hub.js";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
@@ -42,6 +44,8 @@ import { slugify } from "../kanban/slug.js";
  */
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
+
+type Repo = { readonly id: string; readonly path: string };
 
 const EDGE_DASHES = /^-+|-+$/g;
 const GIT_DIR_NAME = ".git";
@@ -70,6 +74,8 @@ export interface CreateWorktreeChat {
   readonly permissionMode: PermissionMode;
   readonly title: string;
   readonly accountId?: string | undefined;
+  /** The project's other repositories it may change: a worktree in each, all under one branch name. */
+  readonly repos?: ReadonlyArray<string> | undefined;
 }
 
 export interface WorktreeChatServiceShape {
@@ -80,6 +86,8 @@ export interface WorktreeChatServiceShape {
   readonly create: (
     p: CreateWorktreeChat,
   ) => Effect.Effect<Thread, NotFound | InvalidTitle | AccountNotFound | AccountInvalid | WorktreeError>;
+  /** One more of the project's repositories for a thread that works in a worktree, under its branch's name. */
+  readonly addRepo: (threadId: string, repoId: string) => Effect.Effect<Thread, NotFound | RepoRefused | WorktreeError>;
   /** Diagnostics: creates that made a worktree chat, rollbacks run, and each create's time. */
   readonly stats: () => { readonly creates: number; readonly rollbacks: number; readonly createMs: Timing };
 }
@@ -108,7 +116,7 @@ export const worktreeChatServiceLayer = Layer.effect(
      * leaves the row `stale` (a listed orphan, since no thread holds it); a failed one leaves
      * nothing (the git layer rolled its own folder and branch back).
      */
-    const makeWorktree = (projectId: string, root: string, title: string) =>
+    const makeWorktree = (projectId: string, root: string, want: { readonly title: string } | { readonly slug: string }) =>
       engine.withGit(
         projectId,
         Effect.gen(function* () {
@@ -126,7 +134,9 @@ export const worktreeChatServiceLayer = Layer.effect(
           const taken = new Set(cards.flatMap((c) => (c.slug === null ? [] : [c.slug])));
           for (const held of yield* Worktrees.heldPaths(projectId).pipe(withDb)) taken.add(basename(held));
           yield* ensureExcluded(facts.commonDir);
-          const slug = yield* pickSlug(root, chatSlugBase(title), taken);
+          const slug = yield* pickSlug(root, "slug" in want ? want.slug : chatSlugBase(want.title), taken);
+          // Taken in this repository since it was agreed on (or before): the caller agrees on another.
+          if ("slug" in want && slug !== want.slug) return yield* Effect.fail(new WorktreeError({ reason: "slug-exhausted" }));
           const id = randomUUID();
           let recorded = false;
           const record = (slot: { readonly path: string; readonly branch: string }) =>
@@ -180,7 +190,7 @@ export const worktreeChatServiceLayer = Layer.effect(
     const rollback = (root: string, w: WorktreeRow) =>
       Effect.gen(function* () {
         const current = yield* Worktrees.get(w.id).pipe(withDb);
-        if (Option.isNone(current) || current.value.threadId !== null) {
+        if (Option.isNone(current) || current.value.threadId !== null || current.value.repoThreadId !== null) {
           yield* log("worktree chat rollback skipped:bound");
           return;
         }
@@ -203,6 +213,60 @@ export const worktreeChatServiceLayer = Layer.effect(
         yield* log(kept === null ? "worktree chat rolled-back" : `worktree chat rolled-back:branch-${kept}`);
       }).pipe(Effect.catchCause(() => log("worktree chat rollback failed:internal")), Effect.uninterruptible);
 
+    /** The paths and card slugs of a repository no new worktree may take. */
+    const takenIn = (projectId: string) =>
+      Effect.gen(function* () {
+        const cards = yield* Cards.listByProject(projectId).pipe(withDb);
+        const held = yield* Worktrees.heldPaths(projectId).pipe(withDb);
+        return new Set([...cards.flatMap((c) => (c.slug === null ? [] : [c.slug])), ...held.map((p) => basename(p))]);
+      });
+
+    /** A name free in every one of `repos`, so the thread's branch is called the same in each. */
+    const agreedSlug = (repos: ReadonlyArray<Repo>, title: string) =>
+      Effect.gen(function* () {
+        const taken = new Set<string>();
+        for (const r of repos) {
+          if (!(yield* pathExists(join(r.path, GIT_DIR_NAME)))) return yield* Effect.fail(new WorktreeError({ reason: "not-git" }));
+          yield* requireProjectGitDir(r.path);
+          for (const slug of yield* takenIn(r.id)) taken.add(slug);
+        }
+        for (;;) {
+          const slug = yield* pickSlug(repos[0]!.path, chatSlugBase(title), taken);
+          let free = true;
+          for (const r of repos.slice(1)) free &&= (yield* pickSlug(r.path, slug, taken)) === slug;
+          if (free) return slug;
+          taken.add(slug);
+        }
+      });
+
+    const slugOf = (w: WorktreeRow): string => basename(w.path);
+
+    const addRepo: WorktreeChatServiceShape["addRepo"] = (threadId, repoId) =>
+      Effect.gen(function* () {
+        const thread = yield* Threads.get(threadId).pipe(withDb);
+        if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        const project = yield* Projects.get(thread.value.projectId).pipe(withDb);
+        const repo = Option.isNone(project) ? undefined : (project.value.repos ?? []).find((r) => r.id === repoId && r.id !== project.value.id);
+        if (repo === undefined) return yield* Effect.fail(new NotFound({ what: "repository", id: repoId }));
+        const own = yield* Worktrees.byThread(threadId).pipe(withDb);
+        if (Option.isNone(own) || own.value.origin !== "chat") return yield* Effect.fail(new RepoRefused({ reason: "no-worktree" }));
+        if (thread.value.repos?.some((r) => r.id === repoId) !== true) {
+          yield* engine.withProject(
+            repo.id,
+            Effect.gen(function* () {
+              const w = yield* makeWorktree(repo.id, repo.path, { slug: slugOf(own.value) }).pipe(
+                // The name is taken there: the nearest one to it.
+                Effect.catchIf((e) => e.reason === "slug-exhausted", () => makeWorktree(repo.id, repo.path, { title: thread.value.title })),
+              );
+              if (!(yield* Worktrees.bindRepoThread(w.id, threadId).pipe(withDb))) yield* rollback(repo.path, w);
+            }),
+          );
+          yield* chat.reposJoined(threadId);
+          yield* chat.workspaceChanged;
+        }
+        return yield* chat.threadView(threadId);
+      });
+
     const create: WorktreeChatServiceShape["create"] = (p) =>
       Effect.gen(function* () {
         const started = performance.now();
@@ -218,10 +282,26 @@ export const worktreeChatServiceLayer = Layer.effect(
         if (offered !== true) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
         const accountId = yield* resolveAccountFor(accounts, p.agent, p.accountId);
         const root = project.value.path;
+        const others = [...new Set(p.repos ?? [])].filter((id) => id !== project.value.id);
+        const further: Repo[] = [];
+        for (const id of others) {
+          const repo = project.value.repos?.find((r) => r.id === id);
+          if (repo === undefined) return yield* Effect.fail(new NotFound({ what: "repository", id }));
+          further.push(repo);
+        }
+        const want = further.length === 0 ? { title } : { slug: yield* agreedSlug([project.value, ...further], title) };
+        // The other repositories' first, each under its own locks (never two at once: two projects may
+        // hold each other's). Until the thread exists nothing works in them, and a failure takes them back.
+        const made: Array<{ readonly root: string; readonly w: WorktreeRow }> = [];
+        const undoMade = Effect.suspend(() => Effect.forEach(made, (m) => rollback(m.root, m.w), { discard: true }));
+        for (const r of further) {
+          const w = yield* engine.withProject(r.id, makeWorktree(r.id, r.path, want)).pipe(Effect.onError(() => undoMade));
+          made.push({ root: r.path, w });
+        }
         const thread = yield* engine.withProject(
           p.projectId,
           Effect.gen(function* () {
-            const w = yield* makeWorktree(p.projectId, root, title);
+            const w = yield* makeWorktree(p.projectId, root, want);
             // Still under the project lock: an orphan removal can never take the fresh row
             // between its `active` and the bind (it re-checks under this lock).
             return yield* chat
@@ -240,11 +320,13 @@ export const worktreeChatServiceLayer = Layer.effect(
               })
               .pipe(Effect.onError(() => rollback(root, w)));
           }),
-        );
+        ).pipe(Effect.onError(() => undoMade));
+        for (const m of made) yield* Worktrees.bindRepoThread(m.w.id, thread.id).pipe(withDb);
+        if (made.length > 0) yield* chat.workspaceChanged;
         creates += 1;
         createTiming.record(performance.now() - started);
         yield* log("worktree chat created");
-        return thread;
+        return made.length === 0 ? thread : yield* chat.threadView(thread.id).pipe(Effect.orElseSucceed(() => thread));
       }).pipe(
         Effect.tapError((e) =>
           e._tag === "WorktreeError" ? log(`worktree chat failed:${e.reason}`) : Effect.void,
@@ -253,6 +335,7 @@ export const worktreeChatServiceLayer = Layer.effect(
 
     return WorktreeChatService.of({
       create,
+      addRepo,
       stats: () => ({ creates, rollbacks, createMs: createTiming.timing() }),
     });
   }),

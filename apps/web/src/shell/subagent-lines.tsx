@@ -1,3 +1,4 @@
+import { modHeld } from "@/lib/os";
 import type { SubagentRun, Thread } from "@aftermath/contracts";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
@@ -115,7 +116,7 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
   for (const id of drawnOnce.current) if (!lines.some((l) => l.run.id === id)) drawnOnce.current.delete(id);
   const more = staying.length - picked.size;
   const running = runs.filter((r) => r.state === "running").length;
-  const open = (e: MouseEvent) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined);
+  const open = (e: MouseEvent) => openThread(thread.id, thread.projectId, modHeld(e) ? { split: true } : undefined);
   return (
     <div
       data-testid="thread-subagents"

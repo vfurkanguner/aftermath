@@ -6,7 +6,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * a group's rarely used rows sit under its "More" (`<group>-more`), opened here when asked.
  */
 
-export type BoardSettingsPane = "general" | "workflow" | "automations" | "sources" | "tests" | "advanced";
+export type BoardSettingsPane = "general" | "workflow" | "automations" | "repositories" | "sources" | "tests" | "advanced";
 
 const SHEET_MS = 10_000;
 

@@ -1,6 +1,7 @@
 import type { Actor, DeviceOpened, DevicePlatform } from "@aftermath/contracts";
+import { Effect } from "effect";
 import { useSyncExternalStore } from "react";
-import { call } from "@/data/connection";
+import { call, onConnected } from "@/data/connection";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { onTabClosed } from "../side-tabs-store";
 
@@ -297,7 +298,8 @@ export const sessionLost = (tabId: string, attempt: number, notice?: string): vo
  * The tab's stream was refused (its capability is dead) or another chat took the device over:
  * ask again what the device is now. A device still running gets an `OpenDevice` (it boots
  * nothing: the answer is this chat's session, or `In use by …` with the other chat's title); a
- * stopped one shows the picker with `notice`. Never boots a device the owner shut down.
+ * stopped one shows the picker with `notice`. Never boots a device the owner shut down. While
+ * there is no connection nothing can be asked: the tab stays opening and asks once it is back.
  */
 export const reprobe = (tabId: string, attempt: number, chatKey: string, notice: string): void => {
   const current = deviceOf(tabId);
@@ -305,20 +307,49 @@ export const reprobe = (tabId: string, attempt: number, chatKey: string, notice:
   const device = current.device;
   const next = ++attempts;
   set(tabId, { phase: "opening", device, booting: false, since: Date.now(), attempt: next, chatKey });
-  void call((c) => c.ListDevices({})).then((r) => {
+  const waiting = (): boolean => {
     const now = deviceOf(tabId);
-    if (now.phase !== "opening" || now.attempt !== next) return;
-    const running =
-      r.ok &&
-      (device.platform === "ios"
-        ? r.value.ios.some((d) => d.udid === device.id && d.state === "booted")
-        : r.value.android.some((d) => d.avd === device.id && d.state === "running"));
-    if (!running) {
-      set(tabId, { phase: "picker", notice });
+    return now.phase === "opening" && now.attempt === next;
+  };
+  const ask = async (): Promise<void> => {
+    while (waiting()) {
+      const r = await call((c) => c.ListDevices({}));
+      if (!waiting()) return;
+      if (!r.ok && tagOf(r.error) === "Disconnected") {
+        await reconnected();
+        continue;
+      }
+      const running =
+        r.ok &&
+        (device.platform === "ios"
+          ? r.value.ios.some((d) => d.udid === device.id && d.state === "booted")
+          : r.value.android.some((d) => d.avd === device.id && d.state === "running"));
+      if (!running) {
+        set(tabId, { phase: "picker", notice });
+        return;
+      }
+      const result = await openCall(device, chatKey);
+      if (!result.ok && tagOf(result.error) === "Disconnected") {
+        await reconnected();
+        continue;
+      }
+      land(tabId, next, device, chatKey, result);
       return;
     }
-    void openCall(device, chatKey).then((result) => land(tabId, next, device, chatKey, result));
+  };
+  void ask();
+};
+
+/** A call can fail just before the drop is known: this pause keeps it from being asked again at once. */
+const DROP_SETTLE_MS = 250;
+/** Resolves at the next connection (at once when there is one after the pause). */
+const reconnected = async (): Promise<void> => {
+  await new Promise((done) => setTimeout(done, DROP_SETTLE_MS));
+  let off = (): void => undefined;
+  await new Promise<void>((done) => {
+    off = onConnected(() => Effect.sync(done));
   });
+  off();
 };
 
 /**

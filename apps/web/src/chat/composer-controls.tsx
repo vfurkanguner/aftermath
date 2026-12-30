@@ -11,6 +11,8 @@ import { cn } from "@/lib/utils";
 import { EffortSlider } from "./effort-slider";
 import { ModelMenu } from "./model-menu";
 import { ProjectMenu } from "./project-menu";
+import type { DraftRepos } from "@/repos/draft-repos";
+import { DraftReposMenu } from "@/repos/draft-repos-menu";
 
 /*
  * The composer's controls. Inside the message box stands who answers (the model with its effort),
@@ -57,10 +59,13 @@ const NO_PROJECT_DESC = "A thread without files";
 export function ProjectChip({
   projectId,
   disabled = false,
+  repos,
   onChange,
 }: {
   readonly projectId: string | null;
   readonly disabled?: boolean;
+  /** Which of its repositories the thread may change (a project of several). */
+  readonly repos?: DraftRepos;
   readonly onChange: (projectId: string | null) => void;
 }) {
   const workspace = useWorkspace();
@@ -72,7 +77,7 @@ export function ProjectChip({
   const branch =
     head?.state === "branch" ? head.name : head?.state === "detached" ? head.sha.slice(0, 7) : null;
   return (
-    <ProjectMenu projectId={projectId} onChange={onChange}>
+    <ProjectMenu projectId={projectId} onChange={onChange} before={repos === undefined || repos.repos.length === 0 ? undefined : (toProjects) => <DraftReposMenu repos={repos} toProjects={toProjects} />}>
       <Button
         type="button"
         variant="ghost"

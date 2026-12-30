@@ -27,6 +27,9 @@ public enum RpcTag {
     public static let unregisterPush = "UnregisterPush"
     public static let setPushPrefs = "SetPushPrefs"
     public static let getPushPrefs = "GetPushPrefs"
+    /// This phone's Live Activity: its tokens and what it wants to see; what runs now, for the widgets.
+    public static let setLiveActivity = "SetLiveActivity"
+    public static let readGlance = "ReadGlance"
     /// AFT-539: the host's app settings (owner only); the phone reads `chat.suggestNext`.
     public static let watchSettings = "WatchSettings"
     /// A thread's mode (`{ threadId, mode }`), from its next tool decision.
@@ -38,6 +41,10 @@ public enum RpcTag {
     public static let setThreadEffort = "SetThreadEffort"
     public static let renameThread = "RenameThread"
     public static let undoTurn = "UndoTurn"
+
+    /// What the app asks every host by itself while it is open (`BACKGROUND_CALL` on the host): no
+    /// sign that someone uses that one, so a cloud host still goes to sleep. An open chat is one.
+    static let ambient: Set<String> = [getHostInfo, getHostRoutes, watchWorkspace, watchBoard, watchSettings, registerPush, getPushPrefs, getNewChatOptions, setLiveActivity, readGlance]
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
@@ -516,6 +523,12 @@ public func agentSwitchedText(from: String, fromModel: String, to: String, toMod
         case "codex": return "Codex"
         case "antigravity": return "Antigravity"
         case "muse": return "Muse"
+        case "opencode": return "OpenCode"
+        case "copilot": return "GitHub Copilot"
+        case "cursor": return "Cursor"
+        case "grok": return "Grok"
+        case "kiro": return "Kiro"
+        case "pi": return "Pi"
         default: return id
         }
     }

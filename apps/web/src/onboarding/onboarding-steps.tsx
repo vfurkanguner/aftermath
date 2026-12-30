@@ -1,11 +1,4 @@
-import {
-  DETECTABLE_AGENTS,
-  type DetectableAgent,
-  type DetectedAgent,
-  type OnboardingPrefs,
-  type OnboardingWorkspaceChoice,
-  type SignInOptions,
-} from "@aftermath/contracts";
+import { type AccountKind, AGENT_NAMES, DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent, isMoreAgent, type OnboardingPrefs, type OnboardingWorkspaceChoice, type SignInOptions } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
 import { Avatar } from "@/components/ui/avatar";
@@ -237,15 +230,13 @@ export function WorkspaceStep({
 
 /** Each agent's name as its maker calls the product. */
 const AGENT_LABEL: Readonly<Record<DetectableAgent, string>> = {
+  ...AGENT_NAMES,
   claude: "Claude Code",
-  codex: "Codex",
   gemini: "Gemini CLI",
-  antigravity: "Antigravity",
-  muse: "Muse",
 };
 
 /** Where each agent is installed from (its maker's own page). */
-const INSTALL_URL: Readonly<Record<DetectableAgent, string>> = {
+const INSTALL_URL: Readonly<Partial<Record<DetectableAgent, string>>> = {
   claude: "https://docs.claude.com/en/docs/claude-code/setup",
   codex: "https://github.com/openai/codex",
   gemini: "https://github.com/google-gemini/gemini-cli",
@@ -308,7 +299,7 @@ function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | 
   return { agents, round, recheck: () => setRound((n) => n + 1) };
 }
 
-type RunnableOnboardingAgent = "claude" | "codex" | "antigravity" | "muse";
+type RunnableOnboardingAgent = AccountKind;
 const isRunnableOnboardingAgent = (id: DetectableAgent): id is RunnableOnboardingAgent => RUNNABLE_AGENTS.has(id);
 
 /**
@@ -323,7 +314,7 @@ export function AgentsStep() {
   const codexAdder = useAddAccount("codex", accounts ?? []);
   const antigravityAdder = useAddAccount("antigravity", accounts ?? []);
   const museAdder = useAddAccount("muse", accounts ?? []);
-  const adders: Readonly<Record<RunnableOnboardingAgent, ReturnType<typeof useAddAccount>>> = {
+  const adders: Readonly<Partial<Record<RunnableOnboardingAgent, ReturnType<typeof useAddAccount>>>> = {
     claude: claudeAdder,
     codex: codexAdder,
     antigravity: antigravityAdder,
@@ -373,7 +364,7 @@ export function AgentsStep() {
       return;
     }
     // Steps aside for the login terminal; a refusal stays here, its reason shown.
-    void adders[kind].add().then((made) => made && pauseOnboarding());
+    void adders[kind]?.add().then((made) => made && pauseOnboarding());
   };
   const recheck = () => {
     detected.recheck();
@@ -426,7 +417,7 @@ export function AgentsStep() {
   return (
     <div data-testid="onboarding-step-agents" className="flex flex-col gap-5">
       <Group>
-        {DETECTABLE_AGENTS.map((id) => {
+        {DETECTABLE_AGENTS.filter((id) => !isMoreAgent(id) || foundOf(id) === true).map((id) => {
           const state = stateOf(id);
           const path = detected.agents?.find((a) => a.id === id)?.path ?? null;
           const trailing = action(id, state);

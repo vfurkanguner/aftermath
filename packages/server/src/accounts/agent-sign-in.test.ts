@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { type LoginProcess, makeAgentSignIn, ptyLogin, readLoginOutput } from "./agent-sign-in.js";
+import { sandboxSkip } from "../test-support/sandbox-skip.js";
+import { type LoginProcess, asksAgain, makeAgentSignIn, ptyLogin, readLoginOutput } from "./agent-sign-in.js";
 
 /** A login stand-in: the test prints its output and ends it. */
 const fakeLogin = () => {
@@ -47,6 +48,25 @@ describe("agent sign-in (AFT-645)", () => {
     login.exit(0);
     await tick();
     expect((await run(signIn.get(s.id)))?.state).toBe("done");
+  });
+
+  it("after a pasted code, only a prompt left open asks for one again", async () => {
+    const login = fakeLogin();
+    const signIn = makeAgentSignIn({ spawnLogin: () => Effect.succeed(login.proc), firstLinkWaitMs: 1000 });
+    const prompt = "Paste code here if prompted > ";
+    setTimeout(() => login.print(`https://claude.example/oauth?code=true\n\n${prompt}`), 1);
+    const s = await run(signIn.start("claude"));
+    await run(signIn.sendCode(s.id, "the-code"));
+    const state = async () => (await run(signIn.get(s.id)))?.state;
+    // The paste's echo, then the prompt drawn again with the code in it.
+    login.print("the-code");
+    expect(await state()).toBe("started");
+    login.print(`\r\u001b[2K${prompt}the-code\r\nChecking the authorization code\r\n`);
+    expect(await state()).toBe("started");
+    login.print(`Invalid code.\r\n${prompt}`);
+    expect(await state()).toBe("waiting-for-code");
+    expect(asksAgain("antigravity", "4/abc\r\n")).toBe(false);
+    expect(asksAgain("antigravity", "4/abc\r\nTry again\r\n> ")).toBe(true);
   });
 
   it("Antigravity's link alone asks for the code, whatever its prompt says", async () => {
@@ -94,7 +114,8 @@ describe("agent sign-in (AFT-645)", () => {
     expect(await run(signIn.get(s.id))).toMatchObject({ state: "failed", failure: "timed-out" });
   });
 
-  it("on a cloud host a missing CLI is installed first; elsewhere it is reported missing", async () => {
+  /** A machine whose `agy` is missing until its install command writes one that prints a link and waits. */
+  const missingCli = () => {
     const home = mkdtempSync(join(tmpdir(), "sign-in-"));
     const env = { HOME: home, PATH: `/usr/bin:/bin:${home}/.local/bin` };
     const script = `mkdir -p ${home}/.local/bin && printf '#!/bin/sh\\necho "$@ https://accounts.example/x"; read c' > ${home}/.local/bin/agy && chmod +x ${home}/.local/bin/agy`;
@@ -103,7 +124,19 @@ describe("agent sign-in (AFT-645)", () => {
       terminalCommand: (_id: string, action: string) =>
         Effect.succeed({ command: action === "install" ? { file: "/bin/sh", args: ["-c", script], env } : { file: "agy", args: [action], env } }),
     } as unknown as Parameters<typeof ptyLogin>[0];
-    expect(await run(ptyLogin(accounts)("antigravity"))).toBeNull();
+    return { home, accounts };
+  };
+
+  it("a missing CLI is reported missing, not installed, on the owner's own machine", async () => {
+    const { home, accounts } = missingCli();
+    expect(await run(ptyLogin(accounts)("antigravity", null))).toBeNull();
+    expect(existsSync(join(home, ".local"))).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const INSTALLS = "on a cloud host a missing CLI is installed first";
+  sandboxSkip(it, INSTALLS, "it opens a real PTY, and the sandbox allows no writes to /dev/ptmx or /dev/ttys*")(INSTALLS, async () => {
+    const { home, accounts } = missingCli();
     const signIn = makeAgentSignIn({ spawnLogin: ptyLogin(accounts, true), firstLinkWaitMs: 5_000 });
     expect(await run(signIn.start("antigravity"))).toMatchObject({ state: "waiting-for-code", url: "https://accounts.example/x" });
     const again = await run(signIn.start("antigravity"));

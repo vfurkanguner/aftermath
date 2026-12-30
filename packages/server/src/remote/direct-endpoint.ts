@@ -34,9 +34,13 @@ export interface DirectEndpointOptions {
   /** The proxy in front sets `X-Forwarded-For`; its last hop is the client. */
   readonly trustProxy?: boolean | undefined;
   readonly now?: (() => number) | undefined;
+  /** Tests. */
+  readonly pingMs?: number | undefined;
 }
 
 const MINUTE_MS = 60 * 1000;
+/** A locked iPhone keeps its socket open and says nothing: one that leaves a ping unanswered is closed, or an open chat there would keep the host awake. */
+const PING_MS = 30 * 1000;
 
 /** A sliding one-minute window of connects per address, and the sockets each holds. */
 export const makeIpLimiter = (now: () => number = Date.now) => {
@@ -117,6 +121,17 @@ export const DirectAcceptor = (o: DirectEndpointOptions): Effect.Effect<RemoteAc
       };
       socket.once("close", release);
       wss.handleUpgrade(req, socket, head, (ws) => {
+        let answered = true;
+        // Anything it sends counts: on a slow line the answer waits behind an upload.
+        ws.on("pong", () => (answered = true));
+        ws.on("message", () => (answered = true));
+        const pings = setInterval(() => {
+          if (!answered) return ws.terminate();
+          answered = false;
+          ws.ping();
+        }, o.pingMs ?? PING_MS);
+        pings.unref();
+        ws.once("close", () => clearInterval(pings));
         const duplex = createWebSocketStream(ws);
         // The LAN app's trackers read the peer's address off the socket.
         Object.defineProperty(duplex, "remoteAddress", { value: ip, enumerable: true });

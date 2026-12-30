@@ -20,7 +20,7 @@ vi.mock("@/dock/dock-store", () => ({
   terminalShortcut: () => {},
   toggleActiveReview: () => {},
 }));
-vi.mock("@/shell/add-local-project", () => ({ addLocalProject: () => {} }));
+vi.mock("@/shell/add-local-project", () => ({ addLocalProject: () => {}, newProjectFromFolders: () => {} }));
 vi.mock("@/shell/shortcut-actions", () => ({ runAppShortcut: () => true }));
 vi.mock("@/side/side-layout-store", () => ({ toggleLeft: () => {}, toggleRightWithFocus: () => {} }));
 vi.mock("@/data/project-head", () => ({ peekProjectHead: () => null }));

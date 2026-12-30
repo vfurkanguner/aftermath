@@ -106,6 +106,11 @@ struct ThreadsView: View {
         }
         .themedScreen()
         .toast($toast)
+        .onChange(of: model.startThread, initial: true) { _, start in
+            guard let start, start.hostId == host.id else { return }
+            model.startThread = nil
+            newChat = NewChatTarget(projectId: start.projectId)
+        }
         .fullScreenCover(item: $newChat) { target in
             NewChatSheet(hosts: [host], host: host, projectId: target.projectId) { opened = $0 }
         }
@@ -573,6 +578,11 @@ struct ThreadsView: View {
         } else if let check = host.updateNeeded {
             UpdateBanner(hostName: host.name, check: check, contract: host.contract)
                 .padding(.horizontal, Theme.Layout.screenEdge)
+        } else if let cloud = host.cloud {
+            EmptyState(.mac(MacKind(name: host.name), asleep: cloud != .waking), title: cloud.title(host.name)) {
+                if cloud.offersWake { EmptyStateActions(primary: "Wake", primaryIdentifier: "chats-wake", onPrimary: { host.wake() }) }
+            }
+            .accessibilityIdentifier("threads-state")
         } else if host.reach == .slow {
             EmptyState(.mac(MacKind(name: host.name), asleep: true), title: "\(host.name) is asleep") {
                 EmptyStateActions(primary: "Try again", primaryIdentifier: "chats-try-again", onPrimary: { host.tryAgain() })
@@ -606,6 +616,55 @@ struct MacPicker: View {
     }
 }
 
+/// A cloud host that sleeps or wakes, in one line: "Asleep" and "Wake", "Waking…", or why it can't.
+struct CloudNotice: View {
+    let host: HostModel
+    let cloud: CloudPresence
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s3) {
+            StateShape(shape)
+            Text(words)
+                .font(Theme.Typeface.callout.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if cloud.offersWake {
+                Button("Wake") { host.wake() }
+                    .buttonStyle(.text)
+                    .frame(minHeight: Theme.Size.touch)
+                    .accessibilityLabel("Wake \(host.name)")
+                    .accessibilityIdentifier("cloud-wake")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cloud-notice")
+    }
+
+    private var words: String {
+        if case let .problem(why) = cloud { return why.message }
+        return cloud.label
+    }
+
+    private var shape: WorkState {
+        switch cloud {
+        case .asleep: return .queued
+        case .waking: return .working
+        case .problem: return .failed
+        }
+    }
+}
+
+extension CloudPresence {
+    /// Over an empty screen, where the host has no other name.
+    func title(_ name: String) -> String {
+        switch self {
+        case .asleep: return "\(name) is asleep"
+        case .waking: return "Waking \(name)…"
+        case let .problem(why): return why.message
+        }
+    }
+}
+
 /// While the Mac is away and its last list shows: "Connecting to Studio", then, when that lasts, what
 /// the list is from and what to do about it.
 struct ReachNotice: View {
@@ -613,6 +672,16 @@ struct ReachNotice: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if let cloud = host.cloud {
+            CloudNotice(host: host, cloud: cloud)
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.vertical, Theme.Space.s2)
+        } else {
+            reach
+        }
+    }
+
+    @ViewBuilder private var reach: some View {
         switch host.reach {
         case .ready:
             if let check = host.updateNeeded {

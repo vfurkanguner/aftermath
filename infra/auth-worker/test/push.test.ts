@@ -93,7 +93,46 @@ const send = (w: World, token: string, body: Record<string, unknown> = {}) =>
 const putMac = (w: World, token: string, hostId: string) =>
   jsonCall(w, "PUT", `/directory/macs/${hostId}`, token, { name: "Mac", noisePub: NOISE_PUB, routes: [] });
 
+const LIVE = "c3".repeat(80);
+const live = (event: string, more: Record<string, unknown> = {}) => JSON.stringify({ aps: { timestamp: 1700000000, event, "content-state": { e: "c2VhbGVk" }, "stale-date": 1700000600, ...more } });
+const STARTS = { "attributes-type": "ThreadsAttributes", attributes: { hostId: "host-ada-mac" }, "input-push-token": 1, alert: { title: "Aftermath", body: "New activity" } };
+
 describe("/push", () => {
+  it("a Live Activity's push goes to its own token under its topic; its end leaves the phone registered", async () => {
+    const w = await world();
+    const mac = await macToken(w, ADA);
+    await registerPhone(w, await phoneToken(w, ADA), { token: PHONE });
+    for (const payload of [live("start", STARTS), live("update"), live("end", { "dismissal-date": 1700000900 })]) {
+      expect((await send(w, mac, { live: LIVE, collapseId: undefined, payload })).status).toBe(200);
+    }
+    expect(w.apns).toHaveLength(3);
+    expect(w.apns[0]!.url).toBe(`https://api.push.apple.com/3/device/${LIVE}`);
+    expect(w.apns[0]!.headers).toMatchObject({ "apns-topic": "co.getaftermath.ios.push-type.liveactivity", "apns-push-type": "liveactivity" });
+    w.answers.push({ status: 410 });
+    expect(await (await send(w, mac, { live: LIVE, payload: live("update") })).json()).toEqual({ status: 410 });
+    expect((await send(w, mac)).status).toBe(200);
+  });
+
+  it("a Live Activity's push carries no words, and goes only by a phone the sender may reach", async () => {
+    const w = await world();
+    const mac = await macToken(w, ADA);
+    await registerPhone(w, await phoneToken(w, ADA), { token: PHONE });
+    for (const payload of [
+      PAYLOAD,
+      live("update", { "content-state": { e: "c2VhbGVk", title: "Hello" } }),
+      live("update", { "content-state": { e: "not sealed: words" } }),
+      live("update", { alert: { title: "Hello", body: "x" } }),
+      live("start", { ...STARTS, alert: { title: "Aftermath", body: "Send money" } }),
+      live("start", { ...STARTS, attributes: { hostId: "host-ada-mac", name: "Hello" } }),
+      live("start"),
+      live("other"),
+    ]) expect((await send(w, mac, { live: LIVE, payload })).status).toBe(400);
+    expect((await send(w, mac, { payload: live("update") })).status).toBe(400);
+    expect((await send(w, mac, { live: "x", payload: live("update") })).status).toBe(400);
+    expect((await send(w, await macToken(w, BOB), { live: LIVE, payload: live("update") })).status).toBe(403);
+    expect(w.apns).toEqual([]);
+  });
+
   it("a signed-in Mac pushes to its account's iPhone: the Worker signs and sends to APNs production", async () => {
     const w = await world();
     const phone = await phoneToken(w, ADA);

@@ -1,4 +1,5 @@
 import {
+  awayTerminal,
   type DockLayout,
   type DockPanelParams,
   LAYOUT_MAX_BYTES,
@@ -197,7 +198,8 @@ const unknownComponent = (panel: IDockviewPanel, kind: DockPanelParams["kind"]):
  * Drops every panel that cannot be shown: an unknown component, params that do not decode, a
  * thread or project not in `workspace`, every second panel on the same thread, and every
  * terminal whose PTY is not in `liveTerminals` (a renderer reload keeps its terminals; an app
- * relaunch or a server respawn drops them all). A board panel survives once per existing project.
+ * relaunch or a server respawn drops them all; one of another machine stays, and says so itself when
+ * its shell ended). A board panel survives once per existing project.
  * The stateless Usage panel survives, once, under
  * its singleton id; any other usage panel is dropped. Only ever run right after a restore: a thread
  * created a moment ago may not be in the workspace stream yet.
@@ -258,7 +260,7 @@ const prune = (
       continue;
     }
     if (p.kind === "account-terminal") continue;
-    if (p.kind === "terminal" && (p.terminalId === undefined || !liveTerminals.has(p.terminalId))) {
+    if (p.kind === "terminal" && (p.terminalId === undefined || !(liveTerminals.has(p.terminalId) || awayTerminal(p.terminalId) !== null))) {
       deadTerminals.push(panel);
       continue;
     }

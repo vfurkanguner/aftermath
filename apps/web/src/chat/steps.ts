@@ -1,3 +1,4 @@
+import { ADD_REPO_TOOL, addRepoAsk } from "@aftermath/contracts";
 import type { PartView, TurnView } from "@/data/thread-view";
 import { toolSummary } from "./tool-summary";
 
@@ -191,6 +192,10 @@ export const stepText = (part: ToolPart, state: StepState = stepState(part)): st
       return pick([`Using ${what}`, `Used ${what}`, `Could not use ${what}`], state);
     }
     default:
+      if (part.name === ADD_REPO_TOOL) {
+        const { repo } = addRepoAsk(part.input);
+        return pick([`Adding ${repo}`, `Added ${repo}`, `Did not add ${repo}`], state);
+      }
       return part.name.startsWith("mcp__") ? mcpWords(part.name) : toolSummary(part.name, part.input, state !== "running");
   }
 };

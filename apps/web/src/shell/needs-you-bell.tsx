@@ -1,11 +1,15 @@
 import { useMemo, useState } from "react";
-import { respond, useWorkspace } from "@/data/store";
+import { useMoves } from "@/chat/use-moves";
+import { respond, useAnsweredThere, useWorkspace } from "@/data/store";
+import { type Arrival } from "@aftermath/contracts";
+import { answerArrivals, arrivalWords, EVENT_ICON, useWaitingArrivals } from "@/automations/arrivals-store";
 import { openThread } from "@/dock/dock-store";
 import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { NEEDS_YOU_ICON, type NeedsYouItem, needsYouItems } from "./needs-you-items";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { NEEDS_YOU_ICON, type NeedsYouItem, needsYouItems, withThere } from "./needs-you-items";
 import { shortAgo } from "./sidebar-details";
 import { SidebarIconButton } from "./sidebar-panel";
 
@@ -83,12 +87,40 @@ function Row({ item, now, onOpen }: { readonly item: NeedsYouItem; readonly now:
   );
 }
 
+/** Someone else's message, issue or call that wants to start work. */
+function ArrivalRow({ arrival, now }: { readonly arrival: Arrival; readonly now: number }) {
+  const { title, text } = arrivalWords(arrival);
+  return (
+    <div data-testid="needs-you-arrival" data-kind={arrival.kind} title={arrival.taskTitle} className="flex min-h-14.5 items-center gap-3 rounded-lg pr-2 pl-2.5 hover:bg-s3-fill">
+      <Icon name={EVENT_ICON[arrival.kind]} size="md" aria-hidden="true" className="text-text-muted" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-ui-base font-medium text-text">{title}</span>
+        <span title={arrival.title} className="truncate text-ui-sm text-text-muted">
+          {text}
+        </span>
+      </span>
+      <span className="shrink-0 text-ui-sm text-text-muted tabular-nums">{shortAgo(new Date(arrival.at).toISOString(), now)}</span>
+      <span className="flex shrink-0 gap-1">
+        <button type="button" data-testid="needs-you-arrival-no" aria-label={`Don’t start: ${arrival.title}`} onClick={() => answerArrivals([arrival.id], false)} className={cn(ACTION, "text-text-muted hover:bg-s3-fill-2 hover:text-text")}>
+          No
+        </button>
+        <button type="button" data-testid="needs-you-arrival-start" aria-label={`Start: ${arrival.title}`} onClick={() => answerArrivals([arrival.id], true)} className={cn(ACTION, "bg-text text-bg hover:bg-text/90")}>
+          Start
+        </button>
+      </span>
+    </div>
+  );
+}
+
 export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar" | "top-bar" }) {
   const topBar = place === "top-bar";
   const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
-  const waiting = useMemo(() => needsYouItems(workspace?.projects ?? [], Date.now()), [workspace]);
-  const n = waiting.length;
+  const moves = useMoves(!isRemoteWindow());
+  const answered = useAnsweredThere();
+  const waiting = useMemo(() => needsYouItems(withThere(workspace?.projects ?? [], moves, answered), Date.now()), [workspace, moves, answered]);
+  const arrivals = useWaitingArrivals();
+  const n = waiting.length + arrivals.length;
   const now = Date.now();
   if (topBar && n === 0 && !open) return null;
   return (
@@ -138,6 +170,9 @@ export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar"
           </div>
         ) : (
           <div className="flex max-h-120 flex-col overflow-y-auto">
+            {arrivals.map((a) => (
+              <ArrivalRow key={a.id} arrival={a} now={now} />
+            ))}
             {waiting.map((item) => (
               <Row
                 key={item.threadId}

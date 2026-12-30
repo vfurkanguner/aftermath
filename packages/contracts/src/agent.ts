@@ -62,6 +62,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "mcp__aftermath-panel__panel_open",
   "mcp__aftermath-panel__panel_close",
   "mcp__aftermath-panel__panel_close_tab",
+  // What became of the owner's comment on a changed line: words under that line, nothing else.
+  "mcp__aftermath-comments__comment_answer",
   "mcp__aftermath-notes__note_list",
   "mcp__aftermath-notes__note_read",
   "mcp__aftermath-artifacts__artifact_list",
@@ -188,6 +190,8 @@ export interface TurnContext {
   readonly effort?: string;
   /** The thread is in plan mode: the agent plans (no changes) until its plan is approved. */
   readonly planMode?: boolean;
+  /** The thread's mode is "ask": the owner approves changes first. For an agent that never asks. */
+  readonly askMode?: boolean;
   readonly resumeSessionId: string | null;
   /** The last snapshot stored for this thread whose `sessionId` equals `resumeSessionId`, or null. */
   readonly usageBaseline: UsageSnapshot | null;
@@ -500,6 +504,11 @@ export interface AgentAdapter {
    * project's allowed hosts do nothing for this agent.
    */
   readonly limitsHosts?: boolean;
+  /**
+   * The agent's models come from its CLI, so `info.models` may not list one yet (a turn right after
+   * a restart). The adapter then gets the chat's effort as stored and drops what the model does not take.
+   */
+  readonly checksEffort?: boolean;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
   /**

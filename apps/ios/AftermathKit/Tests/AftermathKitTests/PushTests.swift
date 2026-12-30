@@ -166,7 +166,7 @@ final class TextLog: @unchecked Sendable {
 
 final class RpcOnceTests: XCTestCase {
     func testTheBodyIsTheAllowListShapeOnly() throws {
-        let body = try RpcOnce.body(threadId: "t1", requestId: "r1", decision: .deny)
+        let body = try RpcOnce.body(.respond(threadId: "t1", requestId: "r1", decision: .deny))
         XCTAssertEqual(String(decoding: body, as: UTF8.self), #"{"payload":{"decision":"deny","requestId":"r1","threadId":"t1"},"tag":"RespondToApproval"}"#)
         XCTAssertEqual(RpcOnce.Decision(action: PushWire.actionApprove), .approve)
         XCTAssertNil(RpcOnce.Decision(action: "APPROVE_ALWAYS"))
@@ -175,7 +175,7 @@ final class RpcOnceTests: XCTestCase {
     func testTheRequestIsSignedOverItsPath() throws {
         let key = SoftDeviceKey()
         let signer = RequestSigner(hostId: "hA", deviceId: "dA", key: key)
-        let request = try RpcOnce.request(route: "10.0.0.2:7801", signer: signer, threadId: "t", requestId: "r", decision: .approve)
+        let request = try RpcOnce.request(route: "10.0.0.2:7801", signer: signer, call: .respond(threadId: "t", requestId: "r", decision: .approve))
         // The body's SHA-256 rides in the signed query: the signature binds the body too.
         let body = try XCTUnwrap(request.httpBody)
         let digest = Base64URL.encode(Data(SHA256.hash(data: body)))
@@ -199,12 +199,12 @@ final class RpcOnceTests: XCTestCase {
                 return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
             }
         }
-        let ok = await RpcOnce.send(host: host, key: SoftDeviceKey(), threadId: "t", requestId: "r", decision: .approve, post: answer(200, #"{"ok":true}"#))
+        let ok = await RpcOnce.send(host: host, key: SoftDeviceKey(), call: .respond(threadId: "t", requestId: "r", decision: .approve), post: answer(200, #"{"ok":true}"#))
         XCTAssertEqual(ok, .answered)
         XCTAssertEqual(tried.all, ["10.0.0.9", "10.0.0.2"])
-        let stale = await RpcOnce.send(host: host, key: SoftDeviceKey(), threadId: "t", requestId: "r", decision: .deny, post: answer(409, #"{"error":"ApprovalNotPending"}"#))
+        let stale = await RpcOnce.send(host: host, key: SoftDeviceKey(), call: .respond(threadId: "t", requestId: "r", decision: .deny), post: answer(409, #"{"error":"ApprovalNotPending"}"#))
         XCTAssertEqual(stale, .refused("ApprovalNotPending"))
-        let none = await RpcOnce.send(host: host, key: SoftDeviceKey(), threadId: "t", requestId: "r", decision: .deny, post: { _ in throw URLError(.timedOut) })
+        let none = await RpcOnce.send(host: host, key: SoftDeviceKey(), call: .respond(threadId: "t", requestId: "r", decision: .deny), post: { _ in throw URLError(.timedOut) })
         XCTAssertEqual(none, .unreachable)
     }
 }

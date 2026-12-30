@@ -25,7 +25,6 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
-import { openThreadById } from "./helpers/audit";
 import {
   accounts,
   addProjectRpc,
@@ -42,6 +41,7 @@ import {
   waitTurnEnd,
 } from "./helpers/phase9";
 import { makeGitRepo } from "./helpers/project";
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { termLines } from "./helpers/terminal";
 
 const UI_MS = 20_000;
@@ -314,7 +314,9 @@ test("agent-account-managed-host-sign-in-off-holds-turns-until-an-api-key", asyn
   expect(held.type).toBe("turn-failed");
   expect(held.body.message).toBe(HELD_TEXT);
   expect(storedEvents(dataDir, thread.id).some((e) => e.type === "turn-completed")).toBe(false);
-  const panel = await openThreadById(page, thread.id);
+  await showSidebarTab(page, "recents", UI_MS);
+  await page.locator(`[data-testid="sidebar-recent"] [data-testid="thread-row"][data-thread-id="${thread.id}"]`).first().click();
+  const panel = page.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`);
   await expect(panel.getByTestId("turn-error").last()).toContainText(HELD_TEXT, { timeout: UI_MS });
 
   // Settings says the same: sign-in is not offered here, agents need an API key.

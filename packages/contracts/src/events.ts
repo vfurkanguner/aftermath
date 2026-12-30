@@ -114,6 +114,30 @@ export const QUESTION_TOOL = "AskUserQuestion";
 /** The tool Claude hands its plan over with (plan mode): the gate always asks; the answer picks the mode to go on in. */
 export const PLAN_TOOL = "ExitPlanMode";
 
+/**
+ * The decisions the owner can send; `cancelled` is server-only.
+ * `approve-always` on a request whose `allowAlways` is false (e.g. an
+ * outside-cwd write) is treated as a single `approve`: nothing is remembered. `approve-folder`
+ * (auto-mode approvals) remembers the request's `folder` when its `allowAlways` is `"folder"`.
+ * `approve-worktrees` remembers its `worktreesFolder` (all Claude Code worktrees of the repo), else
+ * is a single `approve`; it is recorded as `approve-folder`.
+ */
+export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "approve-worktrees", "deny"]);
+export type ApprovalDecision = typeof ApprovalDecision.Type;
+
+/** An answer to a pending request, as the owner gives it. */
+export const ApprovalAnswer = Schema.Struct({
+  requestId: Schema.String,
+  decision: ApprovalDecision,
+  /** A question's answers (`approve` on an `AskUserQuestion` request); ignored on any other request. */
+  answers: Schema.optionalKey(QuestionAnswers),
+  /** A plan's approval (`ExitPlanMode`): the mode to go on in (`auto` or `ask`). */
+  mode: Schema.optionalKey(PermissionMode),
+  /** A plan sent back (`deny` on `ExitPlanMode`): what to change, handed to Claude. */
+  feedback: Schema.optionalKey(Schema.String),
+});
+export type ApprovalAnswer = typeof ApprovalAnswer.Type;
+
 export const ApprovalResolved = Schema.Struct({
   type: Schema.Literal("approval-resolved"),
   requestId: Schema.String,
@@ -259,6 +283,8 @@ export const TurnChanges = Schema.Struct({
       /** Lines; null for a file that is not text. */
       additions: Schema.NullOr(NonNegativeInt),
       deletions: Schema.NullOr(NonNegativeInt),
+      /** The repository it is in, on a thread that may change several (`Thread.repos`); `path` is relative to it. */
+      repo: Schema.optionalKey(Schema.String),
     }),
   ),
   /** Files past `TURN_CHANGES_MAX_FILES`. */
@@ -270,6 +296,8 @@ export type TurnChanges = typeof TurnChanges.Type;
 export const TurnUndone = Schema.Struct({
   type: Schema.Literal("turn-undone"),
   files: NonNegativeInt,
+  /** The repositories it was undone in; absent: all of them. */
+  repos: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 /**
  * The owner edited an earlier message (or tried it again): written in the new turn, it takes back

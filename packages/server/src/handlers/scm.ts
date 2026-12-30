@@ -378,7 +378,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // UI v3: one project's when `projectId` is given; everyone's with `author: "anyone"`.
         ScmPrList: ({ state, projectId, author }) =>
           Effect.gen(function* () {
-            const all = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list({ includeRepos: true }).pipe(withSql);
             const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
             if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
@@ -397,7 +397,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
             const unavailable = results.flatMap((x) =>
-              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint, ...(x.listed.connect === undefined ? {} : { connect: x.listed.connect }) }] : [],
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmPrList")),
@@ -447,8 +447,8 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // "Push and open": the branch's sha is read under the lock and pushed by it, never forced.
         ScmPrCreate: ({ projectId, head, base, title, body, reviewers, draft }) =>
           Effect.gen(function* () {
-            yield* PrPage.checkNewPr({ title, reviewers });
             const r = yield* writableFor(projectId, { kind: "project" });
+            yield* PrPage.checkNewPr({ title, reviewers }, (yield* Pr.forgeOf(r.repo)) !== null);
             const target = yield* locked(r, PrPage.headOf(r.repo, head, base));
             yield* Scm.push(r.repo, target).pipe(Effect.ensuring(after(r, false)));
             return yield* PrPage.prCreate(r.repo, { head, base, title, body, reviewers, draft });
@@ -457,7 +457,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
         ScmIssueList: ({ state, projectId, filter }) =>
           Effect.gen(function* () {
-            const all = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list({ includeRepos: true }).pipe(withSql);
             const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
             if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
@@ -481,7 +481,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
             const unavailable = results.flatMap((x) =>
-              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint, ...(x.listed.connect === undefined ? {} : { connect: x.listed.connect }) }] : [],
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmIssueList")),

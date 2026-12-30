@@ -3,6 +3,7 @@ import { disposeHighlighter, preloadHighlighter, Virtualizer } from "@pierre/dif
 import { VirtualizerContext } from "@pierre/diffs/react";
 import {
   createContext,
+  type ReactNode,
   memo,
   useCallback,
   useContext,
@@ -14,10 +15,12 @@ import {
 } from "react";
 import { DiffCounts } from "@/chat/chat-header";
 import { ErrorBoundary, errorTag } from "@/components/error-boundary";
-import { type DiffError, useDiff } from "@/data/diff";
+import { type DiffError, invalidateWorkdir, useDiff, useDiffSummary } from "@/data/diff";
+import { useThreadRepos } from "@/repos/repos-store";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { type DiffStyle, FileDiffBody, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
+import { CommentCount, CommentedDiff, CommentRepo, CommentsOf } from "@/comments/line-notes";
+import { type DiffStyle, FileDiffBody, mayHaveDiff, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -47,13 +50,15 @@ const NEAR_VIEWPORT_MARGIN = "100% 0px";
 /** The shared highlighter is kept this long after the last shown pane goes, for a quick reopen. */
 const HIGHLIGHTER_DISPOSE_AFTER_MS = 30_000;
 const SHA_SHOWN = 7;
+/** While its agent works, a thread of several repositories is read again this often. */
+const LIVE_MS = 3_000;
 
-const readDiffStyle = (): DiffStyle => {
+const readDiffStyle = (otherwise: DiffStyle = DEFAULT_DIFF_STYLE): DiffStyle => {
   try {
     const v = window.localStorage.getItem(DIFF_STYLE_KEY);
-    return v === "unified" || v === "split" ? v : DEFAULT_DIFF_STYLE;
+    return v === "unified" || v === "split" ? v : otherwise;
   } catch {
-    return DEFAULT_DIFF_STYLE;
+    return otherwise;
   }
 };
 const writeDiffStyle = (style: DiffStyle): void => {
@@ -144,15 +149,6 @@ export const visiblePath = (path: string): string =>
   path.replace(UNSAFE_CHARS, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
 
 /**
- * A file whose body needs its patch (loaded or still to load): a diff, a header-only notice,
- * or a type change (its copy is read from the patch's mode lines).
- */
-const mayHaveDiff = (f: DiffFile): boolean =>
-  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
-  (f.omitted === undefined || f.omitted === "not-requested") &&
-  !(f.omitted === undefined && f.patch === null);
-
-/**
  * Patch bytes, estimated from the line counts so the choice is the same before and after a patch
  * loads. A file that never gets a diff (too large, binary: a one-line notice) costs nothing, so
  * one huge file at the top does not leave every file after it collapsed.
@@ -195,18 +191,22 @@ const estimateHeight = (file: DiffFile, style: DiffStyle): number => {
 };
 
 /** What the pane gives every file row. */
-interface PaneContext {
+interface ScrollContext {
   /** Registers an element for near/far changes and for its size; returns the disposer. */
   readonly observe: (el: Element, onNear: (near: boolean) => void, onSize: (h: number) => void) => () => void;
   readonly visible: boolean;
-  readonly want: (path: string, wanted: boolean) => void;
-  /** Measured body heights, by style and path: a placeholder keeps the size its diff had. */
-  readonly heights: Map<string, number>;
   /**
    * Called after a body's own commit with its height before it: when the body lies above the
    * view, the scroll moves by its change, so what the reader sees stays put. Returns the height.
    */
   readonly keepAbove: (el: HTMLElement, before: number | null) => number;
+}
+const ScrollCtx = createContext<ScrollContext | null>(null);
+/** What a listing gives its file rows. */
+interface PaneContext {
+  readonly want: (path: string, wanted: boolean) => void;
+  /** Measured body heights, by style and path: a placeholder keeps the size its diff had. */
+  readonly heights: Map<string, number>;
   /** Files whose patch could not be fetched, with why. */
   readonly failures: ReadonlyMap<string, DiffError>;
   readonly retry: (path: string) => void;
@@ -221,7 +221,8 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
   const key = `${diffStyle}|${file.path}`;
   const keyRef = useRef(key);
   keyRef.current = key;
-  const { observe, visible, want, heights, keepAbove, failures, retry } = ctx ?? {};
+  const { observe, visible, keepAbove } = useContext(ScrollCtx) ?? {};
+  const { want, heights, failures, retry } = ctx ?? {};
   /** The body's last known height: from its commits, and from the size observer in between. */
   const lastHeight = useRef<number | null>(null);
   useEffect(() => {
@@ -257,7 +258,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
       style={active && loaded ? undefined : { height }}
       // A focused diff draws the same ring as in the Changes tab (UI audit: focus-invisible).
       className={cn(
-        "[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text",
+        "[&_diffs-container:focus-within:not(:has(:focus))]:outline-2 [&_diffs-container:focus-within:not(:has(:focus))]:-outline-offset-2 [&_diffs-container:focus-within:not(:has(:focus))]:outline-text",
         active && !loaded && "overflow-hidden",
       )}
     >
@@ -274,7 +275,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
           </button>
         </div>
       ) : active ? (
-        <FileDiffBody file={file} diffStyle={diffStyle} />
+        <CommentedDiff file={file} diffStyle={diffStyle} />
       ) : null}
     </div>
   );
@@ -331,6 +332,7 @@ const FileRow = memo(
               Conflict
             </span>
           ) : null}
+          <CommentCount path={file.path} />
           {counted ? (
             <DiffCounts
               additions={file.additions ?? 0}
@@ -398,6 +400,46 @@ function FileList({ result, diffStyle }: { result: Extract<DiffResult, { state: 
   );
 }
 
+/** One listing's files, with what their rows need of it. */
+function Files({ result, diffStyle, want, failures, retry }: { result: Extract<DiffResult, { state: "ok" }>; diffStyle: DiffStyle } & Pick<PaneContext, "want" | "failures" | "retry">) {
+  const [heights] = useState(() => new Map<string, number>());
+  const ctx = useMemo<PaneContext>(() => ({ want, heights, failures, retry }), [want, heights, failures, retry]);
+  return (
+    <PaneCtx.Provider value={ctx}>
+      <FileList result={result} diffStyle={diffStyle} />
+    </PaneCtx.Provider>
+  );
+}
+
+/** One repository of a thread that may change several: its name with its counts, then its files. */
+function RepoFiles({ threadId, projectId, repo, diffStyle, visible }: { threadId: string; projectId: string; repo: { readonly id: string; readonly name: string }; diffStyle: DiffStyle; visible: boolean }) {
+  const { result, error, want, failures, retry } = useDiff(threadId, projectId, visible, true, "default", repo.id);
+  const ok = result?.state === "ok" ? result : null;
+  return (
+    <section data-testid="review-repo" data-repo={repo.name} data-state={result?.state ?? (error === null ? "loading" : "failed")} aria-label={repo.name}>
+      <header className="sticky top-0 z-10 flex h-9.5 items-center gap-2.5 border-b border-border bg-bg px-3.5 text-ui-base">
+        <Icon name="folder" size="sm" aria-hidden className="shrink-0 text-text-muted" />
+        <h3 className="min-w-0 flex-1 truncate font-semibold text-text">{repo.name}</h3>
+        {ok === null ? null : ok.totals.files === 0 ? (
+          <span className="text-ui-sm text-text-muted">No changes</span>
+        ) : (
+          <span className="text-ui-sm">
+            <DiffCounts additions={ok.totals.additions} deletions={ok.totals.deletions} approximate={ok.totals.approximate} />
+          </span>
+        )}
+      </header>
+      {error !== null || result?.state === "missing" || result?.state === "no-git" ? (
+        <p className="border-b border-border px-3.5 py-3 text-ui-sm text-text-muted">{error !== null ? `${result === null ? "" : "Out of date: "}${FAILURE_COPY[error]}` : "Its folder could not be found."}</p>
+      ) : null}
+      {ok === null || ok.totals.files === 0 ? null : (
+        <CommentRepo.Provider value={repo.name}>
+          <Files result={ok} diffStyle={diffStyle} want={want} failures={failures} retry={retry} />
+        </CommentRepo.Provider>
+      )}
+    </section>
+  );
+}
+
 /**
  * The scroll area: owns the near-viewport observer, the size observer and `@pierre/diffs`'
  * line virtualizer. The browser's scroll anchoring is off (it is skipped in some layouts, and
@@ -405,24 +447,9 @@ function FileList({ result, diffStyle }: { result: Extract<DiffResult, { state: 
  * itself (`keepAbove`), and pierre's virtualizer anchors what it changes inside a diff. The E2E
  * `review-visible-first-300` checks that every wheel step moves the view by its distance.
  */
-function ReviewBody({
-  result,
-  diffStyle,
-  visible,
-  want,
-  failures,
-  retry,
-}: {
-  result: Extract<DiffResult, { state: "ok" }>;
-  diffStyle: DiffStyle;
-  visible: boolean;
-  want: (path: string, wanted: boolean) => void;
-  failures: ReadonlyMap<string, DiffError>;
-  retry: (path: string) => void;
-}) {
+function ReviewBody({ visible, children }: { visible: boolean; children: ReactNode }) {
   const [virtualizer] = useState(() => new Virtualizer());
-  const [heights] = useState(() => new Map<string, number>());
-  const [observe, setObserve] = useState<PaneContext["observe"] | null>(null);
+  const [observe, setObserve] = useState<ScrollContext["observe"] | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const shown = useRef(visible);
@@ -511,10 +538,7 @@ function ReviewBody({
     if (top + before <= 0) root.scrollTop += h - before;
     return h;
   }, []);
-  const ctx = useMemo<PaneContext | null>(
-    () => (observe === null ? null : { observe, visible, want, heights, keepAbove, failures, retry }),
-    [observe, visible, want, heights, keepAbove, failures, retry],
-  );
+  const ctx = useMemo<ScrollContext | null>(() => (observe === null ? null : { observe, visible, keepAbove }), [observe, visible, keepAbove]);
   return (
     <div
       ref={rootRef}
@@ -523,9 +547,7 @@ function ReviewBody({
     >
       <div ref={contentRef}>
         <VirtualizerContext.Provider value={virtualizer}>
-          <PaneCtx.Provider value={ctx}>
-            {ctx !== null ? <FileList result={result} diffStyle={diffStyle} /> : null}
-          </PaneCtx.Provider>
+          <ScrollCtx.Provider value={ctx}>{ctx !== null ? children : null}</ScrollCtx.Provider>
         </VirtualizerContext.Provider>
       </div>
     </div>
@@ -544,14 +566,67 @@ function Notice({ testId, title, detail }: { testId: string; title: string; deta
 const HEADER_BUTTON =
   "inline-flex h-6 items-center justify-center rounded px-1.5 text-text-muted hover:bg-surface-2 hover:text-text";
 
+function PaneButtons({ diffStyle, onStyle, loading, onRefresh, onClose }: { diffStyle: DiffStyle; onStyle: (style: DiffStyle) => void; loading: boolean; onRefresh: () => void; onClose?: (() => void) | undefined }) {
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-1">
+      <div
+        data-testid="review-style"
+        data-style={diffStyle}
+        role="group"
+        aria-label="Diff style"
+        className="flex rounded border border-border p-px"
+      >
+        {(["split", "unified"] as const).map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={diffStyle === s}
+            onClick={() => {
+                  onStyle(s);
+                  writeDiffStyle(s);
+                }}
+            className={cn(
+              "h-6 rounded-sm px-2 capitalize",
+              diffStyle === s ? "bg-surface-2 text-text" : "hover:text-text",
+            )}
+          >
+            {s}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        data-testid="review-refresh"
+        aria-label="Refresh changes"
+        title="Refresh"
+        onClick={onRefresh}
+        className={HEADER_BUTTON}
+      >
+        <Icon name="refresh" size="auto" aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+      </button>
+      {onClose === undefined ? null : (
+<button
+        type="button"
+        data-testid="review-close"
+        aria-label="Close review"
+        onClick={onClose}
+        className={cn(HEADER_BUTTON, "@min-[720px]/dock:hidden")}
+      >
+        <Icon name="close" size="sm" aria-hidden />
+      </button>
+)}
+    </div>
+  );
+}
+
 /** The review pane, inside its own error boundary: a failure stays in the pane. */
 export function ReviewPane(props: {
   threadId: string;
   projectId: string;
   /** The panel is shown: a hidden pane fetches nothing and mounts no diff. */
   visible: boolean;
-  /** Closes the pane; its button shows only while the pane overlays a narrow panel. */
-  onClose: () => void;
+  /** Closes the pane; its button shows only while the pane overlays a narrow panel. Absent in a side tab. */
+  onClose?: () => void;
 }) {
   return (
     <ErrorBoundary
@@ -564,18 +639,73 @@ export function ReviewPane(props: {
               <button type="button" onClick={reset} className="h-7 rounded-md bg-surface-2 px-3 text-[12px] hover:bg-surface">
                 Try again
               </button>
-              <button type="button" onClick={props.onClose} className="h-7 rounded-md border border-border px-3 text-[12px] hover:bg-surface">
+              {props.onClose === undefined ? null : (
+<button type="button" onClick={props.onClose} className="h-7 rounded-md border border-border px-3 text-[12px] hover:bg-surface">
                 Close review
               </button>
+)}
             </div>
           </div>
         </aside>
       )}
     >
-      <ReviewPaneInner {...props} />
+      <CommentsOf threadId={props.threadId}>
+        <OneOrSeveral {...props} />
+      </CommentsOf>
     </ErrorBoundary>
   );
 }
+
+type PaneProps = Parameters<typeof ReviewPane>[0];
+
+function OneOrSeveral(props: PaneProps) {
+  const repos = useThreadRepos(props.threadId);
+  return repos.length > 1 ? <ReposPane {...props} repos={repos} /> : <ReviewPaneInner {...props} />;
+}
+
+/** The changes of a thread that may change several repositories, one after another. */
+function ReposPane({ threadId, projectId, visible, onClose, repos }: PaneProps & { repos: ReadonlyArray<{ readonly id: string; readonly name: string }> }) {
+  const { summary, refreshing } = useDiffSummary(threadId, projectId, true);
+  const [diffStyle, setDiffStyle] = useState<DiffStyle>(() => readDiffStyle("unified"));
+  useShown(visible);
+  const live = visible && useThreadMeta(threadId)?.status === "running";
+  useEffect(() => {
+    if (!live) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") invalidateWorkdir(projectId, threadId);
+    }, LIVE_MS);
+    return () => window.clearInterval(id);
+  }, [live, projectId, threadId]);
+  const totals = summary?.state === "ok" ? summary.totals : null;
+  return (
+    <aside data-testid="review-pane" data-state={totals === null ? "loading" : "ok"} data-repos={repos.length} aria-label="Review changes" className="flex h-full min-h-0 w-full flex-col bg-bg">
+      <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3.5 text-ui-sm text-text-muted">
+        {totals === null ? (
+          <span className="text-text">Changes</span>
+        ) : (
+          <span data-testid="review-totals" className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-text">{`${totals.files} ${totals.files === 1 ? "file" : "files"} changed`}</span>
+            <DiffCounts additions={totals.additions} deletions={totals.deletions} approximate={totals.approximate} muted={totals.files === 0} />
+          </span>
+        )}
+        <PaneButtons diffStyle={diffStyle} onStyle={setDiffStyle} loading={refreshing} onRefresh={() => invalidateWorkdir(projectId, threadId)} onClose={onClose} />
+      </header>
+      <ReviewBody visible={visible}>
+        {repos.map((repo) => (
+          <RepoFiles key={repo.id} threadId={threadId} projectId={projectId} repo={repo} diffStyle={diffStyle} visible={visible} />
+        ))}
+      </ReviewBody>
+    </aside>
+  );
+}
+
+/** Counts a shown pane, for the shared highlighter's life. */
+const useShown = (visible: boolean): void =>
+  useEffect(() => {
+    if (!visible) return;
+    paneShown();
+    return paneGone;
+  }, [visible]);
 
 function ReviewPaneInner({
   threadId,
@@ -586,7 +716,7 @@ function ReviewPaneInner({
   threadId: string;
   projectId: string;
   visible: boolean;
-  onClose: () => void;
+  onClose?: (() => void) | undefined;
 }) {
   const worktree = useThreadMeta(threadId)?.worktree !== undefined;
   const { result, loading, error, refresh, want, failures, retry, patchBytes, patchBytesPeak } = useDiff(
@@ -595,16 +725,8 @@ function ReviewPaneInner({
     visible,
     worktree,
   );
-  const [diffStyle, setDiffStyle] = useState<DiffStyle>(readDiffStyle);
-  useEffect(() => {
-    if (!visible) return;
-    paneShown();
-    return paneGone;
-  }, [visible]);
-  const pick = (style: DiffStyle): void => {
-    setDiffStyle(style);
-    writeDiffStyle(style);
-  };
+  const [diffStyle, setDiffStyle] = useState<DiffStyle>(() => readDiffStyle());
+  useShown(visible);
   const state = result === null ? (error !== null ? "failed" : "loading") : result.state;
   const stale = result !== null && error !== null;
   const ok = result?.state === "ok" ? result : null;
@@ -639,49 +761,7 @@ function ReviewPaneInner({
         ) : (
           <span className="min-w-0 truncate text-text">Changes</span>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <div
-            data-testid="review-style"
-            data-style={diffStyle}
-            role="group"
-            aria-label="Diff style"
-            className="flex rounded border border-border p-px"
-          >
-            {(["split", "unified"] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={diffStyle === s}
-                onClick={() => pick(s)}
-                className={cn(
-                  "h-6 rounded-sm px-2 capitalize",
-                  diffStyle === s ? "bg-surface-2 text-text" : "hover:text-text",
-                )}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            data-testid="review-refresh"
-            aria-label="Refresh changes"
-            title="Refresh"
-            onClick={refresh}
-            className={HEADER_BUTTON}
-          >
-            <Icon name="refresh" size="auto" aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
-          </button>
-          <button
-            type="button"
-            data-testid="review-close"
-            aria-label="Close review"
-            onClick={onClose}
-            className={cn(HEADER_BUTTON, "@min-[720px]/dock:hidden")}
-          >
-            <Icon name="close" size="sm" aria-hidden />
-          </button>
-        </div>
+        <PaneButtons diffStyle={diffStyle} onStyle={setDiffStyle} loading={loading} onRefresh={refresh} onClose={onClose} />
       </header>
       {stale && error !== null ? (
         <div data-testid="review-stale" className="shrink-0 border-b border-border px-3 py-1.5 text-[12px] text-danger">
@@ -697,14 +777,9 @@ function ReviewPaneInner({
       ) : state === "missing" ? (
         <Notice testId="review-missing" title="Folder missing" detail="The project folder could not be found." />
       ) : ok !== null ? (
-        <ReviewBody
-          result={ok}
-          diffStyle={diffStyle}
-          visible={visible}
-          want={want}
-          failures={failures}
-          retry={retry}
-        />
+        <ReviewBody visible={visible}>
+          <Files result={ok} diffStyle={diffStyle} want={want} failures={failures} retry={retry} />
+        </ReviewBody>
       ) : null}
     </aside>
   );

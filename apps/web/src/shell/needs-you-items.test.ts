@@ -1,6 +1,6 @@
-import type { Project, Thread } from "@aftermath/contracts";
+import type { Project, Thread, ThreadMoveView } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { needsYouItems } from "./needs-you-items";
+import { needsYouItems, withThere } from "./needs-you-items";
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
 const ago = (h: number): string => new Date(NOW - h * 3_600_000).toISOString();
@@ -44,4 +44,25 @@ test("what runs, what is hidden and an error the owner marked done are not liste
       thread("quiet"),
     ),
   ).toEqual([]);
+});
+
+test("what a thread asks on another machine is listed like one here, until it is answered", () => {
+  const moved = thread("cloud", { move: { state: "moved", peer: { name: "Trial", hostId: "h" } }, lastTurnErrored: true });
+  const there = (over: object, answered: string[] = [], t = moved) =>
+    needsYouItems(
+      withThere([{ project: { id: "p", name: "atlas" } as unknown as Project, threads: [t] }], [{ moveId: "m", direction: "out", threadId: "cloud", state: "done", peer: { name: "Trial", hostId: "h" }, ...over } as unknown as ThreadMoveView], answered),
+      NOW,
+    );
+  const asking = { away: { state: "asking", line: "Bash", waiting: { requestId: "r", kind: "approval", text: "Wants to push", detail: "git push" } } };
+  expect(there(asking)[0]).toMatchObject({ threadId: "cloud", text: "Wants to push", action: "Allow", ask: { requestId: "r", detail: "git push" } });
+  expect(there(asking, ["r"])).toEqual([]);
+  // An older host says one line of it: nothing to allow from here.
+  expect(there({ away: { state: "asking", line: "Which one?" } })[0]).toMatchObject({ text: "Which one?", action: "Open" });
+  expect(there({ away: { state: "working", line: null } })).toEqual([]);
+  expect(there({ away: { state: "done", line: "All done" } })).toEqual([]);
+  expect(there({ away: { state: "failed", line: null } })[0]).toMatchObject({ tone: "failed", action: "Open" });
+  // One that starts there waits for its agent to be signed in, not for the machine.
+  const starting = thread("cloud", { move: { state: "moving", peer: { name: "Trial", hostId: "h" } } });
+  expect(there({ state: "preparing", waits: "agent" }, [], starting)[0]).toMatchObject({ text: "Waits for you to connect its agent on Trial", action: "Open" });
+  expect(there({ state: "preparing", waits: "host" }, [], starting)).toEqual([]);
 });

@@ -47,7 +47,10 @@ struct ComposerBar: View {
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
-            if host.reach != .ready {
+            if let cloud = host.cloud {
+                CloudNotice(host: host, cloud: cloud)
+                    .padding(.horizontal, Theme.Space.s2)
+            } else if host.reach != .ready {
                 HStack(spacing: Theme.Space.s3) {
                     StateShape(.working)
                     Text("Connecting to \(host.name)")
@@ -264,6 +267,7 @@ struct ComposerBar: View {
         } else {
             host.outbox.add(model.draft.trimmingCharacters(in: .whitespacesAndNewlines), threadId: model.threadId)
             model.draft = ""
+            host.wake()
         }
     }
 

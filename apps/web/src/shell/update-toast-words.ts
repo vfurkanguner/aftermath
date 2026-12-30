@@ -6,7 +6,7 @@ import { RELEASES_REPO, type ReleaseUpdateView } from "@aftermath/contracts";
  */
 
 export interface UpdateToastView {
-  readonly kind: "ready" | "downloading" | "failed" | "waiting";
+  readonly kind: "ready" | "by-hand" | "downloading" | "failed" | "waiting";
   readonly version: string;
   readonly title: string;
   readonly text: string;
@@ -30,6 +30,7 @@ export const updateToastView = (view: ReleaseUpdateView | undefined, current: st
   if (view === undefined || version === undefined) return null;
   switch (view.state) {
     case "available":
+      if (view.byHand === true) return { kind: "by-hand", version, title: `Aftermath ${version} is out`, text: "Download it and install it over this one." };
       return view.downloaded === true
         ? { kind: "ready", version, title: `Aftermath ${version} is ready`, text: "Your threads and running cards continue after the restart." }
         : null;

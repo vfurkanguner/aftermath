@@ -1,4 +1,4 @@
-import { isGeneralProject, type Project, type Thread, triageOf } from "@aftermath/contracts";
+import { isGeneralProject, MOVE_COPY, type Project, type Thread, type ThreadMoveView, triageOf } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
 import { childState } from "./sidebar-tree";
 
@@ -49,6 +49,31 @@ const wordsOf = (thread: Thread, now: number): Words | null => {
   if (thread.lastTurnErrored === true && triageOf(thread, now) === null) return { text: "Stopped on an error", tone: "failed", action: "Open" };
   return null;
 };
+
+/**
+ * A thread that works on another machine, as it stands there: what it asks there waits for the owner
+ * like anything here. `answered`: requests answered here whose machine has not said so yet.
+ */
+export const asThere = (thread: Thread, moves: ReadonlyArray<ThreadMoveView>, answered: ReadonlyArray<string>): Thread => {
+  if (thread.move === undefined) return thread;
+  const mine = moves.find((m) => m.direction === "out" && m.threadId === thread.id);
+  if (thread.move.state === "moving" && mine?.waits === "agent") {
+    return { ...thread, status: "awaiting-approval", waiting: { requestId: mine.moveId, kind: "approval", text: MOVE_COPY.there.signIn.replace("{name}", mine.peer.name) } };
+  }
+  const away = thread.move.state === "moved" && mine?.state === "done" ? mine.away : undefined;
+  if (mine === undefined || away === undefined) return thread;
+  // What the copy here last knew of it: said by the other machine now.
+  const { waiting: _waiting, lastTurnErrored: _errored, ...rest } = thread;
+  if (away.state === "failed") return { ...rest, lastTurnErrored: true };
+  if (away.state !== "asking" || (away.waiting !== undefined && answered.includes(away.waiting.requestId))) return rest;
+  // An older host says one line of it: answered in its own window.
+  const waiting = away.waiting ?? (away.line === null ? undefined : { requestId: mine.moveId, kind: "approval" as const, text: away.line });
+  return { ...rest, status: "awaiting-approval", ...(waiting === undefined ? {} : { waiting }) };
+};
+
+/** Every project's threads, those on another machine as they stand there. */
+export const withThere = <P extends { readonly threads: ReadonlyArray<Thread> }>(projects: ReadonlyArray<P>, moves: ReadonlyArray<ThreadMoveView>, answered: ReadonlyArray<string>): ReadonlyArray<P> =>
+  moves.some((m) => m.direction === "out") ? projects.map((p) => ({ ...p, threads: p.threads.map((t) => asThere(t, moves, answered)) })) : projects;
 
 type Projects = ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }>;
 

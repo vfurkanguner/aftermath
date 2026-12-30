@@ -44,6 +44,13 @@ export const backgroundJobTitlesMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "note")) yield* sql`ALTER TABLE background_jobs ADD COLUMN note TEXT`;
 });
 
+/** Migration `0109_background_job_port`: the port a job serves on, when it is a server. Idempotent. */
+export const backgroundJobPortMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('background_jobs')`;
+  if (!columns.some((c) => c.name === "port")) yield* sql`ALTER TABLE background_jobs ADD COLUMN port INTEGER`;
+});
+
 export interface JobRow {
   readonly id: string;
   readonly thread_id: string;
@@ -52,6 +59,7 @@ export interface JobRow {
   readonly command: string;
   readonly title: string | null;
   readonly note: string | null;
+  readonly port: number | null;
   readonly cwd: string | null;
   readonly output_file: string | null;
   readonly pid: number | null;
@@ -69,6 +77,7 @@ export const toJob = (r: JobRow): BackgroundJob => ({
   command: r.command,
   ...(r.title === null ? {} : { title: r.title }),
   ...(r.note === null ? {} : { note: r.note }),
+  ...(r.port === null ? {} : { port: r.port }),
   startedAt: r.started_at,
   state: r.state,
   ...(r.reason === null ? {} : { reason: r.reason }),
@@ -137,6 +146,12 @@ export const setCommand = (id: string, command: string, title?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`UPDATE background_jobs SET command = ${command}, title = COALESCE(${title ?? null}, title) WHERE id = ${id}`;
+  });
+
+export const setPort = (id: string, port: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE background_jobs SET port = ${port} WHERE id = ${id}`;
   });
 
 export const setOutputFile = (id: string, outputFile: string) =>

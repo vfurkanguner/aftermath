@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,13 +35,31 @@ export const freePort = (): Promise<number> =>
     });
   });
 
+/** `gh` whose sign-in is a file in its HOME (`AFTERMATH_TEST_GH_BIN`); GitHub itself is not asked. */
+export const fakeGh = (): string => {
+  const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");
+  const script = `#!/bin/sh
+f="$HOME/gh-token"
+case "$1 $2" in
+  "auth token") [ -f "$f" ] && cat "$f" || { echo "gh auth login" >&2; exit 1; } ;;
+  "auth login") cat > "$f" ;;
+  "auth logout") rm "$f" ;;
+  "config get") echo ada ;;
+esac
+`;
+  writeFileSync(bin, script, { mode: 0o755 });
+  return bin;
+};
+
 export interface CloudBox {
   readonly home: string;
   readonly output: () => string;
+  /** It answers nothing while `asleep`. */
+  readonly freeze: (asleep: boolean) => void;
   readonly stop: () => Promise<void>;
 }
 
-export const startCloudBox = async (issuer: FakeIssuer, hostId: string): Promise<CloudBox> => {
+export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: string, /** What its scripted agent does. */ fixtures = FIXTURES_DIR): Promise<CloudBox> => {
   const root = mkdtempSync(join(tmpdir(), "aftermath-cloud-box-"));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
@@ -51,6 +69,7 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string): Promise
   Object.assign(env, {
     HOME: home,
     AFTERMATH_DATA_DIR: join(root, "data"),
+    ...(gh === undefined ? {} : { AFTERMATH_TEST_GH_BIN: gh }),
     AFTERMATH_TOKEN: randomBytes(32).toString("hex"),
     AFTERMATH_TEST_DATA_KEY: randomBytes(32).toString("base64"),
     AFTERMATH_PORT: String(await freePort()),
@@ -61,7 +80,7 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string): Promise
     AFTERMATH_DIRECT_PORT: String(port),
     AFTERMATH_DIRECT_PUBLIC: `127.0.0.1:${port}`,
     AFTERMATH_DIRECT_HOST: "127.0.0.1",
-    AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
+    AFTERMATH_TEST_SCRIPTED_AGENT: fixtures,
     AFTERMATH_TEST_ACCOUNT_CLI: LOGIN,
   });
   const child: ChildProcess = spawn(process.execPath, [SERVER], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -87,7 +106,9 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string): Promise
   return {
     home,
     output: () => output,
+    freeze: (asleep) => void child.kill(asleep ? "SIGSTOP" : "SIGCONT"),
     stop: async () => {
+      child.kill("SIGCONT");
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
       await exited;
       rmSync(root, { recursive: true, force: true });

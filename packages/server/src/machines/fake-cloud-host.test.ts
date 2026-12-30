@@ -226,6 +226,22 @@ describe("a fake cloud host over its direct endpoint", () => {
   });
 });
 
+test("a socket that leaves a ping unanswered is closed; one that answers stays", async () => {
+  const scope = await Effect.runPromise(Scope.make());
+  closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const direct = await Effect.runPromise(DirectAcceptor({ host: "127.0.0.1", port: 0, pingMs: 50 }).pipe(Scope.provide(scope)));
+  const open = (autoPong: boolean) =>
+    new Promise<WebSocket>((ok, fail) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${direct.port}${DIRECT_NOISE_PATH}`, { autoPong });
+      ws.once("open", () => ok(ws));
+      ws.once("error", fail);
+    });
+  const awake = await open(true);
+  const locked = await open(false);
+  await new Promise((ok) => locked.once("close", ok));
+  expect(awake.readyState).toBe(WebSocket.OPEN);
+});
+
 describe("per-IP limits", () => {
   test("connects per minute, then sockets held at once", () => {
     let now = 0;
@@ -350,6 +366,44 @@ describe("the Machines service against the fake host", () => {
     expect(await Effect.runPromise(Effect.flip(unknown.service.connect(HOST_ID)))).toMatchObject({ reason: "refused" });
   });
 
+  test("a cloud host bought a moment ago has its name before the list is read again", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const row = { hostId: HOST_ID, name: "My cloud host", state: "waking" as const, detail: null, limitsReached: [], teamId: null };
+    let bought = false;
+    const client = await startClient(host.issuer, [], undefined, { cloud: { gate: makeCloudGate({ read: async () => (bought ? [row] : []) }), wake: () => Effect.succeed(row) } });
+    expect(await Effect.runPromise(client.service.nameNow(HOST_ID))).toBeNull();
+    bought = true;
+    expect(await Effect.runPromise(client.service.nameNow(HOST_ID))).toBe("My cloud host");
+  });
+
+  test("a managed host goes by the name its owner gave it, not its container's id", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const routes = [...directoryRoutes({ host: "0.0.0.0", port: 8443, machineKind: "cloud", publicAddress: "127.0.0.1", publicPort: host.route.port }, () => [])];
+    const row = { hostId: HOST_ID, name: "Trial", state: "running" as const, detail: null, limitsReached: [], teamId: null };
+    const client = await startClient(host.issuer, [{ hostId: HOST_ID, name: "af04ac6177f6", noisePub: host.noisePub, routes }], undefined, {
+      cloud: { gate: makeCloudGate({ read: async () => [row] }), wake: () => Effect.succeed(row) },
+    });
+    const shown = async () => (await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)?.name;
+    expect(await shown()).toBe("Trial");
+    await Effect.runPromise(client.service.connect(HOST_ID));
+    expect(await shown()).toBe("Trial");
+    // Kept, so what reads the pairing (a thread's move) says it too.
+    await expect.poll(async () => (await client.sql.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ name: string }>`SELECT name FROM paired_hosts WHERE host_id = ${HOST_ID}`)))[0]?.name).toBe("Trial");
+  });
+
+  test("a host whose first name does not answer is reached at its second; both are kept", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    // Nothing listens on the first (port 1): as with a name of ours that has no certificate yet.
+    const routes = [1, host.route.port].flatMap((publicPort) => [...directoryRoutes({ host: "0.0.0.0", port: 8443, machineKind: "cloud", publicAddress: "127.0.0.1", publicPort }, () => [])]);
+    const client = await startClient(host.issuer, [{ hostId: HOST_ID, name: "build-box", noisePub: host.noisePub, routes }]);
+    await Effect.runPromise(client.service.connect(HOST_ID));
+    const [row] = await client.sql.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ at: string }>`SELECT last_addresses AS at FROM paired_hosts WHERE host_id = ${HOST_ID}`));
+    expect(JSON.parse(row!.at)).toEqual([
+      { address: "127.0.0.1", port: host.route.port, kind: "direct" },
+      { address: "127.0.0.1", port: 1, kind: "direct", untrusted: true },
+    ]);
+  });
+
   test("AddServer claims an own server by its pair link; the list shows it, honestly unknown", async () => {
     const host = await startHost({ owner: "unclaimed" });
     const code = (await Effect.runPromise(host.claim.currentCode))!;
@@ -454,6 +508,7 @@ describe("remote health notices", () => {
       activity: () => (online ? { running: 1, waiting: 0 } : undefined),
       health: () => (online ? health : undefined),
       capabilities: () => undefined,
+      dialFailed: () => false,
     } as unknown as HostLink;
     const client = await startClient(host.issuer, [], () => link);
     const link0 = serverPairLinkText({ hostId: HOST_ID, noisePub: host.noisePub, address: "127.0.0.1", port: host.route.port, code });

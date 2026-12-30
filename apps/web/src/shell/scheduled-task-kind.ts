@@ -1,4 +1,4 @@
-import type { ScheduledTask } from "@aftermath/contracts";
+import type { EventKind, ScheduledTask } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
 
 /*
@@ -8,7 +8,7 @@ import type { IconName } from "@/components/ui/icon";
  * its title first, then its prompt (a prompt may mention tests in passing, a title rarely does).
  */
 
-export type ScheduledTaskKind = "test" | "dependencies" | "report" | "audit" | "generic";
+export type ScheduledTaskKind = "test" | "dependencies" | "report" | "audit" | "generic" | EventKind;
 
 /** The design's glyphs: flask, shield-check, chart-bar, link, file-text. */
 export const SCHEDULED_KIND_ICON: Readonly<Record<ScheduledTaskKind, IconName>> = {
@@ -17,6 +17,10 @@ export const SCHEDULED_KIND_ICON: Readonly<Record<ScheduledTaskKind, IconName>> 
   report: "usage",
   audit: "audit",
   generic: "fileText",
+  slack: "slack",
+  issue: "issue",
+  "pull-request": "pullRequest",
+  webhook: "webhook",
 };
 
 /** Checked in this order: "dependency audit" is a dependency check, "test report" a test run. */
@@ -35,7 +39,8 @@ const kindOfText = (text: string): ScheduledTaskKind | null => {
 };
 
 /** The kind of a task: its harness action, else its title, else its prompt, else generic. */
-export const scheduledTaskKind = (task: Pick<ScheduledTask, "action" | "title" | "prompt">): ScheduledTaskKind => {
+export const scheduledTaskKind = (task: Pick<ScheduledTask, "action" | "title" | "prompt" | "event">): ScheduledTaskKind => {
+  if (task.event !== undefined) return task.event.kind;
   if (task.action === "main-e2e") return "test";
   if (task.action === "board-report") return "report";
   if (task.action === "follow-ups") return "generic";

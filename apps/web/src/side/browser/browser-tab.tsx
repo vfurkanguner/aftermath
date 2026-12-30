@@ -1,9 +1,15 @@
-import { normaliseTypedUrl } from "@aftermath/contracts";
+import { isLocalPage, normaliseTypedUrl } from "@aftermath/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Spinner } from "@/components/ui/spinner";
+import { insertIntoComposer } from "@/chat/composer";
+import { getThreadMeta, queueMessage, send, useAgents, useThreadMeta } from "@/data/store";
+import { startPicking, stopPicking } from "@/picks/picks";
 import { useAppSettings } from "@/data/accounts";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import type { ActiveChat } from "@/dock/dock-store";
+import { modOnly } from "@/lib/os";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
 import { bridge, dismissBrowserDownload, refreshBrowserState, useBrowserDownload, useBrowserState } from "./browser-store";
@@ -82,6 +88,57 @@ const useWindowShown = (): boolean => {
   return shown;
 };
 
+const REFUSED_CONNECTION = "ERR_CONNECTION_REFUSED";
+const RETRY_MS = 2500;
+const DRAFT = "draft:";
+
+/** Asks the chat's agent to start the project's app: how is its to find out. */
+const askToStart = (chat: ActiveChat, host: string): void => {
+  const text = `Start the app so that it runs on ${host}, and keep it running in the background.`;
+  const { threadId } = chat;
+  if (threadId === null) insertIntoComposer(chat.key.slice(DRAFT.length), text, false, true);
+  else if ((getThreadMeta(threadId)?.status ?? "idle") === "idle") void send(threadId, text);
+  else void queueMessage(threadId, text);
+};
+
+/** Nothing answers at the project's own address: it can be started, and shows as soon as it runs. */
+function NotRunning({ chat, url, retry }: { chat: ActiveChat; url: string; retry: () => void }) {
+  const [asked, setAsked] = useState(false);
+  const busy = useThreadMeta(chat.threadId)?.status;
+  const again = useRef(retry);
+  again.current = retry;
+  useEffect(() => {
+    const timer = setInterval(() => again.current(), RETRY_MS);
+    return () => clearInterval(timer);
+  }, []);
+  const host = new URL(url).host;
+  const starting = asked && busy !== undefined && busy !== "idle";
+  return (
+    <EmptyState
+      data-testid="browser-not-running"
+      className="h-full"
+      icon="unplugged"
+      title={`Nothing runs on ${host}`}
+      description="Start it to see the page and select on it."
+      action={
+        <Button
+          type="button"
+          size="compact"
+          data-testid="browser-start"
+          disabled={starting}
+          onClick={() => {
+            setAsked(true);
+            askToStart(chat, host);
+          }}
+        >
+          {starting ? <Spinner className="size-3.5" /> : <Icon name="play" size="sm" aria-hidden />}
+          {starting ? "Starting" : "Start it"}
+        </Button>
+      }
+    />
+  );
+}
+
 const hasPage = (url: string | undefined): boolean => url !== undefined && url !== "" && url !== "about:blank";
 
 export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
@@ -108,7 +165,38 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
   }, [state?.url, editing]);
 
-  const visible = b !== undefined && hasPage(state?.url) && !covered && windowShown;
+  // Where its thread works: gone to another machine or back, the view is shown anew, and asked for that one's session.
+  const move = useThreadMeta(chat.key)?.move;
+  const machine = move?.state === "moved" ? (move.peer?.hostId ?? "") : null;
+  // On another machine the page's own error says it: what runs there is not started from here.
+  // Asked again and again until something answers: that keeps the note, and the page off, meanwhile.
+  const [downAt, setDownAt] = useState<string | null>(null);
+  const unanswered = state?.error?.includes(REFUSED_CONNECTION) === true && isLocalPage(state.url) ? state.url : null;
+  const down = machine !== null ? null : unanswered ?? (state?.loading === true && state.error === null && state.url === downAt ? downAt : null);
+  if (down !== downAt) setDownAt(down);
+  const notRunning = down !== null;
+  const visible = b !== undefined && hasPage(state?.url) && !covered && windowShown && !notRunning;
+  const agentId = useThreadMeta(chat.threadId)?.agent ?? "claude";
+  const agent = useAgents().find((a) => a.id === agentId)?.label ?? "Claude";
+  const using = state?.agent === "using";
+  useEffect(() => {
+    if (b === undefined || !visible || !using) return;
+    b.pill(chat.key, tab.id, `${agent} is using this page`, "Take over");
+    return () => b.pill(chat.key, tab.id, null, "");
+  }, [b, visible, using, agent, chat.key, tab.id]);
+  // Escape stops selecting wherever the keyboard is: the composer has it once something is selected.
+  const picking = state?.picking === true;
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      stopPicking(chat.key, tab.id);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picking, chat.key, tab.id]);
 
   // The view sits exactly over the placeholder while it can be seen; off the window otherwise.
   useEffect(() => {
@@ -143,7 +231,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       window.removeEventListener("transitionend", report, true);
       b.hide(chat.key, tab.id);
     };
-  }, [b, visible, chat.key, tab.id, chat.projectId]);
+  }, [b, visible, chat.key, tab.id, chat.projectId, machine]);
 
   if (b === undefined) {
     return (
@@ -178,7 +266,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       className="flex h-full min-h-0 flex-col"
       onKeyDown={(e) => {
         // As in the page itself (the desktop shell's `PAGE_ACTIONS`).
-        const action = !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ? undefined : PAGE_KEYS[e.key];
+        const action = !modOnly(e) || e.altKey || e.shiftKey ? undefined : PAGE_KEYS[e.key];
         if (action === undefined) return;
         e.preventDefault();
         b.action(chat.key, tab.id, action);
@@ -243,6 +331,20 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           }}
           className="h-6 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 text-xs text-text outline-none placeholder:text-text-muted focus-visible:ring-1 focus-visible:ring-ring"
         />
+        <Button
+          type="button"
+          data-testid="browser-select"
+          variant={picking ? "primary" : "chip"}
+          size="xs"
+          aria-label="Select something on the page"
+          aria-pressed={picking}
+          disabled={!page || notRunning || using}
+          className={cn("gap-1.5", picking && "bg-tint text-tint-foreground [&_svg]:text-tint-foreground")}
+          onClick={() => (picking ? stopPicking(chat.key, tab.id) : startPicking(chat.key, tab.id, state?.url ?? "", agent))}
+        >
+          <Icon name="select" size="sm" aria-hidden />
+          Select
+        </Button>
         {signedIn ? (
           <span
             data-testid="browser-chrome-marker"
@@ -267,13 +369,13 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           <Icon name="bug" size="auto" />
         </Button>
       </form>
-      {refused ? (
-        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
-          {REFUSED_COPY}
-        </div>
-      ) : state?.error != null && state.error !== "" ? (
+      {state?.error != null && state.error !== "" && !notRunning && !(refused && editing) ? (
         <div data-testid="browser-error" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
           {state.error}
+        </div>
+      ) : refused ? (
+        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
+          {REFUSED_COPY}
         </div>
       ) : null}
       {download !== undefined ? (
@@ -308,8 +410,15 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       <span data-testid="browser-title" className="sr-only">
         {state?.title ?? ""}
       </span>
-      <div ref={host} data-testid="browser-view" className={cn("relative min-h-0 flex-1", !page && "flex items-center justify-center")}>
-        {page ? null : <p className="p-4 text-center text-xs text-text-muted">{EMPTY_COPY}</p>}
+      {/* The page lies over the element inside, so its agent's colour can show around it. */}
+      <div data-agent={state?.agent ?? "none"} className={cn("flex min-h-0 flex-1 flex-col", using && cn("p-0.5", agentId === "claude" ? "bg-brand-claude" : "bg-tint"))}>
+        <div ref={host} data-testid="browser-view" className={cn("relative min-h-0 flex-1 bg-bg", !page && "flex items-center justify-center")}>
+          {notRunning ? (
+            <NotRunning chat={chat} url={down} retry={() => b.action(chat.key, tab.id, "reload")} />
+          ) : page ? null : (
+            <p className="p-4 text-center text-xs text-text-muted">{EMPTY_COPY}</p>
+          )}
+        </div>
       </div>
     </div>
   );

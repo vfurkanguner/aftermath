@@ -1,6 +1,7 @@
 import { isAccountStrippedEnvKey } from "@aftermath/agent-claude";
 import { ANTIGRAVITY_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-antigravity";
 import { CODEX_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-codex";
+import { MORE_AGENT_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-cli";
 import { MUSE_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-muse";
 
 /**
@@ -45,6 +46,7 @@ export const withoutCredentials = (env: Readonly<Record<string, string>>): Recor
         !isAccountStrippedEnvKey(key) &&
         !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
         !(ANTIGRAVITY_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
-        !(MUSE_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key),
+        !(MUSE_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
+        !MORE_AGENT_CREDENTIAL_ENV_KEYS.includes(key),
     ),
   );

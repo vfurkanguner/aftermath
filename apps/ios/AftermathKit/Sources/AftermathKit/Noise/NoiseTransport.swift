@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Opens a plain byte stream to `host:port`: TCP in the app, an in-memory host in tests.
+/// Opens a plain byte stream to `host:port`: TCP in the app (a WebSocket to a cloud host), an in-memory host in tests.
 public protocol StreamDialer: Sendable {
     func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream
     /// AFT-551: `longLived` marks the RPC socket, the one session worth a direct-path attempt; a
@@ -19,7 +19,10 @@ public struct TCPDialer: StreamDialer {
     public init() {}
 
     public func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream {
-        try await TCPByteStream.connect(host: host, port: port, timeout: timeout)
+        if CloudRoute.isCloud("\(host):\(port)"), let url = CloudRoute.url(host: host) {
+            return try await CloudByteStream.connect(url, timeout: timeout)
+        }
+        return try await TCPByteStream.connect(host: host, port: port, timeout: timeout)
     }
 }
 

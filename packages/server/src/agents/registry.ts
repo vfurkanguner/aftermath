@@ -1,5 +1,6 @@
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   buildMcpOption,
   claudeAccountRecipe,
@@ -16,6 +17,7 @@ import {
   makeAntigravityAdapter,
 } from "@aftermath/agent-antigravity";
 import { CODEX_INFO, codexAccountRecipe, makeCodexAdapter } from "@aftermath/agent-codex";
+import { makeMoreAgentAdapter, MORE_AGENT_SPECS, moreAgentInfo, moreAgentRecipe } from "@aftermath/agent-cli";
 import { MUSE_INFO, makeMuseAdapter, museAccountRecipe } from "@aftermath/agent-muse";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
 import type {
@@ -26,6 +28,7 @@ import type {
   AgentInfo,
   SandboxPolicy,
 } from "@aftermath/contracts";
+import { MORE_AGENTS, type MoreAgent } from "@aftermath/contracts";
 import { Context, Effect, Layer } from "effect";
 import { ownMcpNames, resolveSharedMcp } from "../accounts/mcp-share.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
@@ -160,6 +163,68 @@ export const confineMuse = (
   if (platform !== "darwin" && platform !== "linux") return null;
   const sandbox = suiteSandboxFor(musePolicy(policy, home), platform);
   return sandboxedArgv(sandbox.kind === "seatbelt" ? { ...sandbox, profile: `${sandbox.profile}\n${DNS_RULE}` } : sandbox, file, args);
+};
+
+/**
+ * A sandboxed turn of one of the other CLIs (`agent-cli`): the whole child under the turn's policy,
+ * as Muse's, with that agent's own sessions and login (`write`) opened and nothing else of its home.
+ */
+export const moreAgentPolicy = (id: MoreAgent, policy: SandboxPolicy, home: string = homedir()): SandboxPolicy => {
+  const { write, writeFiles, secrets, keychain } = MORE_AGENT_SPECS[id];
+  const spellings = (rel: string) => [...new Set([join(home, rel), realpathOrSelf(join(home, rel))])];
+  return {
+    ...policy,
+    allowWrite: [...policy.allowWrite, ...[...write, ...writeFiles].flatMap(spellings)],
+    allowRead: [...policy.allowRead, ...[...secrets, ...(keychain === true ? [LOGIN_KEYCHAIN] : [])].flatMap(spellings)],
+  };
+};
+
+/**
+ * Linux: the agent's own folder as a throwaway copy of itself (`MoreAgentSpec.home`), so the locks
+ * and temporary files it makes there work and vanish with the turn. bubblewrap cannot allow a
+ * file that does not exist yet, as seatbelt does.
+ */
+const scratchHomeArgs = (id: MoreAgent, home: string): string[] => {
+  const spec = MORE_AGENT_SPECS[id];
+  if (spec.home === undefined) return [];
+  const dir = realpathOrSelf(join(home, spec.home));
+  if (!existsSync(dir)) return [];
+  const writable = [...spec.write, ...spec.writeFiles].map((rel) => join(dir, relative(spec.home!, rel)));
+  return ["--tmpfs", dir, ...readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return [writable.includes(path) ? "--bind-try" : "--ro-bind-try", path, path];
+  })];
+};
+
+/** What the agent makes on its first run: a sandboxed turn could not, in a read-only home. */
+const makeFirstRunFiles = (id: MoreAgent, platform: NodeJS.Platform, home: string): void => {
+  const { write, make = [], makeFiles = {} } = MORE_AGENT_SPECS[id];
+  try {
+    for (const rel of [...write, ...make]) {
+      if (platform === "linux" && rel.startsWith("Library/")) continue;
+      mkdirSync(join(home, rel), { recursive: true, mode: 0o700 });
+    }
+    for (const [rel, content] of Object.entries(makeFiles)) {
+      if (!existsSync(join(home, rel))) writeFileSync(join(home, rel), content, { flag: "wx" });
+    }
+  } catch {
+    // Its own start then says what is wrong with its folder.
+  }
+};
+
+export const confineMoreAgent = (
+  id: MoreAgent,
+  policy: SandboxPolicy,
+  file: string,
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): readonly [string, ReadonlyArray<string>] | null => {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  makeFirstRunFiles(id, platform, home);
+  const sandbox = suiteSandboxFor(moreAgentPolicy(id, policy, home), platform);
+  if (sandbox.kind === "bwrap") return sandboxedArgv({ ...sandbox, args: [...sandbox.args, ...scratchHomeArgs(id, home)] }, file, args);
+  return sandboxedArgv({ ...sandbox, profile: `${sandbox.profile}\n${DNS_RULE}` }, file, args);
 };
 
 /** The turn's policy with `~/.gemini` opened for agy as `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. */
@@ -353,7 +418,19 @@ export const agentRegistryLayer = (
               // As Antigravity's: no suggestion in ACP, so its chats keep the placeholder.
               suggests: false,
             });
-      const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity, muse };
+      const more = Object.fromEntries(
+        MORE_AGENTS.map((id) => [
+          id,
+          scriptedAgentDir === undefined
+            ? makeMoreAgentAdapter(id, {
+                ...agentChildHooks,
+                endProcessTree: endThreadTree,
+                confine: (policy, file, args) => confineMoreAgent(id, policy, file, args),
+              })
+            : makeScriptedAdapter(scriptedAgentDir, { info: { ...moreAgentInfo(id), scripted: true }, accountRecipe: moreAgentRecipe(id), suggests: false }),
+        ]),
+      ) as Record<MoreAgent, AgentAdapter>;
+      const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity, muse, ...more };
       return AgentRegistry.of({
         get: (id) => adapters[id],
         list: () => Object.values(adapters).map((adapter) => adapter.info),

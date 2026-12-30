@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
 import { liveCall, segmentParts } from "./segments";
-import { activityLine, batchLine, checkCounts, failurePeek, nestedLine, stepLine, stepTitle } from "./step-line";
+import { activityLine, batchLine, checkCounts, failurePeek, nestedLine, plainLine, stepLine, stepTitle } from "./step-line";
 import type { ToolPart } from "./steps";
 
 const tool = (name: string, input: unknown, output: string | null = "ok", isError = false): ToolPart => ({ kind: "tool", toolCallId: `${name}-1`, name, input, output, isError });
@@ -65,7 +65,7 @@ test("a check's counts and a failure's first lines come from its output", () => 
 test("the live line speaks for the running call, whose row waits until it is done", () => {
   const read = tool("Read", { file_path: "/a.ts" });
   const grep = tool("Grep", { pattern: "x" }, null);
-  expect(activityLine([read, grep])).toMatchObject({ label: "Searching", detail: "“x”" });
+  expect(activityLine([read, grep])).toEqual({ label: "Searching the files" });
   expect(liveCall([read, grep])).toBe(grep);
   expect(liveCall([grep, read])).toBeNull();
   // A helper has its own card, and a helper's call its own page.
@@ -80,4 +80,14 @@ test("the live line speaks for the running call, whose row waits until it is don
   const text: PartView = { kind: "text", partId: "t", text: "x" };
   expect(activityLine([grep, text])).toEqual({ label: "Writing" });
   expect(activityLine([])).toEqual({ label: "Thinking" });
+});
+
+test("in plain words a step names no command and no pattern", () => {
+  expect(plainLine(tool("Grep", { pattern: "maxSpeed|accel" })).label).toBe("Searched the files");
+  expect(plainLine(tool("Bash", { command: "node x.js", description: "node x.js" })).label).toBe("Ran a command");
+  expect(plainLine(tool("Bash", { command: "node x.js" })).label).toBe("Ran a command");
+  expect(plainLine(tool("Bash", { command: "node x.js", description: "Drive a test lap" })).label).not.toContain("node");
+  expect(plainLine(tool("mcp__aftermath-jobs__board_run_job", { command: "npm run dev" })).label).toBe("Started a background job");
+  expect(plainLine(tool("mcp__aftermath-browser__browser_click", {})).label).toBe("Browser: click");
+  expect(plainLine(tool("Bash", { command: "x", description: "Create the page" }), "error")).toMatchObject({ label: "Create the page", detail: "failed" });
 });

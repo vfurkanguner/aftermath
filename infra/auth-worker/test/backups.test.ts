@@ -1,3 +1,4 @@
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it } from "vite-plus/test";
 import { cloudTick, RESTORE_TIMEOUT_S, WAKE_TIMEOUT_S } from "../src/cloud/hosts.js";
 import type { Env } from "../src/env.js";
@@ -18,19 +19,13 @@ const bucket = () => {
   };
 };
 
-const ON = { BACKUP_BUCKET: "backups", BACKUP_ACCOUNT_ID: "acc1", BACKUP_PARENT_KEY_ID: "parent", BACKUP_API_TOKEN: "cf-token", BACKUP_PASSWORD_KEY: "password-key" };
+const ON = { BACKUP_BUCKET: "backups", BACKUP_ACCOUNT_ID: "acc1", BACKUP_PARENT_KEY_ID: "parent", BACKUP_SECRET_KEY: "bucket-secret", BACKUP_PASSWORD_KEY: "password-key" };
 
 const world = async (env: Partial<Env> = ON) => {
   const store = bucket();
   const w = await setup({ CLOUD_IMAGE: "registry.example.test/host:1", BACKUPS: store, ...env });
   const fake = fakeCloud();
   w.cloud.provider = fake.provider;
-  const asked: { url: string; auth: string; body: Record<string, unknown> }[] = [];
-  let answer: () => Response = () => Response.json({ success: true, result: { accessKeyId: "tmp-id", secretAccessKey: "tmp-secret", sessionToken: "tmp-token" } });
-  w.fakes.cloudflare = async (url, init) => {
-    asked.push({ url, auth: (init.headers as Record<string, string>).authorization!, body: JSON.parse(String(init.body)) as Record<string, unknown> });
-    return answer();
-  };
   const api = async (path: string, method = "GET", body?: unknown) => {
     const { access_token } = await w.tokensFor({ sub: "g-ada", email: "ada@example.com", email_verified: true });
     return w.call(path, { method, headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -44,7 +39,7 @@ const world = async (env: Partial<Env> = ON) => {
     return { id: h.hostId, token };
   };
   const view = async (id: string) => ((await (await api(`/cloud/hosts/${id}`)).json()) as { host: { state: string; stateDetail: string | null; backupAt: number | null } }).host;
-  return { w, fake, store, asked, api, host, create, view, setAnswer: (a: typeof answer) => (answer = a) };
+  return { w, fake, store, api, host, create, view };
 };
 
 const varsOf = async (r: Response) => Object.fromEntries((await r.text()).trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
@@ -56,16 +51,26 @@ describe("a host's backup keys", () => {
     const res = await t.host(a.token, "/cloud/host/backup");
     expect([res.status, res.headers.get("cache-control")]).toEqual([200, "no-store"]);
     const vars = await varsOf(res);
-    expect(vars).toMatchObject({ AWS_ACCESS_KEY_ID: "tmp-id", AWS_SECRET_ACCESS_KEY: "tmp-secret", AWS_SESSION_TOKEN: "tmp-token", RESTIC_REPOSITORY: `s3:https://acc1.r2.cloudflarestorage.com/backups/hosts/${a.id}` });
-    expect(t.asked[0]).toEqual({
-      url: "https://api.cloudflare.com/client/v4/accounts/acc1/r2/temp-access-credentials",
-      auth: "Bearer cf-token",
-      body: { bucket: "backups", parentAccessKeyId: "parent", permission: "object-read-write", ttlSeconds: 21_600, prefixes: [`hosts/${a.id}/`] },
+    expect(vars).toMatchObject({ AWS_ACCESS_KEY_ID: "parent", RESTIC_REPOSITORY: `s3:https://acc1.r2.cloudflarestorage.com/backups/hosts/${a.id}` });
+    // As R2 reads them: the session is a JWT signed with the token's secret, the secret its digest.
+    const jwt = Buffer.from(vars.AWS_SESSION_TOKEN!, "base64").toString().replace(/^jwt\//, "");
+    const [head, claims, signature] = jwt.split(".") as [string, string, string];
+    expect(createHmac("sha256", "bucket-secret").update(`${head}.${claims}`).digest("base64url")).toBe(signature);
+    expect(vars.AWS_SECRET_ACCESS_KEY).toBe(createHash("sha256").update(jwt).digest("hex"));
+    expect(JSON.parse(Buffer.from(claims, "base64url").toString())).toEqual({
+      bucket: "backups",
+      scope: "object-read-write",
+      paths: { prefixPaths: [`hosts/${a.id}/`] },
+      sub: "acc1",
+      iss: "parent",
+      aud: "acc1.r2.cloudflarestorage.com",
+      iat: t.w.nowS(),
+      exp: t.w.nowS() + 21_600,
     });
     expect((await varsOf(await t.host(a.token, "/cloud/host/backup"))).RESTIC_PASSWORD).toBe(vars.RESTIC_PASSWORD);
     expect((await varsOf(await t.host(b.token, "/cloud/host/backup"))).RESTIC_PASSWORD).not.toBe(vars.RESTIC_PASSWORD);
     // Nothing that opens the whole bucket, or every host's backups, reaches a host.
-    expect(JSON.stringify(vars)).not.toMatch(/cf-token|password-key|parent/);
+    expect(JSON.stringify(vars)).not.toMatch(/bucket-secret|password-key/);
   });
 
   it("go to nobody else: not a stranger, not a signed-in person, not a host being removed", async () => {
@@ -76,18 +81,11 @@ describe("a host's backup keys", () => {
     t.fake.failing.add("destroy");
     await t.api(`/cloud/hosts/${a.id}`, "DELETE");
     expect((await t.host(a.token, "/cloud/host/backup")).status).toBe(401);
-    expect(t.asked).toEqual([]);
   });
 
-  it("are 503 until everything is set up, and 502 when Cloudflare refuses or answers something else", async () => {
+  it("are 503 until everything is set up", async () => {
     const off = await world({ ...ON, BACKUP_PASSWORD_KEY: "" });
     expect((await off.host((await off.create()).token, "/cloud/host/backup")).status).toBe(503);
-    const t = await world();
-    const a = await t.create();
-    for (const bad of [new Response("no", { status: 403 }), Response.json({ result: {} }), Response.json({ result: { accessKeyId: "a\nB=c", secretAccessKey: "s", sessionToken: "t" } }), new Response("<html>")]) {
-      t.setAnswer(() => bad);
-      expect((await t.host(a.token, "/cloud/host/backup")).status).toBe(502);
-    }
   });
 });
 

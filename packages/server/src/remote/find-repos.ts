@@ -47,6 +47,8 @@ export interface FindReposOptions {
   readonly near?: ReadonlyArray<string>;
   readonly budgetMs?: number;
   readonly max?: number;
+  /** Only this folder: itself, or two levels below it. */
+  readonly only?: string;
 }
 
 /** `origin`'s url in a `.git/config` (else the first remote's), or null. */
@@ -83,7 +85,7 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
   const allowed = new Set(GUARDED.filter((g) => near.some((p) => inside(join(home, g), p))));
   const guarded = (name: string) => GUARDED.includes(name) && !allowed.has(name);
   // [folder, levels still to go down]; the home itself only one level (its direct children).
-  const roots: Array<readonly [string, number]> = [
+  const roots: Array<readonly [string, number]> = options.only !== undefined ? [[options.only, 2]] : [
     ...CODE_FOLDERS.filter((f) => !guarded(f.split("/")[0]!)).map((f) => [join(home, f), 2] as const),
     ...near.map((p) => [p, 1] as const),
     [home, 1],
@@ -124,7 +126,7 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
     if (!(await isDir(root))) continue;
     // The home is never a project itself: only its children are looked at.
     const real = await realpath(root).catch(() => root);
-    if (real === (await realpath(home).catch(() => home))) {
+    if (options.only === undefined && real === (await realpath(home).catch(() => home))) {
       seen.set(real, depth);
       const entries = await readdir(real, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
@@ -136,3 +138,6 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
   }
   return [...found.values()].sort((a, b) => b.changedAt - a.changedAt || a.name.localeCompare(b.name)).slice(0, max);
 };
+
+/** The repositories in one folder the owner chose: itself, or those up to two levels below it. */
+export const reposUnder = (folder: string): Promise<FoundRepo[]> => findRepos({ only: folder });

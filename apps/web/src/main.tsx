@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { AppErrorPanel, ErrorBoundary, errorTag } from "./components/error-boundary";
 import { installDiagnostics } from "./diagnostics";
+import { OS } from "./lib/os";
 import { initFonts } from "./settings/fonts";
 import { initTheme } from "./settings/theme";
 import { dismissLaunchScreen, installLaunchDiagnostics } from "./launch/launch-screen";
@@ -21,6 +22,7 @@ function AppFailed({ reset }: { reset: () => void }) {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
+document.documentElement.dataset.os = OS;
 installDiagnostics();
 installLaunchDiagnostics();
 initTheme();

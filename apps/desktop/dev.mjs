@@ -4,6 +4,10 @@
 // Electron's helpers never outlive this script.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { hostOs } from "../../scripts/os-words.mjs";
+
+// The builds below inherit it: the words and keys of this machine's system.
+process.env.AFTERMATH_TARGET_OS ||= hostOs();
 
 // AFTERMATH_DEV_PORT moves the dev server off 5173 when another project holds it;
 // vite.config.ts reads the same variable.

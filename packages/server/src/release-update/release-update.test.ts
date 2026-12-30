@@ -93,7 +93,7 @@ const world = (o: { releases?: unknown; zip?: Buffer; shaFile?: string; tools?: 
     return new Response("not found", { status: 404 });
   }) as typeof globalThis.fetch;
   const updater = makeReleaseUpdater({
-    launch: { appBundle: "/Applications/Aftermath.app", appPid: 4242 },
+    launch: { appBundle: "/Applications/Aftermath.app", appPid: 4242, selfUpdate: true },
     dataDir: dir,
     version: "0.1.0",
     fetch,

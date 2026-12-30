@@ -55,8 +55,24 @@ export type Profile = (typeof PROFILES)[number];
 export const PROFILE_MARKER = ".aftermath-profile";
 /** In a data dir: the SQLite database. */
 export const DB_FILE = "aftermath.db";
-/** The packaged app's data dir under `~/Library/Application Support` (spec §7.3). */
+/** The packaged app's data dir in the system's folder for app data (`appFolders`; spec §7.3). */
 export const DATA_DIR_NAME = "Aftermath";
+/** Where this system keeps an app's data and its logs; `join` is node's, as this module imports none. */
+export const appFolders = (
+  platform: string,
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+  join: (...parts: string[]) => string,
+): { readonly data: string; readonly logs: string } => {
+  if (platform === "darwin") return { data: join(home, "Library", "Application Support"), logs: join(home, "Library", "Logs") };
+  if (platform === "win32") {
+    const local = env.LOCALAPPDATA || join(home, "AppData", "Local");
+    return { data: local, logs: join(local, "Aftermath Logs") };
+  }
+  // The XDG rule: a relative value counts as unset.
+  const xdg = (name: string, ...fallback: string[]): string => (env[name]?.startsWith("/") ? env[name] : join(home, ...fallback));
+  return { data: xdg("XDG_DATA_HOME", ".local", "share"), logs: xdg("XDG_STATE_HOME", ".local", "state") };
+};
 /** An unpackaged build's default data dir, next to the packaged one and never inside it. */
 export const DEV_DATA_DIR_NAME = "Aftermath Dev";
 /** In a data dir: Electron's `userData`, `sessionData` and crash dumps (created before the server boots). */
@@ -183,10 +199,24 @@ export const SERVER_TO_SHELL = Schema.Union([
     id: Schema.String,
     chatKey: Schema.String,
     projectId: Schema.String,
+    /** The chat's checkout: whose dev server a port means, where several hold it (a host's sandboxes). */
+    folder: Schema.optionalKey(Schema.String),
     op: Schema.Literals(BROWSER_OPS),
     args: Schema.Record(Schema.String, Schema.String),
     allowlist: Schema.Array(Schema.String),
     tabCap: Schema.Number,
+  }),
+  /**
+   * The answer to the `browser-route` ask of `id`. `route` null: the thread works on this machine, and
+   * its tabs are any project's. Else it works on another one: its tabs have a session of their own for
+   * that machine (`key`), whose every connection goes through the server's proxy. Not `ok`: not known,
+   * and nothing may be loaded.
+   */
+  Schema.Struct({
+    type: Schema.Literal("browser-route"),
+    id: Schema.String,
+    ok: Schema.Boolean,
+    route: Schema.NullOr(Schema.Struct({ key: Schema.String, port: Schema.Number, username: Schema.String, password: Schema.String })),
   }),
   /** Makes a PDF of a page the server holds; the main answers with one `print-result` of the same `id`. */
   Schema.Struct({ type: Schema.Literal("print-page"), id: Schema.String, url: Schema.String, paper: PrintPaper }),
@@ -248,6 +278,10 @@ export const SHELL_TO_SERVER = Schema.Union([
     /** The page's URL after the op, when there is a page. */
     url: Schema.optionalKey(Schema.String),
   }),
+  /** The browser pane is about to load a page for this thread: how may it? Answered by one `browser-route` of the same `id`. */
+  Schema.Struct({ type: Schema.Literal("browser-route-ask"), id: Schema.String, threadId: Schema.String, projectId: Schema.String }),
+  /** A person used a page of a thread that works on another machine (clicked, typed or scrolled in it). */
+  Schema.Struct({ type: Schema.Literal("browser-used"), threadId: Schema.String }),
   /** The answer to the `print-page` of `id`: the PDF in base64, or null when the page could not be made one. */
   Schema.Struct({ type: Schema.Literal("print-result"), id: Schema.String, pdf: Schema.NullOr(Schema.String) }),
   /** The answer to the `draw-page` of `id`: a PNG in base64 or an SVG's text, or null when there is none. */

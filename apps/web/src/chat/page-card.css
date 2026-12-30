@@ -1,0 +1,21 @@
+/* The agent's pointer on the page card's drawn page (page-card.tsx). */
+@media (prefers-reduced-motion: no-preference) {
+  .am-page-cursor {
+    animation: am-page-cursor 5s cubic-bezier(0.4, 0, 0.1, 1) infinite;
+  }
+}
+@keyframes am-page-cursor {
+  0%,
+  8%,
+  92%,
+  100% {
+    transform: translate(46px, -28px);
+  }
+  34%,
+  60% {
+    transform: none;
+  }
+  38% {
+    transform: scale(0.82);
+  }
+}

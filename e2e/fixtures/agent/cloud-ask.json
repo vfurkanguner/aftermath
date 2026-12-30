@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "/opt/aftermath-e2e-cloud-ask.txt", "content": "x" },
+      "output": "Wrote /opt/aftermath-e2e-cloud-ask.txt"
+    },
+    { "type": "text", "text": "Finished after your answer." }
+  ]
+}

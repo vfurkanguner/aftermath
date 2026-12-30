@@ -103,7 +103,7 @@ test("a token moves with its phone; prefs default on and are the device's own", 
       yield* push.register("d1", TOKEN_A, "sandbox");
       yield* push.register("d2", TOKEN_A.toUpperCase(), "sandbox");
       expect((yield* push.targets).map((t) => t.deviceId)).toEqual(["d2"]);
-      expect(yield* push.prefs("d1")).toEqual({ prefs: { approvals: true, turns: true, cards: true }, registered: false, configured: false });
+      expect(yield* push.prefs("d1")).toEqual({ prefs: { approvals: true, turns: true, cards: true }, registered: false, configured: false, live: { on: true, threads: true, cards: false } });
       yield* push.setPrefs("d2", { approvals: true, turns: false, cards: true });
       expect((yield* push.prefs("d2")).prefs.turns).toBe(false);
       expect((yield* push.targets)[0]!.prefs.turns).toBe(false);

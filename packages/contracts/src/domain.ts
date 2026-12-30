@@ -10,7 +10,7 @@ export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
 /** Agents the app can run. */
-export const AgentId = Schema.Literals(["claude", "codex", "antigravity", "muse"]);
+export const AgentId = Schema.Literals(["claude", "codex", "antigravity", "muse", "opencode", "copilot", "cursor", "grok", "kiro", "pi"]);
 export type AgentId = typeof AgentId.Type;
 
 /**
@@ -137,6 +137,8 @@ export const Project = Schema.Struct({
   archivedAt: Schema.optionalKey(Schema.String),
   /** UI v3 P8a: the board's icon, one of `BOARD_ICONS` (board.ts); absent: the Aftermath mark. */
   icon: Schema.optionalKey(Schema.String),
+  /** Its repositories, its own folder first (under the project's id); absent while that is the only one. */
+  repos: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, path: Schema.String }))),
 });
 export type Project = typeof Project.Type;
 
@@ -237,6 +239,10 @@ export const BackgroundJob = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   /** What it is doing: how far it is ("6 of 13", read from its output), else what it is for. */
   note: Schema.optionalKey(Schema.String),
+  /** The port it serves on, when it is a server: seen listening, never guessed. */
+  port: Schema.optionalKey(Schema.Int),
+  /** The turn it was started in, while it runs. */
+  turnId: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
   state: Schema.Literals(BACKGROUND_JOB_STATES),
   /** Why it was cut or died, in words ("the chat was closed"); absent unless `cut` or `died`. */
@@ -254,6 +260,8 @@ export const EndedJob = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   state: Schema.Literals(["done", "failed", "cut", "stopped", "died"]),
   ranMs: Schema.Number,
+  /** The port it served on, when it was a server. */
+  port: Schema.optionalKey(Schema.Int),
   reason: Schema.optionalKey(Schema.String),
   /** The last lines it printed; absent when it printed nothing. */
   output: Schema.optionalKey(Schema.String),
@@ -309,6 +317,43 @@ export const ThreadWaiting = Schema.Struct({
 });
 export type ThreadWaiting = typeof ThreadWaiting.Type;
 
+/**
+ * How a pull request stands. `review`: its checks passed and GitHub still wants a review; `queued`:
+ * in the repository's own merge queue; `stuck`: GitHub refused the merge (`note` says why).
+ */
+export const PULL_STATES = ["checking", "passed", "failed", "conflict", "review", "queued", "stuck", "merged", "closed"] as const;
+export const ThreadPull = Schema.Struct({
+  repoId: Schema.String,
+  name: Schema.String,
+  number: NonNegativeInt,
+  url: Schema.String,
+  state: Schema.Literals(PULL_STATES),
+  /** Its checks; `total` 0: the repository has none (while `checking`: none have shown up yet). */
+  passed: NonNegativeInt,
+  total: NonNegativeInt,
+  /** The check that failed, the file in conflict, or why it is stuck; "" when there is nothing to say. */
+  note: Schema.String,
+  /** The agent works on it; what it changes is pushed when its turn ends. */
+  fixing: Schema.Boolean,
+  /** The thread changed this repository after the last push. */
+  unpushed: Schema.Boolean,
+  /** Epoch ms. */
+  mergedAt: Schema.NullOr(Schema.Number),
+  /** "Take it back": the pull request that undoes the merge. */
+  back: Schema.NullOr(Schema.Struct({ number: NonNegativeInt, url: Schema.String, merged: Schema.Boolean })),
+});
+export type ThreadPull = typeof ThreadPull.Type;
+export const ThreadPulls = Schema.Struct({
+  /** Nothing merges until every one passes; then all do, in this order. */
+  together: Schema.Boolean,
+  /** Only the owner can say that they merge now (a repository without checks, one closed on GitHub). */
+  asks: Schema.Boolean,
+  pulls: Schema.Array(ThreadPull),
+  /** The names of the thread's other repositories with changes in no pull request yet: nothing merges by itself meanwhile. */
+  more: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type ThreadPulls = typeof ThreadPulls.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -353,6 +398,10 @@ export const Thread = Schema.Struct({
       baseDirty: Schema.Boolean,
     }),
   ),
+  /** The repositories it may change, the project's own first; absent when that is the only one. */
+  repos: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }))),
+  /** The pull requests opened from it, one in each repository; absent when none are. */
+  pulls: Schema.optionalKey(ThreadPulls),
   /** Messages waiting for the running turn to end, oldest first; absent when none wait. */
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */

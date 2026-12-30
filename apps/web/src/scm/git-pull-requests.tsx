@@ -37,6 +37,7 @@ import {
 import { HeadButton } from "./git-diff-head";
 import { GitNewPullRequest } from "./git-pr-new";
 import { GitPullRequestPage } from "./git-pr-page";
+import { NotConnected } from "@/settings/connect-forge";
 import { matchesPrSearch, prAuthor, prChecks, prReview } from "./git-pr-view";
 import { BarButton, GitSearch, ToneMark } from "./git-ui";
 import { inPrScope, type PrScope } from "./git-view";
@@ -45,7 +46,7 @@ import { errorText, whenIso } from "./scm-view";
 /*
  * The Git page's Pull requests: the repository's (`ScmPrList`), Open, Merged or Closed; Mine and
  * "Waiting for my review" narrow them; a search and the filter with the sort (kept per project).
- * A row opens the pull request's own page here (⌘-click: on GitHub), "New pull request" the form.
+ * A row opens the pull request's own page here (⌘-click: in the browser), "New pull request" the form.
  * Read again every minute while shown.
  */
 
@@ -71,7 +72,7 @@ export const usePrList = (projectId: string, state: ScmPrListState, author: ScmP
     return () => clearInterval(id);
   }, [load, live]);
   const got = byKey[key];
-  return { list: got?.list ?? null, error: got?.error ?? null, loading: got === undefined };
+  return { list: got?.list ?? null, error: got?.error ?? null, loading: got === undefined, reload: load };
 };
 
 export function GitPullRequests({
@@ -124,7 +125,7 @@ function PrTable({
   /** The search field: null while it is closed. */
   const [query, setQuery] = useState<string | null>(null);
   const author: ScmPrAuthor = scope === "mine" ? "me" : "anyone";
-  const { list, error, loading } = usePrList(projectId, state, author, visible);
+  const { list, error, loading, reload } = usePrList(projectId, state, author, visible);
   const now = useNow();
   const [view, setView] = usePrView(projectId);
 
@@ -138,6 +139,7 @@ function PrTable({
   );
   const setFilter = (filter: PrFilter) => setView({ ...view, filter });
   const hints = unavailableLines(list?.unavailable ?? [], 1);
+  const missing = list?.unavailable.find((u) => u.connect !== undefined);
   const toggleScope = (s: PrScope) => setScope((cur) => (cur === s ? "everyone" : s));
 
   return (
@@ -215,6 +217,8 @@ function PrTable({
               </Button>
             }
           />
+        ) : missing?.connect !== undefined ? (
+          <NotConnected place={missing.connect} what="pull requests" projectName={missing.projectName} onConnected={() => void reload()} />
         ) : list !== null ? (
           <EmptyState
             data-testid="pull-requests-empty"
@@ -222,7 +226,7 @@ function PrTable({
             title={
               scope === "review" ? "Nothing waits for your review" : state === "open" ? "No open pull requests" : state === "merged" ? "No merged pull requests" : "No closed pull requests"
             }
-            description={hints.length > 0 ? hints[0] : "Pull requests opened on GitHub show here."}
+            description={hints.length > 0 ? hints[0] : "New pull requests show here."}
           />
         ) : null}
 

@@ -13,25 +13,45 @@ import { powerSaveBlocker } from "electron";
  *     ignores on a lid close, so the setting looked like it did nothing. `-w` ends the assertion
  *     with this process, a crash included: the Mac can never be left unable to sleep.
  *   - Electron's `prevent-app-suspension` blocker, which also keeps App Nap off.
+ * Linux: `systemd-inhibit` holds idle, sleep and the lid switch while a `tail` watches our pid, so it
+ * too ends with this process; the blocker below is all there is where systemd is not. Windows: the
+ * blocker keeps the display on as well.
  * On battery a closed lid or a near-empty battery still sleeps
  * (macOS does not let an app stop that).
  */
 
-const CAFFEINATE = "/usr/bin/caffeinate";
+const HOLDERS: Partial<Record<NodeJS.Platform, (pid: string) => [string, ...string[]]>> = {
+  darwin: (pid) => ["/usr/bin/caffeinate", "-dims", "-w", pid],
+  linux: (pid) => [
+    "systemd-inhibit",
+    "--what=idle:sleep:handle-lid-switch",
+    "--who=Aftermath",
+    "--why=Agents are working",
+    "--mode=block",
+    "tail",
+    `--pid=${pid}`,
+    "-f",
+    "/dev/null",
+  ],
+};
+/** On a Mac `caffeinate -d` keeps the display on; elsewhere the blocker does. */
+const BLOCKER = process.platform === "darwin" ? "prevent-app-suspension" : "prevent-display-sleep";
 
 let blocker: number | null = null;
 let caffeinate: ChildProcess | null = null;
 
 const startCaffeinate = (): void => {
-  if (process.platform !== "darwin" || caffeinate !== null) return;
-  const child = spawn(CAFFEINATE, ["-dims", "-w", String(process.pid)], { stdio: "ignore" });
+  const holder = HOLDERS[process.platform];
+  if (holder === undefined || caffeinate !== null) return;
+  const [command, ...args] = holder(String(process.pid));
+  const child = spawn(command, args, { stdio: "ignore" });
   // Forgotten once gone (killed, or failed to start), so the next request starts a new one.
   const forget = () => {
     if (caffeinate === child) caffeinate = null;
   };
   child.once("exit", forget);
   child.once("error", (err) => {
-    console.error(`[desktop] keep-awake: ${CAFFEINATE} failed: ${err.message}`);
+    console.error(`[desktop] keep-awake: ${command} failed: ${err.message}`);
     forget();
   });
   child.unref();
@@ -47,7 +67,7 @@ const stopCaffeinate = (): void => {
 /** Starts or stops the blockers; a repeated request is a no-op (a dead `caffeinate` is restarted). */
 export const setKeepAwake = (on: boolean): void => {
   if (on) {
-    if (blocker === null) blocker = powerSaveBlocker.start("prevent-app-suspension");
+    if (blocker === null) blocker = powerSaveBlocker.start(BLOCKER);
     startCaffeinate();
   } else {
     if (blocker !== null && powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker);

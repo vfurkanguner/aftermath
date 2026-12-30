@@ -60,6 +60,8 @@ export interface InitializeResult {
   readonly agentCapabilities?: AgentCapabilities;
   readonly authMethods?: ReadonlyArray<AuthMethod>;
   readonly agentInfo?: Implementation;
+  /** Extensions; `modelState` is Grok's: its models, listed before a session opens. */
+  readonly _meta?: { readonly modelState?: SessionModelState } | null;
 }
 
 export interface EnvVariable {
@@ -107,7 +109,8 @@ export interface ConfigOption {
   readonly name?: string;
   readonly type?: string;
   readonly currentValue?: string;
-  readonly options?: ReadonlyArray<ConfigOptionValue>;
+  /** Flat, or grouped (by provider, say). */
+  readonly options?: ReadonlyArray<ConfigOptionValue | { readonly group: string; readonly name?: string; readonly options: ReadonlyArray<ConfigOptionValue> }>;
 }
 
 export interface NewSessionResult {

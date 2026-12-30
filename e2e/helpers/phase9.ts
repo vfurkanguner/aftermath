@@ -284,7 +284,7 @@ export const securityShimScript = (log: string): string =>
     "#!/bin/sh",
     'sub="$1"; s=""; l=""; a=""',
     'while [ $# -gt 0 ]; do case "$1" in -s) s="$2";; -l) l="$2";; -a) a="$2";; esac; shift; done',
-    `printf 'cmd=%s\\ts=%s\\tl=%s\\ta=%s\\n' "$sub" "$s" "$l" "$a" >> ${JSON.stringify(log)}`,
+    `printf 'cmd=%s\\ts=%s\\tl=%s\\ta=%s\\tcfg=%s\\n' "$sub" "$s" "$l" "$a" "$CLAUDE_CONFIG_DIR" >> ${JSON.stringify(log)}`,
     "exit 44",
     "",
   ].join("\n");
@@ -302,14 +302,20 @@ export function securityShim(root: string): { dir: string; log: string } {
 const ALLOWED_SUBCOMMANDS = ["find-generic-password", "add-generic-password", "delete-generic-password"];
 /** A per-config-dir item: `Claude Code-<8 hex>` or `Claude Code-credentials-<8 hex>` (never the bare default). */
 const HASHED_CLAUDE_ITEM = /^Claude Code(?:-credentials)?-[0-9a-f]{8}$/;
+/** The default account's items (no config dir). */
+const DEFAULT_CLAUDE_ITEM = /^Claude Code(?:-credentials)?$/;
 
 /**
  * Allow-list check of every `security` call the shim logged: the subcommand must be one of
  * `ALLOWED_SUBCOMMANDS` (a flag-first form such as `security -i` or `-v dump-keychain` logs the
  * flag as the subcommand and fails), and the call must name a hashed item by `-s`; a nameless
  * lookup fails. Returns a redacted summary.
+ *
+ * `defaultAccount`: the launch also has the default account, which has no config dir and so reads the
+ * bare item. Such a call passes only when its CLI ran with no `CLAUDE_CONFIG_DIR` and only looks
+ * (`find`); a CLI of any other account that asks for the bare item still fails.
  */
-export function expectHashedKeychainOnly(log: string): string[] {
+export function expectHashedKeychainOnly(log: string, opts: { defaultAccount?: true } = {}): string[] {
   let lines: string[] = [];
   try {
     lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
@@ -320,6 +326,7 @@ export function expectHashedKeychainOnly(log: string): string[] {
   for (const line of lines) {
     const f = Object.fromEntries(line.split("\t").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
     expect(ALLOWED_SUBCOMMANDS, `security subcommand not allowed: ${f.cmd}`).toContain(f.cmd);
+    if (opts.defaultAccount === true && f.cfg === "" && f.cmd === "find-generic-password" && DEFAULT_CLAUDE_ITEM.test(f.s ?? "") && (f.l ?? "") === "") continue;
     expect(f.s ?? "", "a security call without a hashed -s item").toMatch(HASHED_CLAUDE_ITEM);
     if ((f.l ?? "") !== "") expect(f.l, "a security label that is not a hashed item").toMatch(HASHED_CLAUDE_ITEM);
     out.push(`${f.cmd}:<hashed item>`);

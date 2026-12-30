@@ -1,4 +1,4 @@
-import type { D1Database } from "./env.js";
+import type { D1Database, Env } from "./env.js";
 import { randomToken } from "./jose.js";
 
 /*
@@ -29,10 +29,23 @@ export const accountById = async (db: D1Database, id: string): Promise<Account |
   return row === null ? null : { id: row.id, email: row.email, emailVerified: row.email_verified === 1 };
 };
 
+/** Whether a verified `email` may sign in here: everyone's, but on a test deployment only the testers'. */
+export const mayEnter = (env: Env, email: string | null): boolean =>
+  env.TESTERS_ONLY?.trim() !== "1" || (email !== null && (env.TESTERS ?? "").split(",").map(normalizeEmail).includes(email) && email !== "");
+
+/** As `mayEnter`, for someone already signed in: a tester taken off the list is out at once. */
+export const mayStay = async (env: Env, accountId: string): Promise<boolean> => {
+  if (env.TESTERS_ONLY?.trim() !== "1") return true;
+  const account = await accountById(env.DB, accountId);
+  return account !== null && mayEnter(env, account.emailVerified ? account.email : null);
+};
+
 /** The account this identity signs in to, made (or joined, by verified email) on first sight. */
-export const resolveAccount = async (db: D1Database, identity: Identity, nowS: number): Promise<Account> => {
+export const resolveAccount = async (env: Env, identity: Identity, nowS: number): Promise<Account> => {
   const email = identity.email === undefined || identity.email.trim() === "" ? null : normalizeEmail(identity.email);
   const verified = email !== null && identity.emailVerified ? 1 : 0;
+  if (!mayEnter(env, verified === 1 ? email : null)) throw new Error("not a tester of this deployment");
+  const db = env.DB;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const known = await db

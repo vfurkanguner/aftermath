@@ -60,6 +60,16 @@ export interface Env {
   AUTH_URL?: string;
   /** Shares made, replaced and ended, per account. */
   SHARE_LIMITER?: RateLimit;
+  /** The origin webhooks are called at: another host of this Worker. Unset: this Worker's own. */
+  HOOK_URL?: string;
+  /** What a Mac asks about its hooks, per account. */
+  HOOK_LIMITER?: RateLimit;
+  /** The Slack app's client id. */
+  SLACK_CLIENT_ID?: string;
+  /** Its client secret (secret). Workspaces' tokens are encrypted with a key derived from it. */
+  SLACK_CLIENT_SECRET?: string;
+  /** Its signing secret (secret): every event is checked with it. */
+  SLACK_SIGNING_SECRET?: string;
   /** AFT-546: one relay room (`RelayObject`) per host Mac. Absent: the relay routes answer 503. */
   RELAY?: DurableObjectNamespace;
   /** Relay tickets minted per account (wrangler.jsonc `ratelimits`). */
@@ -96,6 +106,10 @@ export interface Env {
   APPLE_PRIVATE_KEY?: string;
   /** The iOS app's bundle id: the audience of a native Sign in with Apple ID token. */
   APPLE_BUNDLE_ID?: string;
+  /** "1": only `TESTERS` may sign in (a test deployment, where a test card would buy anyone a real host). */
+  TESTERS_ONLY?: string;
+  /** Their emails, comma-separated (secret). None set: nobody signs in. */
+  TESTERS?: string;
   /** "1" turns email links on (needs Workers Paid and a verified sender domain). */
   EMAIL_ENABLED?: string;
   /** `signin@example.com` or `Aftermath <signin@example.com>`. */
@@ -122,8 +136,8 @@ export interface Env {
   BACKUP_ACCOUNT_ID?: string;
   /** The access key id of an R2 token with Object Read & Write on that bucket only: hosts' short-lived keys are derived from it. */
   BACKUP_PARENT_KEY_ID?: string;
-  /** The Cloudflare API token that may make those keys (secret). */
-  BACKUP_API_TOKEN?: string;
+  /** That token's secret access key (secret), which signs those keys. */
+  BACKUP_SECRET_KEY?: string;
   /** Backups' passwords are derived from it (secret). Lost or changed, no earlier backup can be read. */
   BACKUP_PASSWORD_KEY?: string;
   /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
@@ -144,11 +158,24 @@ export interface Env {
    */
   CLOUD_HOST_DOMAIN?: string;
   /**
+   * Our own domain for hosts (`hosts.example.com`), their first name; `CLOUD_HOST_DOMAIN`'s stays the
+   * second. Each host gets an A record in the zone `CLOUD_DNS_ZONE_ID` with `CLOUD_DNS_TOKEN` (secret;
+   * a Cloudflare API token: DNS Edit, that zone only). All three, or none is used.
+   */
+  CLOUD_OWN_DOMAIN?: string;
+  CLOUD_DNS_ZONE_ID?: string;
+  CLOUD_DNS_TOKEN?: string;
+  /**
    * This deployment's id (`prod`, `staging`…): a label on every resource it makes at the provider.
    * The orphan sweep acts only on servers with it; unset, nothing is swept. One Hetzner project
    * serves one deployment all the same.
    */
   CLOUD_DEPLOYMENT?: string;
+  /**
+   * Servers kept ready so a wake is quicker, per region and size (`hel1/standard:1,hel1/large:1`; at most 5
+   * in all). Each is billed all month. Unset or malformed: none. Needs `CLOUD_DEPLOYMENT` and `AUTH_URL`.
+   */
+  CLOUD_WARM?: string;
   /**
    * `on`: managed hosts offer "Sign in with your Claude account" (the owner's own subscription,
    * signed in to the official Claude Code CLI on the host). Anything else, or unset: off. Turn it on

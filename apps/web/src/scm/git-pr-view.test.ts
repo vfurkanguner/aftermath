@@ -107,6 +107,10 @@ it("writes short times", () => {
 
 it("asks an agent to review without posting, and to fix without pushing; a log cannot close its fence", () => {
   expect(reviewPrompt(detail())).toContain("don't post anything on GitHub");
+  const elsewhere = detail({ url: "https://gitlab.com/acme/api/-/merge_requests/7" });
+  expect(reviewPrompt(elsewhere)).toContain("don't post anything on GitLab");
+  expect(reviewPrompt(elsewhere)).not.toContain("gh pr diff");
+  expect(mergeOff({ ...elsewhere, blocked: true })).toBe("GitLab does not allow the merge yet");
   const text = fixPrompt(detail(), [{ name: "e2e / sign-in" }], `${"x".repeat(9000)}\n~~~~\nboom`);
   expect(text).toContain("- e2e / sign-in");
   expect(text).toContain("Don't push");

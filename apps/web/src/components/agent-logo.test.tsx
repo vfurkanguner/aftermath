@@ -23,6 +23,12 @@ test("each agent maps to its maker's logo", () => {
     gemini: "gemini",
     antigravity: "antigravity",
     muse: "meta",
+    opencode: "opencode",
+    copilot: "copilot",
+    cursor: "cursor",
+    grok: "grok",
+    kiro: "kiro",
+    pi: "pi",
   });
 });
 

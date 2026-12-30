@@ -2,7 +2,7 @@
 //
 // Owner 2026-12-09 ("first rescue the system"): known-flaky tests are quarantined (skipped by card
 // runs, run by the nightly, released after 5 clean nights), and the whole suite runs only for true
-// global inputs: a shared UI component runs its screens and the UI audit, a helper its importers.
+// global inputs: a shared UI component runs its screens, a helper its importers.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -25,8 +25,6 @@ import {
 import { rerunnable, toHtml, toReportDocument } from "./report.mjs";
 import { suiteCommand } from "./retry.mjs";
 import {
-  AUDIT_SPEC,
-  changedTokens,
   isRelevantPath,
   overShare,
   quarantineChanges,
@@ -330,9 +328,7 @@ test("e2e/quarantine.json: valid, every entry names a test of its spec, in its c
 
 // ---------------------------------------------------------------- the narrower whole-suite trigger
 
-const AUDIT = { name: AUDIT_SPEC, source: 'test("ui-audit", () => {});' };
 const UI_SPECS = [
-  AUDIT,
   { name: "phase-1.spec.ts", source: 'test("boots", () => {});' },
   { name: "phase-2.spec.ts", source: 'test("sends", () => { getByTestId("composer-send"); });\ntest("other", () => {});' },
   { name: "phase-3.spec.ts", source: 'test("approves", () => { getByTestId("plan-approve"); });' },
@@ -361,7 +357,7 @@ const WEB = [
   { path: "apps/web/src/sidebar.tsx", source: 'import { Row } from "./row";\nexport const S = () => <Row data-testid="sidebar-row" />;' },
 ];
 
-test("a components/ui/button.tsx change runs its screens plus the UI audit, not the whole suite", () => {
+test("a components/ui/button.tsx change runs its screens, not the whole suite", () => {
   assert.deepEqual(
     renderSites("apps/web/src/components/ui/button.tsx", BUTTON, WEB).map((s) => [s.id, s.name, s.file]),
     [
@@ -379,27 +375,17 @@ test("a components/ui/button.tsx change runs its screens plus the UI audit, not 
   assert.deepEqual(
     s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
     [
-      [AUDIT_SPEC, null],
       ["phase-2.spec.ts", ["sends"]],
       ["phase-3.spec.ts", ["approves"]],
     ],
   );
   const why = s.run.find((r) => r.name === "phase-2.spec.ts").tests[0].why[0];
   assert.match(why, /^renders <Button> \(components\/ui\/button\.tsx changed\) in chat\/composer\.tsx as composer-send$/);
-  assert.match(s.run.find((r) => r.name === AUDIT_SPEC).why[0], /^the UI audit: shared UI component components\/ui\/button\.tsx changed$/);
-  // Measured: 3 of the suite's 8 tests, with the reason per test in the notes.
-  assert.equal(testCount(s), 3);
+  // Measured: 2 of the suite's 7 tests, with the reason per test in the notes.
+  assert.equal(testCount(s), 2);
   const notes = selectionNotes(s);
-  assert.match(notes[0], /^Ran only the tests this change affects: 3 of the suite's 8 tests \(38 %\), in 3 spec\(s\)/);
+  assert.match(notes[0], /^Ran only the tests this change affects: 2 of the suite's 7 tests \(29 %\), in 2 spec\(s\)/);
   assert.ok(notes.some((n) => /^Ran phase-3\.spec\.ts › approves: renders <GroupButton>/.test(n)));
-});
-
-test("a design token change runs the UI audit", () => {
-  const patch = "@@ -10 +10 @@\n-  --radius-md: 6px;\n+  --radius-md: 8px;\n";
-  assert.deepEqual(changedTokens(patch), ["--radius-md"]);
-  const s = selectSpecs({ changed: [change("apps/web/src/styles.css", ":root{}", patch)], specs: UI_SPECS, captureBrowserInstalled: true });
-  assert.deepEqual(s.run.map((r) => r.name), [AUDIT_SPEC]);
-  assert.match(s.run[0].why[0], /design token\(s\) --radius-md changed in styles\.css/);
 });
 
 test("a helper change runs the specs that import it, past the name cap, never the whole suite", () => {
@@ -431,7 +417,7 @@ test("global inputs never run the whole suite on a card: affected tests, the who
 });
 
 test("a selection over 60 % of the suite runs, and the report says so", () => {
-  const s = selectSpecs({ changed: [change("e2e/helpers/board.ts")], specs: UI_SPECS.slice(4), captureBrowserInstalled: true });
+  const s = selectSpecs({ changed: [change("e2e/helpers/board.ts")], specs: UI_SPECS.slice(3), captureBrowserInstalled: true });
   // 2 of the 3 tests.
   assert.ok(overShare(s));
   assert.ok(selectionNotes(s).some((n) => /^This selection is over 60 % of the suite \(67 %\): it runs as selected/.test(n)));

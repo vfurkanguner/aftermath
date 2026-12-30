@@ -108,12 +108,15 @@ function NameInput({ initial, onDone, label }: { initial: string; onDone: (name:
 function EntryMenu({
   tabId,
   entry,
+  there,
   readOnly,
   onDelete,
   children,
 }: {
   tabId: string;
   entry: EditorDirEntry;
+  /** The files are on another machine. */
+  there: boolean;
   readOnly: string | null;
   onDelete: (path: string) => void;
   children: React.ReactNode;
@@ -144,13 +147,16 @@ function EntryMenu({
           onSelect={() => onDelete(entry.path)}
         >
           <Icon name="delete" />
-          Move to Trash
+          {there ? "Delete" : "Move to Trash"}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => void reveal(tabId, entry.path, "reveal")}>
-          <Icon name="folderOpen" />
-          Reveal in Finder
-        </ContextMenuItem>
+        {/* Finder shows this Mac's files only. */}
+        {there ? null : (
+          <ContextMenuItem onSelect={() => void reveal(tabId, entry.path, "reveal")}>
+            <Icon name="folderOpen" />
+            Reveal in Finder
+          </ContextMenuItem>
+        )}
         <ContextMenuItem
           onSelect={() =>
             void navigator.clipboard.writeText(entry.path).then(
@@ -241,7 +247,7 @@ function TreeRow({ tabId, s, entry, depth, readOnly, onDelete }: { tabId: string
   };
   return (
     <>
-      <EntryMenu tabId={tabId} entry={entry} readOnly={readOnly} onDelete={onDelete}>
+      <EntryMenu tabId={tabId} there={s.target?.kind === "thread"} entry={entry} readOnly={readOnly} onDelete={onDelete}>
         <button
           type="button"
           data-testid="editor-tree-row"

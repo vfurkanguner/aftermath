@@ -250,6 +250,24 @@ describe("Codex adapter against a fake app-server", () => {
     expect(server.requests("turn/start")[1]?.params).not.toHaveProperty("effort");
   });
 
+  test("AFT-661: a first turn's effort is checked against the catalog it waits for", async () => {
+    const data = [{ id: "m1", model: "gpt-5.5", supportedReasoningEfforts: [{ reasoningEffort: "high", description: "" }] }];
+    const effortSent = async (effort: string, failures = 0) => {
+      let left = failures;
+      const server = happyTurn(new FakeAppServer()).on("model/list", () => {
+        if (left-- > 0) throw new Error("not now");
+        return { data, nextCursor: null };
+      });
+      await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf({ model: "gpt-5.5", effort })));
+      return (server.requests("turn/start")[0]?.params as { effort?: string }).effort;
+    };
+    expect(await effortSent("high")).toBe("high");
+    expect(await effortSent("max")).toBeUndefined();
+    // A failed read is tried once more; with no catalog the turn runs at the model's default.
+    expect(await effortSent("high", 1)).toBe("high");
+    expect(await effortSent("high", 2)).toBeUndefined();
+  });
+
   test("approvals go through the gate: allow accepts, deny declines", async () => {
     for (const [answer, decision] of [
       ["allow", "accept"],

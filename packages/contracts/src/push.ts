@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { DbError } from "./errors.js";
+import { Glance, LivePrefs } from "./glance.js";
 
 /*
  * Push to the iPhone (iPhone spec §6, §8, milestone M4). Browser-safe: Schema only. The host Mac
@@ -23,6 +24,10 @@ export type PushEnv = typeof PushEnv.Type;
 /** An APNs device token: hex, 32 bytes today; a little room for Apple to grow it. */
 export const APNS_TOKEN_PATTERN = /^[0-9a-fA-F]{64,200}$/;
 export const ApnsToken = Schema.String.check(Schema.isPattern(APNS_TOKEN_PATTERN));
+
+/** A Live Activity's token: hex, longer than a device's. */
+export const LIVE_TOKEN_PATTERN = /^[0-9a-fA-F]{64,512}$/;
+export const LiveToken = Schema.String.check(Schema.isPattern(LIVE_TOKEN_PATTERN));
 
 /** The envelope's plaintext version. */
 export const PUSH_PLAINTEXT_VERSION = 1;
@@ -48,6 +53,8 @@ export const PushPlaintext = Schema.Struct({
   body: Schema.String,
   /** Epoch ms the host made it. */
   ts: Schema.Number,
+  /** What runs on the host now, for the phone's widgets; left out when there is no room. */
+  glance: Schema.optionalKey(Glance),
 });
 export type PushPlaintext = typeof PushPlaintext.Type;
 
@@ -97,9 +104,19 @@ export const PushRpcs = RpcGroup.make(
   /** The caller's switches and whether this host can send at all (`configured`). */
   Rpc.make("GetPushPrefs", {
     payload: {},
-    success: Schema.Struct({ prefs: PushPrefs, registered: Schema.Boolean, configured: Schema.Boolean }),
+    success: Schema.Struct({ prefs: PushPrefs, registered: Schema.Boolean, configured: Schema.Boolean, /** Absent from an older host. */ live: Schema.optionalKey(LivePrefs) }),
     error: Schema.Union([PushNotADevice, DbError]),
   }),
+  /**
+   * The caller's Live Activity: `startToken` lets the host start one, `token` changes the one that
+   * shows (null: it is gone). Only what is given changes.
+   */
+  Rpc.make("SetLiveActivity", {
+    payload: { startToken: Schema.optionalKey(LiveToken), token: Schema.optionalKey(Schema.NullOr(LiveToken)), prefs: Schema.optionalKey(LivePrefs) },
+    error: Schema.Union([PushNotADevice, DbError]),
+  }),
+  /** What runs on this host now, as the caller may see it. */
+  Rpc.make("ReadGlance", { payload: {}, success: Schema.NullOr(Glance), error: Schema.Union([PushNotADevice, DbError]) }),
   /** Host-only: the owner's APNs key, sealed at rest. */
   Rpc.make("SetApnsKey", {
     payload: { keyId: Schema.String, teamId: Schema.String, p8: Schema.String.check(Schema.isMaxLength(APNS_P8_MAX)) },
@@ -143,8 +160,15 @@ export const RPC_ONCE_BODY_MAX = 16 * 1024;
  * query only, so the body's digest goes there and the host checks it (a Deny can't become an Approve).
  */
 export const RPC_ONCE_DIGEST_PARAM = "b";
-/** The tags `/rpc-once` serves; `RespondToApproval` only with `approve` or `deny` (never approve-always). */
-export const RPC_ONCE_TAGS = ["RespondToApproval"] as const;
+/**
+ * The tags `/rpc-once` serves, for a notification's and a Live Activity's buttons; `RespondToApproval`
+ * only with `approve` or `deny` (never approve-always). `AnswerQuestion` names an offered answer by its
+ * place; `TryAgain` goes on after a failed turn; `SetLiveActivity` is the phone's new activity token.
+ */
+export const RPC_ONCE_TAGS = ["RespondToApproval", "AnswerQuestion", "InterruptTurn", "TryAgain", "SetLiveActivity"] as const;
+/** The Live Activity's type on the phone, and what its topic adds to the bundle id. */
+export const LIVE_ATTRIBUTES_TYPE = "ThreadsAttributes";
+export const LIVE_TOPIC_SUFFIX = ".push-type.liveactivity";
 export const RPC_ONCE_DECISIONS = ["approve", "deny"] as const;
 /** `/rpc-once`'s refusal tags beyond the RPC's own (`ApprovalNotPending`, `NotFound`, …). */
 export const RPC_ONCE_REFUSED = "RpcOnceRefused";

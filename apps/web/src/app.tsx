@@ -19,6 +19,7 @@ import { MotionRoot } from "@/motion/motion-root";
 import { preloadSpotlightDialog, SpotlightHost } from "@/spotlight/spotlight-host";
 import { preloadRichMarkdown } from "@/markdown/rich-markdown";
 import { OnboardingHost } from "@/onboarding/onboarding-host";
+import { OutsidePrompt } from "@/outside/outside-prompt";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { ChromeImportHost } from "@/side/browser/chrome-import-host";
 import { SettingsDialog } from "@/settings/settings-dialog-host";
@@ -28,6 +29,7 @@ import { OrgSheets } from "@/org/org-sheets-host";
 import { AddMacHost } from "@/remote/add-mac-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { HostFolderPickerHost } from "@/remote/host-folder-picker";
+import { NewProjectHost } from "@/repos/new-project-host";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
@@ -107,7 +109,7 @@ export function App() {
         */}
         <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
           {/* The top bar drags the window; on a host, its "{n} connected: {names}" chip (remote access). */}
-          <div data-testid="title-strip" className="drag-region flex h-(--top-bar-height) shrink-0 items-center justify-end pr-24">
+          <div data-testid="title-strip" className="drag-region flex h-(--top-bar-height) shrink-0 items-center justify-end pr-(--title-strip-end)">
             <RemoteChip />
           </div>
           <div className="flex min-h-0 flex-1">
@@ -153,6 +155,7 @@ export function App() {
           <AgentCliNews />
           <SpotlightHost />
           <PairingPrompt />
+          <OutsidePrompt />
           <AddMacHost />
           {/* Aftermath Cloud: follows a purchase, and its one window over whatever asked for it. */}
           <CloudWindowHost />
@@ -165,9 +168,10 @@ export function App() {
           {/* Create an organization and Share a project (the workspace menu, an empty organization, Settings). */}
           <OrgSheets />
           <HostFolderPickerHost />
+          <NewProjectHost />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
-          {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}
+          {/* Diagnostics runs only: the design-system gallery, checked in every theme. */}
           <DesignGalleryHost />
         </div>
       </TooltipProvider>

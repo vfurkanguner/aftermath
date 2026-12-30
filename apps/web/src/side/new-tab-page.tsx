@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { useDiffSummary } from "@/data/diff";
 import { useProject, useThreadMeta } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
-import { COMMAND_GLYPH } from "@/dock/shortcuts";
+import { MOD_KEY, modWith } from "@/lib/os";
 import { modalDialogOpen } from "@/lib/modal-open";
 import { cn } from "@/lib/utils";
 import { shortAgo } from "@/shell/sidebar-details";
@@ -351,7 +351,7 @@ function ToolRow({
         data-marked={marked || undefined}
         data-kind={kind.id}
         aria-disabled={!enabled}
-        aria-keyshortcuts={shortcut === null ? undefined : `Meta+${shortcut.slice(COMMAND_GLYPH.length)}`}
+        aria-keyshortcuts={shortcut === null ? undefined : `${MOD_KEY}+${shortcut.slice(modWith("").length)}`}
         onClick={onOpen}
         // Right padding keeps the note clear of the pin and the key, drawn over the row's end.
         className={cn(ROW, "pr-18", marked && "bg-s3-fill", !enabled && "cursor-not-allowed")}

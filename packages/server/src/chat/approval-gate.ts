@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
+  ADD_REPO_TOOL,
   ApprovalNotPending,
   ApprovalOwnerOnly,
   COMPUTER_ACCESS_TOOL,
@@ -122,6 +123,8 @@ export interface DecideInput {
    * there goes through in Auto; in Ask it asks with "Always allow this folder". Absent: none.
    */
   readonly writableRoots?: ReadonlyArray<string> | undefined;
+  /** The thread's worktrees in the project's other repositories: its own work, as the cwd is. Absent: none. */
+  readonly folders?: ReadonlyArray<string> | undefined;
   /** Auto-mode approvals: the project's remembered folders, treated as inside the cwd. Absent: none. */
   readonly rememberedFolders?: ReadonlyArray<string> | undefined;
   /**
@@ -173,6 +176,8 @@ export interface TurnGate {
    * Ignored on a `forceAsk` turn, which never gets writable or remembered folders.
    */
   readonly writableRoots: ReadonlyArray<string>;
+  /** See `DecideInput.folders`. */
+  readonly folders?: ReadonlyArray<string>;
   /** Auto-mode approvals: see `DecideInput.projectRoot`. */
   readonly projectRoot?: string;
   /**
@@ -282,6 +287,8 @@ const CLASS_ORDER: ReadonlyArray<PathClass> = ["unknown", "guarded", "outside", 
 /** What `classifyTarget` measures a path against; every list holds directories. */
 export interface PathScope {
   readonly cwd: string;
+  /** `DecideInput.folders`. */
+  readonly folders?: ReadonlyArray<string>;
   /** `DecideInput.excluded`. */
   readonly excluded: ReadonlyArray<string>;
   /** `DecideInput.deniedDirs`. */
@@ -357,6 +364,8 @@ export const classifyTarget = (
   if (typeof target !== "string" || target === "") return { cls: "unknown", path: UNKNOWN_PATH };
   try {
     const realCwd = physicalPath(scope.cwd);
+    // As a remembered folder, one that is no longer itself (swapped for a symlink) is ignored.
+    const folders = (scope.folders ?? []).filter(isStillPhysical);
     const guarded = [...scope.excluded, ...scope.deniedDirs].map(realOrSpelled);
     // Fail closed: a stored folder is physical when remembered; one whose physical path no longer
     // equals it (a component swapped for a symlink, or gone) is ignored, so its scope never follows
@@ -364,7 +373,7 @@ export const classifyTarget = (
     const remembered = scope.rememberedFolders.filter(isStillPhysical);
     const writable = scope.writableRoots.map(realOrSpelled);
     const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
-    const ruleRoots = [realCwd, ...(project === undefined ? [] : [project]), ...(scope.configRoots ?? []).map(realOrSpelled)];
+    const ruleRoots = [realCwd, ...folders, ...(project === undefined ? [] : [project]), ...(scope.configRoots ?? []).map(realOrSpelled)];
     // Claude Code worktrees: a target spelled with `.claude` or its `worktrees` in another case never
     // gets the worktree exemption (the physical path is canonical, so only the spelling shows it).
     const variant =
@@ -390,7 +399,7 @@ export const classifyTarget = (
       // exactly (`isInsideDir`), so `worktrees/A` never borrows `worktrees/a`'s exemption on a
       // case-sensitive volume. A same-folder case variant only asks.
       const isGuarded = guarded.some(
-        (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideDir(realCwd, real)),
+        (dir) => isInsideExcluded(dir, real) && ![realCwd, ...folders].some((own) => isInsideExcluded(dir, own) && isInsideDir(own, real)),
       );
       if (isRule(real, worktree)) {
         ruleFile = true;
@@ -403,6 +412,8 @@ export const classifyTarget = (
         // A Claude Code worktree under the cwd: another branch's code, classified as any folder
         // outside the cwd (remembered, the project, writable, or outside: asks with its folder).
       }
+      const own = folders.find((dir) => isInsideDir(dir, real));
+      if (own !== undefined) return holdsGuardedEntry(own, real, null) ? "guarded" : "inside";
       const rememberedBy = remembered.filter((dir) => isInsideDir(dir, real));
       if (rememberedBy.length > 0) {
         return rememberedBy.some((dir) => holdsGuardedEntry(dir, real, worktree, true)) ? "guarded" : "remembered";
@@ -433,6 +444,7 @@ const scopeOf = (d: DecideInput): PathScope => ({
   deniedDirs: d.deniedDirs ?? [],
   writableRoots: d.writableRoots ?? [],
   rememberedFolders: d.rememberedFolders ?? [],
+  ...(d.folders === undefined ? {} : { folders: d.folders }),
   ...(d.projectRoot === undefined ? {} : { projectRoot: d.projectRoot }),
   ...(d.configRoots === undefined ? {} : { configRoots: d.configRoots }),
 });
@@ -453,7 +465,7 @@ export const isOutsideCwd = (
   // Task 5b fix round 2: forces the CLI's `canUseTool` (the gate) for a sandboxed install, past any allow rule.
   if (sandboxed && toolName === DEVICE_INSTALL_TOOL) return true;
   // Computer use: the access request always reaches the gate, past any allow rule.
-  if (toolName === COMPUTER_ACCESS_TOOL) return true;
+  if (toolName === COMPUTER_ACCESS_TOOL || toolName === ADD_REPO_TOOL) return true;
   if (!WRITE_TOOLS.includes(toolName)) return false;
   try {
     const { cls } = classifyTarget(
@@ -463,6 +475,7 @@ export const isOutsideCwd = (
         deniedDirs: scope.deniedDirs ?? [],
         writableRoots: scope.writableRoots ?? [],
         rememberedFolders: scope.rememberedFolders ?? [],
+        ...(scope.folders === undefined ? {} : { folders: scope.folders }),
         ...(scope.projectRoot === undefined ? {} : { projectRoot: scope.projectRoot }),
         ...(scope.configRoots === undefined ? {} : { configRoots: scope.configRoots }),
       },
@@ -677,6 +690,11 @@ export const decide = (d: DecideInput): Decision => {
     return d.cardTurn === true || d.forceAsk === true || d.sandboxed === true
       ? { kind: "deny" }
       : { kind: "ask", reason: "ask-mode", allowAlways: false };
+  }
+  // One more repository for the thread is the owner's to give, each time. Turns that may not ask never
+  // get the tool; if one calls it anyway, it is refused.
+  if (d.toolName === ADD_REPO_TOOL) {
+    return d.cardTurn === true || d.forceAsk === true ? { kind: "deny" } : { kind: "ask", reason: "ask-mode", allowAlways: false };
   }
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
@@ -897,6 +915,7 @@ export const approvalGateLayer = Layer.effect(
             ? {
                 writableRoots: turnGate.writableRoots,
                 rememberedFolders,
+                ...(turnGate.folders === undefined ? {} : { folders: turnGate.folders }),
                 ...(turnGate.projectRoot === undefined ? {} : { projectRoot: turnGate.projectRoot }),
               }
             : {}),

@@ -52,7 +52,7 @@ export const ROUTE_FAILOVER_COOLDOWN_MS = 30 * 1000;
  */
 export const DIRECT_NOISE_PATH = "/noise";
 /** New connections one IP address may open per minute (each costs a handshake). */
-export const DIRECT_CONNECTS_PER_IP_PER_MINUTE = 30;
+export const DIRECT_CONNECTS_PER_IP_PER_MINUTE = 120;
 /** Connections one IP address may hold open at once. */
 export const DIRECT_SOCKETS_PER_IP = 16;
 /** Handshakes in flight across every address. */
@@ -163,6 +163,8 @@ export const Machine = Schema.Struct({
    * host or server signed in to the same account): "Connect" admits this Mac by its account.
    */
   connected: Schema.Boolean,
+  /** Its link is being made: dialed, or up with nothing seen over it yet. Absent: not now. */
+  connecting: Schema.optionalKey(Schema.Boolean),
   /** A cloud host: its lifecycle from the control plane (null for other machines, or when unknown). */
   cloud: Schema.optional(Schema.NullOr(CloudHostStatus)),
   /** AFT-627: what it last said it can run (kept while it is offline); absent: never said. */
@@ -417,7 +419,7 @@ export const MACHINES_COPY = {
   kinds: { "this-mac": "This Mac", mac: "Mac", cloud: "Cloud host", server: "Own server" },
   states: { working: "Working", waiting: "Waiting for you", done: "Online", asleep: "Asleep", offline: "Offline", unknown: "Unknown" },
   stateHints: {
-    asleep: "Asleep to save cost. Opening it wakes it (about a minute).",
+    asleep: "Asleep to save cost. Opening it wakes it (a few minutes).",
     unknown: "Not reached from here yet.",
     offline: "Reached before, not reachable now.",
   },
@@ -451,7 +453,7 @@ export const MACHINES_COPY = {
   cloudBuy: {
     eyebrow: "Aftermath Cloud",
     close: "Close",
-    hostName: "My cloud host",
+    hostName: "Aftermath Cloud",
     from: "From {price} a month",
     pick: {
       title: ["Close your Mac.", "Your agents keep working"],
@@ -489,33 +491,38 @@ export const MACHINES_COPY = {
     },
     start: {
       title: "Your cloud host is starting",
-      note: "About a minute. Then you connect your agents.",
+      note: "It can take a few minutes. Then you connect your agents.",
       package: "{size} package",
       paid: "Paid, {price}",
       host: "Starting your cloud host",
-      hostNote: "It wakes for work and sleeps when there is none",
       agents: "Connect your agents",
       agentsNote: "With the accounts you already have",
       keep: "Keep working on this Mac",
       tell: "We tell you when it’s ready",
-      failed: "Your cloud host didn’t start.",
+      failed: "Your cloud host didn’t start",
       failedNote: "You can try again in Machines.",
+      machines: "Open Machines",
       ready: "Your cloud host is ready. Connect your agents to start.",
     },
     agents: {
       title: "Connect your agents",
       note: "Use the accounts you already have. One is enough to start.",
+      /** For a message that waits: the agent it was written to. */
+      one: "Connect {agent}",
+      oneNote: "Your thread starts right after. You can add the others later.",
+      later: "I’ll do this later",
       with: { claude: "With your Claude account", codex: "With your ChatGPT account", antigravity: "With your Google account" },
       labels: { claude: "Claude", codex: "Codex", antigravity: "Antigravity" },
       signIn: "Sign in",
       connected: "Connected",
       starting: "Opening the sign-in page",
-      paste: "Sign in on the page, then paste its code",
+      /** `{page}`: `page`, a link to the sign-in page. */
+      page: "the page",
+      paste: "Paste the code from {page}",
       pasteLabel: "Paste the code",
       connect: "Connect",
-      device: "Type this code on the page that opened",
-      finishing: "Finish signing in on the page",
-      again: "Open the page again",
+      device: "Type this code on {page}",
+      finishing: "Finish signing in on {page}",
       safe: "Your sign-ins stay on your cloud host",
       first: "Start the first thread",
       done: "Done",
@@ -533,6 +540,17 @@ export const MACHINES_COPY = {
       more: "3 more agents working",
       ready: "Ready for review",
       phone: "iPhone",
+    },
+    /** The same scene once something is bought: what is true at that step. */
+    live: {
+      agents: "{n} agents at once",
+      free: "Free",
+      more: "{n} more free",
+      pay: { mac: "On", cloud: "Not started yet", job: "Starts after you pay" },
+      start: { mac: "Stays free to use", cloud: "Starting", job: "Starts when the host is up" },
+      failed: { mac: "Stays free to use", cloud: "Didn’t start", job: "Not started" },
+      connect: { mac: "Stays free to use", cloud: "Online", job: "Waits for {agent}", anyAgent: "an agent" },
+      ready: { mac: "You can close it", cloud: "Online", job: "Ready to start" },
     },
   },
   cloudFailures: {
@@ -567,6 +585,15 @@ export const MACHINES_COPY = {
     done: "{name} is being removed.",
   },
   removeCloudFailed: "It wasn't removed. {message}",
+  sleepCloud: "Sleep",
+  sleepCloudDialog: {
+    title: "Put {name} to sleep?",
+    body: "Agents working on it stop. Its files and threads are kept. An automation due there still wakes it.",
+    action: "Sleep",
+    busy: "Asking…",
+    done: "{name} is going to sleep. It can take a few minutes.",
+  },
+  sleepCloudFailed: "It wasn't put to sleep. {message}",
   /** What agents that use an API key spent on models, and its limits. */
   spend: {
     month: "Model spend this month: {spent}",
@@ -678,8 +705,8 @@ export const MACHINES_COPY = {
     wake: "Wake",
     retry: "Try again",
     states: { waking: "Waking", starting: "Starting", running: "Online", asleep: "Asleep", wake_failed: "Didn’t wake", failed: "Not created", removing: "Being removed", hours: "No hours left", package: "No package", paused: "Runs paused" },
-    ready: "Ready in about a minute",
-    opens: "Opens in about a minute",
+    ready: "Ready in a few minutes",
+    opens: "Opens in a few minutes",
     wakeFailed: "It didn’t wake.",
     createFailed: "Its first start did not finish.",
     createFailedNote: "Remove it and create it again.",
@@ -723,6 +750,8 @@ export const MachineRpcs = RpcGroup.make(
    * person opening it is the only thing that wakes a host; nothing in the background does.
    */
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /** Puts a running cloud host to sleep now, whatever runs on it; answered before it is asleep. */
+  Rpc.make("SleepCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
   Rpc.make("CreateCloudHost", { payload: { name: Schema.String, size: Schema.optional(CloudSize) }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** The cloud packages (a team's, with `teamId`) and what is sold; null when not available. */

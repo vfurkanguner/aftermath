@@ -1,6 +1,6 @@
 import type { CloudBilling, CloudPackage, Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, parseLimit, autoAddLine, cloudFailureText, daysFor, hoursADay, hoursLeftText, money, packageLine, reachedLimit, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
+import { ago, checksItself, metersOf, specsLine, stageTitle, canRemoveCloud, canSleepCloud, parseLimit, autoAddLine, cloudFailureText, daysFor, hoursADay, hoursLeftText, money, packageLine, reachedLimit, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -38,7 +38,7 @@ describe("machine words", () => {
     expect(machineSubtitle(base, NOW)).toBe("Own server · Never reached from here");
     expect(machineSubtitle({ ...base, lastSeenAt: "2026-12-12T09:00:00Z" }, NOW)).toBe("Last seen 3 hours ago");
     expect(machineSubtitle({ ...base, problem: "identity-changed" }, NOW)).toBe("Own server · Its identity changed");
-    expect(machineSubtitle({ ...base, kind: "mac", state: "asleep" }, NOW)).toBe("Mac · Asleep to save cost. Opening it wakes it (about a minute).");
+    expect(machineSubtitle({ ...base, kind: "mac", state: "asleep" }, NOW)).toBe("Mac · Asleep to save cost. Opening it wakes it (a few minutes).");
     expect(machineSubtitle({ ...base, connected: false }, NOW)).toContain("not connected from this Mac yet");
     expect(machineSubtitle({ ...base, route: "lan", kind: "mac" }, NOW)).toBe("Mac");
   });
@@ -65,6 +65,15 @@ describe("machine words", () => {
       cloud: { state, detail, limitsReached: [] },
     });
 
+    it("a running host this Mac let go of is online, never unknown; one being dialed is connecting", () => {
+      const running: Machine = { ...cloud("running"), state: "unknown", lastSeenAt: "2026-12-12T09:00:00Z" };
+      expect(stateBadge(running).text).toBe("Online");
+      expect(machineSubtitle(running, NOW)).toBe("Cloud host");
+      expect(stateBadge({ ...running, connecting: true })).toEqual({ text: "Connecting…", tone: "info", icon: "spinner", motion: "spin" });
+      expect(stateBadge({ ...running, problem: "identity-changed" }).text).toBe("Unknown");
+      expect(stateBadge({ ...base, state: "unknown", connecting: true }).text).toBe("Connecting…");
+    });
+
     it("a sleeping host offers Wake, a failed wake Try again; waking or failed hosts are never opened", () => {
       expect(primaryAction(cloud("asleep"))).toBe("wake");
       expect(primaryAction({ ...cloud("asleep"), connected: false })).toBe("wake");
@@ -89,8 +98,8 @@ describe("machine words", () => {
       expect(stateBadge(cloud("running"))).toEqual({ text: "Online", tone: "success", icon: "success" });
       expect(stateBadge({ ...cloud("asleep"), cloud: { state: "asleep", detail: null, limitsReached: [], held: "hours" } })).toEqual({ text: "No hours left", tone: "warning", icon: "hoursOut" });
       expect(machineSubtitle(cloud("wake_failed", "start refused by the provider."), NOW)).toBe("Cloud host");
-      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Opens in about a minute");
-      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Ready in about a minute");
+      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Opens in a few minutes");
+      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Ready in a few minutes");
     });
 
     it("a reached spend limit pauses the runs: the page says how much and until when, a member's its card", () => {
@@ -120,6 +129,9 @@ describe("machine words", () => {
     expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "asleep", detail: null, limitsReached: [] } })).toBe(true);
     expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "removing", detail: null, limitsReached: [] } })).toBe(false);
     expect(canRemoveCloud(base)).toBe(false);
+    expect(canSleepCloud({ ...base, kind: "cloud", cloud: { state: "running", detail: null, limitsReached: [] } })).toBe(true);
+    expect(canSleepCloud({ ...base, kind: "cloud", cloud: { state: "waking", detail: null, limitsReached: [] } })).toBe(false);
+    expect(canSleepCloud(base)).toBe(false);
   });
 
   it("a package reads as its price and what comes next", () => {

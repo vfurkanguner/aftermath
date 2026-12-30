@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, dialogPanel, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { orderedKeys } from "@/lib/os";
 import { cn } from "@/lib/utils";
 import { filterShortcuts } from "./keyboard-shortcuts-list";
 import { keyboardShortcutsQuery } from "./keyboard-shortcuts-open";
@@ -50,7 +51,7 @@ function ShortcutList() {
                     <dt>{l.label}</dt>
                     <dd>
                       <KbdGroup>
-                        {l.keys.map((k) => (
+                        {orderedKeys(l.keys).map((k) => (
                           <Kbd key={k} className="h-5.5 min-w-5.5 rounded-check border-0 bg-s3-fill px-1.25 text-ui-sm text-text">
                             {k}
                           </Kbd>

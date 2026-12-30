@@ -10,7 +10,9 @@
   "routes": [
     { "pattern": "auth.getaftermath.co", "custom_domain": true },
     // Shared artifacts (SHARE_URL): a host of their own, so what people share never sits on the sign-in's.
-    { "pattern": "share.getaftermath.co", "custom_domain": true }
+    { "pattern": "share.getaftermath.co", "custom_domain": true },
+    // Webhooks that start work (HOOK_URL): only calls come in here.
+    { "pattern": "hooks.getaftermath.co", "custom_domain": true }
   ],
   // No logs, no traces: nothing about a request (tokens, codes, emails, IPs) is kept.
   "observability": { "enabled": false },
@@ -35,7 +37,8 @@
     { "name": "PUSH_DEVICE_LIMITER", "namespace_id": "4104", "simple": { "limit": 30, "period": 60 } },
     // AFT-546: relay tickets per account (a device reconnecting, a Mac reopening its control socket).
     { "name": "RELAY_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 60 } },
-    { "name": "SHARE_LIMITER", "namespace_id": "4106", "simple": { "limit": 20, "period": 60 } }
+    { "name": "SHARE_LIMITER", "namespace_id": "4106", "simple": { "limit": 20, "period": 60 } },
+    { "name": "HOOK_LIMITER", "namespace_id": "4107", "simple": { "limit": 120, "period": 60 } }
   ],
   // AFT-546: one relay room per host Mac. SQLite-backed, so it also runs on the Workers Free plan;
   // the WebSocket Hibernation API keeps an idle Mac's control socket free of duration charges.
@@ -47,6 +50,7 @@
   "vars": {
     "AUTH_URL": "https://auth.getaftermath.co",
     "SHARE_URL": "https://share.getaftermath.co",
+    "HOOK_URL": "https://hooks.getaftermath.co",
     "EMAIL_ENABLED": "1",
     "EMAIL_FROM": "Aftermath <noreply@getaftermath.co>"
   }

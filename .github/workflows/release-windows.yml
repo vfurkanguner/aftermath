@@ -1,0 +1,73 @@
+# Builds the Windows app (an installer), after using it with a stand-in for WSL, and attaches it to the
+# release of the tag it is started on. On Linux: the app carries a Linux server, and electron-builder
+# makes the installer there. For x64 PCs. It is not signed yet, so Windows warns about it. Started by hand
+# only: on a branch it is a dry run that publishes nothing.
+name: Release (Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Tag matches the app version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG is not v$version (apps/desktop/package.json)"; exit 1; }
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          # pnpm skips Electron's postinstall: fetch its binary for electron-builder's electronDist.
+          (cd apps/desktop && node node_modules/electron/install.js)
+          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          # The installer's own uninstaller comes out of running it once, under Wine.
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 xvfb dbus
+          node scripts/package-windows.mjs
+
+      - name: Set it up and use it, with a stand-in for WSL
+        run: |
+          xvfb-run -a dbus-run-session -- node scripts/check-windows-app.mjs
+
+      - name: Attach to a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd apps/desktop/release
+          for f in Aftermath-*.exe; do sha256sum "$f" > "$f.sha256"; done
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Aftermath ${TAG#v}" --generate-notes || gh release view "$TAG" > /dev/null
+          gh release upload "$TAG" Aftermath-*.exe* --clobber

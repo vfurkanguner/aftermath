@@ -34,6 +34,7 @@ export const LOCKABLE_SETTINGS = {
   "browser.claudeUsesBrowser": { label: "Let Claude use the browser", values: [true, false] },
   "browser.chromeImport": { label: "Import browser sessions from Chrome", values: [true, false] },
   "computer.claudeUsesApps": { label: "Let Claude use your apps", values: [true, false] },
+  "outside.allowed": { label: "Let other agents use Aftermath", values: [false] },
   "power.keepAwake": { label: "Keep the Mac awake", values: ["always", "while-working", "off"] },
 } as const satisfies Record<string, { readonly label: string; readonly values: readonly (string | boolean)[] }>;
 export type LockableSetting = keyof typeof LOCKABLE_SETTINGS;

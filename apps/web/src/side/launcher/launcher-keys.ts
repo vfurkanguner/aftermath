@@ -1,4 +1,4 @@
-import { COMMAND_GLYPH } from "@/dock/shortcuts";
+import { modOnly, modWith } from "@/lib/os";
 
 /*
  * ⌘1…⌘8 in the launcher: the Nth tool. No dock or app shortcut uses ⌘ + a digit
@@ -13,7 +13,7 @@ const DIGIT_CODE = /^Digit([1-9])$/;
 
 /** The tool index (0-based) `e` asks for, or null. */
 export const toolShortcutIndex = (e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat" | "isComposing" | "code">): number | null => {
-  if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return null;
+  if (!modOnly(e) || e.altKey || e.shiftKey || e.repeat || e.isComposing) return null;
   const m = DIGIT_CODE.exec(e.code);
   if (m === null) return null;
   const n = Number(m[1]);
@@ -22,4 +22,4 @@ export const toolShortcutIndex = (e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" |
 
 /** The key a row shows for its index (`⌘1`), or null past the last. */
 export const toolShortcutLabel = (index: number): string | null =>
-  index < TOOL_SHORTCUTS_MAX ? `${COMMAND_GLYPH}${index + 1}` : null;
+  index < TOOL_SHORTCUTS_MAX ? modWith(String(index + 1)) : null;

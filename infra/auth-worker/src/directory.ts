@@ -1,3 +1,4 @@
+import { hostAddresses } from "./cloud/setup.js";
 import type { Ctx } from "./context.js";
 import { json } from "./http.js";
 import { DESKTOP_CLIENT } from "./clients.js";
@@ -71,7 +72,7 @@ export const listMacs = async (ctx: Ctx): Promise<Response> => {
   )
     .bind(who.sub, who.sub)
     .all<Omit<MacRow, "routes_json"> & { public_host: string }>();
-  const hosts = cloud.results.map((row) => ({ ...row, routes_json: JSON.stringify([`wss://${row.public_host}/noise?kind=cloud`]) }));
+  const hosts = cloud.results.map((row) => ({ ...row, routes_json: JSON.stringify(hostAddresses(ctx.env, row.public_host).map((address) => `wss://${address}/noise?kind=cloud`)) }));
   return json(200, { macs: [...results, ...hosts].map((row) => view(row, relayUrl)) });
 };
 

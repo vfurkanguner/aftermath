@@ -1,6 +1,10 @@
-import { type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
+import { lineCommentsOf, type QueuedAttachment, type QueuedMessage, type QueuePauseReason, pagePicksOf, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
+import { arrivedOf, inQueue, type Leaving } from "./leaving";
+import { LeavingFailed } from "./leaving-failed";
+import { takeBack } from "./leaving-send";
+import { useWaking } from "./thread-place";
 import { StoredThumb } from "./attachment-thumb";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -12,9 +16,12 @@ import { Icon } from "@/components/ui/icon";
 const PAUSED_COPY: Readonly<Record<QueuePauseReason, string>> = {
   failed: "Queue paused: the last turn failed.",
   interrupted: "Queue paused: the last turn was stopped.",
-  // Its attachments never expire while queued, but one can be removed elsewhere (another window).
-  unsent: "Queue paused: the next message couldn't be sent (an attachment may be gone). Edit or remove it.",
+  // It could not be, or its start on another machine was cancelled.
+  unsent: "Queue paused: the next message wasn't sent.",
 };
+/** Its attachments never expire while queued, but one can be removed elsewhere (another window). */
+const UNSENT_FILES_COPY = "Queue paused: the next message wasn't sent. If an attachment is gone, edit or remove it.";
+const pausedText = (reason: QueuePauseReason, files: boolean): string => (reason === "unsent" && files ? UNSENT_FILES_COPY : PAUSED_COPY[reason]);
 const SEND_NOW_LABEL = "Send now";
 const EMPTY_TEXT = "No text";
 const attachmentCount = (n: number): string => `${n} attachment${n === 1 ? "" : "s"}`;
@@ -38,7 +45,37 @@ function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
   return kind === "image" || kind === "video" ? <StoredThumb kind={kind} attachmentId={attachment.id} name={name} testId="queued-message-thumb" className={THUMB_CLASS} fallback={tile} /> : tile;
 }
 
+/** It carries something selected on a page, or comments on changed lines. */
+function CarriesMark({ text }: { text: string }) {
+  const icon = pagePicksOf(text) !== null ? "select" : lineCommentsOf(text) !== null ? "lineComment" : null;
+  return icon === null ? null : <Icon name={icon} size="sm" aria-hidden="true" className="-mr-1 shrink-0 text-text-muted" />;
+}
+
 const ROW_BUTTON_CLASS = "shrink-0 text-text-muted hover:text-text";
+/** Edit and Remove, on a row. */
+function RowActions({ onEdit, onRemove }: { onEdit: () => void; onRemove: () => void }) {
+  return (
+    <span className="flex shrink-0 items-center">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-edit" aria-label="Edit queued message" className={ROW_BUTTON_CLASS} onClick={onEdit}>
+            <Icon name="edit" size="sm" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top">Edit</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-remove" aria-label="Remove queued message" className={ROW_BUTTON_CLASS} onClick={onRemove}>
+            <Icon name="close" size="sm" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top">Remove</TooltipContent>
+      </Tooltip>
+    </span>
+  );
+}
+
 const UP_NEXT_LABEL = "Up next, sent when this turn ends";
 
 /**
@@ -46,11 +83,13 @@ const UP_NEXT_LABEL = "Up next, sent when this turn ends";
  * card above the composer. Its header says when they go; when the queue paused (the turn before it
  * failed or was stopped) the header says that instead, with Send now. While a turn runs, the first
  * one's own Send now stops that turn and sends it (`canCutIn`: the turn is the owner's to stop).
+ * While the machine they go to wakes the header says that, and they wait here for it.
  * Edit takes a message back into the composer (`onEdit`); Remove drops it (`onRemove`).
  */
 export function QueuedMessages({
   threadId,
   queue,
+  leaving,
   paused,
   resumesAt,
   canCutIn,
@@ -59,6 +98,8 @@ export function QueuedMessages({
 }: {
   threadId: string;
   queue: ReadonlyArray<QueuedMessage>;
+  /** On their way to the queue of the machine that has the thread. */
+  leaving: ReadonlyArray<Leaving>;
   paused: QueuePauseReason | undefined;
   /** The queue waits until then (ISO). */
   resumesAt: string | undefined;
@@ -66,7 +107,11 @@ export function QueuedMessages({
   onEdit: (message: QueuedMessage) => void;
   onRemove: (message: QueuedMessage) => void;
 }) {
-  if (queue.length === 0) return null;
+  const waking = useWaking(threadId);
+  const arrived = arrivedOf(leaving, [], queue);
+  const coming = leaving.filter((m) => inQueue(m, waking !== null) && !arrived.some((a) => a.id === m.id));
+  if (queue.length === 0 && coming.length === 0) return null;
+  const why = paused === undefined ? "" : pausedText(paused, (queue[0]?.attachments ?? []).length > 0);
   return (
     <section
       data-testid="queued-messages"
@@ -87,8 +132,8 @@ export function QueuedMessages({
         ) : (
           <div data-testid="queue-paused" data-reason={paused} role="status" className="flex min-w-0 flex-1 items-center gap-2 text-warn">
             <Icon name="pause" size="sm" aria-hidden="true" className="shrink-0" />
-            <span title={PAUSED_COPY[paused]} className="min-w-0 flex-1 truncate">
-              {PAUSED_COPY[paused]}
+            <span title={why} className="min-w-0 flex-1 truncate">
+              {why}
             </span>
             <Button type="button" variant="ghost" size="compact" data-testid="queue-send-now" className="shrink-0 text-text" onClick={() => void sendQueuedNow(threadId)}>
               {SEND_NOW_LABEL}
@@ -109,6 +154,7 @@ export function QueuedMessages({
               <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
                 {index + 1}
               </span>
+              <CarriesMark text={message.text} />
               <span data-testid="queued-message-text" title={withoutNoteMarker(message.text)} className={cn("min-w-0 flex-1 truncate", line === "" && "text-text-muted")}>
                 {line === "" ? EMPTY_TEXT : line}
               </span>
@@ -141,26 +187,30 @@ export function QueuedMessages({
                     {SEND_NOW_LABEL}
                   </Button>
                 ) : null}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-edit" aria-label="Edit queued message" className={ROW_BUTTON_CLASS} onClick={() => onEdit(message)}>
-                      <Icon name="edit" size="sm" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">Edit</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon-sm" data-testid="queued-message-remove" aria-label="Remove queued message" className={ROW_BUTTON_CLASS} onClick={() => onRemove(message)}>
-                      <Icon name="close" size="sm" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">Remove</TooltipContent>
-                </Tooltip>
+                <RowActions onEdit={() => onEdit(message)} onRemove={() => onRemove(message)} />
               </div>
             </li>
           );
         })}
+        {coming.map((message, index) => (
+          <li key={message.id} data-testid="queued-message-leaving" className="flex h-10 items-center gap-2.5 pr-1.5 pl-3.5 text-ui-base text-text">
+            <span aria-hidden="true" className="w-3 shrink-0 text-text-muted tabular-nums">
+              {queue.length + index + 1}
+            </span>
+            <CarriesMark text={message.text} />
+            <span className="min-w-0 flex-1 truncate">{preview(withoutNoteMarker(message.text)) || EMPTY_TEXT}</span>
+            {message.failed === undefined ? (
+              waking === null ? null : (
+                <RowActions onEdit={() => void takeBack(threadId, message.id, true)} onRemove={() => void takeBack(threadId, message.id, false)} />
+              )
+            ) : (
+              <div role="alert" title={message.failed.reason} className="flex shrink-0 items-center text-ui-sm text-danger-text">
+                <span className="pr-1">Not sent</span>
+                <LeavingFailed threadId={threadId} message={message} />
+              </div>
+            )}
+          </li>
+        ))}
       </ol>
     </section>
   );

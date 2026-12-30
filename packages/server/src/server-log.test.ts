@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 test("the log is under ~/Library/Logs/Aftermath", () => {
-  expect(serverLogDir("/Users/u")).toBe("/Users/u/Library/Logs/Aftermath");
+  expect(serverLogDir("/Users/u", "darwin")).toBe("/Users/u/Library/Logs/Aftermath");
 });
 
 test("each line is timestamped; partial lines wait for their end; a long line is cut", () => {

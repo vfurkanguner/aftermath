@@ -259,6 +259,7 @@ extension HostModel {
 
     /// Its state in a word or two, or how many threads work there.
     var macLine: String {
+        if let cloud { return cloud.label }
         switch state {
         case .connected:
             if runningCount == 0 { return "Connected" }

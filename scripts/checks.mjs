@@ -44,10 +44,10 @@ export const CHECKS = [
   },
   {
     id: "script-tests",
-    title: "The scripts' own tests (board e2e harness, e2e helpers, externals, Vite config)",
+    title: "The scripts' own tests (board e2e harness, e2e helpers, externals, Vite config, each system's words)",
     os: ANY,
     why: "Node only",
-    command: ["node", ["--test", "scripts/board-e2e/", "e2e/helpers/", "scripts/check-externals.test.mjs", "scripts/vite-config.test.mjs", "scripts/checks.test.mjs"]],
+    command: ["node", ["--test", "scripts/board-e2e/", "e2e/helpers/", "scripts/check-externals.test.mjs", "scripts/vite-config.test.mjs", "scripts/checks.test.mjs", "scripts/os-words.test.mjs"]],
   },
   {
     id: "signing-tests",

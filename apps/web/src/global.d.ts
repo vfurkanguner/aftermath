@@ -103,6 +103,20 @@ declare global {
     readonly error: string | null;
     readonly favicon: string | null;
     readonly discarded: boolean;
+    readonly picking: boolean;
+    readonly agent: "using" | "taken" | null;
+  }
+  interface BrowserPick {
+    readonly id: string;
+    readonly kind: "button" | "link" | "field" | "heading" | "image" | "text" | "area";
+    readonly label: string;
+    readonly selector: string;
+    readonly html: string;
+    readonly url: string;
+    readonly title: string;
+    readonly picture: string | null;
+    readonly region: BrowserRect;
+    readonly before: string | null;
   }
   interface BrowserTabHint {
     readonly id: string;
@@ -115,6 +129,8 @@ declare global {
     | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
     | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
     | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" | "address" }
+    | { readonly type: "picked"; readonly chatKey: string; readonly tabId: string; readonly pick: BrowserPick }
+    | { readonly type: "pick-gone"; readonly chatKey: string; readonly tabId: string; readonly id: string; readonly gone: boolean }
     | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
   /** A file a page downloaded into ~/Downloads (saved there, never opened). */
   interface BrowserDownload {
@@ -123,7 +139,7 @@ declare global {
     readonly path: string;
     readonly state: "progressing" | "completed" | "cancelled" | "interrupted";
   }
-  type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools";
+  type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools" | "take-over" | "give-back";
   /** Every call names one browser tab: the chat's key and the Browser side tab's id. */
   interface BrowserBridge {
     show: (chatKey: string, tabId: string, projectId: string, rect: BrowserRect) => void;
@@ -137,6 +153,14 @@ declare global {
     state: (chatKey: string, tabId: string) => Promise<BrowserState | null>;
     /** Registers the chat's Browser side tabs (in order), the active one and the tab cap. */
     tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number) => void;
+    /** Selects elements on the page, or stops; `says`: the line at its bottom instead of its own. */
+    pick: (chatKey: string, tabId: string, on: boolean, says: string | null) => void;
+    /** Which selected elements stay, and what they say of themselves (`null`: "Selected"). */
+    keepPicks: (chatKey: string, tabId: string, ids: readonly string[], mark: string | null) => void;
+    /** That place of the page as it looks now, or null when it is not on the screen. */
+    region: (chatKey: string, tabId: string, rect: BrowserRect) => Promise<string | null>;
+    /** The line over a page the agent is using, with its Take over button; null takes it away. */
+    pill: (chatKey: string, tabId: string, text: string | null, button: string) => void;
     onEvent: (listener: (event: BrowserEvent) => void) => () => void;
   }
 

@@ -9,7 +9,11 @@ import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } f
 import { memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
+import { ThreadCloudCard } from "./cloud-card";
+import { LeavingMessages } from "./leaving-messages";
 import { onMessageSent } from "./sent-signal";
+import { useSentSlide } from "./sent-slide";
+import { leavingOf, useLeaving } from "./leaving";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
@@ -137,7 +141,9 @@ const LiveTurn = memo(function LiveTurn({
   /** AFT-620: the thread's catalog names; only these render as command chips. */
   knownCommands: ReadonlyMap<string, CommandSource>;
 }) {
-  const born = useBornLive(turn.turnId);
+  // One whose message stood here while it was on its way takes its place as it is.
+  const [stood] = useState(() => leavingOf(threadId).some((m) => !m.queued && m.text === turn.userText));
+  const born = useBornLive(turn.turnId) && !stood;
   return (
     <div
       className={cn(born && "am-enter", flashed && "am-flash")}
@@ -1244,6 +1250,7 @@ export function TurnList({
   // The owner sent a message here: back to the bottom and following it, even from far up. A short
   // way is animated; a long one (through history) is a jump, as a bulk arrival is. Only the panel
   // on screen answers: a hidden copy of the same thread keeps its own kept place.
+  const slide = useSentSlide(ctx, turns.length + useLeaving(threadId).length, visible);
   useEffect(
     () =>
       onMessageSent(threadId, () => {
@@ -1252,9 +1259,10 @@ export function TurnList({
         kept.current = null;
         ctx.state.escapedFromLock = false;
         const far = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight;
+        slide(!far);
         void ctx.scrollToBottom(far || !motionAllowed() ? "instant" : "smooth");
       }),
-    [threadId, ctx, kept, visible],
+    [threadId, ctx, kept, visible, slide],
   );
   const hasSlashCommand = useMemo(() => turns.some(turnHasSlashCommand), [turns]);
   const knownCommands = useThreadCommandNames(threadId, visible && hasSlashCommand);
@@ -1273,6 +1281,8 @@ export function TurnList({
       {turns.length === 0 && view.lastSeq === 0 && !dropped ? empty : null}
       {skeleton ? <TurnsSkeleton /> : null}
       <Turns {...props} />
+      <LeavingMessages threadId={threadId} turns={turns} />
+      <ThreadCloudCard threadId={threadId} turns={turns} />
     </>
   );
 }

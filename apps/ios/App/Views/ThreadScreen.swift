@@ -42,11 +42,12 @@ struct ThreadScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil) {
+    init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil, review: Bool = false) {
         self.host = host
         self.threadId = threadId
         self.cardKey = cardKey
         let m = ThreadModel(threadId: threadId)
+        m.reviewFirst = review
         if let unsent { m.restoreUnsent(unsent, error: unsentError) }
         _model = State(initialValue: m)
     }

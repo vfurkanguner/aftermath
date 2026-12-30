@@ -7,6 +7,9 @@ public extension Theme.Chrome {
     static let scanner = Color(white: 0x4A / 255)
     static let scanPaper = Color(white: 0xF5 / 255)
     static let scanInk = Color(white: 0x19 / 255)
+    /// The app's tile on the lock screen, which is dark or light by the wallpaper, not the scheme.
+    static let appTile = Color(white: 0xF5 / 255)
+    static let appTileInk = Color(white: 0x19 / 255)
 }
 
 public extension Theme.Size {

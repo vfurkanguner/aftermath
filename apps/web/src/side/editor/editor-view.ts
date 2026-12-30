@@ -121,8 +121,12 @@ export const validName = (name: string): boolean =>
 const files = (n: number): string => (n === 1 ? "1 file" : `${n} files`);
 
 /** The Trash confirm's text: unsaved open files under the entry close with it, and it says so. */
-export const deleteText = (dirty: number): string =>
-  dirty === 0 ? "You can get it back from the Trash." : `You can get it back from the Trash, but unsaved changes in ${files(dirty)} open here are lost.`;
+export const deleteText = (dirty: number, there = false): string => {
+  const lost = `unsaved changes in ${files(dirty)} open here are lost.`;
+  // Another machine's trash cannot be opened from here.
+  if (there) return dirty === 0 ? "You can't bring it back from here." : `You can't bring it back from here, and ${lost}`;
+  return dirty === 0 ? "You can get it back from the Trash." : `You can get it back from the Trash, but ${lost}`;
+};
 
 /** Closing an Editor side tab that holds unsaved files. */
 export const closeTabText = (dirty: number): string => `Unsaved changes in ${files(dirty)} are lost.`;

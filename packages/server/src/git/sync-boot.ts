@@ -72,7 +72,7 @@ export const startGitSync = (
       });
     const sync = makeGitSync(
       {
-        projects: Projects.list().pipe(
+        projects: Projects.list({ includeRepos: true }).pipe(
           withDb,
           Effect.map((rows) => rows.map((p) => ({ id: p.id, path: p.path }))),
           orElse<ReadonlyArray<{ id: string; path: string }>>([]),

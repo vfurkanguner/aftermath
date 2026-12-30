@@ -1,6 +1,9 @@
 import {
   AGENT_CLI_DEFAULTS,
   AGENT_CLI_SETTINGS_KEY,
+  OUTSIDE_DEFAULTS,
+  OUTSIDE_SETTINGS_KEY,
+  OutsidePrefs,
   AgentCliPrefs,
   type AgentCliStatus,
   ATTACHMENT_CAP_CEILING,
@@ -84,6 +87,7 @@ export interface SettingsPatch {
   readonly sessionSearch?: SessionSearchPrefs;
   readonly chat?: ChatPrefs;
   readonly agentCli?: AgentCliPrefs;
+  readonly outside?: OutsidePrefs;
 }
 
 export interface SettingsServiceShape {
@@ -177,6 +181,7 @@ const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(Attac
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
 const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatPrefs));
+const decodeOutside = Schema.decodeUnknownOption(Schema.fromJsonString(OutsidePrefs));
 const decodeAgentCli = Schema.decodeUnknownOption(Schema.fromJsonString(AgentCliPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
@@ -311,6 +316,7 @@ export const settingsServiceLayer = (
         sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
         chat: yield* load(CHAT_SETTINGS_KEY, decodeChat, CHAT_DEFAULTS),
         agentCli: yield* load(AGENT_CLI_SETTINGS_KEY, decodeAgentCli, AGENT_CLI_DEFAULTS),
+        outside: yield* load(OUTSIDE_SETTINGS_KEY, decodeOutside, OUTSIDE_DEFAULTS),
         keepingAwake: false,
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
@@ -401,6 +407,7 @@ export const settingsServiceLayer = (
               sessionSearch: patch.sessionSearch ?? current.sessionSearch,
               chat: patch.chat ?? current.chat,
               agentCli: patch.agentCli ?? current.agentCli,
+              outside: patch.outside ?? current.outside,
               ...(current.agentCliStatus === undefined ? {} : { agentCliStatus: current.agentCliStatus }),
               keepingAwake: current.keepingAwake ?? false,
               ...(current.releaseUpdate === undefined ? {} : { releaseUpdate: current.releaseUpdate }),
@@ -454,6 +461,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.chat !== undefined) {
                       yield* Settings.set(CHAT_SETTINGS_KEY, encodeJson(next.chat));
+                    }
+                    if (patch.outside !== undefined) {
+                      yield* Settings.set(OUTSIDE_SETTINGS_KEY, encodeJson(next.outside));
                     }
                     if (patch.agentCli !== undefined) {
                       yield* Settings.set(AGENT_CLI_SETTINGS_KEY, encodeJson(next.agentCli));

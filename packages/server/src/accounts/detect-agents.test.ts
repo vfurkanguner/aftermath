@@ -1,3 +1,4 @@
+import { MORE_AGENTS } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { detectAgents } from "./detect-agents.js";
 
@@ -18,6 +19,7 @@ describe("detectAgents", () => {
       { id: "gemini", found: false, path: null },
       { id: "antigravity", found: false, path: null },
       { id: "muse", found: false, path: null },
+      ...MORE_AGENTS.map((id) => ({ id, found: false, path: null })),
     ]);
   });
 
@@ -31,6 +33,13 @@ describe("detectAgents", () => {
   it("finds the Muse CLI on the PATH", () => {
     const found = detectAgents(inputs(["/Users/me/.local/bin/muse"]));
     expect(found.find((a) => a.id === "muse")).toEqual({ id: "muse", found: true, path: "/Users/me/.local/bin/muse" });
+  });
+
+  it("finds a further agent by the command Aftermath runs it with", () => {
+    const found = detectAgents(inputs(["/Users/me/.local/bin/kiro-cli", "/Users/me/.local/bin/pi"]));
+    expect(found.find((a) => a.id === "kiro")).toEqual({ id: "kiro", found: true, path: "/Users/me/.local/bin/kiro-cli" });
+    // Pi itself speaks no ACP: without its bridge there is nothing to run.
+    expect(found.find((a) => a.id === "pi")?.found).toBe(false);
   });
 
   it("finds Antigravity's app in the owner's Applications when it has no command", () => {

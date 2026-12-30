@@ -1,4 +1,4 @@
-import { artifactOfToolCall, isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { artifactOfToolCall, COMMENT_ANSWER_TOOL, COMMENTS_SERVER_NAME, isHtmlPath, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import type { PartView } from "@/data/thread-view";
 import { isConsultPart } from "./consult";
 import { type BatchKind, batchKind, type ToolPart } from "./steps";
@@ -31,6 +31,9 @@ export type PartSegment =
  * part's place in the whole turn (the streaming part is the turn's last). `without` is left out:
  * the call the live line speaks for (`liveCall`).
  */
+/** An answer to a comment on a changed line is read under that line: it is no step. One that failed stays. */
+const isShownComment = (part: ToolPart): boolean => part.name === `mcp__${COMMENTS_SERVER_NAME}__${COMMENT_ANSWER_TOOL}` && !part.isError;
+
 export const segmentParts = (parts: readonly PartView[], without: PartView | null = null): PartSegment[] => {
   // A part nests only under a subagent call that comes before it in the turn: anything else (an
   // unknown parent, a call of another name, a loop) stays at the top, so no step is ever hidden.
@@ -39,7 +42,7 @@ export const segmentParts = (parts: readonly PartView[], without: PartView | nul
   // A question or a plan has its own card: its call is not a step as well.
   const asked = new Set(parts.flatMap((p) => (p.kind === "approval" && (p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL) ? [p.toolName] : [])));
   parts.forEach((part, index) => {
-    if (part === without || (part.kind === "tool" && asked.has(part.name))) return;
+    if (part === without || (part.kind === "tool" && (asked.has(part.name) || isShownComment(part)))) return;
     const parent = parentOf(part);
     const key = parent !== undefined && subagentCalls.has(parent) ? parent : undefined;
     if (isSubagentPart(part)) subagentCalls.add(part.toolCallId);

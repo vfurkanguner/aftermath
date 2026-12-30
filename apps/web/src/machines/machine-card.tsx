@@ -1,5 +1,6 @@
 import "./cloud-window.css";
-import { type Diagnosis, type HostAgentSignIn, type HostHealth, type Machine, MACHINES_COPY, SIGN_IN_COPY } from "@aftermath/contracts";
+import { type HostGithubState, useHostGithub } from "./use-host-github";
+import { HOST_GITHUB_COPY, type Diagnosis, type HostAgentSignIn, type HostHealth, type Machine, MACHINES_COPY, SIGN_IN_COPY } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,7 +12,7 @@ import { agentAuthLine } from "@/settings/agent-account-section";
 import { packageOf, useCloudBilling } from "./cloud-billing";
 import { CloudNotice } from "./cloud-notice";
 import { AddHoursDialog } from "./cloud-package";
-import { autoAddLine, canRemove, canRemoveCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, TONE_TEXT, dayOf } from "./machine-words";
+import { autoAddLine, canRemove, canRemoveCloud, canSleepCloud, capabilitiesLine, checksItself, limitNotices, machineSubtitle, type Meter, metersOf, primaryAction, routeText, specsLine, stageTitle, stateBadge, type StateBadge, TONE_TEXT, dayOf } from "./machine-words";
 
 /*
  * One machine in Settings › Machines: what it is, its state in words, what to do with it, and under
@@ -26,6 +27,7 @@ export interface MachineActions {
   readonly refresh: () => void;
   readonly forget: () => void;
   readonly remove: () => void;
+  readonly sleepCloud: () => void;
   readonly removeCloud: () => void;
   /** Buys a package for a cloud host whose package ended. */
   readonly buy: () => void;
@@ -159,6 +161,11 @@ export function MachineCard({
             {mine || m.connected ? (
               <DropdownMenuItem data-testid="machine-refresh-capabilities" icon="refresh" onSelect={on.refresh}>
                 {MACHINES_COPY.refreshCapabilities}
+              </DropdownMenuItem>
+            ) : null}
+            {canSleepCloud(m) ? (
+              <DropdownMenuItem data-testid="machine-sleep-cloud" icon="asleep" onSelect={on.sleepCloud}>
+                {MACHINES_COPY.sleepCloud}
               </DropdownMenuItem>
             ) : null}
             {canRemove(m) ? (
@@ -356,6 +363,7 @@ function MachineAgentSignIns({ machine, refreshKey, onSignIn }: { readonly machi
       alive = false;
     };
   }, [machine.id, refreshKey]);
+  const github = useHostGithub(machine.kind === "cloud" ? machine.id : null);
   if (rows === null) return null;
   return (
     <span data-testid="machine-agent-sign-ins" className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -369,6 +377,27 @@ function MachineAgentSignIns({ machine, refreshKey, onSignIn }: { readonly machi
           ) : null}
         </span>
       ))}
+      <MachineGithub github={github} />
+    </span>
+  );
+}
+
+/** GitHub on the owner's own cloud host, beside its agents. */
+function MachineGithub({ github }: { readonly github: HostGithubState }) {
+  const { now, busy } = github;
+  if (now === null || now.state === "unavailable") return null;
+  const connected = now.state === "connected";
+  return (
+    <span data-testid="machine-github" data-state={busy ? "busy" : now.state} className="flex items-center gap-1">
+      {HOST_GITHUB_COPY.label}: {connected ? SIGN_IN_COPY.signedIn : SIGN_IN_COPY.signedOut}
+      <Button data-testid="machine-github-change" variant="link" size="sm" className="h-auto p-0 text-ui-xs" disabled={busy} onClick={connected ? github.disconnect : github.connect}>
+        {connected ? HOST_GITHUB_COPY.disconnect : HOST_GITHUB_COPY.connect}
+      </Button>
+      {now.failure === undefined || busy ? null : (
+        <span role="alert" className="text-status-danger">
+          {HOST_GITHUB_COPY.failures[now.failure]}
+        </span>
+      )}
     </span>
   );
 }

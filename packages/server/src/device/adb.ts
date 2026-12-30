@@ -46,7 +46,7 @@ const LOOPBACK = "127.0.0.1";
 const SCOPE_ENV: Readonly<Record<string, string>> = { ADB_EMU: "0", ADB_USB: "0", ADB_MDNS: "0", ADB_MDNS_AUTO_CONNECT: "" };
 /** What the server takes from the server's own env: what a process needs, nothing about keys. */
 const PASSED_ENV = ["PATH", "TMPDIR", "USER", "LOGNAME"] as const;
-const LSOF = "/usr/sbin/lsof";
+const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "/usr/bin/lsof";
 const LSOF_MS = 5_000;
 /** The oldest platform-tools whose scope switches were measured (see the header). */
 export const ADB_MIN_REVISION: readonly [number, number, number] = [36, 0, 0];

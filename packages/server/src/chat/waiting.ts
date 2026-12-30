@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { COMPUTER_ACCESS_TOOL, DEVICE_INSTALL_TOOL, PLAN_TOOL, QUESTION_TOOL, type ThreadWaiting } from "@aftermath/contracts";
+import { ADD_REPO_TOOL, addRepoAsk, COMPUTER_ACCESS_TOOL, DEVICE_INSTALL_TOOL, PLAN_TOOL, QUESTION_TOOL, type ThreadWaiting } from "@aftermath/contracts";
 
 /*
  * What a waiting thread asks of the owner, in a few plain words, for the "Needs you" list: a pending
@@ -39,6 +39,7 @@ export const waitingWords = (toolName: string, input: unknown): Omit<ThreadWaiti
   if (toolName === QUESTION_TOOL) return { kind: "question", text: clip(oneLine(firstQuestion(input) ?? "Has a question for you")) };
   if (toolName === PLAN_TOOL) return { kind: "plan", text: "Has a plan for you to read" };
   if (toolName === COMPUTER_ACCESS_TOOL) return wants("use apps on this Mac");
+  if (toolName === ADD_REPO_TOOL) return wants(`change ${addRepoAsk(input).repo} too`);
   if (toolName === DEVICE_INSTALL_TOOL) return wants("install a build on a device");
   const command = field(input, "command");
   if (toolName === "Bash" && command !== undefined) {

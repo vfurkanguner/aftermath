@@ -9,7 +9,8 @@ import { PDF_EDITS_MAX, PdfEdit } from "./pdf.js";
 import { SHEET_EDITS_MAX, SheetEdit, Workbook } from "./sheet-model.js";
 import { Whiteboard, WHITEBOARD_EDITS_MAX, WhiteboardEdit } from "./whiteboard.js";
 import { DesignSticky } from "./design-stickies.js";
-import { DesignComments, DesignFollower, DesignTarget } from "./design-notes.js";
+import { DesignComments, DesignFollower } from "./design-notes.js";
+import { DesignTarget } from "./design-target.js";
 
 /*
  * Artifacts: what an agent makes for the owner to look at, kept in Aftermath's data folder (never in

@@ -2,6 +2,7 @@ import { type HostHealth, type Machine, MACHINES_COPY, type MachineConnectFailed
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
+import { signInCommand } from "@/chat/ssh-terminal";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
@@ -101,6 +102,8 @@ export function MachinesSection() {
   const spend = useModelSpend(machines);
   const hasCloud = machines?.some((m) => m.kind === "cloud") ?? true;
 
+  const signInAlias = signingIn === null ? undefined : sshAliases[signingIn.hostId];
+
   return (
     <div data-testid="settings-machines" className="flex flex-col gap-8">
       {spend.banner}
@@ -137,6 +140,7 @@ export function MachinesSection() {
                   refresh: () => run(m, call((c) => c.RefreshMachineCapabilities({ machineId: m.id })), MACHINES_COPY.refreshed.replace("{name}", m.name)),
                   forget: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "forget" }) : setRemovingSsh(sshAliases[m.id]!)),
                   remove: () => (sshAliases[m.id] === undefined ? setLeaving({ machine: m, how: "remove" }) : setRemovingSsh(sshAliases[m.id]!)),
+                  sleepCloud: () => setLeaving({ machine: m, how: "sleep-cloud" }),
                   removeCloud: () => setLeaving({ machine: m, how: "remove-cloud" }),
                   buy: () => openCloudWindow({ forHost: { id: m.id, teamId: m.cloud?.teamId ?? undefined } }),
                   signIn: (agent) => setSigningIn({ hostId: m.id, machine: m.name, agent }),
@@ -178,7 +182,7 @@ export function MachinesSection() {
       <SshHostsSection />
       <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
       <RemoveSshHostDialog alias={removingSsh} onClose={() => setRemovingSsh(null)} />
-      <AgentSignInDialog target={signingIn} onClose={() => setSigningIn(null)} onDone={() => setSignedInAt(Date.now())} />
+      <AgentSignInDialog target={signingIn} onClose={() => setSigningIn(null)} onDone={() => setSignedInAt(Date.now())} {...(signingIn === null || signInAlias === undefined ? {} : { command: signInCommand(signInAlias, signingIn.agent) })} />
       <MachineLeaveDialog leaving={leaving} onClose={() => setLeaving(null)} />
     </div>
   );

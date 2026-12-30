@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -14,7 +15,7 @@ import { disposeInstances, type Instance, launchInstance } from "./helpers/phase
 import { accountEnv, openRemoteWindow, proxySession, signInAccount } from "./helpers/phase14-pairing";
 import { panelOf } from "./helpers/dock";
 import { openThreadPanel, threadOf } from "./helpers/phase10";
-import { rpcValue } from "./helpers/phase9";
+import { closeSettings, rpcValue } from "./helpers/phase9";
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { openSettings } from "./helpers/phase9";
 import { repoRoot } from "./helpers/target";
@@ -545,6 +546,60 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   inst = undefined;
   await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
+});
+
+// AFT-661: the whole way in one confirm: connect, then the move to the machine the host became.
+test("machine-picker-ssh-pick-connects-and-moves-in-one-step", async () => {
+  test.setTimeout(420_000);
+  const env = sshRig();
+  api = await startFakeAnthropic(REMOTE_API_KEY);
+  mkdirSync(join(root, "remote", "box", ".claude"), { recursive: true });
+  writeFileSync(join(root, "remote", "box", ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `printf ${REMOTE_API_KEY}`, env: { ANTHROPIC_BASE_URL: api.url } }));
+  // The remote is ready before the pick: a connect while signed out here leaves the server running
+  // there, unpaired; it gets the project (its row: nothing here can open that server yet).
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  const i = inst;
+  const panel = await openSettings(i.page, "machines");
+  const row = panel.locator('[data-testid="ssh-host-row"][data-alias="box"]');
+  await row.getByTestId("ssh-host-connect").click();
+  await expect(row).toHaveAttribute("data-failure", "not-signed-in", { timeout: INSTALL_MS });
+  const remoteRepo = join(root, "remote", "box", "repo");
+  expect(spawnSync("git", ["clone", "-q", i.repo, remoteRepo]).status).toBe(0);
+  const remoteDb = new DatabaseSync(join(root, "remote", "box", ".aftermath", "data", "aftermath.db"));
+  try {
+    remoteDb.exec("PRAGMA busy_timeout = 5000");
+    remoteDb.prepare("INSERT INTO projects (id, name, path, created_at) VALUES (?, 'repo', ?, ?)").run(randomUUID(), realpathSync(remoteRepo), new Date().toISOString());
+  } finally {
+    remoteDb.close();
+  }
+  await closeSettings(i.page);
+  await signInAccount({ issuer, browser }, i, "owner");
+
+  const made = await createWorktreeChatRpc(i.page, projectIdOf(i), "Straight over ssh");
+  if (!made.ok) throw new Error(`CreateThread: ${made.tag}`);
+  await rpcValue(i.page, "SendMessage", { threadId: made.id, text: "echo before the move" });
+  await expect
+    .poll(() => localRow<{ n: number }>(i.dataDir, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'", made.id)?.n, { timeout: UI_MS * 2 })
+    .toBe(1);
+  await i.page.locator(`[data-testid="thread-row"][data-thread-id="${made.id}"]`).click();
+  await panelOf(i.page, made.id).getByTestId("machine-picker").click();
+  await i.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
+  const move = i.page.getByTestId("thread-move-dialog");
+  await move.getByTestId("thread-move-confirm").click();
+  // No second pick: the dialog closes by itself once the move has begun, and the chat arrives there.
+  const outcome = async () => {
+    if ((await move.count()) === 0) return "closed";
+    const refusal = move.locator('[data-testid="thread-move-note"][data-tone="error"]');
+    return (await refusal.count()) === 0 ? "moving" : await refusal.textContent();
+  };
+  await expect.poll(outcome, { timeout: INSTALL_MS }).not.toBe("moving");
+  expect(await outcome()).toBe("closed");
+  await expect
+    .poll(() => localRow<{ s: string }>(i.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", made.id)?.s, { timeout: MOVE_MS })
+    .toMatch(/^(committed|done)$/);
+  expect(localRow<{ n: number }>(i.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(1);
 });
 
 // ---------------------------------------------------------------- AFT-645: sign the agent in there with a link

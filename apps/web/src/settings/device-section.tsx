@@ -4,6 +4,7 @@ import { SettingRow } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
+import { IS_MAC } from "@/lib/os";
 import { RowNote } from "./row-note";
 import { ManagedLabel, useLocked } from "./managed";
 
@@ -52,7 +53,7 @@ export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
           onCheckedChange={update}
         />
       </SettingRow>
-      {simslim === false ? (
+      {IS_MAC && simslim === false ? (
         <RowNote data-testid="settings-simslim-hint">
           {SIMSLIM_HINT} <code className="select-text font-mono">{SIMSLIM_INSTALL_COMMAND}</code>
         </RowNote>

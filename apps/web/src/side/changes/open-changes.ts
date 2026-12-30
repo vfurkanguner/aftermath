@@ -26,6 +26,21 @@ export const memoryOf = (tabId: string): ChangesMemory => {
   return m;
 };
 
+const shown = new Set<(threadId: string, path: string) => void>();
+/** Tells a Changes tab on screen which file was asked for; returns the way to stop. */
+export const onChangesOf = (cb: (threadId: string, path: string) => void): (() => void) => {
+  shown.add(cb);
+  return () => shown.delete(cb);
+};
+/** Shows a file in the thread's Changes tab as it is (its base kept), opened if there is none. */
+export const showInChanges = (threadId: string, path: string): void => {
+  const tabId = tabOfKind(threadId, "changes") ?? appendBackgroundTab(threadId, "changes");
+  memoryOf(tabId).selected = path;
+  activateTab(threadId, tabId);
+  if (!getSideLayout().rightOpen) toggleRight();
+  for (const cb of shown) cb(threadId, path);
+};
+
 /** Shows a file's uncommitted changes in the thread's Changes tab, opened if there is none. */
 export const openChangesOf = (threadId: string, path: string): void => {
   const tabId = tabOfKind(threadId, "changes") ?? appendBackgroundTab(threadId, "changes");

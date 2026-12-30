@@ -23,6 +23,11 @@ export interface ShellPortShape {
    * A connected port (the desktop main's Keychain) always keeps them.
    */
   readonly keepsSecrets?: boolean;
+  /**
+   * The port answers `browser-command`, `print-page` and `draw-page` though no desktop is connected: a
+   * host's own headless Chromium (`headless-shell/`). A connected port (the desktop main) always does.
+   */
+  readonly hasBrowser?: boolean;
   /** Sends one message to the main; an invalid or undeliverable one is dropped (logged by tag). */
   readonly post: (message: SERVER_TO_SHELL) => void;
   /** The main's window-state and click messages. Each subscription holds one listener, released when it ends. */
@@ -72,5 +77,8 @@ export const noopShellPort: ShellPortShape = {
   post: () => undefined,
   messages: Stream.empty,
 };
+
+/** The port as the browser tools and the page printer see it: connected when something there answers them. */
+export const browserPortOf = (port: ShellPortShape): ShellPortShape => ({ ...port, connected: port.connected || port.hasBrowser === true });
 
 export const shellPortLayer = (shape: ShellPortShape) => Layer.succeed(ShellPort, shape);

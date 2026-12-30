@@ -18,6 +18,7 @@ export const NIGHT_COPY = {
     simulator: "Stays here. It uses the simulator on this Mac",
     card: "Stays here. The board runs it",
     agent: "Stays here. {agent} works only on this Mac",
+    repos: "Stays here. It works in several repositories",
     home: "Back on this Mac in the morning",
     homeNote: "Finished work returns when you open it",
     hours: "Uses about {n} of your {left} hours",
@@ -30,7 +31,7 @@ export const NIGHT_COPY = {
   moving: {
     title: "Moving {n} threads",
     titleOne: "Moving 1 thread",
-    note: "Keep your Mac open. This takes about a minute.",
+    note: "Keep your Mac open. This can take a few minutes.",
     finishing: "Finishing its step on this Mac",
     host: "Waiting for your cloud host",
     preparing: "Getting ready",
@@ -45,7 +46,7 @@ export const NIGHT_COPY = {
   },
   done: {
     title: "You can close your Mac now",
-    note: "All {n} threads are working in the cloud.",
+    note: "{n} threads are working in the cloud.",
     noteOne: "The thread is working in the cloud.",
     here: "This Mac",
     agents: "{n} agents working",

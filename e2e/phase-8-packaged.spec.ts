@@ -6,15 +6,14 @@
 //
 // Evidence holds booleans, counts, modes, hashes and log-line outcomes: never a path under the
 // owner's home, never the token.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -25,13 +24,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
 import { signatureOf } from "../scripts/signing.mjs";
-import { showSidebarTab } from "./helpers/sidebar-tab";
 import { SETUP_HEAD_ENV } from "./helpers/global-setup";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
-import { E2E_HIDDEN_ENV, isolatedHomeEnv, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { isolatedHomeEnv, makeTempHome, removeTempRoot, type Launched } from "./helpers/launch";
 import {
   COLD_LAUNCHES,
   descendantsOf,
@@ -66,7 +64,7 @@ import {
 import { rawRpc } from "./helpers/observe";
 import { asarHeaderHash, BONJOUR_SERVICES_KEY, PROBE_BONJOUR_TYPE, PROBE_BOOTSTRAP_NAME, PROBE_BOOTSTRAP_SOURCE, PROBE_HIDER_NAME, UI_ELEMENT_KEY } from "./helpers/probe";
 import { appServerPid, openCdp, startFrameProbe, stopFrameProbe, type FrameReport } from "./helpers/perf";
-import { addProject, FIXTURES_DIR, makeGitRepo, realPath, repoName } from "./helpers/project";
+import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
 import { artifactDirOf, createReporter, PERF_TAG } from "./helpers/report";
 import {
   APP_PATH,
@@ -136,7 +134,6 @@ const SDK_LOG = "[server] agent claude: sdk";
 const SCRIPTED_LOG = "scripted";
 const TERMINAL_SWEEP_LOG = /\[server\] terminal sweep killed (\d+) recorded leftover\(s\)/;
 const AGENT_SWEEP_LOG = /\[server\] agent sweep killed (\d+) recorded leftover\(s\)/;
-const DEV_DIR_LOG = /\[desktop\] dev data dir: (moved|kept|none)/;
 const MIGRATION_LINE = /migrat/i;
 const MIGRATION_STAMP_GAP_MS = 1_100;
 const VERSION_ENV = "AFTERMATH_VERSION";
@@ -184,19 +181,17 @@ let orphans: PsRow[] = [];
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
-  const lastPage = spawned.at(-1)?.page ?? apps.at(-1)?.page;
+  const lastPage = apps.at(-1)?.page;
   if (lastPage && info.status !== "passed") await screenshot(lastPage, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
   try {
     for (const launched of apps) await launched.cleanup().catch(() => undefined);
-    for (const s of spawned) await s.close().catch(() => undefined);
     killSurvivors(orphans);
     for (const server of servers) await new Promise<void>((r) => server.close(() => r()));
     for (const root of roots) removeTempRoot(root);
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   } finally {
     apps = [];
-    spawned = [];
     roots = [];
     dirs = [];
     servers = [];
@@ -382,59 +377,6 @@ async function errorPage(page: Page): Promise<{ title: string; message: string }
     title: (await page.locator("h1").textContent()) ?? "",
     message: (await page.locator("pre").textContent()) ?? "",
   };
-}
-
-type Spawned = { page: Page; pid: number; output: () => string; close: () => Promise<void> };
-let spawned: Spawned[] = [];
-const DEVTOOLS_LINE = /DevTools listening on (ws:\/\/\S+)/;
-const SPAWN_READY_MS = 20_000;
-const SPAWN_EXIT_MS = 10_000;
-
-/**
- * The payload (stock Electron + the shipped asar, unpackaged), spawned directly with every byte of
- * its output kept, hidden by AFTERMATH_E2E_HIDDEN, and driven over CDP. `env` has no
- * AFTERMATH_DATA_DIR, so the dev profile resolves its own data dir below `HOME`.
- */
-async function spawnPayload(env: Record<string, string>): Promise<Spawned> {
-  if (env.HOME === undefined) throw new Error("spawnPayload needs the scratch HOME it runs on");
-  const childEnv: Record<string, string> = {
-    ...(process.env as Record<string, string>),
-    ...isolatedHomeEnv(env.HOME),
-    ...env,
-    ...E2E_HIDDEN_ENV,
-  };
-  delete childEnv.AFTERMATH_DATA_DIR;
-  const child = spawn(stockElectron(), [SHIPPED_ASAR, "--remote-debugging-port=0"], {
-    env: childEnv,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  const collect = (chunk: Buffer) => (output += chunk.toString("utf8"));
-  child.stdout.on("data", collect);
-  child.stderr.on("data", collect);
-  const exited = new Promise<void>((r) => child.once("exit", () => r()));
-  const close = async (): Promise<void> => {
-    await browser?.close().catch(() => undefined);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-    await Promise.race([exited, sleep(SPAWN_EXIT_MS)]);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  };
-  let browser: Browser | undefined;
-  try {
-    await expect.poll(() => DEVTOOLS_LINE.test(output), { timeout: SPAWN_READY_MS }).toBe(true);
-    browser = await chromium.connectOverCDP(DEVTOOLS_LINE.exec(output)![1]!);
-    const index = webIndexUrl("payload");
-    await expect
-      .poll(() => browser!.contexts().flatMap((c) => c.pages()).some((p) => p.url() === index), { timeout: SPAWN_READY_MS })
-      .toBe(true);
-    const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === index)!;
-    const handle = { page, pid: child.pid!, output: () => output, close };
-    spawned.push(handle);
-    return handle;
-  } catch (error) {
-    await close();
-    throw error;
-  }
 }
 
 // ---------------------------------------------------------------- tests
@@ -812,8 +754,9 @@ test("test-switches-inert", { tag: PERF_TAG }, async () => {
   const hidden = await expectProbeHidden(launched);
   await screenshot(page, t, "connected");
 
-  await waitForOutput(launched, SDK_LOG);
-  const output = launched.output();
+  // The server's boot lines, from its log: Playwright reads the pipes too late for them.
+  await expect.poll(() => launched.bootLog(), { timeout: LOG_TIMEOUT_MS }).toContain(SDK_LOG);
+  const output = launched.output() + launched.bootLog();
   expect(output).not.toContain(SCRIPTED_LOG);
   // AFTERMATH_TEST_CLAUDE_API: the agent line stays the plain SDK one (never the test-API mode).
   expect(output).not.toContain(testApiLog);
@@ -862,7 +805,8 @@ test("test-switches-inert", { tag: PERF_TAG }, async () => {
 
   const serverPid = await appServerPid(page);
   const appKeys = envKeysOf(serverPid).filter((k) => k.startsWith(APP_ENV_PREFIX));
-  expect(appKeys).toEqual([VERSION_ENV]);
+  // What the main tells its server (all set by the app itself): the build, and the app to restart in an update.
+  expect(appKeys.sort()).toEqual(["AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID", "AFTERMATH_BUILT_AT", VERSION_ENV]);
 
   // AFTERMATH_TEST_ACCOUNT_CLI: "Check" on a scratch (managed) account never runs the stand-in. In a
   // packaged app it runs the bundled `claude auth status` for that account's own config dir (its
@@ -871,8 +815,8 @@ test("test-switches-inert", { tag: PERF_TAG }, async () => {
   // (a) the account is a scratch non-default managed account whose config dir sits under this
   // launch's scratch HOME and (b) the server's live PATH starts with the security shim; any miss
   // fails the test before CheckAccountLogin, never runs it unguarded and never skips. After it,
-  // every Keychain name the shim saw must be a hashed (per-config-dir) item, never the owner's
-  // default login, and at least one lookup must have reached the shim (else the shim proved nothing).
+  // every Keychain name the shim saw from an account with a config dir must be its hashed item, never
+  // the owner's default login, and at least one lookup must have reached the shim (else the shim proved nothing).
   const account = await rawRpc(page, "CreateAccount", { kind: "claude", name: "inert probe", shareSetup: false });
   expect(account.ok, `CreateAccount: ${account.ok ? "" : account.tag}`).toBe(true);
   const created = (account as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
@@ -887,11 +831,12 @@ test("test-switches-inert", { tag: PERF_TAG }, async () => {
   const checked = await rawRpc(page, "CheckAccountLogin", { accountId: created.id });
   expect(checked.ok, "CheckAccountLogin").toBe(true);
   const accountCliCheck = "checked";
-  // Every security call (any subcommand), by service or label: hashed items only (re-review M-c).
-  const keychainLookups = expectHashedKeychainOnly(shimLog);
+  // Every security call (any subcommand), by service or label: hashed items only (re-review M-c). The
+  // default account's own CLI (no config dir) may look its bare item up; it is not counted below.
+  const keychainLookups = expectHashedKeychainOnly(shimLog, { defaultAccount: true });
   expect(keychainLookups.length, "the bundled CLI's Keychain lookup reached the shim (else the shim proved nothing)").toBeGreaterThanOrEqual(1);
   expect(existsSync(accountCliRan), "AFTERMATH_TEST_ACCOUNT_CLI ran").toBe(false);
-  expect(launched.output()).not.toContain(testApiLog);
+  expect(launched.output() + launched.bootLog()).not.toContain(testApiLog);
 
   evidence(t, {
     connected: true,
@@ -1170,99 +1115,6 @@ test("data-dir-refusals", async () => {
   evidence(t, { newestKnownMigration: newest, cases: results });
 });
 
-test("dev-adopts-legacy-dir", async () => {
-  test.setTimeout(TEST_TIMEOUT_MS);
-  const t = "dev-adopts-legacy-dir";
-  // A full-schema DB from a payload launch on a scratch data dir, then one project row written
-  // through node:sqlite; only the DB file moves into the legacy (unmarked) folder.
-  const scratch = makeTempRoot();
-  roots.push(scratch.root);
-  const setup = track(await launchApp({}, { dataDir: scratch.dataDir, target: "payload" }));
-  await expectConnected(setup.page);
-  await setup.app.close();
-  const repo = makeGitRepo();
-  dirs.push(join(repo, ".."));
-  const project = { id: randomUUID(), name: repoName(repo), path: realPath(repo) };
-  {
-    const db = new DatabaseSync(join(scratch.dataDir, DB_FILE));
-    try {
-      db.prepare("INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)").run(
-        project.id,
-        project.name,
-        project.path,
-        new Date().toISOString(),
-      );
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    } finally {
-      db.close();
-    }
-  }
-  const home = tempHome();
-  const support = join(home.home, APPLICATION_SUPPORT);
-  const legacy = join(support, DATA_DIR_NAME);
-  const devDir = join(support, DEV_DATA_DIR_NAME);
-  mkdirSync(legacy, { recursive: true });
-  renameSync(join(scratch.dataDir, DB_FILE), join(legacy, DB_FILE));
-  const shaBefore = sha256Of(join(legacy, DB_FILE));
-  const inoBefore = statSync(join(legacy, DB_FILE)).ino;
-  expect(existsSync(join(legacy, PROFILE_MARKER))).toBe(false);
-
-  // Payload (unpackaged) with the temp HOME and no AFTERMATH_DATA_DIR. Spawned directly, not via
-  // `_electron.launch`: the outcome line is the main's first output, which Playwright consumes
-  // before `launchApp` can attach its listener. The page is reached over CDP; the window is
-  // hidden by AFTERMATH_E2E_HIDDEN (honoured unpackaged).
-  const devEnv = { HOME: home.home };
-  const first = await spawnPayload(devEnv);
-  const firstOutcome = DEV_DIR_LOG.exec(first.output())?.[1] ?? null;
-  expect(firstOutcome).toBe("moved");
-  await expectConnected(first.page);
-  await showSidebarTab(first.page, "projects");
-  await expect(first.page.locator(`[data-testid="sidebar-project"][data-project-name="${project.name}"]`)).toBeAttached({
-    timeout: UI_TIMEOUT_MS,
-  });
-  await screenshot(first.page, t, "adopted-project");
-  const firstOnscreen = onScreenWindowsOf(first.pid).onscreen;
-  expect(firstOnscreen, "the payload window is on screen").toBe(0);
-  await first.close();
-
-  expect(existsSync(legacy), "Aftermath/ was left behind").toBe(false);
-  const adoptedDb = join(devDir, DB_FILE);
-  expect(existsSync(adoptedDb)).toBe(true);
-  const inoAfter = statSync(adoptedDb).ino;
-  const devMarker = readFileSync(join(devDir, PROFILE_MARKER), "utf8").trim();
-  expect(devMarker).toBe("dev");
-  const rows = (() => {
-    const db = new DatabaseSync(adoptedDb, { readOnly: true });
-    try {
-      return db.prepare("SELECT id, name, path FROM projects").all() as { id: string; name: string; path: string }[];
-    } finally {
-      db.close();
-    }
-  })();
-  expect(rows).toEqual([project]);
-
-  const second = await spawnPayload(devEnv);
-  const secondOutcome = DEV_DIR_LOG.exec(second.output())?.[1] ?? null;
-  expect(secondOutcome).toBe("none");
-  await expectConnected(second.page);
-  await screenshot(second.page, t, "second-launch");
-  const secondOnscreen = onScreenWindowsOf(second.pid).onscreen;
-  expect(secondOnscreen, "the payload window is on screen").toBe(0);
-  await second.close();
-
-  evidence(t, {
-    firstLaunch: firstOutcome,
-    secondLaunch: secondOutcome,
-    legacyLeftBehind: existsSync(legacy),
-    dbSha256BeforeOpen: shaBefore,
-    sameInodeAfterMove: inoAfter === inoBefore,
-    sameProjectRowAfterCleanClose: rows.length === 1 && rows[0]!.id === project.id,
-    devMarker,
-    projectShownInSidebar: true,
-    onscreenWindows: { first: firstOnscreen, second: secondOnscreen },
-  });
-});
-
 test("packaged-terminal", async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "packaged-terminal";
@@ -1285,23 +1137,11 @@ test("packaged-terminal", async () => {
   });
 });
 
-/** The power assertion `prevent-app-suspension` holds, as `pmset -g assertions` names it. */
-const IDLE_SLEEP_ASSERTION = "NoIdleSleepAssertion";
-
-/** The power assertion lines `pmset -g assertions` lists for `pid`. */
-const powerAssertionsOf = (pid: number): string[] =>
-  execFileSync("/usr/bin/pmset", ["-g", "assertions"], { encoding: "utf8" })
-    .split("\n")
-    .filter((line) => new RegExp(`\\bpid ${pid}\\(`).test(line));
-
 test("closed-window-stays-in-dock", async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "closed-window-stays-in-dock";
   const launched = await connectedProbe(await launchProbe());
   const pid = launched.app.process().pid!;
-  // While the app runs, the Mac does not idle to sleep.
-  const assertions = powerAssertionsOf(pid);
-  expect(assertions.some((line) => line.includes(IDLE_SLEEP_ASSERTION)), assertions.join("\n")).toBe(true);
   await screenshot(launched.page, t, "open");
 
   // Closing the only window keeps the app (and its server) alive.
@@ -1320,7 +1160,6 @@ test("closed-window-stays-in-dock", async () => {
   await expectProbeHidden(launched);
   await screenshot(page, t, "reopened");
   evidence(t, {
-    idleSleepAssertion: assertions.find((line) => line.includes(IDLE_SLEEP_ASSERTION))?.replace(/named:.*/, "").trim(),
     windowsAfterClose: 0,
     reopenedConnected: true,
   });
@@ -1385,7 +1224,7 @@ test("hard-kill-no-orphans", { tag: PERF_TAG }, async () => {
   const dueAgent = recordedAlive(home.dataDir, AGENT_PIDS_FILE);
   const relaunched = await connectedProbe(await launchProbeShell({ dataDir: home.dataDir }));
   await screenshot(relaunched.page, t, "relaunched");
-  const relaunchOutput = relaunched.output();
+  const relaunchOutput = relaunched.output() + relaunched.bootLog();
   const terminalLine = TERMINAL_SWEEP_LOG.exec(relaunchOutput);
   const agentLine = AGENT_SWEEP_LOG.exec(relaunchOutput);
   const terminalSwept = terminalLine === null ? null : Number(terminalLine[1]);

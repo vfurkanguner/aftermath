@@ -12,6 +12,7 @@ import { Illustration, type IllustrationName, type IllustrationSize } from "./il
  */
 function EmptyState({
   icon,
+  mark,
   illustration,
   illustrationSize = "sm",
   tile = false,
@@ -22,6 +23,8 @@ function EmptyState({
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   readonly icon?: IconName;
+  /** A brand's own mark in place of the icon. */
+  readonly mark?: React.ReactNode;
   /** A UI 8 drawing in place of the icon (a clean tree, a first run, an error): wins over `icon`. */
   readonly illustration?: IllustrationName;
   /** `sm` (default: columns, side panels) or larger where the empty state is the whole screen. */
@@ -41,6 +44,8 @@ function EmptyState({
     >
       {illustration !== undefined ? (
         <Illustration name={illustration} size={illustrationSize} />
+      ) : mark !== undefined ? (
+        mark
       ) : icon === undefined ? null : (
         <span
           data-slot="empty-tile"

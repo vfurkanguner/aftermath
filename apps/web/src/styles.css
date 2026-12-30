@@ -50,6 +50,40 @@
 
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
+  /* A cloud machine's card (chat/cloud-card.css): the panel behind its window, by state. Only the month's own follows the theme. */
+  --cc-paper: #ffffff;
+  --cc-ink: #1d1c1a;
+  --cc-edge: rgb(0 0 0 / 12%);
+  --cc-amber: #f7d3a1;
+  --cc-amber-deep: #2b1d12;
+  --cc-amber-text: #f3dfc8;
+  --cc-amber-mark: #f0a35c;
+  --cc-red: #f1beb8;
+  --cc-red-deep: #2c1514;
+  --cc-red-text: #f4d9d5;
+  --cc-red-mark: #f28b82;
+  --cc-red-line: #c4453a;
+  --cc-pink: #f1c6da;
+  --cc-pink-mark: #a83f77;
+  --cc-green: #a9ddd0;
+  --cc-green-soft: #e4f4ef;
+  --cc-green-deep: #17483f;
+  --cc-green-mark: #12806e;
+  --cc-violet: #bcc4f3;
+  --cc-violet-deep: #1f2450;
+  --cc-violet-text: #a4acdf;
+  --cc-blue: #b4d0f7;
+  --cc-blue-deep: #1d3f7d;
+  --cc-blue-text: #cfe0fb;
+  --cc-blue-mark: #2f6fdb;
+  --cc-cyan: #acd6e6;
+  --cc-cyan-soft: #dfeff6;
+  --cc-month-panel: #383532;
+  --cc-month-paper: #262422;
+  --cc-month-ink: #d6d3ce;
+  --cc-month-bar: #55504b;
+  --cc-month-last: #e3a03f;
+
   /*
    * The interface type (UI v3: Inter, bundled above). settings/fonts.ts sets it on `html` from the
    * owner's choice at start; this is the value before that, and the same stack as its default.
@@ -208,6 +242,10 @@
   --sidebar-top-row: 0px;
   /* The three dots and their two gaps, as drawn. */
   --traffic-lights-width: 52px;
+  /* Where the bar's own right end starts: Linux and Windows draw the window's buttons there (`:root[data-os]`). */
+  --window-buttons-end: 12px;
+  /* Where the title strip's text ends: left of the three panel buttons. */
+  --title-strip-end: calc(var(--window-buttons-end) + 84px);
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
   /*
@@ -383,6 +421,9 @@
   --workspace-tile-inner: rgb(255 255 255 / 0.12);
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
+  /* GitLab's and Gitea's logos (Bitbucket's is Atlassian's blue, as Jira's). */
+  --brand-gitlab: #fc6d26;
+  --brand-gitea: #609926;
   --brand-linear: #5e6ad2;
   /* The shared logo set's colour marks (components/brand-logo.tsx), the same on every theme. */
   --brand-gemini-1: #1c7dff;
@@ -458,6 +499,19 @@
   --ring: var(--tint);
   --radius: 0.625rem;
   color-scheme: dark;
+}
+/* Off a Mac the system draws the window's buttons at the bar's right end (Window Controls Overlay). */
+:root:is([data-os="linux"], [data-os="windows"]) {
+  --window-buttons-end: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)) + 8px);
+}
+/* Its scrollbars take room and carry arrows there, where a Mac's lie over the page: thin ones, in the page's colour. */
+@layer base {
+  :root:is([data-os="linux"], [data-os="windows"]) {
+    scrollbar-color: color-mix(in oklab, var(--text) 24%, transparent) transparent;
+  }
+  :where(:root:is([data-os="linux"], [data-os="windows"]) *) {
+    scrollbar-width: thin;
+  }
 }
 
 /*
@@ -561,6 +615,11 @@
  * above 4.5:1 on --surface-2 and links above 4.5:1 on --bg.
  */
 :root[data-scheme="light"] {
+  --cc-month-panel: #e2dfda;
+  --cc-month-paper: #ffffff;
+  --cc-month-ink: #1d1c1a;
+  --cc-month-bar: #cfcac3;
+
   color-scheme: light;
   --shell-chrome: var(--sidebar);
   /* On a light chrome the cards keep their ring; the shadow is softer (a dark one reads as grime). */
@@ -829,6 +888,8 @@
   --color-workspace-tile-to: var(--workspace-tile-to);
   --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
+  --color-brand-gitlab: var(--brand-gitlab);
+  --color-brand-gitea: var(--brand-gitea);
   --color-brand-linear: var(--brand-linear);
   --color-brand-figma-red: var(--brand-figma-red);
   --color-brand-figma-coral: var(--brand-figma-coral);

@@ -98,7 +98,6 @@ test("share-link-signs-in-and-shows-the-artifact", async () => {
   await page.locator('button[type="submit"]').first().click();
   await expect.poll(() => w.mail.length).toBe(1);
   await page.goto(/https:\/\/auth\.example\.test\/email\/verify\?token=[\w-]+/.exec(w.mail[0]!.text)![0]);
-  await page.getByRole("button", { name: "Continue to Aftermath" }).click();
 
   await expect(page).toHaveURL(pageUrl);
   const frame = page.frameLocator("iframe");

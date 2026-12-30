@@ -11,6 +11,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
+  appFolders,
   AUTH_ATTEMPT_TTL_MS,
   canonicalDir,
   DATA_DIR_NAME,
@@ -59,11 +60,11 @@ const testTeamPolicyOf = (raw: string | undefined): TeamPolicy | undefined => {
 
 export const HEADLESS_SECRETS_DIR = "secrets";
 
-const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
+const APP_DATA = appFolders(process.platform, process.env, homedir(), join).data;
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
-export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DATA_DIR_NAME);
+export const DEFAULT_DATA_DIR = join(APP_DATA, DATA_DIR_NAME);
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
-export const DEV_DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DEV_DATA_DIR_NAME);
+export const DEV_DEFAULT_DATA_DIR = join(APP_DATA, DEV_DATA_DIR_NAME);
 /** Names the profile a data dir belongs to (shared with the desktop through contracts). */
 export { PROFILE_MARKER };
 export const MARKER_MODE = 0o600;
@@ -96,18 +97,21 @@ export const RANDOM_PORT = 0;
 export interface AppLaunch {
   readonly appBundle: string;
   readonly appPid: number;
+  /** Off a Mac the app does not replace itself: a newer release is announced and the owner installs it. */
+  readonly selfUpdate: boolean;
 }
 
 /** The env names `appLaunchOf` reads; boot removes them once read. */
 export const APP_LAUNCH_ENV = ["AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID"] as const;
 
 /** `ServerConfig.appLaunch` from the desktop's env; both or nothing. */
-export const appLaunchOf = (env: NodeJS.ProcessEnv): AppLaunch | undefined => {
+export const appLaunchOf = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): AppLaunch | undefined => {
   const appBundle = env.AFTERMATH_APP_BUNDLE ?? "";
   const appPid = Number(env.AFTERMATH_APP_PID);
-  if (!appBundle.startsWith("/") || !appBundle.endsWith(".app")) return undefined;
+  const selfUpdate = appBundle.endsWith(".app");
+  if (!appBundle.startsWith("/") || (platform === "darwin" && !selfUpdate)) return undefined;
   if (!Number.isInteger(appPid) || appPid <= 1) return undefined;
-  return { appBundle, appPid };
+  return { appBundle, appPid, selfUpdate };
 };
 
 /** Set by the server's build (`vite.config.ts`): the app version these sources are. */

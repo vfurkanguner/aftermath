@@ -23,9 +23,14 @@ import { worktreeSlotsMigration } from "./worktree-slots.js";
 import { cardStacksMigration } from "./card-stacks.js";
 import { ciStepTelemetryMigration } from "./ci-step-telemetry.js";
 import { designCommentsMigration } from "./design-comments-schema.js";
+import { automationEventsMigration } from "./automation-events-schema.js";
+import { projectReposMigration } from "./project-repos-schema.js";
+import { pushLiveMigration } from "./push-live.js";
+import { threadPullsMigration } from "./thread-pulls-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
-import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
+import { backgroundJobPortMigration, backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
+import { forgeAccountsMigration } from "./forge-accounts.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
@@ -318,6 +323,26 @@ const museDefaultAccountMigration = Effect.gen(function* () {
     VALUES ('muse-default', 'muse', 'Muse (default)', NULL, 0, 0, ${now})`;
   yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.muse', 'muse-default')
     ON CONFLICT(key) DO NOTHING`;
+});
+
+/** The further agents (OpenCode, Copilot, Cursor, Grok, Kiro, Pi): each CLI's own login, as Muse's. */
+const moreAgentsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  for (const [kind, label] of [
+    ["opencode", "OpenCode"],
+    ["copilot", "GitHub Copilot"],
+    ["cursor", "Cursor"],
+    ["grok", "Grok"],
+    ["kiro", "Kiro"],
+    ["pi", "Pi"],
+  ] as const) {
+    const id = `${kind}-default`;
+    yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+      VALUES (${id}, ${kind}, ${`${label} (default)`}, NULL, 0, 0, ${now})`;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${`accounts.default.${kind}`}, ${id})
+      ON CONFLICT(key) DO NOTHING`;
+  }
 });
 
 /**
@@ -1868,4 +1893,11 @@ export const migrations = {
   "0106_thread_position": threadPositionMigration,
   "0107_thread_move_start": threadMoveStartMigration,
   "0108_design_stickies": designStickiesMigration,
+  "0109_background_job_port": backgroundJobPortMigration,
+  "0110_automation_events": automationEventsMigration,
+  "0111_project_repos": projectReposMigration,
+  "0112_thread_pulls": threadPullsMigration,
+  "0113_push_live": pushLiveMigration,
+  "0114_more_agents": moreAgentsMigration,
+  "0115_forge_accounts": forgeAccountsMigration,
 };

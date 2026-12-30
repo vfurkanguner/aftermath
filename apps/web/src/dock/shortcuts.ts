@@ -1,4 +1,5 @@
 import { matchesKeyboardEvent, parseHotkey } from "@tanstack/hotkeys";
+import { GLYPHS, IS_MAC, joinKeys, OS } from "@/lib/os";
 
 /*
  * The app's keys: one table that the listener matches and every label (menus, tooltips, the
@@ -12,6 +13,9 @@ import { matchesKeyboardEvent, parseHotkey } from "@tanstack/hotkeys";
  * - Where another app has the habit, it is the same key: ⌘K, ⌘P, ⌘L, ⌘1…⌘9, ⇧⌘[ and ⇧⌘].
  * - A place with its own meaning for a key keeps it (`YIELDS`).
  * - Nothing fires while an input method composes or on auto-repeat.
+ *
+ * Linux and Windows hold Ctrl for ⌘. There a terminal needs Ctrl with a letter itself (^C, ^W, ^R), so
+ * with the terminal in focus those stay its own, and the few keys the desktop takes get others (`ELSEWHERE`).
  *
  * ⌘K is matched here but run by the Spotlight's own listener. ⇧⌘T is in the app menu too, which
  * leaves the key to the page (`apps/desktop/src/menu.ts`).
@@ -73,10 +77,17 @@ const SHORTCUTS = {
 
 export type ShortcutId = keyof typeof SHORTCUTS;
 
-/** The keys are macOS's wherever the page runs, as the app is. */
-const PLATFORM = "mac";
+/** Off a Mac: Ctrl+Alt with an arrow is the desktop's own (it changes workspaces). */
+const ELSEWHERE: Partial<Record<ShortcutId, Keys>> = {
+  "previous-thread": ["Mod+PageUp"],
+  "next-thread": ["Mod+PageDown"],
+  "move-tab-left": ["Mod+Shift+PageUp"],
+  "move-tab-right": ["Mod+Shift+PageDown"],
+};
+const keysOf = (id: ShortcutId): Keys => (IS_MAC ? undefined : ELSEWHERE[id]) ?? SHORTCUTS[id];
+const PLATFORM = OS;
 const IDS = Object.keys(SHORTCUTS) as ShortcutId[];
-const TABLE = IDS.flatMap((id) => SHORTCUTS[id].map((keys) => ({ id, chord: parseHotkey(keys, PLATFORM) })));
+const TABLE = IDS.flatMap((id) => keysOf(id).map((keys) => ({ id, chord: parseHotkey(keys, PLATFORM) })));
 
 const CODE_EDITOR = ".cm-editor";
 const SHEET = "[data-sheet-keys]";
@@ -105,7 +116,8 @@ const TERMINAL = ".xterm";
 const yields = (id: ShortcutId, e: KeyboardEvent): boolean => {
   const at = e.target instanceof Element ? e.target : null;
   if (at === null) return false;
-  if ((id === "next-area" || id === "previous-area") && !e.metaKey) return at.closest(TERMINAL) !== null;
+  if (!IS_MAC && e.ctrlKey && !e.shiftKey && !e.altKey && !/^(?:Digit\d|Page(?:Up|Down)|F6|Comma)$/.test(e.code) && at.closest(TERMINAL) !== null) return true;
+  if ((id === "next-area" || id === "previous-area") && !(IS_MAC ? e.metaKey : e.ctrlKey)) return at.closest(TERMINAL) !== null;
   const places = YIELDS[id];
   return places !== undefined && at.closest(places) !== null;
 };
@@ -113,27 +125,28 @@ const yields = (id: ShortcutId, e: KeyboardEvent): boolean => {
 /** The shortcut `e` is, whatever has the focus. */
 export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
   if (e.repeat || e.isComposing) return null;
+  // AltGr types a character (€, @) and reads as Ctrl+Alt on Windows.
+  if (!IS_MAC && e.getModifierState?.("AltGraph")) return null;
   return TABLE.find(({ chord }) => matchesKeyboardEvent(e, chord, PLATFORM))?.id ?? null;
 };
 
-export const COMMAND_GLYPH = "⌘";
-const GLYPHS: Readonly<Record<string, string>> = { Meta: COMMAND_GLYPH, Alt: "⌥", Shift: "⇧", Control: "⌃", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+const OTHER_ORDER = ["Control", "Alt", "Shift", "Meta"] as const;
 const glyphs = (id: ShortcutId, order: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const chord = parseHotkey(SHORTCUTS[id][0], PLATFORM);
+  const chord = parseHotkey(keysOf(id)[0], PLATFORM);
   const held = new Set<string>(chord.modifiers);
   const key = chord.key ?? "";
   return [...order.filter((m) => held.has(m)), key].map((k) => GLYPHS[k] ?? k.toUpperCase());
 };
 
 /** The keys of `id` as menus and the Spotlight show them: `⌘K`, `⌘⇧\`. */
-export const formatShortcut = (id: ShortcutId): string => glyphs(id, ["Meta", "Alt", "Shift", "Control"]).join("");
+export const formatShortcut = (id: ShortcutId): string => joinKeys(glyphs(id, IS_MAC ? ["Meta", "Alt", "Shift", "Control"] : OTHER_ORDER));
 
 /** The same keys one by one, in the order the shortcuts dialog draws them: ⇧ ⌘ T, ⌘ ⌥ S. */
-export const shortcutKeys = (id: ShortcutId): ReadonlyArray<string> => glyphs(id, ["Shift", "Meta", "Alt", "Control"]);
+export const shortcutKeys = (id: ShortcutId): ReadonlyArray<string> => glyphs(id, IS_MAC ? ["Shift", "Meta", "Alt", "Control"] : OTHER_ORDER);
 
 /** The keys of `id` for `aria-keyshortcuts`: `Meta+Shift+M`. */
 export const ariaShortcut = (id: ShortcutId): string => {
-  const chord = parseHotkey(SHORTCUTS[id][0], PLATFORM);
+  const chord = parseHotkey(keysOf(id)[0], PLATFORM);
   return [...chord.modifiers, chord.key].join("+");
 };
 

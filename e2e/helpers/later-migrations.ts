@@ -9,6 +9,14 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0115_forge_accounts: `forge_accounts`;
+ * - 0114_more_agents: nothing (its rows are added only when absent);
+ * - 0113_push_live: the triggers `push_live_device_ended` and `push_live_account_ended`, then `push_live`;
+ * - 0112_thread_pulls: `thread_pulls`;
+ * - 0111_project_repos: the index `worktrees_repo_thread`, then `project_repos` (its index goes with it),
+ *   `projects.repo_only`, `worktrees.repo_thread_id`;
+ * - 0110_automation_events: `automation_arrivals` (its columns on `scheduled_tasks` go with that table);
+ * - 0109_background_job_port: `background_jobs.port`;
  * - 0108_design_stickies: `design_stickies` (its column on `artifact_shares` goes with that table);
  * - 0107_thread_move_start: nothing (its columns on `thread_moves` are added only when absent);
  * - 0101_card_keep_sandboxed: `cards.keep_sandboxed`;
@@ -132,8 +140,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0108_design_stickies`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 108;
+/** The newest migration this helper undoes (`0115_forge_accounts`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 115;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -179,6 +187,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
+  // 0113: before the tables its triggers are on.
+  dropTriggers(["push_live_device_ended", "push_live_account_ended"]);
+  // 0111: a project's other repositories.
+  dropIndexes(["worktrees_repo_thread"]);
+  dropColumns([["projects", "repo_only"], ["worktrees", "repo_thread_id"]]);
   // 0106: `threads.position` (manual thread order).
   dropColumns([["threads", "position"]]);
   // 0105, 0104, 0103, 0102: Board Workflow v2.1 trigger & tables (drop the `cards` trigger BEFORE `worktree_slots`).
@@ -191,7 +204,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   // 0101: a column of `cards`.
   dropColumns([["cards", "keep_sandboxed"]]);
   // 0100, 0099, then 0098: each table before the one it references.
-  for (const table of ["design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
+  for (const table of ["forge_accounts", "push_live", "thread_pulls", "project_repos", "automation_arrivals", "design_stickies", "artifact_shares", "design_comment_messages", "design_comments", "design_followers", "artifact_versions", "artifacts"]) {
     if (!hasTable(table)) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);

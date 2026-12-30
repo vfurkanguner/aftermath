@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, defineConfig } from "vite-plus";
+import { osWords } from "../../scripts/os-words.mjs";
 
 /**
  * The vendored `emulator_controller.proto` is inlined into the bundle (`?raw`); its Apache-2.0
@@ -127,7 +128,7 @@ const buildVersion = {
 };
 
 export default defineConfig({
-  plugins: [buildVersion, protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
+  plugins: [osWords(), buildVersion, protoNotices, literalNodeSqlite, ceremonyBundle, pdfBundles],
   build: {
     ssr: true,
     target: "node22",
@@ -135,7 +136,7 @@ export default defineConfig({
     emptyOutDir: true,
     minify: true,
     lib: {
-      entry: { main: "src/main.ts", standalone: "src/standalone.ts", headless: "src/headless.ts", cli: "src/cli/entry.ts" },
+      entry: { main: "src/main.ts", wsl: "src/wsl.ts", standalone: "src/standalone.ts", headless: "src/headless.ts", cli: "src/cli/entry.ts" },
       formats: ["es"],
     },
     rollupOptions: { output: { entryFileNames: "[name].js" } },
@@ -154,6 +155,7 @@ export default defineConfig({
       "@aftermath/agent-acp",
       "@aftermath/agent-antigravity",
       "@aftermath/agent-muse",
+      "@aftermath/agent-cli",
       "@aftermath/agent-scripted",
       // AFT-546: the relay protocol (its Node service, `@aftermath/relay/node`, is not imported here).
       "@aftermath/relay",

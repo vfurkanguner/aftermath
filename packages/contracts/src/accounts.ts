@@ -20,7 +20,7 @@ import {
  */
 
 /** Equals `AgentId`'s literals. */
-export const ACCOUNT_KINDS = ["claude", "codex", "antigravity", "muse"] as const;
+export const ACCOUNT_KINDS = ["claude", "codex", "antigravity", "muse", "opencode", "copilot", "cursor", "grok", "kiro", "pi"] as const;
 export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
 export type AccountKind = typeof AccountKind.Type;
 /** Compile-time guard: the kinds and the agent ids never drift apart. */
@@ -41,6 +41,15 @@ export interface AccountKindInfo {
   readonly homeDir: string;
   /** The env variable that points the agent at an account's config dir (shown in Settings). */
   readonly configDirEnv: string;
+  /**
+   * An agent few owners have: it has the one login of its CLI (its seeded account), and is offered
+   * nowhere but in "Add account" until its CLI is on this Mac (`agentOffered`).
+   */
+  readonly more?: true;
+  /** Where its maker explains the install, for an agent Aftermath has no install command for. */
+  readonly installUrl?: string;
+  /** Its CLI has no sign-out command of its own. */
+  readonly noSignOut?: true;
 }
 
 export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> = {
@@ -50,7 +59,22 @@ export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> =
   antigravity: { label: "Antigravity", homeDir: ".gemini", configDirEnv: "" },
   // Muse keeps its Meta login in the OS keyring too: an account has no config dir of its own.
   muse: { label: "Muse", homeDir: ".config/muse", configDirEnv: "" },
+  opencode: { label: "OpenCode", homeDir: ".config/opencode", configDirEnv: "", more: true },
+  copilot: { label: "GitHub Copilot", homeDir: ".copilot", configDirEnv: "", more: true, noSignOut: true },
+  cursor: { label: "Cursor", homeDir: ".cursor", configDirEnv: "", more: true, installUrl: "https://cursor.com/cli" },
+  grok: { label: "Grok", homeDir: ".grok", configDirEnv: "", more: true },
+  kiro: { label: "Kiro", homeDir: ".kiro", configDirEnv: "", more: true, installUrl: "https://kiro.dev/cli" },
+  pi: { label: "Pi", homeDir: ".pi", configDirEnv: "", more: true, noSignOut: true },
 };
+
+/** The agents beyond the first four (`AccountKindInfo.more`), in the order they are listed. */
+export const MORE_AGENTS = ["opencode", "copilot", "cursor", "grok", "kiro", "pi"] as const satisfies ReadonlyArray<AccountKind>;
+export type MoreAgent = (typeof MORE_AGENTS)[number];
+export const isMoreAgent = (kind: string): kind is MoreAgent => (MORE_AGENTS as ReadonlyArray<string>).includes(kind);
+/** Every agent's name in the UI. */
+export const AGENT_NAMES = Object.fromEntries(ACCOUNT_KINDS.map((kind) => [kind, ACCOUNT_KIND_INFO[kind].label])) as Readonly<Record<AccountKind, string>>;
+/** The seeded account of a `MORE_AGENTS` agent (migration `0113_more_agents`): its CLI's own login. */
+export const moreAgentAccountId = (kind: MoreAgent): string => `${kind}-default`;
 
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
@@ -66,7 +90,12 @@ export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "antigravity-default";
 export const DEFAULT_MUSE_ACCOUNT_ID = "muse-default";
 
 /** The accounts an update seeded (never one an owner made): they take no `ACCOUNTS_MAX` place. */
-export const SEEDED_AGENT_ACCOUNT_IDS: ReadonlyArray<string> = [DEFAULT_CODEX_ACCOUNT_ID, DEFAULT_ANTIGRAVITY_ACCOUNT_ID, DEFAULT_MUSE_ACCOUNT_ID];
+export const SEEDED_AGENT_ACCOUNT_IDS: ReadonlyArray<string> = [
+  DEFAULT_CODEX_ACCOUNT_ID,
+  DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+  DEFAULT_MUSE_ACCOUNT_ID,
+  ...MORE_AGENTS.map(moreAgentAccountId),
+];
 
 export const ACCOUNT_NAME_MAX = 40;
 /**
@@ -271,7 +300,7 @@ export type AntigravitySignInState = typeof AntigravitySignInState.Type;
  * Claude Code, Codex, Antigravity and Muse run in Aftermath; Gemini CLI is only listed so the
  * owner sees what was found.
  */
-export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity", "muse"] as const;
+export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity", "muse", ...MORE_AGENTS] as const;
 export type DetectableAgent = (typeof DETECTABLE_AGENTS)[number];
 
 /**

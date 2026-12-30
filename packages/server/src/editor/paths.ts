@@ -23,8 +23,8 @@ export type Resolved =
   | { readonly ok: false; readonly why: string };
 
 const GIT_DIR = ".git";
-const CASE_INSENSITIVE = process.platform === "darwin";
-const fold = (s: string): string => (CASE_INSENSITIVE ? s.normalize("NFD").toLowerCase() : s);
+/** On every system: a Mac's volume ignores case, and so does a Windows drive that Linux works on. */
+const fold = (s: string): string => s.normalize("NFD").toLowerCase();
 
 /**
  * The shape check alone (no filesystem): relative, `/`-separated, no `.`/`..`/empty parts, no

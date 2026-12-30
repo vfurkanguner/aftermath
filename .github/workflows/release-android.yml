@@ -1,0 +1,76 @@
+# Tests the Android app and builds its APK, signed with the owner's key, and attaches it to a draft
+# release of the tag it is started on (`android-v<version>`). Started by hand only: on a branch it is a
+# dry run that publishes nothing.
+#
+# Secrets, needed on a tag: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+# ANDROID_KEY_PASSWORD. Every later version must be signed with the same key.
+name: Release (Android)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Tag matches the app version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          [ "$TAG" = "android-v$version" ] || { echo "::error::tag $TAG is not android-v$version (apps/android/app/build.gradle.kts)"; exit 1; }
+
+      - name: Test
+        run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew :core:test :app:testDebugUnitTest
+
+      - name: Build
+        if: github.ref_type != 'tag'
+        run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew :app:assembleRelease
+
+      - name: Build and sign
+        if: github.ref_type == 'tag'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          AFTERMATH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          AFTERMATH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          AFTERMATH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEYSTORE" ] || { echo "::error::ANDROID_KEYSTORE_BASE64 is not set"; exit 1; }
+          export AFTERMATH_ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$AFTERMATH_ANDROID_KEYSTORE"' EXIT
+          (umask 077; base64 -d <<< "$KEYSTORE" > "$AFTERMATH_ANDROID_KEYSTORE")
+          JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew --no-daemon :app:assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
+
+      - name: Attach to a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          apk="Aftermath-${TAG#android-v}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --latest=false --title "Aftermath for Android ${TAG#android-v}"
+          gh release upload "$TAG" "$apk" "$apk.sha256" --clobber

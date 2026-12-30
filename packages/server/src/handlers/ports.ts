@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { NotFound, PortRpcs, type PortWorkspace } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
@@ -8,8 +7,11 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { toPorts, type WorkspaceRoot } from "../ports/lsof.js";
+import { isReservedLocalPort } from "../ports/local-connect.js";
 import { makePortsReader } from "../ports/ports-service.js";
+import { workdirFor } from "../workdir.js";
 import { dbBoundary } from "./chat.js";
+import { openOnHost } from "../os-open.js";
 
 /*
  * The status bar's Ports (2026-12-15), host-only. `ListPorts` reads this Mac's listening TCP ports
@@ -22,13 +24,6 @@ export interface PortsOptions {
   /** TEST ONLY: Reveal records its `open` arguments here instead of starting `open`. */
   readonly onOpen?: (args: ReadonlyArray<string>) => void;
 }
-
-const openOnHost = (args: ReadonlyArray<string>) =>
-  new Promise<void>((resolve, reject) => {
-    const child = spawn("/usr/bin/open", [...args], { stdio: "ignore", detached: true });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`open exited ${code}`))));
-  });
 
 /** A folder's path, plus its real path when that differs (lsof prints the real one: `/private/var/...`). */
 const pathsOf = async (path: string): Promise<string[]> => {
@@ -66,10 +61,23 @@ export const makePortsHandlers = (opts: PortsOptions = {}) =>
         return out;
       });
 
+      const folderOf = (threadId: string) =>
+        Effect.gen(function* () {
+          const thread = yield* Threads.get(threadId);
+          if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+          return yield* workdirFor(thread.value.projectId, threadId);
+        }).pipe(withSql);
+
       return PortRpcs.of({
-        ListPorts: () =>
+        ListPorts: ({ threadId }) =>
           Effect.gen(function* () {
+            const folder = threadId === undefined ? null : yield* folderOf(threadId);
             const snapshot = yield* Effect.promise(() => read());
+            if (folder !== null) {
+              const of: PortWorkspace = { key: `thread:${threadId}`, projectId: folder.projectId, worktreeId: null, label: "", root: folder.path };
+              const paths = yield* Effect.promise(() => pathsOf(folder.path));
+              return { ports: toPorts(snapshot.listens, snapshot.cwds, [{ workspace: of, paths }]).filter((l) => l.workspace !== null && !isReservedLocalPort(l.port)) };
+            }
             return { ports: toPorts(snapshot.listens, snapshot.cwds, yield* roots) };
           }).pipe(dbBoundary("ListPorts")),
 

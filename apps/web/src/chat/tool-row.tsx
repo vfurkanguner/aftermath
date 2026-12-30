@@ -1,10 +1,10 @@
-import { memo, type ReactNode, useRef, useState } from "react";
+import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { useArrival } from "@/motion/arrivals";
 import { LiveTime } from "./live-time";
-import { batchLine, failurePeek, nestedLine, stepLine, stepTitle } from "./step-line";
-import { DenseSteps, STEP_DETAILS_CLASS, type StepMarkState, useStepIndent, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { batchLine, failurePeek, nestedLine, plainLine, stepLine, stepTitle } from "./step-line";
+import { DenseSteps, PlainSteps, STEP_DETAILS_CLASS, type StepMarkState, useStepIndent, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
 import { type BatchKind, stepState, stepTime, stringField, type ToolPart } from "./steps";
 import { ToolDetails } from "./tool-details";
 
@@ -55,15 +55,16 @@ function FailurePeek({ output, onMore }: { output: string; onMore: () => void })
 /** One call. `within`: a row of its batch, which already shows the kind of work. Memoised: a turn draws again on every streamed word. */
 export const ToolRow = memo(function ToolRow({ part, turnOpen = true, within }: { part: ToolPart; turnOpen?: boolean; within?: BatchKind }) {
   const [chosen, setChosen] = useRowChoice(part.toolCallId);
+  const plain = useContext(PlainSteps);
   const mark = markOf(part, turnOpen);
   // A failure shows itself, until the owner opens all of it or puts it away.
-  const peek = chosen === undefined && mark === "error" && part.output !== null && part.output.trim() !== "";
+  const peek = !plain && chosen === undefined && mark === "error" && part.output !== null && part.output.trim() !== "";
   const state = mark === "stopped" ? "running" : stepState(part);
   const row = useRef<HTMLDivElement>(null);
   const glyph = useRef<HTMLSpanElement>(null);
   useArrival(part.toolCallId, row, glyph);
   const indent = useStepIndent();
-  const { icon, ...words } = within === undefined ? stepLine(part, state) : { ...nestedLine(within, part, state), icon: "close" as const };
+  const { icon, ...words } = plain ? { ...plainLine(part, state), ...(mark === "stopped" ? { detail: "stopped" } : {}), icon: "minus" as const } : within === undefined ? stepLine(part, state) : { ...nestedLine(within, part, state), icon: "close" as const };
   return (
     <Collapsible ref={row} open={chosen ?? peek} onOpenChange={setChosen} data-rail="step" data-testid="tool-row" data-state={stepState(part)} className="not-prose flex w-full min-w-0 flex-col">
       <StepTrigger
@@ -75,7 +76,7 @@ export const ToolRow = memo(function ToolRow({ part, turnOpen = true, within }: 
         // The exact command (or the whole path) is one hover away, and the first line of the details.
         title={stepTitle(part, mark === "done")}
       />
-      <CollapsibleContent className={within === undefined ? indent : undefined}>
+      <CollapsibleContent className={plain ? "px-4 pt-1.5" : within === undefined ? indent : undefined}>
         {peek ? (
           <FailurePeek
             output={part.output!}
@@ -99,6 +100,7 @@ export const ToolRow = memo(function ToolRow({ part, turnOpen = true, within }: 
 export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: readonly ToolPart[]; turnOpen: boolean }) {
   const id = parts[0]!.toolCallId;
   const [chosen, setChosen] = useRowChoice(`batch:${id}`);
+  const plain = useContext(PlainSteps);
   const running = parts.some((p) => p.output === null);
   const failed = parts.filter((p) => p.output !== null && p.isError).length;
   const mark: StepMarkState = running ? (turnOpen ? "running" : "stopped") : failed > 0 ? "error" : "done";
@@ -108,9 +110,10 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
   const indent = useStepIndent();
   const { icon, ...line } = batchLine(kind, parts);
   // A call the owner is reading stays in view when the next one joins it.
-  const open = chosen ?? (failed > 0 || parts.some((p) => rowChoice.get(p.toolCallId) === true));
+  const open = chosen ?? ((!plain && failed > 0) || parts.some((p) => rowChoice.get(p.toolCallId) === true));
   // Open, its rows name what it is about.
-  const words = failed > 0 ? { ...line, detail: `${failed} failed` } : open ? { ...line, detail: undefined } : line;
+  const words =
+    plain && mark === "stopped" ? { ...line, detail: "stopped" } : failed > 0 ? { ...line, detail: `${failed} failed` } : open || plain ? { ...line, detail: undefined } : line;
   return (
     <Collapsible
       ref={row}
@@ -126,10 +129,12 @@ export function BatchRow({ kind, parts, turnOpen }: { kind: BatchKind; parts: re
         words={<StepWordsLine {...words} />}
         time={mark === "stopped" ? STOPPED : stepTime(parts)}
       />
-      <CollapsibleContent className={cn(indent, "pb-1.5")}>
-        {parts.map((p) => (
-          <ToolRow key={p.toolCallId} part={p} turnOpen={turnOpen} within={kind} />
-        ))}
+      <CollapsibleContent className={cn(plain ? "px-4" : indent, "pb-1.5")}>
+        <PlainSteps.Provider value={false}>
+          {parts.map((p) => (
+            <ToolRow key={p.toolCallId} part={p} turnOpen={turnOpen} within={kind} />
+          ))}
+        </PlainSteps.Provider>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -160,8 +165,9 @@ export function SubagentGroup({
   const state = markOf(part, turnOpen);
   const indent = useStepIndent();
   // Until the owner toggles it: open while it runs, closed once it is done. Their choice wins.
+  const plain = useContext(PlainSteps);
   const [chosen, setChosen] = useState<boolean | undefined>(() => subagentOpen.get(part.toolCallId));
-  const open = chosen ?? state === "running";
+  const open = chosen ?? (state === "running" && !plain);
   const onOpenChange = (next: boolean): void => {
     subagentOpen.set(part.toolCallId, next);
     setChosen(next);
@@ -188,7 +194,8 @@ export function SubagentGroup({
         }
       />
       <CollapsibleContent>
-        <div className={cn(indent, "flex flex-col gap-1 pb-3")}>
+        <PlainSteps.Provider value={false}>
+        <div className={cn(plain ? "px-4" : indent, "flex flex-col gap-1 pb-3")}>
           {prompt === undefined ? null : (
             <details data-testid="subagent-prompt" className="text-ui-sm text-text-muted">
               <summary className="flex min-h-6 w-fit cursor-pointer items-center outline-none select-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring">Instructions</summary>
@@ -205,6 +212,7 @@ export function SubagentGroup({
             </div>
           )}
         </div>
+        </PlainSteps.Provider>
       </CollapsibleContent>
     </Collapsible>
   );

@@ -7,6 +7,7 @@ import {
   COMMENTS_HEADING,
   COMMIT_SHA_PATTERN,
   commentMentions,
+  AGENT_NAMES,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { execFile } from "node:child_process";
@@ -43,7 +44,6 @@ export interface CommentInput {
 }
 
 /** The card's agent's name as a mention reads it ("Claude"). */
-const AGENT_NAMES: Readonly<Record<AgentId, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
 export const agentName = (agent: AgentId): string => AGENT_NAMES[agent] ?? agent;
 
 /**

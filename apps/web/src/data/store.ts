@@ -19,6 +19,7 @@ import { Effect, Stream } from "effect";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
+import { askNewProject } from "@/repos/new-project-store";
 import { refusalOf } from "@/chat/moves";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
@@ -45,12 +46,15 @@ export interface StoreState {
   workspace: Workspace | null;
   agents: AgentInfo[];
   error: string | null;
+  /** Requests of threads on other machines, answered here: gone before the next look there says so. */
+  answeredThere: ReadonlyArray<string>;
 }
 
 let state: StoreState = {
   workspace: null,
   agents: [],
   error: null,
+  answeredThere: [],
 };
 const listeners = new Set<() => void>();
 
@@ -313,7 +317,7 @@ const fail = (what: string, error: unknown, threadId?: string): void => {
     const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: AttachmentKind | null; maxBytes?: number };
     rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind, maxBytes: e.maxBytes });
   }
-  set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? tagOf(error)}` });
+  set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? (tagOf(error) === "ThreadMoveRefused" ? refusalOf(error) : tagOf(error))}` });
 };
 
 export interface SendRejection {
@@ -336,7 +340,11 @@ export const addProject = async (): Promise<string | null> => {
   const path = await pickFolderForHost();
   if (!path) return null;
   set({ error: null });
-  const r = await call((c) => c.AddProject({ path }));
+  const found = await call((c) => c.FindReposIn({ path }));
+  if (found.ok && found.value.repos.length > 1) return askNewProject({ kind: "found", ...found.value });
+  // A folder around a single repository means that repository.
+  const only = found.ok ? found.value.repos[0]?.path : undefined;
+  const r = await call((c) => c.AddProject({ path: only ?? path }));
   if (r.ok) return r.value.id;
   if (tagOf(r.error) === "NotGitRepo") set({ error: `Not a git repository: ${path}` });
   else fail("Could not add project", r.error);
@@ -358,6 +366,8 @@ export interface StartThreadInput {
    * the thread; absent or false sends today's request unchanged (no `worktree` key).
    */
   worktree?: boolean;
+  /** The project's other repositories it may change; it then works in a worktree of each. */
+  repos?: ReadonlyArray<string>;
   /** Another machine it starts on: the thread is made here and its first message goes there. */
   host?: { readonly id: string; readonly name: string };
   text: string;
@@ -469,6 +479,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       title: titleFromPrompt(input.text),
       ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
       ...(input.worktree === true && input.projectId !== null ? { worktree: true } : {}),
+      ...(input.repos !== undefined && input.repos.length > 0 && input.projectId !== null ? { worktree: true, repos: [...input.repos] } : {}),
     }),
   );
   if (!created.ok) {
@@ -509,6 +520,7 @@ export const send = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
+  if (isWorkingThere(threadId)) return sentThere(sendThere(threadId, text, attachmentIds));
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
@@ -520,11 +532,60 @@ export const send = async (
   return false;
 };
 
-/** A message for a thread that works on another machine: it goes there. True once it did. */
-export const sendThere = async (threadId: string, text: string): Promise<boolean> => {
-  const r = await call((c) => c.MessageMovedThread({ threadId, text }));
-  if (!r.ok) pushNoticeToast(refusalOf(r.error));
+/** The thread works on another machine: nothing said to its copy here would ever be read. */
+export const isWorkingThere = (threadId: string): boolean => getThreadMeta(threadId)?.move?.state === "moved";
+
+/** `reason`: why not, in the person's words; null when a file was refused (`takeSendRejection`). */
+export type SentThere = { readonly ok: true } | { readonly ok: false; readonly reason: string | null };
+/** For a caller with no place of its own for the reason. */
+const sentThere = async (sent: Promise<SentThere>): Promise<boolean> => {
+  const r = await sent;
+  if (!r.ok && r.reason !== null) pushNoticeToast(r.reason);
   return r.ok;
+};
+/** A message on its way that can still be taken back. */
+export interface SendHold {
+  /** The server has it now, and says itself whether it can be. */
+  begun: boolean;
+  /** Asked to be, and whether it was: it is not said then, and holds up none after it. */
+  taken?: Promise<boolean> | undefined;
+}
+interface ThereExtras {
+  readonly sendAt?: string | undefined;
+  /** The message's own: sent again with it, it is said once. */
+  readonly key?: string | undefined;
+  readonly hold?: SendHold | undefined;
+}
+/** A message for a thread that works on another machine: it goes there. */
+export const sendThere = (threadId: string, text: string, attachmentIds: string[] = [], extras: ThereExtras = {}): Promise<SentThere> => {
+  // One after another: two sent while that machine wakes arrive in the order they were written. One
+  // that waited behind a message that was not sent is not either: it may lean on it.
+  const sent = (lastThere.get(threadId) ?? Promise.resolve(SENT)).then((before) => (before.ok ? sendOneThere(threadId, text, attachmentIds, extras) : { ok: false as const, reason: before.reason ?? BEHIND }));
+  const last = sent.catch(() => SENT);
+  lastThere.set(threadId, last);
+  void last.then(() => {
+    if (lastThere.get(threadId) === last) lastThere.delete(threadId);
+  });
+  return sent;
+};
+const SENT: SentThere = { ok: true };
+const BEHIND = "The message before it was not sent.";
+const lastThere = new Map<string, Promise<SentThere>>();
+const sendOneThere = async (threadId: string, text: string, attachmentIds: string[], { sendAt, key, hold }: ThereExtras): Promise<SentThere> => {
+  if ((await hold?.taken) === true) return SENT;
+  if (hold !== undefined) hold.begun = true;
+  rejections.delete(threadId);
+  const r = await call((c) => c.MessageMovedThread({ threadId, text, ...withAttachments(attachmentIds), ...(key === undefined ? {} : { key }), ...(sendAt === undefined ? {} : { sendAt }) }));
+  if (r.ok || (await hold?.taken) === true) return SENT;
+  if (tagOf(r.error) !== "AttachmentRejected") return { ok: false, reason: refusalOf(r.error) };
+  // A file it did not take is marked in the composer, as here.
+  fail("Could not send message", r.error, threadId);
+  return { ok: false, reason: null };
+};
+/** Takes back one that waits for the thread's machine; false: it went already, or nobody answers. */
+export const takeBackThere = async (key: string): Promise<boolean> => {
+  const r = await call((c) => c.TakeBackMovedMessage({ key }));
+  return r.ok && r.value;
 };
 /** Stops what a thread does on another machine. */
 export const stopThere = async (threadId: string): Promise<void> => {
@@ -545,6 +606,7 @@ export const queueMessage = async (
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
+  if (isWorkingThere(threadId)) return sentThere(sendThere(threadId, text, attachmentIds, { sendAt }));
   const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
@@ -600,9 +662,9 @@ const undoRefusedCopy = (error: unknown): string | null => {
   }
 };
 
-/** Puts the files a turn changed back; says why when it cannot. */
-export const undoTurn = async (threadId: string, turnId: string): Promise<boolean> => {
-  const r = await call((c) => c.UndoTurn({ threadId, turnId }));
+/** Puts the files a turn changed back, in `repos` alone when given; says why when it cannot. */
+export const undoTurn = async (threadId: string, turnId: string, repos?: ReadonlyArray<string>): Promise<boolean> => {
+  const r = await call((c) => c.UndoTurn({ threadId, turnId, ...(repos === undefined ? {} : { repos: [...repos] }) }));
   if (r.ok) {
     const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
     if (thread !== undefined) invalidateWorkdir(thread.projectId, thread.worktree === undefined ? null : thread.id);
@@ -640,6 +702,7 @@ export const sumUpThread = async (threadId: string): Promise<void> => {
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {
+  if (isWorkingThere(threadId)) return stopThere(threadId);
   const r = await call((c) => c.InterruptTurn({ threadId }));
   if (!r.ok) fail("Could not stop", r.error);
 };
@@ -657,6 +720,9 @@ export const stopSubagent = async (threadId: string, runId: string): Promise<voi
   if (!r.ok) fail("Could not stop the subagent", r.error, threadId);
 };
 
+export const getAnsweredThere = (): ReadonlyArray<string> => state.answeredThere;
+export const useAnsweredThere = (): ReadonlyArray<string> => useSyncExternalStore(subscribe, () => state.answeredThere);
+
 export const respond = async (
   threadId: string,
   requestId: string,
@@ -666,16 +732,22 @@ export const respond = async (
   /** A plan (`ExitPlanMode`): the mode an approval goes on in, or what a denial asks to change. */
   plan?: { readonly mode?: PermissionMode; readonly feedback?: string },
 ): Promise<void> => {
-  const r = await call((c) =>
-    c.RespondToApproval({
-      threadId,
-      requestId,
-      decision,
-      ...(answers === undefined ? {} : { answers }),
-      ...(plan?.mode === undefined ? {} : { mode: plan.mode }),
-      ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
-    }),
-  );
+  const payload = {
+    threadId,
+    requestId,
+    decision,
+    ...(answers === undefined ? {} : { answers }),
+    ...(plan?.mode === undefined ? {} : { mode: plan.mode }),
+    ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
+  };
+  // It asks on another machine: the answer goes there. Its card stays until it arrived (what was typed is kept when it did not).
+  if (isWorkingThere(threadId)) {
+    const there = await call((c) => c.AnswerMovedThread(payload));
+    if (there.ok) set({ answeredThere: [...state.answeredThere, requestId] });
+    else pushNoticeToast(refusalOf(there.error));
+    return;
+  }
+  const r = await call((c) => c.RespondToApproval(payload));
   if (!r.ok && tagOf(r.error) !== "ApprovalNotPending") fail("Could not respond", r.error);
 };
 

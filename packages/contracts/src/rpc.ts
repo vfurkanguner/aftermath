@@ -1,13 +1,17 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { QuestionAnswers } from "./events.js";
+import { ApprovalAnswer } from "./events.js";
 import { AccessGuard, AccessRpcs } from "./access.js";
-import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
+import { Account, ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
+import { AutomationRpcs } from "./automations.js";
+import { RepoRpcs } from "./repos.js";
+import { ForgeRpcs } from "./forges.js";
+import { OutsideAgentRpcs } from "./outside-agents.js";
 import { ArtifactRpcs } from "./artifacts.js";
 import { GuestRpcs } from "./guest.js";
 import { FrameRpcs } from "./browser.js";
@@ -28,7 +32,7 @@ import { EnvironmentRpcs } from "./environments.js";
 import { AgentCredentialRpcs } from "./agent-credentials.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
-import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
+import { DbError, NotFound, NotGitRepo, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
@@ -45,11 +49,8 @@ import { TerminalRpcs } from "./terminal.js";
 import { PortRpcs } from "./ports.js";
 import { UsageRpcs } from "./usage.js";
 
-export { DbError, NotFound, StorageError } from "./errors.js";
+export { DbError, NotFound, NotGitRepo, StorageError } from "./errors.js";
 
-export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
-  path: Schema.String,
-}) {}
 export class InvalidTitle extends Schema.TaggedError<InvalidTitle>()("InvalidTitle", {
   reason: Schema.String,
 }) {}
@@ -127,16 +128,6 @@ export class ApprovalOwnerOnly extends Schema.TaggedError<ApprovalOwnerOnly>()("
 /** Task 5b fix round 3 (the same ruling); defined in `errors.ts` (round 4: `board.ts` names it too). */
 export { OwnerOnlySetting } from "./errors.js";
 
-/**
- * The decisions the owner can send; `cancelled` is server-only.
- * `approve-always` on a request whose `allowAlways` is false (e.g. an
- * outside-cwd write) is treated as a single `approve`: nothing is remembered. `approve-folder`
- * (auto-mode approvals) remembers the request's `folder` when its `allowAlways` is `"folder"`.
- * `approve-worktrees` remembers its `worktreesFolder` (all Claude Code worktrees of the repo), else
- * is a single `approve`; it is recorded as `approve-folder`.
- */
-export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "approve-worktrees", "deny"]);
-export type ApprovalDecision = typeof ApprovalDecision.Type;
 
 /** One account a new chat may run on, as `GetNewChatOptions` shows it (no paths, no identity). */
 export const NewChatAccount = Schema.Struct({
@@ -200,6 +191,8 @@ export const ChatRpcs = RpcGroup.make(
        * nothing created. Absent or `false`: an ordinary root thread, no git call.
        */
       worktree: Schema.optionalKey(Schema.Boolean),
+      /** The project's other repositories it may change (`Project.repos`); any makes it a worktree thread. */
+      repos: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
     },
     success: Thread,
     error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, WorktreeError, DbError]),
@@ -309,6 +302,12 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, accountId: Schema.String },
     success: Thread,
     error: Schema.Union([NotFound, ThreadBusy, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /** The accounts a thread can use on the machine it works on, and the one it uses; `agent`: with that agent, which it may not have there yet. */
+  Rpc.make("ListThreadAccounts", {
+    payload: { threadId: Schema.String, agent: Schema.optionalKey(AgentId) },
+    success: Schema.Struct({ accounts: Schema.Array(Account), accountId: Schema.String }),
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a
@@ -481,7 +480,12 @@ export const ChatRpcs = RpcGroup.make(
    * says `undo`), and records it in the thread (`turn-undone`). All of them or none.
    */
   Rpc.make("UndoTurn", {
-    payload: { threadId: Schema.String, turnId: Schema.String },
+    payload: {
+      threadId: Schema.String,
+      turnId: Schema.String,
+      /** Only in these repositories of a thread that changed several; absent: in all. */
+      repos: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
     error: Schema.Union([NotFound, TurnUndoRefused, DbError]),
   }),
   /**
@@ -495,14 +499,7 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("RespondToApproval", {
     payload: {
       threadId: Schema.String,
-      requestId: Schema.String,
-      decision: ApprovalDecision,
-      /** A question's answers (`approve` on an `AskUserQuestion` request); ignored on any other request. */
-      answers: Schema.optionalKey(QuestionAnswers),
-      /** A plan's approval (`ExitPlanMode`): the mode to go on in (`auto` or `ask`). */
-      mode: Schema.optionalKey(PermissionMode),
-      /** A plan sent back (`deny` on `ExitPlanMode`): what to change, handed to Claude. */
-      feedback: Schema.optionalKey(Schema.String),
+      ...ApprovalAnswer.fields,
     },
     error: Schema.Union([ApprovalNotPending, ApprovalOwnerOnly, DbError]),
   }),
@@ -553,6 +550,10 @@ export const AftermathRpcs = AppRpcs.merge(
   ScmRpcs,
   EditorRpcs,
   ScheduledRpcs,
+  OutsideAgentRpcs,
+  ForgeRpcs,
+  AutomationRpcs,
+  RepoRpcs,
   ThreadMoveRpcs,
   PushRpcs,
   EnvironmentRpcs,

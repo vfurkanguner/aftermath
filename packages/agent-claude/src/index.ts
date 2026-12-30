@@ -1,6 +1,7 @@
 import {
   AgentError,
   CLAUDE_MODELS,
+  ADD_REPO_TOOL,
   COMPUTER_ACCESS_TOOL,
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
@@ -133,6 +134,8 @@ const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
 const DEVICE_INSTALL_MATCHER = `^${DEVICE_INSTALL_TOOL}$`;
 /** Computer use (card 2026-12-11): the access request, anchored the same way. */
 const COMPUTER_ACCESS_MATCHER = `^${COMPUTER_ACCESS_TOOL}$`;
+/** One more repository for the thread, the same way. */
+const ADD_REPO_MATCHER = `^${ADD_REPO_TOOL}$`;
 
 const DENY_MESSAGE = "The user denied this action.";
 
@@ -191,9 +194,10 @@ const logSessionKept = (threadId: string, why: string): void =>
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const TEST_API_NOT_LOOPBACK_MESSAGE = "The test API URL is not a loopback address";
 
-/** The SDK's platform package holding the native CLI: arm64 macOS is the one packaged target. */
-const CLAUDE_PLATFORM = { platform: "darwin", arch: "arm64" } as const;
-const CLAUDE_PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
+/** The SDK's platform package holding the native CLI, on the systems Aftermath is packaged for. */
+const PACKAGED_FOR = new Set(["darwin-arm64", "linux-x64", "linux-arm64"]);
+const CLAUDE_PLATFORM = `${process.platform}-${process.arch}`;
+const CLAUDE_PLATFORM_PACKAGE = `@anthropic-ai/claude-agent-sdk-${CLAUDE_PLATFORM}`;
 const CLAUDE_BINARY_NAME = "claude";
 const ASAR_SEGMENT = `${sep}app.asar${sep}`;
 const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
@@ -240,9 +244,7 @@ const bundledClaudeVersion = (): string | null => {
 let claudePath: string | undefined;
 export const bundledClaudePath = (): string | undefined => {
   if (claudePath !== undefined) return claudePath;
-  if (process.platform !== CLAUDE_PLATFORM.platform || process.arch !== CLAUDE_PLATFORM.arch) {
-    return undefined;
-  }
+  if (!PACKAGED_FOR.has(CLAUDE_PLATFORM)) return undefined;
   claudePath = findClaudeExecutable();
   return claudePath;
 };
@@ -1565,6 +1567,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
           // Computer use: access to the owner's apps always reaches the gate (the owner answers app by app).
           { matcher: COMPUTER_ACCESS_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          { matcher: ADD_REPO_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
           // C0 §2 "Reads": a sandboxed thread's file tools cannot read credential locations.
           ...(ctx.sandbox === null ? [] : [{ matcher: READ_DENY_MATCHER, hooks: [makeReadDenyHook(latest)] }]),
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.

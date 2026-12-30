@@ -1,0 +1,129 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "The queue drops its time limit when a job is tried again. I will look at how it keeps it."
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/queue.ts"
+      },
+      "output": "a"
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/job.ts"
+      },
+      "output": "a"
+    },
+    {
+      "type": "tool",
+      "name": "Grep",
+      "input": {
+        "pattern": "limitMs"
+      },
+      "output": "src/queue.ts"
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/retry.ts"
+      },
+      "output": "a"
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "ls src/jobs | head",
+        "description": "List the jobs"
+      },
+      "output": "build.ts\nship.ts"
+    },
+    {
+      "type": "text",
+      "text": "The limit is set once and never read again. I am moving it onto the job."
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": {
+        "file_path": "src/queue.ts",
+        "old_string": "const a = 1;",
+        "new_string": "const a = 2;\nconst b = 3;"
+      },
+      "output": "ok"
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/clock.ts"
+      },
+      "output": "a"
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": {
+        "file_path": "src/job.ts",
+        "old_string": "let x;",
+        "new_string": "let x = 0;"
+      },
+      "output": "ok"
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "node -e 'console.log(1)'",
+        "description": "Try a long job"
+      },
+      "output": "1\n2\n3"
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "pnpm test queue",
+        "description": "Run the queue checks"
+      },
+      "output": "Tests  2 failed | 46 passed (48)",
+      "isError": true,
+      "holdMs": 1200
+    },
+    {
+      "type": "reasoning",
+      "text": "The retry path builds a new job.",
+      "chunkMs": 60
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "src/retry.ts"
+      },
+      "output": "a",
+      "holdMs": 14000
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "pnpm test queue",
+        "description": "Run the queue checks"
+      },
+      "output": "Tests  48 passed (48)",
+      "holdMs": 5000
+    },
+    {
+      "type": "text",
+      "text": "A job keeps its time limit when it is tried again."
+    }
+  ]
+}

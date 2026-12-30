@@ -229,3 +229,49 @@ test("how far a job is comes only from a count", () => {
   expect(progressOf("2026/12/24 build 1/0 src/3/4 v1/2.5")).toBeUndefined();
   expect(progressOf("8/3")).toBeUndefined();
 });
+
+test("a job that listens on a port it names says which, while it runs and once it ended", async () => {
+  const dir = freshDir();
+  const clock = { now: Date.parse("2026-12-30T10:00:00Z") };
+  const asked: Array<ReadonlyArray<number>> = [];
+  await run(dir, () =>
+    Effect.gen(function* () {
+      const { jobs, ended } = yield* setup(clock, {
+        turnOf: (threadId) => `turn-of-${threadId}`,
+        findPort: async (named) => {
+          asked.push(named);
+          return named.includes(8765) ? { port: 8765, beganAt: clock.now + 500 } : null;
+        },
+      });
+      // The port stands past what the row keeps of the command.
+      yield* jobs.observe("t1", bash("b1", `cd /${"deep/".repeat(20)} && python3 -m http.server 8765`));
+      yield* jobs.observe("t1", bash("b2", "npm run build"));
+      yield* jobs.refreshProgress;
+      expect(jobs.running("t1").map((j) => j.port)).toEqual([8765, undefined]);
+      expect(jobs.running("t1").map((j) => j.turnId)).toEqual(["turn-of-t1", "turn-of-t1"]);
+      yield* jobs.refreshProgress;
+      // Found once, and never looked for in a job that names none.
+      expect(asked).toEqual([[8765]]);
+      yield* jobs.cut("t1", "app-quit");
+      expect(ended.map((j) => j.port)).toEqual([8765, undefined]);
+    }),
+  );
+});
+
+test("a port belongs to the server, not to the job that waits for it or the test run that starts one", async () => {
+  const dir = freshDir();
+  const clock = { now: Date.parse("2026-12-30T10:00:00Z") };
+  const served = clock.now + 11_000;
+  await run(dir, () =>
+    Effect.gen(function* () {
+      const { jobs } = yield* setup(clock, { findPort: async (named, startedAt) => (named.includes(3000) && served >= startedAt ? { port: 3000, beganAt: served } : null) });
+      yield* jobs.observe("t1", bash("b1", "until curl -s localhost:3000; do sleep 1; done"));
+      yield* jobs.observe("t1", bash("b2", "npx playwright test --port 3000"));
+      clock.now += 10_000;
+      yield* jobs.observe("t2", bash("b3", "npx serve -l 3000"));
+      yield* jobs.refreshProgress;
+      expect(jobs.running("t1").map((j) => j.port)).toEqual([undefined, undefined]);
+      expect(jobs.running("t2").map((j) => j.port)).toEqual([3000]);
+    }),
+  );
+});

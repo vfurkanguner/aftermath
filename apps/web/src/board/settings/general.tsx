@@ -1,4 +1,4 @@
-import { BOARD_ICONS, type BoardIcon, isBoardIcon, MAX_RUNNING_MAX, MAX_RUNNING_MIN, TRACKER_SOURCES, type TrackerSource } from "@aftermath/contracts";
+import { AGENT_NAMES, BOARD_ICONS, type BoardIcon, isBoardIcon, MAX_RUNNING_MAX, MAX_RUNNING_MIN, TRACKER_SOURCES, type TrackerSource } from "@aftermath/contracts";
 import { useEffect, useState } from "react";
 import { BOARD_SOURCE_NAME, SourceLogo } from "@/components/source-logos";
 import { Button } from "@/components/ui/button";
@@ -249,7 +249,7 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
 }
 
 const NO_ACCOUNT = "__default";
-const AGENT_NAME: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
+const AGENT_NAME: Readonly<Record<string, string>> = AGENT_NAMES;
 
 /** The board's icon: the Aftermath mark or one of `BOARD_ICONS`, in a small grid. */
 function IconPicker({ value, disabled, onPick }: { value: string | undefined; disabled: boolean; onPick: (icon: BoardIcon | null) => void }) {

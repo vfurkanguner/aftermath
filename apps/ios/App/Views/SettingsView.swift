@@ -25,6 +25,18 @@ struct SettingsView: View {
                                 .padding(.top, Theme.Space.s4)
                         }
                     }
+                    if !model.hosts.isEmpty {
+                        RowGroup {
+                            NavigationLink { LiveActivitiesView() } label: {
+                                SettingsRow(icon: .phone, title: "Live Activities") {
+                                    Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings-live")
+                        }
+                        .padding(.top, Theme.Space.s4)
+                    }
                     RowGroup {
                         Button { sizing = true } label: {
                             SettingsRow(icon: .textSize, title: "Text size") {
@@ -328,6 +340,7 @@ extension HostModel {
         guard case let .connected(route) = state else { return stateText.replacingOccurrences(of: "…", with: "") }
         switch RouteKind(route: route) {
         case .lan: return "On the same network"
+        case .cloud: return "In Aftermath Cloud"
         default: return "Over \(RouteKind(route: route).label)"
         }
     }

@@ -1,6 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
+/** The width of the composer, and of what stands over it. */
+export const COMPOSER_COLUMN = "w-full max-w-190 px-6 @max-[480px]/panel:px-3";
+
 /*
  * The frame around the composer while something goes on beside the typing (Dictation-*.dc.html,
  * Background-*.dc.html): one 7 px rim with a header row on top and the composer inside. Dictation,

@@ -21,8 +21,8 @@ if (parentPort === undefined) {
 }
 
 // Owner 2026-12-16 (AFT-524): the desktop server's output is kept in a rotating log
-// (~/Library/Logs/Aftermath/server.log, 7 days, secrets masked), from its first line on.
-if (process.platform === "darwin") installServerLog();
+// (`serverLogDir`, 7 days, secrets masked), from its first line on.
+installServerLog();
 
 // postMessage has no flush callback; give the IPC channel a moment before an exit.
 const POST_FLUSH_MS = 100;

@@ -16,23 +16,22 @@ struct TurnSection: View, Equatable {
     var body: some View {
         let running = turn.state == .running
         let blocks = turn.blocks
+        let writing = turn.writing
         VStack(alignment: .leading, spacing: Theme.Space.s4) {
             if !turn.userText.isEmpty || !turn.userAttachments.isEmpty { UserBubble(turn: turn) }
             ForEach(blocks) { block in
                 switch block {
                 case let .text(_, text):
-                    MarkdownView(text: text, prose: true, streaming: running && block.id == blocks.last?.id)
+                    MarkdownView(text: text, prose: true, streaming: block.id == writing)
                 case let .steps(_, steps):
-                    WorkFold(steps: steps, worked: turn.worked, live: running && block.id == blocks.last?.id)
+                    WorkFold(turn: turn, steps: steps)
                 case let .approval(_, approval):
                     ApprovalCard(approval: approval)
                 case let .notice(_, text):
                     Text(text).messageFont(.meta).foregroundStyle(Theme.textTertiary).frame(maxWidth: .infinity).multilineTextAlignment(.center)
                 }
             }
-            // A card that waits says so itself; one deeper in a step does not show.
-            let waitsInCard = blocks.contains { if case let .approval(_, a) = $0 { a.decision == nil } else { false } }
-            if !(running && waitsInCard) { ending }
+            ending
             if !running, let answer = lastText { TurnFoot(turn: turn, text: answer, last: last) }
         }
         .environment(\.turnRunning, running)
@@ -41,7 +40,8 @@ struct TurnSection: View, Equatable {
     @ViewBuilder private var ending: some View {
         switch turn.state {
         case .running:
-            LiveLine(turn: turn)
+            // Its line of work says how it is.
+            EmptyView()
         case .failed:
             if last { FailedCard(turn: turn, agentName: agentName) } else { endLine(.failed, turn.error ?? "The turn failed") }
         case .interrupted:
@@ -80,44 +80,6 @@ struct TurnSection: View, Equatable {
     }
 }
 
-/// What runs now, and for how long; a star when it waits for the owner.
-private struct LiveLine: View {
-    let turn: AftermathKit.TurnView
-
-    var body: some View {
-        let waits = !turn.pendingApprovals.isEmpty
-        HStack(spacing: Theme.Space.s3) {
-            StateShape(waits ? .needsYou : .working)
-            Text(words)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-            if !waits, let start = since {
-                TimelineView(.periodic(from: start, by: 1)) { context in
-                    Text(shortDuration(context.date.timeIntervalSince(start)))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .messageFont(.meta)
-            }
-        }
-        .messageFont(.step, weight: .medium)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("turn-activity")
-    }
-
-    private var now: ToolPart? {
-        guard case let .tool(t)? = turn.parts.last(where: { if case let .tool(t) = $0 { t.output == nil && t.parent == nil } else { false } }) else { return nil }
-        return t
-    }
-
-    private var since: Date? { now?.startedAt ?? turn.startedAt }
-
-    private var words: String {
-        if turn.pendingApprovals.isEmpty, let now { return ToolWords.now(now) }
-        return (turn.activity ?? "Working").replacingOccurrences(of: "…", with: "")
-    }
-}
-
 /// The footer/ending row of a turn, used directly by virtualized transcript cells as well as `TurnSection`.
 struct TurnEndingView: View {
     let turn: AftermathKit.TurnView
@@ -138,7 +100,8 @@ struct TurnEndingView: View {
     @ViewBuilder private var ending: some View {
         switch turn.state {
         case .running:
-            LiveLine(turn: turn)
+            // Its line of work says how it is.
+            EmptyView()
         case .failed:
             if last { FailedCard(turn: turn, agentName: agentName) } else { endLine(.failed, turn.error ?? "The turn failed") }
         case .interrupted:
@@ -169,19 +132,17 @@ struct TurnEndingView: View {
     }
 }
 
-/// The work of a turn. Ended: "Worked for 1m 12s ›". Running: its last steps, the rest folded.
+/// All the work of a turn, as one line. Running: what the agent does now, and for how long; a star
+/// when it waits for the owner. Ended: "Worked for 1m 12s". It opens to a row for each kind of work.
 struct WorkFold: View {
+    let turn: AftermathKit.TurnView
     let steps: [TurnStep]
-    let worked: TimeInterval?
-    let live: Bool
     var externalOpen: Binding<Bool>? = nil
     @State private var localOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// While it runs, this many steps stay in view.
-    private static let shown = 3
-
     private var open: Bool { externalOpen?.wrappedValue ?? localOpen }
+    private var live: Bool { turn.state == .running }
 
     private func toggleOpen() {
         if let externalOpen {
@@ -192,135 +153,184 @@ struct WorkFold: View {
     }
 
     var body: some View {
-        // What runs now has its own line under the turn.
-        let done = live ? steps.filter { step in
-            if case let .tool(t) = step.kind { return t.output != nil }
-            return true
-        } : steps
-        let folded = live ? done.dropLast(Self.shown) : done[...]
-        VStack(alignment: .leading, spacing: 0) {
-            if !folded.isEmpty {
+        let tasks = turn.tasks
+        let rows = steps.rows(running: live)
+        if rows.isEmpty, tasks.isEmpty {
+            if live { line(tasks).frame(minHeight: Theme.Size.touch).accessibilityIdentifier("turn-activity") }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
                     withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { toggleOpen() }
                 } label: {
                     HStack(spacing: Theme.Space.s1_5) {
-                        Text(title(folded.count))
-                        Icon(.chevronRight, size: .sm).rotationEffect(.degrees(open ? 90 : 0))
+                        line(tasks)
+                        Icon(.chevronRight, size: .sm)
+                            .foregroundStyle(Theme.textTertiary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
                     }
-                    .messageFont(.worked)
-                    .foregroundStyle(Theme.textTertiary)
                     .frame(minHeight: Theme.Size.touch)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("turn-worked")
+                .accessibilityIdentifier(live ? "turn-activity" : "turn-worked")
                 // The 44 pt touch reaches into the gaps around the line.
                 .padding(.vertical, -Theme.Space.s2)
-                if open { StepList(steps: Array(folded)).transition(.opacity) }
+                if open {
+                    WorkBox(rows: rows, tasks: tasks)
+                        .padding(.top, Theme.Space.s3)
+                        .transition(.opacity)
+                }
             }
-            if live, !done.isEmpty { StepList(steps: Array(done.suffix(Self.shown))) }
         }
     }
 
-    private func title(_ count: Int) -> String {
-        if live { return count == 1 ? "1 earlier step" : "\(count) earlier steps" }
-        if let worked { return "Worked for \(shortDuration(worked))" }
-        return count == 1 ? "1 step" : "\(count) steps"
+    @ViewBuilder private func line(_ tasks: [AgentTask]) -> some View {
+        if live {
+            let waits = !turn.pendingApprovals.isEmpty
+            HStack(spacing: Theme.Space.s3) {
+                StateShape(waits ? .needsYou : .working)
+                Text(turn.now).foregroundStyle(Theme.text).lineLimit(1)
+                HStack(spacing: Theme.Space.s1_5) {
+                    if !waits, !tasks.isEmpty { Text("\(tasks.place) ·") }
+                    if let start = turn.startedAt {
+                        TimelineView(.periodic(from: start, by: 1)) { context in
+                            Text(shortDuration(context.date.timeIntervalSince(start)))
+                        }
+                    }
+                }
+                .messageFont(.meta)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize()
+            }
+            .messageFont(.step, weight: .medium)
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(turn.worked.map { "Worked for \(shortDuration($0))" } ?? "Worked")
+                .messageFont(.worked)
+                .foregroundStyle(Theme.textTertiary)
+        }
     }
 }
 
-struct StepList: View {
-    let steps: [TurnStep]
+/// A quiet row for each kind of work, under the agent's own tasks.
+private struct WorkBox: View {
+    let rows: [WorkRow]
+    var tasks: [AgentTask] = []
+    @Environment(\.turnRunning) private var turnRunning
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.box, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(steps) { StepRow(step: $0) }
+            ForEach(Array(tasks.enumerated()), id: \.offset) { i, task in
+                if i > 0 { divider }
+                TaskLine(task: task, running: task.running && turnRunning)
+            }
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                if i > 0 || !tasks.isEmpty { divider }
+                WorkRowView(row: row)
+            }
         }
+        .clipShape(shape)
+        .overlay { shape.stroke(Theme.hairlineStrong, lineWidth: Theme.hairline) }
+    }
+
+    private var divider: some View { Theme.hairlineStrong.frame(height: Theme.hairline) }
+}
+
+private struct TaskLine: View {
+    let task: AgentTask
+    let running: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s3) {
+            Group {
+                if task.done { Icon(.check).foregroundStyle(Theme.state(.done)) } else { StateShape(running ? .working : .queued, size: Theme.Size.pillShape) }
+            }
+            .frame(width: Theme.Size.stateColumn)
+            Text(running ? task.now : task.text)
+                .messageFont(.step)
+                .foregroundStyle(running ? Theme.text : Theme.textSecondary)
+        }
+        .padding(.vertical, Theme.Space.s2)
+        .padding(.horizontal, Theme.Space.s4)
+        .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// One step: how it went, what it did, how long it took. A tap shows what came out of it.
-private struct StepRow: View {
-    let step: TurnStep
+/// One kind of work; a tap shows what it was.
+private struct WorkRowView: View {
+    let row: WorkRow
     @State private var open = false
     @Environment(\.turnRunning) private var turnRunning
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        switch step.kind {
-        case let .tool(tool):
-            line(ToolWords.done(tool), tool: tool) { ToolLog(tool: tool) }
-        case let .subagent(call, steps):
-            line(call.input["description"]?.stringValue ?? "Subagent", tool: call) {
-                VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                    if !steps.isEmpty { StepList(steps: steps) }
-                    if let report = call.output, !report.isEmpty, !repeats(report, steps) {
-                        MarkdownView(text: report, prose: true).foregroundStyle(Theme.textSecondary)
-                    }
-                }
-            }
-        case let .thought(text):
-            row { Icon(.thinking, size: .sm).foregroundStyle(Theme.iconMuted) } title: { Text("Thought about it") } time: { EmptyView() } content: {
-                SelectableWords(text: text, role: .sub, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
-            }
-        case let .text(text):
-            MarkdownView(text: text, prose: true)
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.vertical, Theme.Space.s2)
-        case let .approval(approval):
-            ApprovalCard(approval: approval).padding(.vertical, Theme.Space.s2)
-        }
-    }
-
-    private func line<C: View>(_ title: String, tool: ToolPart, @ViewBuilder content: @escaping () -> C) -> some View {
-        row {
-            if tool.output == nil {
-                StateShape(turnRunning ? .working : .queued, size: Theme.Size.pillShape, label: turnRunning ? "Working" : "Not finished")
-            } else if tool.isError {
-                StateShape(.failed, size: Theme.Size.pillShape, label: "Failed")
-            } else {
-                Icon(.check).foregroundStyle(Theme.state(.done))
-            }
-        } title: {
-            Text(title)
-        } time: {
-            HStack(spacing: 0) {
-                if step.id >= 0, case .subagent = step.kind, tool.output == nil { SubagentStopButton(runId: tool.toolCallId) }
-                if let a = tool.startedAt, let b = tool.endedAt, b.timeIntervalSince(a) >= 1 {
-                    Text(shortDuration(b.timeIntervalSince(a))).messageFont(.meta).monospacedDigit().foregroundStyle(Theme.textTertiary)
-                }
-            }
-        } content: { content() }
-    }
-
-    private func row<M: View, T: View, C: View>(@ViewBuilder mark: () -> M, @ViewBuilder title: () -> Text, @ViewBuilder time: () -> T, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.Space.s2) {
                 Button {
                     withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.toggle() }
                 } label: {
-                    HStack(spacing: Theme.Space.s3) {
-                        mark().frame(width: Theme.Size.stateColumn)
-                        title()
+                    HStack(spacing: Theme.Space.s1_5) {
+                        Text(row.label)
                             .messageFont(.step)
-                            .foregroundStyle(open ? Theme.text : Theme.textSecondary)
+                            .foregroundStyle(open || row.live ? Theme.text : Theme.textSecondary)
                             .lineLimit(1)
+                        Icon(.chevronRight, size: .sm)
+                            .foregroundStyle(Theme.iconMuted)
+                            .rotationEffect(.degrees(open ? 90 : 0))
                         Spacer(minLength: 0)
+                        if let end = row.end(over: !turnRunning) { ending(end) }
                     }
                     .frame(minHeight: Theme.Size.touch)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
-                time()
+                .accessibilityIdentifier("work-row")
+                if row.kind == .subagent, let call = row.calls.first, call.output == nil { SubagentStopButton(runId: call.toolCallId) }
             }
             if open {
-                content()
-                    .padding(.leading, Theme.Size.stateColumn + Theme.Space.s3)
-                    .padding(.bottom, Theme.Space.s2)
-                    .transition(.opacity)
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    if row.kind == .command || row.kind == .checks { ToolLog(calls: row.calls) } else { ForEach(row.steps) { detail($0) } }
+                }
+                .padding(.bottom, Theme.Space.s4)
+                .transition(.opacity)
             }
+        }
+        .padding(.horizontal, Theme.Space.s4)
+    }
+
+    private func ending(_ end: WorkRow.End) -> some View {
+        HStack(spacing: Theme.Space.s1) {
+            if end.added > 0 { Text("+\(end.added)").foregroundStyle(Theme.status(.success).fg) }
+            if !end.text.isEmpty { Text(end.text).foregroundStyle(end.bad ? Theme.status(.danger).fg : Theme.textTertiary) }
+        }
+        .messageFont(.meta)
+        .monospacedDigit()
+        .fixedSize()
+    }
+
+    @ViewBuilder private func detail(_ step: TurnStep) -> some View {
+        switch step.kind {
+        case let .tool(call):
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                if row.steps.count > 1 { Text(call.plain).messageFont(.sub).foregroundStyle(Theme.textSecondary) }
+                ToolLog(calls: [call])
+            }
+        case let .subagent(call, steps):
+            if !steps.isEmpty { WorkBox(rows: steps.rows(running: turnRunning && call.output == nil)) }
+            if let report = call.output, !report.isEmpty, !repeats(report, steps) {
+                MarkdownView(text: report, prose: true).foregroundStyle(Theme.textSecondary)
+            }
+        case let .thought(text):
+            SelectableWords(text: text, role: .sub, leading: MessageText.bubbleLeading, color: Theme.textTertiary)
+        case let .text(text):
+            MarkdownView(text: text, prose: true).foregroundStyle(Theme.textSecondary)
+        case let .approval(approval):
+            ApprovalCard(approval: approval)
         }
     }
 
@@ -434,17 +444,18 @@ struct PeerAskedRow: View {
     }
 }
 
-/// What a tool was asked and what it said, in mono, scrolling inside its box.
+/// What calls were asked and what they said, in mono, scrolling inside their box.
 private struct ToolLog: View {
-    let tool: ToolPart
+    let calls: [ToolPart]
     @Environment(\.showToast) private var showToast
 
     var body: some View {
-        let command = tool.input["command"]?.stringValue ?? tool.input["file_path"]?.stringValue ?? tool.input["pattern"]?.stringValue ?? tool.input["url"]?.stringValue
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.s1) {
-                if let command { SelectableWords(text: command, role: .meta, mono: true) }
-                SelectableWords(text: output, role: .meta, mono: true, color: tool.isError ? Theme.status(.danger).fg : Theme.textTertiary)
+                ForEach(calls, id: \.toolCallId) { call in
+                    if let asked = asked(call) { SelectableWords(text: asked, role: .meta, mono: true) }
+                    SelectableWords(text: output(call), role: .meta, mono: true, color: call.isError && calls.count == 1 ? Theme.status(.danger).fg : Theme.textTertiary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.Space.s4)
@@ -452,11 +463,11 @@ private struct ToolLog: View {
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: Theme.Size.menuBox)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
         .overlay(alignment: .topTrailing) {
-            if tool.output?.isEmpty == false {
+            if calls.count == 1, let output = calls[0].output, !output.isEmpty {
                 IconButton(.copy, label: "Copy output", size: .sm) {
-                    UIPasteboard.general.string = tool.output
+                    UIPasteboard.general.string = output
                     showToast("Copied")
                 }
                 .accessibilityIdentifier("code-copy")
@@ -464,41 +475,16 @@ private struct ToolLog: View {
         }
     }
 
-    private var output: String {
-        guard let output = tool.output else { return "Running" }
-        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "No output" : String(text.prefix(4000))
+    private func asked(_ call: ToolPart) -> String? {
+        call.command ?? call.input["file_path"]?.stringValue ?? call.input["pattern"]?.stringValue ?? call.input["url"]?.stringValue
     }
-}
 
-/// A tool call in words: what it does now, what it did.
-enum ToolWords {
-    static func now(_ t: ToolPart) -> String { words(t, running: true) }
-    static func done(_ t: ToolPart) -> String { words(t, running: false) }
-
-    private static func words(_ tool: ToolPart, running: Bool) -> String {
-        let input = tool.input
-        func says(_ now: String, _ done: String, _ what: String?) -> String { [running ? now : done, what].compactMap { $0 }.joined(separator: " ") }
-        let file = (input["file_path"]?.stringValue ?? input["notebook_path"]?.stringValue ?? input["path"]?.stringValue).map { ($0 as NSString).lastPathComponent }
-        switch tool.name {
-        case "Bash":
-            if let d = input["description"]?.stringValue, !d.isEmpty { return d }
-            return says("Running", "Ran", input["command"]?.stringValue ?? "a command")
-        case "Read": return says("Reading", "Read", file ?? "a file")
-        case "Edit", "MultiEdit", "NotebookEdit": return says("Editing", "Edited", file ?? "a file")
-        case "Write": return says("Writing", "Wrote", file ?? "a file")
-        case "Grep", "Glob": return says("Looking for", "Looked for", input["pattern"]?.stringValue ?? "files")
-        case "WebFetch": return says("Opening", "Opened", input["url"]?.stringValue.flatMap { URL(string: $0)?.host() } ?? "a page")
-        case "WebSearch": return says("Searching for", "Searched for", input["query"]?.stringValue ?? "the web")
-        case "Task", "Agent": return input["description"]?.stringValue ?? "Subagent"
-        case "TodoWrite": return says("Updating", "Updated", "the plan")
-        case "mcp__aftermath-consult__peer_list": return says("Checking", "Checked", "other threads")
-        case "mcp__aftermath-consult__peer_ask": return says("Asking", "Asked", "another thread")
-        case "mcp__aftermath-consult__agent_consult":
-            let who = input["agent"]?.stringValue.flatMap { $0 == "other" || $0.isEmpty ? nil : $0 } ?? "another agent"
-            return says("Consulting", "Consulted", who)
-        default: return says("Using", "Used", ToolAsk.shortName(tool.name))
-        }
+    /// Of several, how each ended.
+    private func output(_ call: ToolPart) -> String {
+        guard let output = call.output else { return "Running" }
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return "No output" }
+        return calls.count == 1 ? String(text.prefix(4000)) : String(text.split(separator: "\n").suffix(2).joined(separator: "\n").suffix(400))
     }
 }
 
@@ -575,6 +561,11 @@ private struct TurnFoot: View {
             // The glyphs start where the words do.
             .padding(.leading, -Theme.Space.s3)
             .padding(.vertical, -Theme.Space.s2)
+        }
+        .onChange(of: turn.changes?.count, initial: true) { _, count in
+            guard last, model.reviewFirst, let count, count > 0 else { return }
+            model.reviewFirst = false
+            reviewing = true
         }
         .sheet(isPresented: $reviewing) {
             if let changes = turn.changes { ChangedFilesSheet(changes: changes) }

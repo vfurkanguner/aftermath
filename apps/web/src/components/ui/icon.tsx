@@ -70,6 +70,8 @@ import { ChatCenteredTextIcon } from "@phosphor-icons/react/ChatCenteredText";
 import { ChatIcon } from "@phosphor-icons/react/Chat";
 import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
 import { CheckIcon } from "@phosphor-icons/react/Check";
+import { PlugsIcon } from "@phosphor-icons/react/Plugs";
+import { ChatTextIcon } from "@phosphor-icons/react/ChatText";
 import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
 import { CircleIcon } from "@phosphor-icons/react/Circle";
 import { CircleDashedIcon } from "@phosphor-icons/react/CircleDashed";
@@ -114,6 +116,7 @@ import { FlaskIcon } from "@phosphor-icons/react/Flask";
 import { FolderIcon } from "@phosphor-icons/react/Folder";
 import { FolderDashedIcon } from "@phosphor-icons/react/FolderDashed";
 import { FolderLockIcon } from "@phosphor-icons/react/FolderLock";
+import { FoldersIcon } from "@phosphor-icons/react/Folders";
 import { FolderOpenIcon } from "@phosphor-icons/react/FolderOpen";
 import { FolderPlusIcon } from "@phosphor-icons/react/FolderPlus";
 import { GaugeIcon } from "@phosphor-icons/react/Gauge";
@@ -192,6 +195,9 @@ import { SquareHalfBottomIcon } from "@phosphor-icons/react/SquareHalfBottom";
 import { StackIcon } from "@phosphor-icons/react/Stack";
 import { SunHorizonIcon } from "@phosphor-icons/react/SunHorizon";
 import { StopIcon } from "@phosphor-icons/react/Stop";
+import { HashIcon } from "@phosphor-icons/react/Hash";
+import { SlackLogoIcon } from "@phosphor-icons/react/SlackLogo";
+import { WebhooksLogoIcon } from "@phosphor-icons/react/WebhooksLogo";
 import { TagIcon } from "@phosphor-icons/react/Tag";
 import { TerminalIcon } from "@phosphor-icons/react/Terminal";
 import { TerminalWindowIcon } from "@phosphor-icons/react/TerminalWindow";
@@ -223,8 +229,14 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   chat: ChatIcon,
   // A comment count (UI v3 Git page: `ph-chat-circle`).
   chatCircle: ChatCircleIcon,
+  // Comments on changed lines.
+  lineComment: ChatTextIcon,
+  unplugged: PlugsIcon,
   worktrees: TreeStructureIcon,
   issue: CircleDashedIcon,
+  slack: SlackLogoIcon,
+  webhook: WebhooksLogoIcon,
+  channel: HashIcon,
   settings: GearIcon,
   usage: ChartBarIcon,
   scheduled: CalendarDotsIcon,
@@ -394,6 +406,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   folderAdd: FolderPlusIcon,
   folderLock: FolderLockIcon,
   folderMissing: FolderDashedIcon,
+  repos: FoldersIcon,
   file: FileIcon,
   fileText: FileTextIcon,
   audit: LinkIcon,

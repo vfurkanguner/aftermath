@@ -9,8 +9,9 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { makeAccountClient, type PushSend } from "../auth/account-client.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { contentFree } from "../../../../infra/auth-worker/src/push-payload.js";
-import { buildApnsRequest, captureTransport } from "./apns.js";
+import { contentFree, liveContentFree } from "../../../../infra/auth-worker/src/push-payload.js";
+import { openPushEnvelope } from "./envelope.js";
+import { buildApnsRequest, buildLiveRequest, captureTransport } from "./apns.js";
 import { type PushRelay, PushService, pushServiceLayer } from "./push-service.js";
 
 /*
@@ -215,4 +216,73 @@ test("every request the Mac builds passes the Worker's content-free check (place
     const request = buildApnsRequest({ deviceId: "d1", token: TOKEN, env: "production", key }, m, IOS_BUNDLE_ID_DEFAULT);
     expect(contentFree(request.body)).toBe(true);
   }
+});
+
+const TITLE = "Send version 2.4 to GitHub?";
+const glance = (threads = 1) => ({
+  v: 1 as const,
+  hostId: "host-ada-mac",
+  hostName: "Mac",
+  at: 1_700_000_000_000,
+  threads: Array.from({ length: threads }, (_, i) => ({ id: `thread-${i}`, title: TITLE.repeat(3), state: "needs" as const, since: 1, line: TITLE.repeat(4) })),
+  working: 0,
+  needs: threads,
+});
+
+test("a Live Activity goes to its own token, sealed, and its end forgets the token but not the phone", () => {
+  const { relay, state } = fakeRelay();
+  return withPush({ relay }, (push) =>
+    Effect.gen(function* () {
+      const live = "e".repeat(160);
+      yield* push.register("d1", TOKEN, "production");
+      yield* push.setLive("d1", { startToken: "f".repeat(64) });
+      yield* push.setLive("d1", { token: live });
+      yield* push.setLive("d1", { prefs: { on: true, threads: true, cards: true } });
+      expect((yield* push.prefs("d1")).live).toEqual({ on: true, threads: true, cards: true });
+      const [target] = yield* push.liveTargets;
+      expect(target).toMatchObject({ startToken: "f".repeat(64), token: live, deviceToken: TOKEN, isOwner: true });
+      for (const event of ["start", "update", "end"] as const) expect(yield* push.deliverLive(target!, live, { event, glance: glance(), urgent: event !== "update", staleAt: 1_700_000_600_000 })).toBe("sent");
+      expect(state.sent.map((s) => [s.token, s.live, s.priority])).toEqual([[TOKEN, live, 10], [TOKEN, live, 5], [TOKEN, live, 10]]);
+      for (const s of state.sent) {
+        expect(liveContentFree(s.payload)).toBe(true);
+        expect(s.payload).not.toContain("GitHub");
+      }
+      expect((yield* push.liveTargets)[0]).toMatchObject({ token: null, startToken: "f".repeat(64) });
+      // A token Apple no longer knows is forgotten; the phone still gets its notifications.
+      state.answers.push({ status: 410 });
+      expect(yield* push.deliverLive(target!, "f".repeat(64), { event: "start", glance: glance(), urgent: true, staleAt: 1 })).toBe("token-gone");
+      expect(yield* push.liveTargets).toEqual([]);
+      expect(yield* registered).toBe(1);
+    }),
+  );
+});
+
+test("a revoked phone keeps no Live Activity token", () => {
+  const { relay } = fakeRelay();
+  return withPush({ relay }, (push) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* push.setLive("d1", { token: "e".repeat(64) });
+      yield* sql`UPDATE paired_devices SET revoked_at = 'now' WHERE id = 'd1'`;
+      expect(yield* sql`SELECT * FROM push_live`).toEqual([]);
+      yield* push.setLive("d1", { token: "e".repeat(64) });
+      expect(yield* sql`SELECT * FROM push_live`).toEqual([]);
+    }),
+  );
+});
+
+test("what does not fit in a push is left out, never cut in half", () => {
+  const key = randomBytes(32);
+  const target = { deviceId: "d1", token: TOKEN, env: "production" as const, key };
+  const live = buildLiveRequest(target, { event: "start", glance: glance(20), urgent: true, staleAt: 1_700_000_600_000 }, IOS_BUNDLE_ID_DEFAULT);
+  expect(live.headers).toMatchObject({ "apns-topic": `${IOS_BUNDLE_ID_DEFAULT}.push-type.liveactivity`, "apns-push-type": "liveactivity" });
+  expect(Buffer.byteLength(live.body)).toBeLessThanOrEqual(4096);
+  const opened = JSON.parse(openPushEnvelope(key, "d1", (JSON.parse(live.body) as { aps: { "content-state": { e: string } } }).aps["content-state"].e)!) as { needs: number; threads: unknown[] };
+  expect(opened.needs).toBe(20);
+  expect(opened.threads.length).toBeGreaterThan(0);
+  const open = (glanceOfPush: ReturnType<typeof glance>, body = "y") => JSON.parse(openPushEnvelope(key, "d1", (JSON.parse(buildApnsRequest(target, { ...message, body, glance: glanceOfPush }, IOS_BUNDLE_ID_DEFAULT).body) as { e: string }).e)!) as { glance?: unknown; body: string };
+  expect(open(glance(1)).glance).toEqual(glance(1));
+  const long = open(glance(12), "word ".repeat(500));
+  expect(long.glance).toBeUndefined();
+  expect(long.body).toContain("word word");
 });

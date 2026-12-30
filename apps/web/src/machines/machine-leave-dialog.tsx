@@ -7,10 +7,10 @@ import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { cloudFailureText } from "./machine-words";
 
-/** Forget a machine or remove it from the account (it keeps everything), or remove a cloud host (nothing is kept). */
+/** Forget a machine or remove it from the account (it keeps everything), put a cloud host to sleep, or remove one (nothing is kept). */
 export interface LeavingMachine {
   readonly machine: Machine;
-  readonly how: "forget" | "remove" | "remove-cloud";
+  readonly how: "forget" | "remove" | "sleep-cloud" | "remove-cloud";
 }
 
 /** Asked before a machine goes: what stays, what is lost, and why it failed if it did. */
@@ -20,7 +20,7 @@ export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: Lea
   useEffect(() => setError(null), [leaving]);
   const name = leaving?.machine.name ?? "";
   const cloud = leaving?.how === "remove-cloud";
-  const copy = cloud ? MACHINES_COPY.removeCloudDialog : leaving?.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog;
+  const copy = { forget: MACHINES_COPY.forgetDialog, remove: MACHINES_COPY.removeDialog, "sleep-cloud": MACHINES_COPY.sleepCloudDialog, "remove-cloud": MACHINES_COPY.removeCloudDialog }[leaving?.how ?? "forget"];
   const named = (text: string) => text.replaceAll("{name}", name);
   const go = () => {
     if (leaving === null) return;
@@ -30,11 +30,14 @@ export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: Lea
     const work = {
       forget: () => call((c) => c.ForgetHost({ hostId: id })),
       remove: () => call((c) => c.RemoveMachine({ machineId: id })),
+      "sleep-cloud": () => call((c) => c.SleepCloudHost({ machineId: id })),
       "remove-cloud": () => call((c) => c.RemoveCloudHost({ machineId: id })),
     }[leaving.how];
     void work().then((r) => {
       setBusy(false);
-      if (!r.ok) return setError(cloud ? MACHINES_COPY.removeCloudFailed.replace("{message}", cloudFailureText(r.error)) : named((leaving.how === "remove" ? MACHINES_COPY.removeDialog : MACHINES_COPY.forgetDialog).failed));
+      if (!r.ok) {
+        return setError("failed" in copy ? named(copy.failed) : (cloud ? MACHINES_COPY.removeCloudFailed : MACHINES_COPY.sleepCloudFailed).replace("{message}", cloudFailureText(r.error)));
+      }
       pushNoticeToast(named(copy.done), "done");
       onClose();
     });
@@ -61,7 +64,7 @@ export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: Lea
           <Button type="button" variant="quiet" size="sm" data-testid="machine-leave-cancel" disabled={busy} onClick={onClose}>
             {MACHINES_COPY.cancel}
           </Button>
-          <Button type="button" variant="destructive" size="sm" data-testid="machine-leave-confirm" disabled={busy} onClick={go}>
+          <Button type="button" variant={leaving?.how === "sleep-cloud" ? "default" : "destructive"} size="sm" data-testid="machine-leave-confirm" disabled={busy} onClick={go}>
             {busy ? copy.busy : named(copy.action)}
           </Button>
         </DialogFooter>

@@ -87,6 +87,9 @@ public enum AdmissionError: Error, Equatable, Sendable {
     case badAnswer
 }
 
+/// Where a cloud host's admission token comes from (`AccountService.hostToken`).
+public typealias HostTokens = @Sendable (_ hostId: String, _ nonce: String) async throws -> String
+
 /// Admits this iPhone to one directory Mac. On success: the host to store (Noise only, pinned to
 /// the directory's static) and its push key.
 public struct AccountAdmission: Sendable {
@@ -100,10 +103,13 @@ public struct AccountAdmission: Sendable {
 
     /// AFT-546: with tickets (signed in), the Mac's relay room is tried after its own routes.
     let relayTickets: RelayTickets?
+    /// A cloud host takes only a token made for it; the account's ID token never goes to one.
+    let hostTokens: HostTokens?
 
-    public init(dialer: StreamDialer = TCPDialer(), statics: NoiseStatics, deviceKey: any DeviceKey, deviceName: String, relayTickets: RelayTickets? = nil) {
+    public init(dialer: StreamDialer = TCPDialer(), statics: NoiseStatics, deviceKey: any DeviceKey, deviceName: String, relayTickets: RelayTickets? = nil, hostTokens: HostTokens? = nil) {
         self.dialer = dialer
         self.relayTickets = relayTickets
+        self.hostTokens = hostTokens
         self.statics = statics
         self.deviceKey = deviceKey
         self.deviceName = deviceName
@@ -122,13 +128,20 @@ public struct AccountAdmission: Sendable {
         let s = try statics.noiseStatic(hostId: mac.hostId)
         let pushKex = P256.KeyAgreement.PrivateKey()
         let clientNonce = Base64URL.encode(Random.bytes(Wire.pairNonceBytes))
-        let request = AdmissionRequest(idToken: idToken, deviceName: deviceName, devicePub: deviceKey.publicKeyText, pushKexPub: Base64URL.encode(pushKex.publicKey.x963Representation), clientNonce: clientNonce)
+        // A cloud host has no relay room.
+        let cloud = mac.routes.contains(where: CloudRoute.isCloud)
+        var token = idToken
+        if cloud {
+            guard let hostTokens else { throw AdmissionError.badRow }
+            token = try await hostTokens(mac.hostId, Base64URL.encode(Data(SHA256.hash(data: s.publicKey.rawRepresentation))))
+        }
+        let request = AdmissionRequest(idToken: token, deviceName: deviceName, devicePub: deviceKey.publicKeyText, pushKexPub: Base64URL.encode(pushKex.publicKey.x963Representation), clientNonce: clientNonce)
         let payload = try request.payload()
 
         var refused = false
         // The relay carries only this Noise handshake and what follows it: ciphertext.
         let via: StreamDialer = relayTickets.map { RelayAwareDialer(base: dialer, hostId: mac.hostId, tickets: $0) } ?? dialer
-        for route in mac.routes + (relayTickets == nil ? [] : [RelayRoute.route]) {
+        for route in mac.routes + (relayTickets == nil || cloud ? [] : [RelayRoute.route]) {
             if Task.isCancelled { throw CancellationError() }
             guard let c = URLComponents(string: "http://\(route)"), let host = c.host, let port = c.port.flatMap(UInt16.init(exactly:)) else { continue }
             let tcp: ByteStream

@@ -103,6 +103,8 @@ public enum Theme {
         public static let md: CGFloat = 12
         /// An inset grouped list.
         public static let lg: CGFloat = 16
+        /// The box a turn's work opens to.
+        public static let box: CGFloat = 18
         /// A card.
         public static let xl: CGFloat = 26
         public static let all: [CGFloat] = [sm, md, lg, xl]
@@ -203,6 +205,12 @@ public enum Theme {
         public static let subRowInset: CGFloat = 22
         /// A row's leading tile.
         public static let tile: CGFloat = 38
+        /// The lock screen's Live Activity: the app's tile, the state's round, a button, the room
+        /// of a running clock.
+        public static let liveTile: CGFloat = 42
+        public static let liveBadge: CGFloat = 30
+        public static let liveButton: CGFloat = 38
+        public static let liveClock: CGFloat = 72
         /// A grouped list's row, at least.
         public static let row: CGFloat = 52
         /// The switch: its track and its knob (2 pt in from the track's edge).

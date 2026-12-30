@@ -1,9 +1,11 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { deriveProjectKey, isBoardIcon, Project, type ProjectKind } from "@aftermath/contracts";
+import { basename } from "node:path";
 import { cardWorktreesDir } from "../git/worktree-location.js";
 import { ensureGeneralDir } from "../general-dir.js";
 import { realpathOrSelf } from "../sandbox/policy.js";
+import { named } from "./repo-names.js";
 
 const COLUMNS = "id, name, path, created_at AS createdAt";
 
@@ -70,12 +72,27 @@ const kinds = Effect.gen(function* () {
   return new Map<string, ProjectKind>(rows.map((r) => [r.id, r.kind === "general" ? "general" : "project"] as const));
 }).pipe(Effect.orElseSucceed(() => new Map<string, ProjectKind>()));
 
+/** Several repositories (0110): which rows are only a part of other projects, and each project's further ones in order. */
+type Parts = { readonly only: ReadonlySet<string>; readonly held: ReadonlySet<string>; readonly of: ReadonlyMap<string, ReadonlyArray<{ readonly id: string; readonly path: string }>> };
+const NO_PARTS: Parts = { only: new Set(), held: new Set(), of: new Map() };
+const parts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const only = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE repo_only = 1`;
+  const rows = yield* sql<{ readonly projectId: string; readonly id: string; readonly path: string }>`
+    SELECT r.project_id AS projectId, p.id, p.path FROM project_repos r JOIN projects p ON p.id = r.repo_id ORDER BY r.position, r.rowid`;
+  const of = new Map<string, Array<{ readonly id: string; readonly path: string }>>();
+  for (const { projectId, ...repo } of rows) of.set(projectId, [...(of.get(projectId) ?? []), repo]);
+  return { only: new Set(only.map((r) => r.id)), held: new Set(rows.map((r) => r.id)), of } satisfies Parts;
+}).pipe(Effect.orElseSucceed(() => NO_PARTS));
+
 const withKey = (
   p: Project,
   all: ReadonlyMap<string, string>,
   more: ReadonlyMap<string, Extras> = new Map(),
   kindMap: ReadonlyMap<string, ProjectKind> = new Map(),
+  partMap: Parts = NO_PARTS,
 ): Project => {
+  const further = partMap.of.get(p.id);
   const key = all.get(p.id);
   const extra = more.get(p.id);
   const kind = kindMap.get(p.id);
@@ -83,6 +100,7 @@ const withKey = (
   const located: Project = {
     ...p,
     ...(kind === "general" ? { kind } : {}),
+    ...(further === undefined ? {} : { repos: named([{ id: p.id, path: p.path }, ...further]) }),
     worktreesDir: worktreesDirOf(p.path),
     ...(extra?.archivedAt === null || extra?.archivedAt === undefined ? {} : { archivedAt: extra.archivedAt }),
     ...(extra?.icon === null || extra?.icon === undefined || !isBoardIcon(extra.icon) ? {} : { icon: extra.icon }),
@@ -120,18 +138,22 @@ export const insertOrGet = (p: { readonly name: string; readonly path: string })
     yield* sql`INSERT INTO projects (id, name, path, created_at)
       VALUES (${crypto.randomUUID()}, ${p.name}, ${p.path}, ${new Date().toISOString()})
       ON CONFLICT(path) DO NOTHING`;
+    // A repository of another project that is now a project of its own too.
+    yield* sql`UPDATE projects SET repo_only = 0 WHERE path = ${p.path}`.pipe(Effect.ignore);
     const row = yield* Effect.fromOption(yield* byPath(p.path));
     yield* ensureKey(row, yield* keys);
-    return withKey(row, yield* keys, yield* extras, yield* kinds);
+    return withKey(row, yield* keys, yield* extras, yield* kinds, yield* parts);
   }).pipe(Effect.orDie);
 
-export const list = (opts?: { readonly includeGeneral?: boolean }) =>
+/** `includeRepos`: also the folders that are only a repository of other projects (not one kept for a thread alone). */
+export const list = (opts?: { readonly includeGeneral?: boolean; readonly includeRepos?: boolean }) =>
   Effect.gen(function* () {
     const rows = yield* all(undefined);
     const k = yield* keys;
     const more = yield* extras;
     const kindMap = yield* kinds;
-    const mapped = rows.map((r) => withKey(r, k, more, kindMap));
+    const partMap = yield* parts;
+    const mapped = rows.filter((r) => !partMap.only.has(r.id) || (opts?.includeRepos === true && partMap.held.has(r.id))).map((r) => withKey(r, k, more, kindMap, partMap));
     return opts?.includeGeneral === true ? mapped : mapped.filter((p) => p.kind !== "general");
   }).pipe(Effect.orDie);
 
@@ -151,7 +173,7 @@ export const ensureGeneral = (dir?: string) =>
         }
       }
       const row = yield* Effect.fromOption(yield* byId(existing[0].id));
-      return withKey(row, yield* keys, yield* extras, yield* kinds);
+      return withKey(row, yield* keys, yield* extras, yield* kinds, yield* parts);
     }
     // Avoid UNIQUE(path) collision if a regular project happens to be registered at `physical`.
     const collision = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE path = ${physical} LIMIT 1`;
@@ -163,14 +185,14 @@ export const ensureGeneral = (dir?: string) =>
     const found = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE kind = 'general' LIMIT 1`;
     const targetId = found[0]?.id ?? id;
     const row = yield* Effect.fromOption(yield* byId(targetId));
-    return withKey(row, yield* keys, yield* extras, yield* kinds);
+    return withKey(row, yield* keys, yield* extras, yield* kinds, yield* parts);
   }).pipe(Effect.orDie);
 
 export const get = (id: string) =>
   Effect.gen(function* () {
     const row = yield* byId(id);
     if (Option.isNone(row)) return row;
-    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds));
+    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds, yield* parts));
   }).pipe(Effect.orDie);
 
 /** UI v3 P8a: archives (now) or restores the project's board. */
@@ -193,7 +215,7 @@ export const getByPath = (path: string) =>
   Effect.gen(function* () {
     const row = yield* byPath(path);
     if (Option.isNone(row)) return row;
-    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds));
+    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds, yield* parts));
   }).pipe(Effect.orDie);
 
 /**
@@ -210,9 +232,56 @@ export const insertNew = (p: { readonly name: string; readonly path: string; rea
     yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${id} AND card_key IS NULL`.pipe(Effect.ignore);
     if (p.icon !== null) yield* sql`UPDATE projects SET icon = ${p.icon} WHERE id = ${id}`.pipe(Effect.ignore);
     const row = yield* Effect.fromOption(yield* byId(id));
-    return withKey(row, yield* keys, yield* extras, yield* kinds);
+    return withKey(row, yield* keys, yield* extras, yield* kinds, yield* parts);
   }).pipe(Effect.orDie);
+
+/** Whether the row is only a repository of other projects. */
+export const isRepoOnly = (id: string) => Effect.map(parts, (p) => p.only.has(id));
+
+/** The folder's row as a repository of a project: the one it has, or a new one in no list of projects. */
+export const insertRepo = (path: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projects (id, name, path, created_at, repo_only)
+      VALUES (${crypto.randomUUID()}, ${basename(path)}, ${path}, ${new Date().toISOString()}, 1) ON CONFLICT(path) DO NOTHING`;
+    return yield* Effect.fromOption(yield* byPath(path));
+  }).pipe(Effect.orDie);
+
+export const setName = (id: string, name: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE projects SET name = ${name} WHERE id = ${id}`).pipe(Effect.asVoid, Effect.orDie);
+
+/** The folder moved: false when another row holds the new path. */
+export const setPath = (id: string, path: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE projects SET path = ${path} WHERE id = ${id}
+      AND NOT EXISTS (SELECT 1 FROM projects WHERE path = ${path} AND id <> ${id}) RETURNING id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
+export const linkRepo = (projectId: string, repoId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`INSERT OR IGNORE INTO project_repos (project_id, repo_id, position)
+    SELECT ${projectId}, ${repoId}, COALESCE(MAX(position), 0) + 1 FROM project_repos WHERE project_id = ${projectId}`).pipe(Effect.asVoid, Effect.orDie);
+
+export const unlinkRepo = (projectId: string, repoId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM project_repos WHERE project_id = ${projectId} AND repo_id = ${repoId}`).pipe(
+    Effect.andThen(dropUnused),
+    Effect.orDie,
+  );
+
+/** Repositories no project holds any more, and no thread's worktree needs. */
+const dropUnused = Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM projects WHERE repo_only = 1
+  AND id NOT IN (SELECT repo_id FROM project_repos) AND id NOT IN (SELECT project_id FROM worktrees WHERE state <> 'removed' AND COALESCE(card_id, thread_id, repo_thread_id) IS NOT NULL)`).pipe(Effect.asVoid);
 
 /** Deletes the project's row; its cards, threads and the rest of its rows go with it (ON DELETE CASCADE). */
 export const remove = (id: string) =>
-  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM projects WHERE id = ${id} AND kind != 'general'`).pipe(Effect.asVoid, Effect.orDie);
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Still a repository of another project: it only stops being one of its own.
+    const held = yield* sql`SELECT 1 FROM project_repos WHERE repo_id = ${id} LIMIT 1`;
+    if (held.length > 0) {
+      yield* sql`DELETE FROM project_repos WHERE project_id = ${id}`;
+      yield* sql`UPDATE projects SET repo_only = 1, archived_at = NULL WHERE id = ${id}`;
+    } else yield* sql`DELETE FROM projects WHERE id = ${id} AND kind != 'general'`;
+    yield* dropUnused;
+  }).pipe(Effect.orDie);

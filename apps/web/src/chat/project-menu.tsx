@@ -64,7 +64,20 @@ function Row({ title, line, tile, end, checked, lit = checked, testId, onPick }:
   );
 }
 
-export function ProjectMenu({ projectId, onChange, children }: { readonly projectId: string | null; readonly onChange: (projectId: string | null) => void; /** The chip. */ readonly children: ReactElement }) {
+export function ProjectMenu({
+  projectId,
+  onChange,
+  before,
+  children,
+}: {
+  readonly projectId: string | null;
+  readonly onChange: (projectId: string | null) => void;
+  /** Shown first, with the way on to the projects (a project of several repositories: which ones). */
+  readonly before?: ((toProjects: () => void) => ReactNode) | undefined;
+  /** The chip. */
+  readonly children: ReactElement;
+}) {
+  const [on, setOn] = useState(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [cloning, setCloning] = useState(false);
@@ -103,8 +116,8 @@ export function ProjectMenu({ projectId, onChange, children }: { readonly projec
       {/* The clone lands on the host's disk with its git: only the host can ask for it. */}
       {isRemoteWindow() ? null : (
         <Button type="button" variant="chip" data-testid="composer-clone" className="h-9 flex-1 gap-2 rounded-lg text-ui-base font-medium" onClick={() => setCloning(true)}>
-          <Icon name="github" size="sm" aria-hidden />
-          Clone from GitHub
+          <Icon name="branch" size="sm" aria-hidden />
+          Clone a repository
         </Button>
       )}
     </div>
@@ -116,17 +129,20 @@ export function ProjectMenu({ projectId, onChange, children }: { readonly projec
         setOpen(next);
         setQuery("");
         setCloning(false);
+        setOn(false);
         setNow(Date.now());
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className="flex w-89 flex-col overflow-hidden rounded-xl bg-surface p-0" onKeyDown={onKeyDown}>
-        {first ? (
+      <PopoverContent ref={root} side="bottom" align="start" aria-label="Project" data-testid="project-menu" className={cn("flex max-h-(--radix-popover-content-available-height) flex-col overflow-x-hidden overflow-y-auto rounded-xl bg-surface p-0", before !== undefined && !on ? "w-67" : "w-89")} onKeyDown={onKeyDown}>
+        {before !== undefined && !on ? (
+          before(() => setOn(true))
+        ) : first ? (
           <>
             <div className="flex flex-col gap-3 border-b border-sidebar-line px-3.5 pt-5 pb-3">
               <div>
                 <p className="m-0 text-ui-md font-semibold text-text">Add your first project</p>
-                <p className="m-0 mt-1 text-ui-base text-text-muted">{isRemoteWindow() ? "Pick a folder on the host." : "Pick a folder on this Mac or bring one from GitHub."}</p>
+                <p className="m-0 mt-1 text-ui-base text-text-muted">{isRemoteWindow() ? "Pick a folder on the host." : "Pick a folder on this Mac or clone a repository."}</p>
               </div>
               {add}
             </div>

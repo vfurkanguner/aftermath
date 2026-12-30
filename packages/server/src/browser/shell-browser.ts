@@ -20,6 +20,7 @@ export const SHELL_BROWSER_COPY = {
 export interface BrowserCommand {
   readonly chatKey: string;
   readonly projectId: string;
+  readonly folder?: string | undefined;
   readonly op: BrowserOp;
   readonly args: Readonly<Record<string, string>>;
   readonly allowlist: ReadonlyArray<string>;
@@ -66,6 +67,7 @@ export const makeShellBrowser = (port: ShellBrowserPort, timeoutMs = BROWSER_COM
           id,
           chatKey: command.chatKey,
           projectId: command.projectId,
+          ...(command.folder === undefined ? {} : { folder: command.folder }),
           op: command.op,
           args: { ...command.args },
           allowlist: [...command.allowlist],

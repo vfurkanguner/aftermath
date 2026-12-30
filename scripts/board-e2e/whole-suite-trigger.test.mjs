@@ -6,7 +6,7 @@
 // test reads the same before and after the fix (narrow.test.mjs covers the rules one by one).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AUDIT_SPEC, selectionNotes, selectSpecs } from "./select.mjs";
+import { selectionNotes, selectSpecs } from "./select.mjs";
 
 const spec = (name, body) => ({ name, source: `import { launch } from "./helpers/launch";\n${body}` });
 const SPECS = [
@@ -14,7 +14,6 @@ const SPECS = [
   spec("skills-plugins.spec.ts", 'test("lists skills", () => { getByTestId("skills-panel-list"); });'),
   spec("rail.spec.ts", 'test("rail", () => { getByTestId("rail-board-icon"); });'),
   spec("phase-4.spec.ts", 'test("another", () => {});'),
-  spec(AUDIT_SPEC, 'test("every screen", () => {});'),
 ];
 const HTTP_PATCH = `--- a/packages/server/src/http.ts
 +++ b/packages/server/src/http.ts
@@ -49,7 +48,7 @@ const SOURCES = [
   },
 ];
 
-test("a UI card that registers its route and adds an icon runs its own tests and the UI audit, not the whole suite", () => {
+test("a UI card that registers its route and adds an icon runs its own tests, not the whole suite", () => {
   const s = selectSpecs({
     changed: [
       { path: "packages/server/src/http.ts", source: "", patch: HTTP_PATCH },
@@ -67,10 +66,10 @@ test("a UI card that registers its route and adds an icon runs its own tests and
   assert.deepEqual(s.whole, [], "no whole-suite reason");
   assert.deepEqual(
     s.run.map((r) => r.name).sort(),
-    [AUDIT_SPEC, "skills-plugins.spec.ts"].sort(),
+    ["skills-plugins.spec.ts"],
   );
   const notes = selectionNotes(s);
-  assert.match(notes[0], /^Ran only the tests this change affects: 2 of the suite's 5 tests/);
+  assert.match(notes[0], /^Ran only the tests this change affects: 1 of the suite's 4 tests/);
   // Why the boot file did not trigger the whole suite is in the report.
   assert.ok(notes.some((n) => /packages\/server\/src\/http\.ts .*changed by additions only/.test(n)), notes.join("\n"));
 });

@@ -16,9 +16,11 @@ export interface NotesToolsTurn {
   readonly projectId: string;
   readonly caller: TurnCaller;
   readonly cardTurn: boolean;
+  /** An outside agent's message: the owner's notes (the Global ones too) are not for it. */
+  readonly outside?: boolean | undefined;
 }
 
-export const notesToolsAllowedFor = (turn: NotesToolsTurn): boolean => turn.caller !== "remote-non-owner" && !turn.cardTurn;
+export const notesToolsAllowedFor = (turn: NotesToolsTurn): boolean => turn.caller !== "remote-non-owner" && !turn.cardTurn && turn.outside !== true;
 
 /** The most text one `note_read` returns; `offset` reads on. */
 export const NOTE_READ_MAX_CHARS = 100_000;

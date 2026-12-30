@@ -15,8 +15,15 @@ export const ICON_NAMES = [
   "terminal",
   "chat",
   "chatCircle",
+  "lineComment",
+  // Nothing answers at an address.
+  "unplugged",
   "worktrees",
   "issue",
+  // What an automation starts from.
+  "slack",
+  "webhook",
+  "channel",
   "settings",
   "usage",
   "scheduled",
@@ -189,6 +196,8 @@ export const ICON_NAMES = [
   "folderAdd",
   "folderLock",
   "folderMissing",
+  // The repositories of a project.
+  "repos",
   "file",
   "fileText",
   // A scheduled audit task's tile (UI v2 Scheduled: `ph-link`).

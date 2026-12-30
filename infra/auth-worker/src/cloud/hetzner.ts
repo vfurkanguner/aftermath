@@ -1,5 +1,7 @@
+import type { HostNames } from "./dns.js";
 import { DiskGoneError, ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type SizeName, type Woken } from "./provider.js";
 import { installBackup } from "./backup-script.js";
+import type { WarmPool } from "./warm.js";
 
 /*
  * Hetzner Cloud (the owner's choice, 2026-12-12), over its REST API with the Worker's
@@ -17,6 +19,8 @@ import { installBackup } from "./backup-script.js";
  * each step first looks for what an earlier, interrupted attempt made (idempotent retries), and a
  * failed creation or wake deletes what it half made.
  *
+ * With `CLOUD_WARM` a wake first tries a ready server (`warm.ts`): made ahead of time, never booted.
+ *
  * Hetzner has no volume snapshots: `snapshot` images the running server (its system disk, not the
  * volume's data). Backups of the volume are the host's own job (spec phase 5).
  */
@@ -29,6 +33,8 @@ export const HOST_LABEL = "aftermath-host";
  * touches the first one's. Without it, nothing is swept.
  */
 export const DEPLOYMENT_LABEL = "aftermath-deployment";
+/** A ready server's id in `cloud_warm`, in place of `HOST_LABEL` until a host gets it: the orphan sweep never sees one. */
+export const WARM_LABEL = "aftermath-warm";
 /**
  * Each size's x86 types, cheapest first (June 2026 prices). The cost-optimized CX types are often
  * sold out and only in the EU, so a CPX follows them. A standard host may land on an 8 vCPU / 16 GB
@@ -60,6 +66,8 @@ const TRANSIENT = new Set(["locked", "conflict", "rate_limit_exceeded", "unavail
 const TRIES = 4;
 const ACTION_WAIT_MS = 60_000;
 const SHUTDOWN_WAIT_MS = 30_000;
+/** A ready server that is not on by then is given up: the runtime allows about 30 s, and a new one must still be asked for. */
+const WARM_WAIT_MS = 15_000;
 
 export interface HetznerOptions {
   token: string;
@@ -71,8 +79,12 @@ export interface HetznerOptions {
   osImage?: string | undefined;
   /** `CLOUD_HOST_DOMAIN`: public names are `<ip with dashes>.<domain>` (e.g. sslip.io). */
   hostDomain?: string | undefined;
+  /** Our own names, before `hostDomain`'s, which each host keeps as its second one. */
+  names?: HostNames | undefined;
   /** `CLOUD_DEPLOYMENT`: this deployment's id, a label on every resource it makes. */
   deployment?: string | undefined;
+  /** Servers made ahead of time (`CLOUD_WARM`). */
+  warm?: WarmPool | undefined;
   /** Waits between polls and retries (tests pass a no-op). */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -121,19 +133,29 @@ const list = (value: string | undefined, fallback: readonly string[]): readonly 
 };
 
 /** Single-quoted for a shell; the values are ours (ids, URLs, image refs) but quoted all the same. */
-const sq = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+export const sq = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 /** What bubblewrap needs of Docker (`infra/cloud-host/README.md`, "Sandbox"): the server is the boundary, not the container. */
 const SANDBOX_FLAGS = ["seccomp", "apparmor", "systempaths"].map((o) => `--security-opt ${o}=unconfined`).join(" ");
 
+/** What a host's boot script is made of, but for its secrets. */
+export interface BootSpec {
+  volumeId: string;
+  image: string;
+  publicHost: string;
+  /** Its other names. */
+  alsoAt?: readonly string[];
+  env: Record<string, string>;
+}
+
 /**
  * The server's cloud-init script. `secret` is given only on the host's first boot: it is written
  * to the volume (the container's secrets dir, 0600, owned by its user) and never again; a server
  * made at a later wake reads it there. Nothing secret goes into the container's environment.
  */
-export const cloudInit = (o: { volumeId: string; image: string; publicHost: string; env: Record<string, string>; secret?: Record<string, string>; restore?: boolean }): string => {
+export const cloudInit = (o: BootSpec & { secret?: Record<string, string>; restore?: boolean }): string => {
   const envFlags = Object.entries({ ...o.env, AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: o.publicHost, AFTERMATH_DIRECT_TRUST_PROXY: "1" })
     .filter(([k]) => ENV_NAME.test(k))
     .map(([k, v]) => `-e ${k}=${sq(v)}`)
@@ -159,7 +181,7 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     "if [ ! -e /swapfile ]; then fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap -q /swapfile && swapon /swapfile || true; fi",
     `DEV=/dev/disk/by-id/scsi-0HC_Volume_${o.volumeId}`,
     "MNT=/mnt/aftermath",
-    'for i in $(seq 90); do [ -e "$DEV" ] && break; sleep 2; done',
+    'for i in $(seq 360); do [ -e "$DEV" ] && break; sleep 0.5; done',
     // A new volume has no filesystem yet: make one (never on a volume that has one).
     'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"',
     // Mounted at every boot (fstab), not only this once; `nofail` lets the server boot without it.
@@ -190,14 +212,24 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     // The server's own access token (the headless entry needs one): made once, kept on the volume.
     '[ -e "$SECRETS/token" ] || ( umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token" )',
     "docker network create aftermath >/dev/null 2>&1 || true",
+    // TLS in front (Let's Encrypt for the public name); its state lives on the volume too. Beside the
+    // image's pull, not after it: its certificate is ready by the time the server answers.
+    // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
+    // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
+    // A certificate per name: one that is not to be had does not hold the others up.
+    "cat > /etc/aftermath.caddyfile <<'CADDYFILE'",
+    `${[o.publicHost, ...(o.alsoAt ?? [])].join(", ")} {`,
+    ...(/^[0-9.]+$|:/.test(o.publicHost) ? ["  tls internal"] : []),
+    "  reverse_proxy aftermath:8443",
+    "}",
+    "CADDYFILE",
+    'docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" -v /etc/aftermath.caddyfile:/etc/caddy/Caddyfile:ro caddy:2 &',
+    "CADDY=$!",
     // A baked OS image (`bake-image.sh`) already has it.
     `docker image inspect ${sq(o.image)} >/dev/null 2>&1 || docker pull ${sq(o.image)}`,
     `docker run -d --name aftermath --restart unless-stopped --network aftermath ${SANDBOX_FLAGS} -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
-    // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
-    // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
-    // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
     "systemctl enable --now aftermath-backup.timer",
-    `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""}`,
+    'wait "$CADDY"',
     "",
   ].join("\n");
 };
@@ -258,7 +290,37 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
   const deployment = opts.deployment?.trim() || undefined;
   const labels = (hostId: string) => ({ [HOST_LABEL]: hostId, ...(deployment === undefined ? {} : { [DEPLOYMENT_LABEL]: deployment }) });
   const name = (hostId: string) => `am-${hostId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 63);
-  const publicHostOf = (ip: string): string => (opts.hostDomain?.trim() ? `${ip.replace(/[.:]/g, "-")}.${opts.hostDomain.trim()}` : ip);
+  const nameOn = (domain: string, ip: string): string => `${ip.replace(/[.:]/g, "-")}.${domain}`;
+  /** A host's names, the one its owner's devices try first at the front: ours only once it points there. */
+  const namesOf = async (ip: string): Promise<{ publicHost: string; alsoAt: string[] }> => {
+    const backup = opts.hostDomain?.trim() ? nameOn(opts.hostDomain.trim(), ip) : ip;
+    if (opts.names === undefined || backup === ip) return { publicHost: backup, alsoAt: [] };
+    const own = nameOn(opts.names.domain, ip);
+    return opts.names.ensure(own, ip).then(
+      () => ({ publicHost: own, alsoAt: [backup] }),
+      (error: unknown) => {
+        console.error("cloud: no name of ours for a host", error instanceof Error ? error.message : "");
+        // Caddy asks for its certificate all the same: the record may be made at the next look.
+        return { publicHost: backup, alsoAt: [own] };
+      },
+    );
+  };
+
+  const deleteServer = async (id: number | string): Promise<void> => settle((await api<{ action: Action } | undefined>("DELETE", `/servers/${id}`))?.action);
+
+  /** A full account: ready servers (and their addresses) make room for a host's, one at a time. */
+  const withRoom = async <T>(make: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      try {
+        return await make();
+      } catch (error) {
+        const full = error instanceof HetznerError && error.code === "resource_limit_exceeded";
+        const spare = full ? ((await opts.warm?.spare().catch(() => null)) ?? null) : null;
+        if (spare === null) throw error;
+        await deleteServer(spare);
+      }
+    }
+  };
 
   const ensureVolume = async (hostId: string, location: string, sizeGb: number): Promise<Volume> => {
     const [had] = await find<Volume>("volumes", hostId);
@@ -271,16 +333,17 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
   const ensureIp = async (hostId: string, location: string): Promise<PrimaryIp> => {
     const [had] = await find<PrimaryIp>("primary_ips", hostId);
     if (had !== undefined) return had;
-    return (
-      await api<{ primary_ip: PrimaryIp }>("POST", "/primary_ips", {
+    const made = await withRoom(() =>
+      api<{ primary_ip: PrimaryIp }>("POST", "/primary_ips", {
         name: name(hostId),
         type: "ipv4",
         location,
         assignee_type: "server",
         auto_delete: false,
         labels: labels(hostId),
-      })
-    ).primary_ip;
+      }),
+    );
+    return made.primary_ip;
   };
 
   /** The deployment's one firewall, made when missing; the owner's own changes to it are kept. */
@@ -300,42 +363,28 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     }
   };
 
-  /** A server on the host's volume and address; an earlier attempt's server is reused. */
-  const ensureServer = async (
-    hostId: string,
-    location: string,
-    size: SizeName,
-    volume: Volume,
-    ip: PrimaryIp,
-    image: string,
-    env: Record<string, string>,
-    secret?: Record<string, string>,
-    restore?: boolean,
-  ): Promise<Woken> => {
-    const publicHost = publicHostOf(ip.ip);
-    const [had] = await find<Server>("servers", hostId);
-    if (had !== undefined) return { machineId: String(had.id), publicHost };
-    const userData = cloudInit({ volumeId: String(volume.id), image, publicHost, env, ...(secret === undefined ? {} : { secret }), ...(restore === true ? { restore } : {}) });
-    const firewall = await ensureFirewall();
+  /**
+   * A server on the host's volume and address. When it could not be made because the host was removed
+   * meanwhile, the name made for it goes too: its address may be someone else's next.
+   */
+  const ensureServer = (...args: Parameters<typeof serverOn>): Promise<Woken> =>
+    serverOn(...args).catch(async (error: unknown) => {
+      const [hostId, , , , ip] = args;
+      if (opts.names !== undefined && (await find<PrimaryIp>("primary_ips", hostId).catch(() => null))?.length === 0) {
+        await opts.names.remove(nameOn(opts.names.domain, ip.ip)).catch(() => console.error("cloud: a removed host's name is still there", hostId));
+      }
+      throw error;
+    });
+
+  /** A server of the size's first type that is to be had. */
+  const newServer = async (size: SizeName, location: string, body: Record<string, unknown>): Promise<Server> => {
     const serverTypes = typesOf(size);
     let lastUnavailable: HetznerError | undefined;
     for (const serverType of serverTypes) {
       try {
-        const made = await api<{ server: Server; action: Action }>("POST", "/servers", {
-          name: name(hostId),
-          server_type: serverType,
-          image: osImage,
-          location,
-          volumes: [volume.id],
-          automount: false,
-          user_data: userData,
-          labels: labels(hostId),
-          firewalls: [{ firewall }],
-          public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: ip.id },
-          start_after_create: true,
-        });
+        const made = await api<{ server: Server; action: Action }>("POST", "/servers", { ...body, server_type: serverType, image: osImage, location });
         await settle(made.action);
-        return { machineId: String(made.server.id), publicHost };
+        return made.server;
       } catch (error) {
         if (error instanceof HetznerError && typeRefused(error)) {
           lastUnavailable = error;
@@ -347,6 +396,68 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     throw new ProviderError(
       `No server of the sizes ${serverTypes.join(", ")} is available in ${location} right now (${lastUnavailable?.code ?? "unavailable"}). Try again later.`,
     );
+  };
+
+  /** The host on a ready server: its id; null when there is none or it could not be used (it is deleted). */
+  const onReady = async (hostId: string, region: string, size: SizeName, volume: Volume, ip: PrimaryIp, boot: BootSpec, firstBoot: boolean): Promise<string | null> => {
+    const got = await opts.warm?.take({ hostId, region, size }, osImage, boot, firstBoot).catch(() => null);
+    if (got === null || got === undefined) return null;
+    const until = now() + WARM_WAIT_MS;
+    const act = async (path: string, body?: unknown) => settle((await api<{ action: Action }>("POST", path, body)).action, until - now());
+    try {
+      // The host's by its labels first: from here on, whatever removes the host's servers removes it.
+      await api("PUT", `/servers/${got.serverId}`, { labels: labels(hostId) });
+      // An address is only assigned to a server that is off.
+      await act(`/primary_ips/${ip.id}/actions/assign`, { assignee_id: Number(got.serverId), assignee_type: "server" });
+      await act(`/volumes/${volume.id}/actions/attach`, { server: Number(got.serverId), automount: false });
+      await act(`/servers/${got.serverId}/actions/poweron`);
+      return got.serverId;
+    } catch (error) {
+      console.error("cloud: a ready server could not be used", hostId, error instanceof Error ? error.message : "");
+      // It is on after all, and has the host's script: it is the host's server.
+      if (!(await opts.warm!.giveUp(got.id))) return got.serverId;
+      // One that cannot be deleted now keeps its row, and the tick deletes it; a new server is asked for all the same.
+      await deleteServer(got.serverId).then(() => opts.warm!.forget(got.id)).catch(() => undefined);
+      return null;
+    }
+  };
+
+  /** An earlier attempt's server is reused. */
+  const serverOn = async (
+    hostId: string,
+    location: string,
+    size: SizeName,
+    volume: Volume,
+    ip: PrimaryIp,
+    image: string,
+    env: Record<string, string>,
+    secret?: Record<string, string>,
+    restore?: boolean,
+    cold?: boolean,
+  ): Promise<Woken> => {
+    const { publicHost, alsoAt } = await namesOf(ip.ip);
+    const [had] = await find<Server>("servers", hostId);
+    if (had !== undefined) return { machineId: String(had.id), publicHost };
+    const boot: BootSpec = { volumeId: String(volume.id), image, publicHost, alsoAt, env };
+    if (cold !== true && restore !== true) {
+      const ready = await onReady(hostId, location, size, volume, ip, boot, secret !== undefined);
+      if (ready !== null) return { machineId: ready, publicHost };
+    }
+    const userData = cloudInit({ ...boot, ...(secret === undefined ? {} : { secret }), ...(restore === true ? { restore } : {}) });
+    const firewall = await ensureFirewall();
+    const server = await withRoom(() =>
+      newServer(size, location, {
+        name: name(hostId),
+        volumes: [volume.id],
+        automount: false,
+        user_data: userData,
+        labels: labels(hostId),
+        firewalls: [{ firewall }],
+        public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: ip.id },
+        start_after_create: true,
+      }),
+    );
+    return { machineId: String(server.id), publicHost };
   };
 
   /** Shuts every server of the host down (briefly) and deletes it; volume and address stay. */
@@ -363,8 +474,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
           await sleep(2000);
         }
       }
-      const deleted = await api<{ action: Action } | undefined>("DELETE", `/servers/${server.id}`);
-      await settle(deleted?.action);
+      await deleteServer(server.id);
     }
   };
 
@@ -377,9 +487,32 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     }
     for (const ip of await find<PrimaryIp>("primary_ips", hostId)) {
       if (ip.assignee_id !== null) await settle((await api<{ action: Action }>("POST", `/primary_ips/${ip.id}/actions/unassign`)).action);
+      // Before the address goes to someone else: our name must not lead to them.
+      if (opts.names !== undefined) {
+        await opts.names.remove(nameOn(opts.names.domain, ip.ip)).catch((error: unknown) => {
+          console.error("cloud: a removed host's name is still there", hostId, error instanceof Error ? error.message : "");
+          throw new ProviderError("A host's name could not be removed at Cloudflare. Try again in a minute.");
+        });
+      }
       await api("DELETE", `/primary_ips/${ip.id}`);
     }
     for (const image of await find<{ id: number }>("images", hostId, "&type=snapshot")) await api("DELETE", `/images/${image.id}`);
+  };
+
+  /** This deployment's servers with the label; none when it has no id of its own. */
+  const labelled = async (label: string): Promise<{ status: string; labels: Record<string, string> }[]> => {
+    if (deployment === undefined) return [];
+    const found: { status: string; labels: Record<string, string> }[] = [];
+    const selector = `label_selector=${encodeURIComponent(`${label},${DEPLOYMENT_LABEL}==${deployment}`)}`;
+    for (let page = 1; page <= 20; page++) {
+      const listed = await api<{ servers?: { status: string; labels?: Record<string, string> }[]; meta?: { pagination?: { next_page?: number | null } } }>(
+        "GET",
+        `/servers?${selector}&per_page=50&page=${page}`,
+      );
+      for (const { status, labels = {} } of listed.servers ?? []) if (labels[label] && labels[DEPLOYMENT_LABEL] === deployment) found.push({ status, labels });
+      if (!listed.meta?.pagination?.next_page) break;
+    }
+    return found;
   };
 
   const wrap = <T>(work: () => Promise<T>): Promise<T> =>
@@ -397,7 +530,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         try {
           const volume = await ensureVolume(spec.hostId, spec.region, spec.size.diskGb);
           const ip = await ensureIp(spec.hostId, spec.region);
-          const server = await ensureServer(spec.hostId, spec.region, spec.size.name, volume, ip, spec.image, spec.env, spec.secret);
+          const server = await ensureServer(spec.hostId, spec.region, spec.size.name, volume, ip, spec.image, spec.env, spec.secret, false, spec.cold);
           return { machineId: server.machineId, volumeId: String(volume.id), publicHost: server.publicHost };
         } catch (error) {
           // Nothing half-made is left behind (and billed): the host is created again from scratch.
@@ -415,7 +548,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         const volume = had ?? (await ensureVolume(host.hostId, host.region, host.size.diskGb));
         const ip = await ensureIp(host.hostId, host.region);
         try {
-          const woken = await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env, restore?.secret, restore !== undefined);
+          const woken = await ensureServer(host.hostId, host.region, host.size.name, volume, ip, image, host.env, restore?.secret, restore !== undefined, host.cold);
           return { ...woken, ...(had === undefined ? { volumeId: String(volume.id) } : {}) };
         } catch (error) {
           // A server that was half made is removed; the volume and address stay for the retry.
@@ -469,22 +602,35 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
     serverHostIds: () =>
       wrap(async () => {
         // Servers only (never volumes, addresses or snapshots), and only this deployment's.
-        if (deployment === undefined) return [];
-        const ids = new Set<string>();
-        const selector = `label_selector=${encodeURIComponent(`${HOST_LABEL},${DEPLOYMENT_LABEL}==${deployment}`)}`;
-        for (let page = 1; page <= 20; page++) {
-          const listed = await api<{ servers?: { labels?: Record<string, string> }[]; meta?: { pagination?: { next_page?: number | null } } }>(
-            "GET",
-            `/servers?${selector}&per_page=50&page=${page}`,
-          );
-          for (const item of listed.servers ?? []) {
-            const id = item.labels?.[HOST_LABEL];
-            if (typeof id === "string" && id !== "" && item.labels?.[DEPLOYMENT_LABEL] === deployment) ids.add(id);
-          }
-          if (!listed.meta?.pagination?.next_page) break;
-        }
-        return [...ids];
+        return [...new Set((await labelled(HOST_LABEL)).map((s) => s.labels[HOST_LABEL]!))];
       }),
+
+    ...(deployment === undefined
+      ? {}
+      : {
+          warm: {
+            osImage,
+            make: (spec) =>
+              wrap(async () => {
+                const server = await newServer(spec.size, spec.region, {
+                  name: `am-warm-${spec.id}`,
+                  user_data: spec.userData,
+                  labels: { [WARM_LABEL]: spec.id, [DEPLOYMENT_LABEL]: deployment },
+                  firewalls: [{ firewall: await ensureFirewall() }],
+                  // Hetzner wants a server to have some network; an IPv6 is free, and goes with it.
+                  public_net: { enable_ipv4: false, enable_ipv6: true },
+                  start_after_create: false,
+                });
+                return String(server.id);
+              }),
+            drop: (id, serverId) =>
+              wrap(async () => {
+                const { servers } = await api<{ servers: Server[] }>("GET", `/servers?label_selector=${encodeURIComponent(`${WARM_LABEL}==${id}`)}`);
+                for (const server of new Set([...servers.map((s) => String(s.id)), ...(serverId === null ? [] : [serverId])])) await deleteServer(server);
+              }),
+            list: () => wrap(async () => (await labelled(WARM_LABEL)).map((s) => ({ id: s.labels[WARM_LABEL]!, off: s.status === "off" }))),
+          } satisfies CloudProvider["warm"],
+        }),
 
     find: (hostId: string) =>
       wrap(async () => {
@@ -494,7 +640,7 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         return {
           machineId: server === undefined ? null : String(server.id),
           volumeId: volume === undefined ? null : String(volume.id),
-          publicHost: ip === undefined ? null : publicHostOf(ip.ip),
+          publicHost: ip === undefined ? null : (await namesOf(ip.ip)).publicHost,
         };
       }),
 

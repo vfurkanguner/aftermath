@@ -102,6 +102,58 @@ public struct AccountClient: Sendable {
         return RelayTicket.parse(data)
     }
 
+    /// A token that admits this iPhone to one cloud host (`POST /host-token`): good for `hostId` and for
+    /// the Noise static `nonce` names only, so the host it is shown to cannot use it anywhere else.
+    public func hostToken(accessToken: String, hostId: String, nonce: String) async throws -> String {
+        var request = URLRequest(url: config.endpoint("/host-token"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["hostId": hostId, "nonce": nonce])
+        let (data, response) = try await send(request)
+        if response.statusCode == 401 { throw AccountError.unauthorized }
+        guard response.statusCode == 200, let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let token = m["token"] as? String, !token.isEmpty
+        else { throw AccountError.badAnswer }
+        return token
+    }
+
+    /// The account's cloud hosts and whether each is up (`GET /cloud/hosts`). Reading wakes none.
+    public func cloudHosts(accessToken: String) async throws -> [CloudHost] {
+        var request = URLRequest(url: config.endpoint("/cloud/hosts"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await send(request)
+        if response.statusCode == 401 { throw AccountError.unauthorized }
+        guard response.statusCode == 200 else { throw AccountError.refused("the cloud hosts answered \(response.statusCode)") }
+        return try CloudHost.list(data)
+    }
+
+    /// Wakes a cloud host (`POST /cloud/hosts/<id>/wake`); the answer comes at once, mostly "waking".
+    /// `WakeFailure` when it is held or not this account's to wake.
+    public func wakeCloudHost(accessToken: String, hostId: String) async throws -> CloudHost {
+        // The Worker's `HOST_PATH`: anything else is no cloud host's id.
+        guard hostId.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil else { throw WakeFailure.notAllowed }
+        var request = URLRequest(url: config.endpoint("/cloud/hosts/\(hostId)/wake"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await send(request)
+        switch response.statusCode {
+        case 200: return try CloudHost.one(data)
+        case 401: throw AccountError.unauthorized
+        case 402:
+            let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            switch m?["error"] as? String {
+            case "no_hours_left": throw WakeFailure.held(.hours)
+            case "package_needed": throw WakeFailure.held(.package)
+            default: throw WakeFailure.held(.other)
+            }
+        case 403, 404: throw WakeFailure.notAllowed
+        default: throw WakeFailure.failed
+        }
+    }
+
     /// Registers this iPhone's APNs token with the Worker (`POST /push/devices`) under the account,
     /// with the hosts it is paired to: Macs of the account (or a paired Mac) push through the
     /// Worker, which holds the APNs key. `unauthorized` when the access token is refused.

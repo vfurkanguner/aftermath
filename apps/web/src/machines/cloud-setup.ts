@@ -33,6 +33,8 @@ export interface CloudAsk {
   readonly start: (hostId: string, signedIn: ReadonlyArray<SignInAgent>) => void;
   /** The agent the message is for; absent: any one that is connected will do. */
   readonly agent?: SignInAgent;
+  /** The agent it was written to, where another one may answer it too. */
+  readonly wants?: SignInAgent;
 }
 
 interface CloudWindowState {

@@ -60,8 +60,11 @@ if (lane !== undefined && !LANES.includes(lane)) {
 const functional = lane === FUNCTIONAL;
 const workersOverride = Number(process.env.AFTERMATH_E2E_WORKERS ?? "");
 const functionalWorkers = Number.isInteger(workersOverride) && workersOverride > 0 ? workersOverride : FUNCTIONAL_WORKERS;
-// The live spec spends real money on the owner's Claude login: opt-in only.
-const liveIgnore = process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spec.ts"];
+// The live specs spend the owner's own Claude, Codex and Antigravity logins: each is opt-in only.
+const liveIgnore = [
+  ...(process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-claude.spec.ts"]),
+  ...(process.env.AFTERMATH_LIVE_AGENTS === "1" ? [] : ["live-other-agents.spec.ts"]),
+];
 
 /**
  * AFT-631: the specs this OS cannot prove anything on (`helpers/platforms.mjs`, the one place the

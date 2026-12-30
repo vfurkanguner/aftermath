@@ -45,6 +45,7 @@ export const AccountPicker = memo(function AccountPicker({
   disabled = false,
   disabledHint,
   onChange,
+  onAdd,
 }: {
   accounts: ReadonlyArray<Account> | null;
   agents?: ReadonlyArray<AgentInfo>;
@@ -53,8 +54,10 @@ export const AccountPicker = memo(function AccountPicker({
   allowSwitchAgent?: boolean;
   removed?: boolean;
   disabled?: boolean;
-  disabledHint?: string;
+  disabledHint?: string | undefined;
   onChange: (accountId: string) => void;
+  /** Signs one more in, for accounts of another machine (null: not now). Absent: Settings does. */
+  onAdd?: ((what: "add" | "sign-in") => void) | null;
 }) {
   const visible = allowSwitchAgent
     ? switchableAccounts(accounts, new Set<string>((agents ?? []).map((a) => a.id)), agent as AccountKind)
@@ -78,6 +81,7 @@ export const AccountPicker = memo(function AccountPicker({
         ]),
       )
     : undefined;
+  const add = onAdd ?? (() => openSettingsTab("accounts"));
   const label = current === undefined ? REMOVED_ACCOUNT_LABEL : accountLabel(current);
   // Said in its own place: the account's words turn amber until it can run a turn again.
   const signedOut = current?.status === "needs-login" && agents?.find((a) => a.id === agent)?.scripted !== true;
@@ -119,8 +123,15 @@ export const AccountPicker = memo(function AccountPicker({
       onValueChange={(v) => {
         if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
       }}
-      // Not an account: opens Settings on Accounts, where accounts are added; the choice stays as it was.
-      actions={[...(signedOut ? [{ id: "sign-in", label: `Sign in to ${label}…`, icon: "account" as const, testId: "account-picker-sign-in", onSelect: () => openSettingsTab("accounts") }] : []), { id: "add", label: "Add another account…", icon: "add", testId: "account-picker-add", onSelect: () => openSettingsTab("accounts") }]}
+      // Not an account: adds one (Settings on Accounts, unless the caller does it); the choice stays as it was.
+      actions={
+        onAdd === null
+          ? []
+          : [
+              ...(signedOut ? [{ id: "sign-in", label: `Sign in to ${label}…`, icon: "account" as const, testId: "account-picker-sign-in", onSelect: () => add("sign-in") }] : []),
+              { id: "add", label: "Add another account…", icon: "add" as const, testId: "account-picker-add", onSelect: () => add("add") },
+            ]
+      }
       trigger={
         <Button
           type="button"
@@ -162,6 +173,7 @@ export const AccountPicker = memo(function AccountPicker({
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
 const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this thread";
+const WORKTREE_SEVERAL_HINT = "On: a thread that changes several repos works on a branch of its own in each";
 /** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
 const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
@@ -185,12 +197,14 @@ const WorktreeToggle = memo(function WorktreeToggle({
   projectId,
   on,
   locked,
+  several,
   sideTerminal,
   onToggle,
 }: {
   projectId: string;
   on: boolean;
   locked: boolean;
+  several: boolean;
   /** The draft's column holds a terminal tab. */
   sideTerminal: boolean;
   onToggle: () => void;
@@ -204,7 +218,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
         : null;
   // A project that cannot host a worktree blocks turning the toggle ON only: a draft opened with
   // it on (a restored layout, a project that stopped being a repo) can always turn it off.
-  const disabled = locked || (reason !== null && !on);
+  const disabled = locked || several || (reason !== null && !on);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -228,7 +242,8 @@ const WorktreeToggle = memo(function WorktreeToggle({
             // change before, so a click under the pointer looked like nothing happened.
             on &&
               "bg-link/15 text-link ring-1 ring-link/50 ring-inset hover:bg-link/20 hover:text-link dark:bg-link/15 dark:hover:bg-link/20",
-            disabled && "cursor-not-allowed opacity-50",
+            disabled && "cursor-not-allowed",
+            disabled && !several && "opacity-50",
           )}
           onClick={() => {
             if (!disabled) onToggle();
@@ -239,7 +254,7 @@ const WorktreeToggle = memo(function WorktreeToggle({
           {on ? <Icon name="check" size="sm" className="@max-md/panel:hidden" aria-hidden="true" /> : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top">{reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
+      <TooltipContent side="top">{several ? WORKTREE_SEVERAL_HINT : reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
     </Tooltip>
   );
 });
@@ -259,10 +274,11 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   isDraft,
   draftProjectId,
   machine,
-  fixed,
   draftWorktree,
+  draftSeveralRepos,
   draftHasSideTerminal,
   starting,
+  modeLocked = false,
   threadId,
   running,
   movable,
@@ -275,11 +291,13 @@ export const ComposerModeControls = memo(function ComposerModeControls({
   draftProjectId: string | null;
   /** Where a new thread starts, or where a thread that went elsewhere runs; null: on this machine. */
   machine: ReactNode;
-  /** The thread runs elsewhere: its access stays as it is. */
-  fixed: boolean;
   draftWorktree: boolean;
+  /** It may change several repositories: always in worktrees. */
+  draftSeveralRepos: boolean;
   draftHasSideTerminal: boolean;
   starting: boolean;
+  /** The thread has not begun on its machine: nothing takes the pick yet. */
+  modeLocked?: boolean;
   threadId: string | null;
   running: boolean;
   movable: boolean;
@@ -291,8 +309,9 @@ export const ComposerModeControls = memo(function ComposerModeControls({
       {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
         <WorktreeToggle
           projectId={draftProjectId}
-          on={draftWorktree}
+          on={draftWorktree || draftSeveralRepos}
           locked={starting}
+          several={draftSeveralRepos}
           sideTerminal={draftHasSideTerminal}
           onToggle={onDraftWorktreeToggle}
         />
@@ -306,7 +325,7 @@ export const ComposerModeControls = memo(function ComposerModeControls({
         title={`${MODE_HINT[mode]} ${formatShortcut("choose-access")}`}
         aria-keyshortcuts={ariaShortcut("choose-access")}
         className={cn(UNDER_CLASS, "shrink-0")}
-        disabled={fixed}
+        disabled={modeLocked}
         onClick={onToggleMode}
       >
           {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}

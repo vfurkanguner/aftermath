@@ -111,7 +111,7 @@ test("cloud6-night-first-time-move-morning-and-back", async () => {
   await expect(night).toHaveAttribute("data-step", "moving", { timeout: UI_MS });
   await shot(page, "3-moving");
   await expect(night).toHaveAttribute("data-step", "done", { timeout: HOST_MS });
-  await expect(night).toContainText("All 2 threads are working in the cloud.");
+  await expect(night).toContainText("2 threads are working in the cloud.");
   await shot(page, "4-done");
   await night.getByTestId("night-done").click();
   await expect(card).toHaveCount(0);
@@ -165,8 +165,8 @@ test("cloud6-waiting-for-a-place-comes-back-at-once", async () => {
     expect(await waits.count()).toBeGreaterThan(0);
   }).toPass({ timeout: HOST_MS });
   await shot(page, "1-waits");
-  const back = page.getByTestId("thread-move-bring-back").filter({ visible: true });
-  await back.click();
+  await page.getByTestId("thread-runs-there").filter({ visible: true }).click();
+  await page.getByTestId("thread-move-bring-back").click();
   // Here again, and at work, while the other one still works there.
   const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
   await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: 40_000 });

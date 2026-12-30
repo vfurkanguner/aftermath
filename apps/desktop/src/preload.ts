@@ -7,7 +7,11 @@ import {
   BROWSER_CLOSE_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   BROWSER_HIDE_CHANNEL,
+  BROWSER_KEEP_PICKS_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_PICK_CHANNEL,
+  BROWSER_PILL_CHANNEL,
+  BROWSER_REGION_CHANNEL,
   BROWSER_REKEY_CHANNEL,
   BROWSER_REVEAL_DOWNLOAD_CHANNEL,
   BROWSER_SHOW_CHANNEL,
@@ -62,6 +66,7 @@ import {
   WINDOW_SHOWN_CHANNEL,
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
+import { IS_MAC } from "./os.js";
 import type { SpeechVoice } from "./speech-out-wire.js";
 
 /** A link event as the main sends it, re-checked (only the known kinds; a join's token a short plain string). */
@@ -110,11 +115,82 @@ ipcRenderer.on(WINDOW_SHOWN_CHANNEL, (_event: unknown, shown: unknown) => {
   windowShown = shown === true;
 });
 
+/**
+ * What only macOS can do is left out elsewhere, and the page hides what it has no bridge for: System
+ * Settings' panes, the Mail app, Chrome's Keychain-sealed cookies, Apple's speech in and out.
+ */
+const mac = IS_MAC;
+
+/**
+ * Chrome session import (Settings › Browser › Browser sessions): profile and site names only;
+ * cookie values and the Chrome key never reach a renderer.
+ */
+const chromeImport = {
+  status: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_STATUS_CHANNEL),
+  profiles: (): Promise<ChromeProfilesResult> => ipcRenderer.invoke(CHROME_IMPORT_PROFILES_CHANNEL),
+  sites: (profileDir: string): Promise<ChromeSitesResult> => ipcRenderer.invoke(CHROME_IMPORT_SITES_CHANNEL, { profileDir }),
+  run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]): Promise<ChromeImportResult> =>
+    ipcRenderer.invoke(CHROME_IMPORT_RUN_CHANNEL, { profileDir, profileName, sites: sites === null ? null : [...sites], projectIds: [...projectIds] }),
+  remove: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_REMOVE_CHANNEL),
+};
+
+/** Apple's speech, in and out (`mac` only). */
+const speech = {
+  /**
+   * Dictation in the composer: the on-device recogniser, fed the microphone's samples by the
+   * renderer. `prepare` first (it asks macOS for the microphone the first time), then one dictation
+   * at a time by its id; `onDictation` hears this window's dictations only and returns its remover.
+   */
+  dictation: {
+    /** `{ microphone: false }`: the recogniser only, no microphone prompt (Settings' language list). */
+    prepare: (options?: { microphone?: boolean }): Promise<DictationReadiness> =>
+      ipcRenderer.invoke(DICTATION_PREPARE_CHANNEL, { microphone: options?.microphone !== false }),
+    start: (id: string, locale: string, words: readonly string[], engine: "apple" | "whisper"): void =>
+      ipcRenderer.send(DICTATION_START_CHANNEL, { id, locale, words: [...words], engine }),
+    audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
+    stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
+    cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
+    /** System Settings, where macOS keeps the refused permission. */
+    openPrivacySettings: (kind: "microphone" | "speech"): Promise<boolean> => ipcRenderer.invoke(DICTATION_OPEN_PRIVACY_CHANNEL, kind),
+    onEvent: (listener: (event: DictationEvent) => void): (() => void) => {
+      const handler = (_event: unknown, payload: DictationEvent): void => listener(payload);
+      ipcRenderer.on(DICTATION_EVENT_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(DICTATION_EVENT_CHANNEL, handler);
+      };
+    },
+  },
+  /** The Whisper model dictation can run on: its state, and downloading or deleting it. */
+  whisper: {
+    status: (): Promise<WhisperStatus | null> => ipcRenderer.invoke(WHISPER_STATUS_CHANNEL),
+    download: (): void => ipcRenderer.send(WHISPER_DOWNLOAD_CHANNEL),
+    cancel: (): void => ipcRenderer.send(WHISPER_CANCEL_CHANNEL),
+    remove: (): void => ipcRenderer.send(WHISPER_REMOVE_CHANNEL),
+    onStatus: (listener: (status: WhisperStatus) => void): (() => void) => {
+      const handler = (_event: unknown, status: WhisperStatus): void => listener(status);
+      ipcRenderer.on(WHISPER_EVENT_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(WHISPER_EVENT_CHANNEL, handler);
+      };
+    },
+  },
+  /**
+   * Voice mode (UI v3 P8d): a reply read aloud by macOS's own speech. `speak` resolves when the
+   * speech ends (`completed`), is stopped, or cannot run; a new one stops the last.
+   */
+  speechOut: {
+    speak: (id: string, text: string, voice: string): Promise<SpeechOutResult> =>
+      ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text, voice }),
+    voices: (): Promise<SpeechVoice[]> => ipcRenderer.invoke(SPEECH_OUT_VOICES_CHANNEL),
+    stop: (): void => ipcRenderer.send(SPEECH_OUT_STOP_CHANNEL),
+  },
+};
+
 // A separate global so `window.aftermath` keeps exactly `serverUrl` and `token`.
 contextBridge.exposeInMainWorld("aftermathShell", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(PICK_FOLDER_CHANNEL),
   /** Settings → Computer use: System Settings at that privacy pane. */
-  openPrivacyPane: (pane: "screen" | "accessibility"): void => ipcRenderer.send(OPEN_PRIVACY_PANE_CHANNEL, pane),
+  ...(mac ? { openPrivacyPane: (pane: "screen" | "accessibility"): void => ipcRenderer.send(OPEN_PRIVACY_PANE_CHANNEL, pane) } : {}),
   /** The theme's background, so the window (and the next one) opens in it. */
   setWindowBackground: (color: string): void => ipcRenderer.send(WINDOW_BACKGROUND_CHANNEL, color),
   /** Sign-in: opens the server's own `/auth/…` URL in the system browser; `false` when refused. */
@@ -126,9 +202,9 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   /** A host's window: this Mac's own window comes to the front; `addMac` opens "Add another Mac" there. */
   showMainWindow: (addMac: boolean): Promise<boolean> => ipcRenderer.invoke(SHOW_MAIN_WINDOW_CHANNEL, { addMac }),
   /** Opens System Settings › Privacy & Security › Local Network; `false` when refused. */
-  openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL),
+  ...(mac ? { openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL) } : {}),
   /** Opens the Mail app (sign-in, "Check your email"); `false` when refused. */
-  openMailApp: (): Promise<boolean> => ipcRenderer.invoke(OPEN_MAIL_APP_CHANNEL),
+  ...(mac ? { openMailApp: (): Promise<boolean> => ipcRenderer.invoke(OPEN_MAIL_APP_CHANNEL) } : {}),
   /** Calls `listener` with each app menu item that acts in the page (File › Reopen Closed Tab); returns its remover. */
   onMenuCommand: (listener: (command: string) => void): (() => void) => {
     const handler = (_event: unknown, command: unknown): void => {
@@ -201,6 +277,12 @@ contextBridge.exposeInMainWorld("aftermathShell", {
               active,
               cap,
             }),
+          pick: (chatKey: string, tabId: string, on: boolean, says: string | null): void => ipcRenderer.send(BROWSER_PICK_CHANNEL, { chatKey, tabId, on, says }),
+          keepPicks: (chatKey: string, tabId: string, ids: readonly string[], mark: string | null): void =>
+            ipcRenderer.send(BROWSER_KEEP_PICKS_CHANNEL, { chatKey, tabId, ids: [...ids], mark }),
+          region: (chatKey: string, tabId: string, rect: BrowserRect): Promise<string | null> =>
+            ipcRenderer.invoke(BROWSER_REGION_CHANNEL, { chatKey, tabId, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }),
+          pill: (chatKey: string, tabId: string, text: string | null, button: string): void => ipcRenderer.send(BROWSER_PILL_CHANNEL, { chatKey, tabId, text, button }),
           onEvent: (listener: (event: BrowserEvent) => void): (() => void) => {
             const handler = (_event: unknown, payload: BrowserEvent): void => listener(payload);
             ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);
@@ -209,18 +291,7 @@ contextBridge.exposeInMainWorld("aftermathShell", {
             };
           },
         },
-        /**
-         * Chrome session import (Settings › Browser › Browser sessions): profile and site names only;
-         * cookie values and the Chrome key never reach a renderer.
-         */
-        chromeImport: {
-          status: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_STATUS_CHANNEL),
-          profiles: (): Promise<ChromeProfilesResult> => ipcRenderer.invoke(CHROME_IMPORT_PROFILES_CHANNEL),
-          sites: (profileDir: string): Promise<ChromeSitesResult> => ipcRenderer.invoke(CHROME_IMPORT_SITES_CHANNEL, { profileDir }),
-          run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]): Promise<ChromeImportResult> =>
-            ipcRenderer.invoke(CHROME_IMPORT_RUN_CHANNEL, { profileDir, profileName, sites: sites === null ? null : [...sites], projectIds: [...projectIds] }),
-          remove: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_REMOVE_CHANNEL),
-        },
+        ...(mac ? { chromeImport } : {}),
       }
     : {}),
   ...(remote !== undefined
@@ -254,52 +325,5 @@ contextBridge.exposeInMainWorld("aftermathShell", {
         },
       }
     : {}),
-  /**
-   * Dictation in the composer: the on-device recogniser, fed the microphone's samples by the
-   * renderer. `prepare` first (it asks macOS for the microphone the first time), then one dictation
-   * at a time by its id; `onDictation` hears this window's dictations only and returns its remover.
-   */
-  dictation: {
-    /** `{ microphone: false }`: the recogniser only, no microphone prompt (Settings' language list). */
-    prepare: (options?: { microphone?: boolean }): Promise<DictationReadiness> =>
-      ipcRenderer.invoke(DICTATION_PREPARE_CHANNEL, { microphone: options?.microphone !== false }),
-    start: (id: string, locale: string, words: readonly string[], engine: "apple" | "whisper"): void =>
-      ipcRenderer.send(DICTATION_START_CHANNEL, { id, locale, words: [...words], engine }),
-    audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
-    stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
-    cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
-    /** System Settings, where macOS keeps the refused permission. */
-    openPrivacySettings: (kind: "microphone" | "speech"): Promise<boolean> => ipcRenderer.invoke(DICTATION_OPEN_PRIVACY_CHANNEL, kind),
-    onEvent: (listener: (event: DictationEvent) => void): (() => void) => {
-      const handler = (_event: unknown, payload: DictationEvent): void => listener(payload);
-      ipcRenderer.on(DICTATION_EVENT_CHANNEL, handler);
-      return () => {
-        ipcRenderer.removeListener(DICTATION_EVENT_CHANNEL, handler);
-      };
-    },
-  },
-  /** The Whisper model dictation can run on: its state, and downloading or deleting it. */
-  whisper: {
-    status: (): Promise<WhisperStatus | null> => ipcRenderer.invoke(WHISPER_STATUS_CHANNEL),
-    download: (): void => ipcRenderer.send(WHISPER_DOWNLOAD_CHANNEL),
-    cancel: (): void => ipcRenderer.send(WHISPER_CANCEL_CHANNEL),
-    remove: (): void => ipcRenderer.send(WHISPER_REMOVE_CHANNEL),
-    onStatus: (listener: (status: WhisperStatus) => void): (() => void) => {
-      const handler = (_event: unknown, status: WhisperStatus): void => listener(status);
-      ipcRenderer.on(WHISPER_EVENT_CHANNEL, handler);
-      return () => {
-        ipcRenderer.removeListener(WHISPER_EVENT_CHANNEL, handler);
-      };
-    },
-  },
-  /**
-   * Voice mode (UI v3 P8d): a reply read aloud by macOS's own speech. `speak` resolves when the
-   * speech ends (`completed`), is stopped, or cannot run; a new one stops the last.
-   */
-  speechOut: {
-    speak: (id: string, text: string, voice: string): Promise<SpeechOutResult> =>
-      ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text, voice }),
-    voices: (): Promise<SpeechVoice[]> => ipcRenderer.invoke(SPEECH_OUT_VOICES_CHANNEL),
-    stop: (): void => ipcRenderer.send(SPEECH_OUT_STOP_CHANNEL),
-  },
+  ...(mac ? speech : {}),
 });

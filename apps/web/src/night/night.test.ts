@@ -39,6 +39,7 @@ describe("which threads can go", () => {
   test("a board card's thread and an agent only this Mac has stay", () => {
     expect(staysBecause(t({}), "Claude")).toBeNull();
     expect(staysBecause(t({ card: {} as never }), "Claude")).toContain("board");
+    expect(staysBecause(t({ repos: [{ id: "a", name: "a" }] }), "Claude")).toBe("Stays here. It works in several repositories");
     expect(staysBecause(t({ agent: "muse" as never }), "Muse")).toBe("Stays here. Muse works only on this Mac");
   });
 });

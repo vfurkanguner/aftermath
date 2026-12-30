@@ -2,9 +2,12 @@ import { ArtifactCard } from "./artifact-card";
 import { DesignBuildCard } from "./design-build-card";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { PickChanges, SentPicks } from "@/picks/picks-view";
+import { SentLineComments } from "@/comments/composer-comments";
+import { commentsProgress } from "@/comments/sent-comments";
+import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, lineCommentsOf, pagePicksOf, parseCommand, PLAN_TOOL, pullFixWord, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
@@ -31,34 +34,38 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { cn } from "@/lib/utils";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
-import { CodeRunThreadContext, ReaderJumpContext, SourceNumbersContext, sourceKey } from "@/markdown/contexts";
+import { CodeRunThreadContext, PageThereContext, ReaderJumpContext, SourceNumbersContext, sourceKey } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
 import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
+import { PageCard } from "./page-card";
+import { inPageCard, pageOfTurn } from "./page-of-turn";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
 import { activityLine } from "./step-line";
-import { StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { PlainSteps, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
 import { spentTime, stringField, type ToolPart, workedText } from "./steps";
 import { subagentTitle, type SubagentSegment } from "./sub-threads";
 import { SubThreads } from "./sub-threads-card";
 import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
+import { usePageThere } from "@/side/browser/browser-store";
 import { ArrivalsContext, useArrival, useArrivals } from "@/motion/arrivals";
 import { isConsultPart } from "./consult";
 import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
 import { PeerAskedNotes } from "./peer-asked";
 import { doneOf, TaskCard, TaskProgress } from "./task-card";
 import { segmentsByTask, turnTasks } from "./task-work";
-import { Fold, StepsCard } from "./turn-steps";
-import { WorkCounts } from "./work-counts";
+import { Fold, StepsBox } from "./turn-steps";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
+import { AnsweredInSlack, SourceCard, useSource } from "@/automations/source-card";
+import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
-import { NextSteps } from "./next-steps";
-import { MessageActions, TurnActions, UserActions } from "./turn-actions";
+import { LastTurnPulls } from "@/repos/thread-pulls";
+import { MessageActions, TurnFoot, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
 import { useAfterEdit, useEdit } from "./turn-editing";
 import { turnEndMarker } from "./turn-end";
@@ -190,14 +197,15 @@ function ReasoningRow() {
 function ReasoningPart({ id, text, streaming, scopeId, turnOpen }: { id: string; text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
   // so a block that streamed live collapses once, and a historical one starts closed.
-  const [openAtMount] = useState(streaming);
+  const plain = useContext(PlainSteps);
+  const [openAtMount] = useState(streaming && !plain);
   const row = useRef<HTMLDivElement>(null);
   useArrival(id, row);
   return (
     <div ref={row} data-rail="quiet" data-testid="reasoning">
       <Reasoning isStreaming={streaming} defaultOpen={openAtMount} className="flex flex-col">
         <ReasoningRow />
-        <ReasoningContent scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
+        <ReasoningContent className={plain ? "px-4 pb-3" : undefined} scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
           {text}
         </ReasoningContent>
       </Reasoning>
@@ -230,6 +238,7 @@ const Part = memo(function Part({
   // Paths in the text are read from this chat's checkout. One object per thread: a new one every
   // render would re-render every consumer below on each streamed delta.
   const pathScope = useMemo(() => ({ projectId: null, threadId }), [threadId]);
+  const pageThere = usePageThere(threadId);
   switch (part.kind) {
     case "text":
       return (
@@ -237,6 +246,7 @@ const Part = memo(function Part({
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
           <CodeRunThreadContext.Provider value={threadId}>
           <PathScopeContext.Provider value={pathScope}>
+          <PageThereContext.Provider value={pageThere}>
           <RichMarkdown
             text={part.text}
             scopeId={`${turnId}-${part.partId}`}
@@ -246,6 +256,7 @@ const Part = memo(function Part({
             components={agentImages}
             extraRemarkPlugins={agentTextExtraRemarkPlugins}
           />
+          </PageThereContext.Provider>
           </PathScopeContext.Provider>
           </CodeRunThreadContext.Provider>
           <AgentMediaStrip text={part.text} />
@@ -259,8 +270,8 @@ const Part = memo(function Part({
       return (
         <>
           {isConsultPart(part) ? <ConsultRow part={part} turnOpen={turnOpen} /> : <ToolRow part={part} turnOpen={turnOpen} />}
-          {/* A page the agent wrote or published: behind the fold only its row stays, the Render or card moves beside the answer. */}
-          {turnOpen || part.parent !== undefined ? (
+          {/* A page the agent wrote or published: behind the live line or the fold only its row stays, its Render or card stands in the turn. */}
+          {part.parent !== undefined ? (
             <>
               <HtmlFileRender threadId={threadId} part={part} />
               <ArtifactCard threadId={threadId} part={part} />
@@ -439,6 +450,8 @@ function SubagentReport({ turn, segment: { part } }: { turn: TurnView; segment: 
 }
 
 /** A level of the turn: parts, folded commands, and a subagent's own subagents with their steps inside. */
+const isConsult = (s: PartSegment): boolean => s.kind === "part" && isConsultPart(s.part);
+
 /** Questions to other agents asked one after another, before anything else was done, are drawn as one. */
 const consultRuns = (list: readonly PartSegment[]): readonly (PartSegment | { kind: "consults"; parts: ToolPart[] })[] => {
   const out: (PartSegment | { kind: "consults"; parts: ToolPart[] })[] = [];
@@ -587,7 +600,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const rowIds = useMemo(() => turn.parts.flatMap((p) => (p === live ? [] : p.kind === "tool" ? [p.toolCallId] : p.kind === "reasoning" ? [p.partId] : [])), [turn.parts, live]);
   const arrived = useArrivals(running, rowIds);
   const doing = activityLine(turn.parts);
+  const onComments = useMemo(() => (running ? commentsProgress(turn) : null), [running, turn]);
   const waiting = awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined;
+  const page = useMemo(() => pageOfTurn(turn.parts, running), [turn.parts, running]);
   const byTask = useMemo(() => (plan === null ? null : segmentsByTask(segments, plan)), [segments, plan]);
   const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   /**
@@ -595,6 +610,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    * turn's work folds away above it.
    */
   const renderBody = (): ReactNode[] => {
+    // A key of its own while it runs: the card stands elsewhere then, and one that moved would move an app's view.
+    const pageCard = page === null ? null : <PageCard key={running ? `page-card:live:${page.at}` : "page-card"} threadId={threadId} page={page} running={running} />;
     if (!running) {
       const { work: all, threads, shown, answered, pages, artifacts } = splitTurn(segments);
       const tasks = plan === null ? null : segmentsByTask(all, plan);
@@ -605,8 +622,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       const open = all.length > 0 && !explained && (turn.state !== "completed" || !answered);
       return [
         all.length === 0 ? null : (
-          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? <WorkCounts segments={all} /> : <TasksDone tasks={plan.tasks} />}>
-            {renderSegments(work)}
+          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? undefined : <TasksDone tasks={plan.tasks} />}>
+            {work.length === 0 ? null : <StepsBox>{renderSegments(work)}</StepsBox>}
             {plan === null || tasks === null ? null : (
               <TaskCard id={turn.turnId} tasks={plan.tasks} stepsOf={tasks.of} turn={turn.state === "completed" ? "over" : "stopped"}>
                 {renderSegments}
@@ -616,6 +633,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ),
         <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
         ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
+        pageCard,
         ...artifacts.map((p) => <ArtifactCard key={`artifact:${p.toolCallId}`} threadId={threadId} part={p} />),
         ...(renderSegments(shown) as ReactNode[]),
         // Threads of their own work on after the turn: they follow what it said about them.
@@ -624,46 +642,53 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       ];
     }
     const out: ReactNode[] = [];
-    let run: PartSegment[] = [];
     let started: SubagentSegment[] = [];
     const flushThreads = (): void => {
       if (started.length === 0) return;
       out.push(<SubThreads key={`threads:${started[0]!.part.toolCallId}`} threadId={threadId} turn={turn} subagents={started} children={false} />);
       started = [];
     };
-    const flush = (): void => {
-      if (run.length === 0) return;
-      const list = run;
-      const id = `${turn.turnId}:${list[0]!.index}`;
-      out.push(
-        plan === null ? (
-          <StepsCard key={`steps:${id}`} id={id} segments={list}>
-            {renderSegments}
-          </StepsCard>
-        ) : (
-          // The agent's own list is on show below; the steps behind it stay one click away.
-          <Fold key={`steps:${id}`} id={id} label={`${list.length} ${list.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far" end={<WorkCounts segments={list} />}>
-            {renderSegments(list)}
-          </Fold>
-        ),
-      );
-      run = [];
+    let said: PartSegment[] = [];
+    const flushSaid = (): void => {
+      if (said.length === 0) return;
+      out.push(...(renderSegments(said) as ReactNode[]));
+      said = [];
     };
+    // Pages and artifacts stay on show where they were made: only their rows are behind the live line.
+    const kept = splitTurn(segments);
+    const keepOnShow = (s: PartSegment): void => {
+      const calls = s.kind === "batch" ? s.parts : s.kind === "part" && s.part.kind === "tool" ? [s.part] : [];
+      if (calls.some((p) => kept.pages.includes(p) || kept.artifacts.includes(p))) {
+        flushSaid();
+        flushThreads();
+      }
+      // Keys of their own while it runs: a finished turn draws them over an app's view, which must not move.
+      for (const p of calls) {
+        if (kept.pages.includes(p)) out.push(<HtmlFileRender key={`page:live:${p.toolCallId}`} threadId={threadId} part={p} />);
+        if (kept.artifacts.includes(p)) out.push(<ArtifactCard key={`artifact:live:${p.toolCallId}`} threadId={threadId} part={p} />);
+      }
+    };
+    /** The agent's list has the live line's place: what is not under a task is one click away over it. */
+    const pushCard = (): void => {
+      if (onTask) stepsAt = out.length;
+      out.push(card);
+    };
+    let stepsAt = 0;
     const card =
       plan === null || byTask === null ? null : (
         <TaskCard
           key="tasks"
           id={turn.turnId}
           tasks={plan.tasks}
-          stepsOf={byTask.of}
+          stepsOf={new Map([...byTask.of].map(([key, list]) => [key, list.filter((s) => !isConsult(s))]))}
           turn={awaitingApproval ? "waiting" : "running"}
           live={
             onTask
               ? {
                   turnId: turn.turnId,
                   startedAt: isRemoteWindow() ? undefined : turn.startedAt,
-                  activity: waiting ?? [doing.label, doing.detail].filter(Boolean).join(" "),
-                  doing: turn.parts.some((p) => p.kind === "tool" && p.output === null) ? undefined : doing.label,
+                  activity: waiting ?? doing.label,
+                  doing: doing.label,
                   onStop: () => void interrupt(threadId),
                 }
               : undefined
@@ -675,39 +700,75 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     // Every task done: what the agent says next follows the card.
     const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((_, i) => plan.wrote(i)) : null;
     let drawn = card === null;
-    for (const s of byTask?.rest ?? segments) {
+    let pageDrawn = pageCard === null;
+    const rest = new Set(byTask?.rest ?? segments);
+    const underTask = new Set([...(byTask?.of.values() ?? [])].flat());
+    for (const s of segments) {
+      if (underTask.has(s) && !isConsult(s)) {
+        if (said.length > 0 && isConsult(said.at(-1)!)) flushSaid();
+        keepOnShow(s);
+        continue;
+      }
+      // A write of the list itself: the card shows it.
+      if (!rest.has(s) && !underTask.has(s)) continue;
       if (!drawn && closed !== null && s.index > closed) {
-        flush();
+        flushSaid();
         flushThreads();
-        out.push(card);
+        pushCard();
         drawn = true;
       }
       // An open request is drawn above the composer, not here: it never breaks a run of steps.
       if (s.kind === "part" && s.part.kind === "approval" && s.part.decision === null) continue;
+      // The page's card stands where the first one opened, and speaks for what the agent does there.
+      if (page !== null && s.kind === "part" && s.index >= page.at && inPageCard(s.part, page)) {
+        if (!pageDrawn) {
+          flushSaid();
+          flushThreads();
+          out.push(pageCard);
+          pageDrawn = true;
+        }
+        continue;
+      }
       if (s.kind === "subagent") {
-        flush();
+        flushSaid();
         started.push(s);
         continue;
       }
-      flushThreads();
-      if (roleOf(s) === "work") run.push(s);
-      else {
-        flush();
-        out.push(...(renderSegments([s]) as ReactNode[]));
+      // Two agents talking stay in view; every other call is behind the live line.
+      if (roleOf(s) === "work" && !isConsult(s)) {
+        // Questions with work between them were not asked at once.
+        if (said.length > 0 && isConsult(said.at(-1)!)) flushSaid();
+        liveSteps.push(s);
+        keepOnShow(s);
+      } else {
+        flushThreads();
+        said.push(s);
       }
     }
-    flush();
+    flushSaid();
     flushThreads();
+    // Opened as part of a task, whose steps are in the task's card.
+    if (!pageDrawn) out.push(pageCard);
     // The keys keep their order once the turn ends: a row that jumps ahead makes React move an app's
     // view (mcp-app-view.tsx), and a moved iframe loads again, empty.
     out.push(<SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
-    if (!drawn) out.push(card);
+    if (!drawn) pushCard();
+    if (onTask && liveSteps.length > 0) {
+      out.splice(
+        stepsAt,
+        0,
+        <Fold key="steps" id={`${turn.turnId}:live`} label={`${liveSteps.length} ${liveSteps.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far">
+          <StepsBox live>{renderSegments(liveSteps)}</StepsBox>
+        </Fold>,
+      );
+    }
     return out;
   };
   const sources = useMemo(() => (running ? [] : turnSources(turn.parts)), [running, turn.parts]);
   const sourceNumbers = useMemo(() => (sources.length === 0 ? null : new Map(sources.map((s, i) => [sourceKey(s.url), i + 1]))), [sources]);
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
   const marker = useMemo(() => turnEndMarker(turn, agentLabel), [turn, agentLabel]);
+  const source = useSource(threadId, turn.turnId);
   useEffect(() => {
     schedulePreloadHighlighter();
   }, []);
@@ -722,7 +783,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const note = useMemo(() => designNoteOf(turn.userText), [turn.userText]);
   // A design handed to the agent: its card, over the owner's own note.
   const build = useMemo(() => designBuildOf(turn.userText), [turn.userText]);
-  const { quote, text: userText } = useMemo(() => splitQuote(build?.note ?? note?.text ?? turn.userText), [build, note, turn.userText]);
+  // What was selected on a page, with its pictures (not shown again with the files).
+  const picked = useMemo(() => pagePicksOf(turn.userText), [turn.userText]);
+  const pictures = useMemo(() => new Set(picked?.picks.map((p) => (p.image ?? 0) - 1)), [picked]);
+  // Comments on changed lines, over what the owner said with them.
+  const commented = useMemo(() => lineCommentsOf(turn.userText), [turn.userText]);
+  /** "Fix it" on a pull request: the message itself is for the agent. */
+  const fix = useMemo(() => pullFixWord(turn.userText), [turn.userText]);
+  const { quote, text: userText } = useMemo(() => splitQuote(fix ?? build?.note ?? note?.text ?? commented?.text ?? picked?.text ?? turn.userText), [fix, build, note, commented, picked, turn.userText]);
   const userCommand = useMemo(() => {
     const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
@@ -731,6 +799,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     () => splitTags(userCommand === null ? userText : userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
     [userText, tags, userCommand],
   );
+  /** What a running turn did, outside its tasks: behind its live line. Filled as the body is drawn. */
+  const liveSteps: PartSegment[] = [];
+  const body = renderBody();
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
       {turn.switched === undefined ? null : <AgentSwitchedLine threadId={threadId} switched={turn.switched} />}
@@ -743,14 +814,16 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           <span className="truncate">{note.label}</span>
         </span>
       )}
+      {source === undefined || edit !== null ? null : <SourceCard source={source} />}
       {/* A soft fill, 14 px round, at most 72 % of the column. */}
-      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
+      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", (edit !== null || source !== undefined) && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
           {build === null ? null : <DesignBuildCard threadId={threadId} build={build} />}
-          {turn.userAttachments.length > 0 ? (
+          {picked === null ? null : <SentPicks picks={picked.picks} attachments={turn.userAttachments} />}
+          {turn.userAttachments.length > pictures.size ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
               {turn.userAttachments.map((a, i) =>
-                a.kind === "image" || a.kind === "video" ? (
+                pictures.has(i) ? null : a.kind === "image" || a.kind === "video" ? (
                   <div key={a.id} className="relative min-w-0">
                     <UserAttachment attachment={a} />
                     <AttachmentTag tag={tags[i] ?? ""} className="pointer-events-none absolute left-1.5 top-1.5" />
@@ -761,6 +834,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               )}
             </div>
           ) : null}
+          {commented === null ? null : <SentLineComments threadId={threadId} comments={commented.comments} />}
           {quote === null ? null : (
             <span data-testid="message-quote" className="flex items-start gap-2 text-ui-base text-text-muted" title={quote}>
               <Icon name="reply" size="sm" aria-hidden className="mt-0.5" />
@@ -789,6 +863,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         <UserActions threadId={threadId} turn={turn} />
       </Message>
       <FromParent threadId={threadId} turnId={turn.turnId} />
+      <FromOutside turnId={turn.turnId} />
       </div>
       <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
       <SourceNumbersContext.Provider value={sourceNumbers}>
@@ -801,21 +876,24 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full gap-4 overflow-visible">
             <TurnAgentContext.Provider value={agent}>
-              <ArrivalsContext.Provider value={arrived}>{renderBody()}</ArrivalsContext.Provider>
+              <ArrivalsContext.Provider value={arrived}>{body}</ArrivalsContext.Provider>
             </TurnAgentContext.Provider>
             {running && !onTask ? (
               <TurnRunning
                 turnId={turn.turnId}
                 agent={agent}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
-                label={helpers ?? doing.label}
-                detail={helpers === null ? doing.detail : undefined}
+                label={helpers ?? (onComments === null ? doing.label : `Working on your comments, ${onComments.done} of ${onComments.of} done`)}
+                steps={liveSteps.length === 0 ? null : <ArrivalsContext.Provider value={arrived}><StepsBox live>{renderSegments(liveSteps)}</StepsBox></ArrivalsContext.Provider>}
                 onStop={() => void interrupt(threadId)}
                 waiting={waiting}
               />
             ) : null}
-            {running ? null : <TurnActions threadId={threadId} turn={turn} />}
-            {running ? null : <NextSteps threadId={threadId} turn={turn} />}
+            {picked === null ? null : <PickChanges turnId={turn.turnId} text={turn.userText} running={running} agent={agentLabel} />}
+            {running ? null : <OutsideHasAnswer turnId={turn.turnId} />}
+            {running ? null : <AnsweredInSlack source={source} />}
+            <LastTurnPulls threadId={threadId} turnId={turn.turnId} startedAt={turn.startedAt} />
+            {running ? null : <TurnFoot threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>

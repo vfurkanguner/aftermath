@@ -5,11 +5,12 @@ import { outsideScratchRoot } from "./outside-scratch";
 
 /*
  * The live spec's HOME. The packaged app always runs with `HOME=<root>/home`; the paid Claude
- * runs need the owner's own CLI login, so that home holds two SYMLINKS to the owner's
- * `~/.claude` and `~/.claude.json`, the way a terminal sees them.
+ * runs need the owner's own CLI login, so that home holds SYMLINKS to the owner's
+ * `~/.claude`, `~/.claude.json` and `~/Library/Keychains` (on macOS the login itself is a keychain
+ * item, and the keychain is looked up below `$HOME`), the way a terminal sees them.
  *
  * This file only creates and removes the links. It never reads, copies, opens, stats through or
- * lists either target: `symlinkSync` writes the link text without looking at what it names, and
+ * lists any target: `symlinkSync` writes the link text without looking at what it names, and
  * the cleanup unlinks the links themselves (`lstat`, never `stat`) before removing the temp root.
  * Aftermath's own code never reads them either; only the SDK's `claude` does, as in a terminal.
  *
@@ -32,7 +33,7 @@ export const LIVE_HOMES_ROOT = outsideScratchRoot("live-homes");
 export const LIVE_SANDBOX_TEMP_ROOTS = [tmpdir(), "/private/tmp"] as const;
 
 /** What the links are called inside the temp home, and so inside the owner's real home. */
-export const LIVE_LINKED_NAMES = [".claude", ".claude.json"] as const;
+export const LIVE_LINKED_NAMES = [".claude", ".claude.json", "Library/Keychains"] as const;
 /** The never-logged-in second account's config dir, relative to the live root. */
 export const LIVE_SECOND_ACCOUNT_REL = "accounts/second";
 
@@ -93,11 +94,11 @@ export function makeLiveHome(source: string = homedir(), opts: { extraAccountDir
       }
     }
     // Node's recursive rm never follows a symlink: links an account dir holds go, their targets stay.
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 14, retryDelay: 100 });
   };
   try {
     assertOutsideTempAndHome(root);
-    mkdirSync(home, { recursive: true });
+    mkdirSync(join(home, "Library"), { recursive: true });
     for (const name of LIVE_LINKED_NAMES) symlinkSync(join(source, name), join(home, name));
     let secondAccountDir: string | undefined;
     if (opts.extraAccountDir === true) {

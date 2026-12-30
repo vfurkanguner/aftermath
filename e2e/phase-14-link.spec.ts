@@ -717,6 +717,7 @@ test("link-owner-does-everything", async () => {
   expect(cardOnA.card.column).not.toBe("todo");
   await expect(r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
+  await expect(r.a.page.getByTestId("turn-steps-toggle").first(), "the thread is loaded").toBeVisible({ timeout: UI_MS });
   await openEndedSteps(r.a.page);
   await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");
@@ -2022,6 +2023,68 @@ test("link-device-through-proxy", async () => {
   s.close();
   evidence(t, { deviceSocketPaths: [...new Set(deviceUrls)], framesOnWindowSocket: Math.max(...sockets.map((x) => x.frames)), capStatuses: statuses, afterOneClosed: again.status, cap: PROXY_DEVICE_SOCKETS_MAX });
 });
+
+/** How long the link stays down once B has noticed: inside the proxy's wait for a device stream, and past it. */
+for (const [name, downMs] of [["short", 4_000], ["long", 15_000]] as const) {
+  test(`link-device-survives-${name}-drop`, async () => {
+    test.setTimeout(180_000);
+    const t = `link-device-survives-${name}-drop`;
+    const devices = standInDevices(1);
+    scratch.push(devices.dir);
+    const r = await rig({}, { aEnv: devices.env });
+    const { remote } = await connect(r);
+    await expectOnline(r, remote);
+    const streams: { at: number; frames: number }[] = [];
+    remote.on("websocket", (ws) => {
+      if (!new URL(ws.url()).pathname.endsWith(DEVICE_ROUTE)) return;
+      const entry = { at: Date.now(), frames: 0 };
+      streams.push(entry);
+      ws.on("framereceived", () => {
+        entry.frames += 1;
+      });
+    });
+    const s = await proxySession(r, remote);
+    const thread = okValue<{ id: string }>(await s.call("CreateThread", { projectId: r.alpha.id, agent: "claude", model: "haiku", permissionMode: "auto", title: STAND_IN_CHAT }), "CreateThread");
+    s.close();
+    await remote.getByTestId("thread-row").filter({ hasText: STAND_IN_CHAT }).first().click();
+    await expect(remote.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+    await openColumn(remote);
+    const kind = remote.locator('[data-testid="side-kind-card"][data-kind="device"]');
+    if ((await kind.count()) === 0) await remote.getByTestId("side-new-tab").click();
+    await kind.click();
+    const tab = remote.getByTestId("device-tab");
+    await remote.locator(`[data-testid="device-row"][data-id="${devices.udids[0]}"]`).click();
+    await expect(tab).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+    await expect.poll(() => streams.some((x) => x.frames > 0), { timeout: UI_MS }).toBe(true);
+
+    // Every state the tab shows from here on.
+    await tab.evaluate((el) => {
+      const seen = [el.getAttribute("data-state")];
+      (globalThis as unknown as { __tabStates: (string | null)[] }).__tabStates = seen;
+      new MutationObserver(() => seen.push(document.querySelector('[data-testid="device-tab"]')?.getAttribute("data-state") ?? null)).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
+    });
+    const pid = await serverPidOf(r.a);
+    process.kill(pid, "SIGSTOP");
+    try {
+      await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "reconnecting", { timeout: LINK_DEAD_AFTER_MS + UI_SLACK_MS });
+      await sleep(downMs);
+      await screenshot(remote, t, "down");
+    } finally {
+      process.kill(pid, "SIGCONT");
+    }
+    const backAt = Date.now();
+    await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+    const picture = await expect
+      .poll(() => streams.some((x) => x.frames > 0 && x !== streams[0]), { timeout: LINK_MS })
+      .toBe(true)
+      .then(() => true, () => false);
+    const states = await remote.evaluate(() => (globalThis as unknown as { __tabStates: (string | null)[] }).__tabStates.filter((x, i, all) => x !== all[i - 1]));
+    evidence(t, { downMs, states, picture, pictureAfterMs: picture ? Date.now() - backAt : null, streams: streams.map((x) => ({ afterThawMs: x.at - backAt, frames: x.frames })) });
+    await screenshot(remote, t, "back");
+    expect(picture, `the picture came back (tab: ${states.join(" > ")})`).toBe(true);
+    await expect(tab).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  });
+}
 
 test("link-test-report-viewer", async () => {
   const t = "link-test-report-viewer";

@@ -857,9 +857,9 @@ test.describe("device service", () => {
     // resolution has reported. A boot resolution that overran its deadline (a loaded machine) is
     // no answer, and the server resolves again on the next git call (git/binary.ts), so exactly
     // that case is asked once more; anything else fails here.
-    await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
+    await until(() => GIT_RESOLVED.test(app!.bootLog()), GIT_RESOLVE_MS, "the server's git resolution");
     let added = await rpc.call("AddProject", { path: repo }, 30_000);
-    if (!added.ok && added.tag === "NotGitRepo" && GIT_RESOLVE_FAILED.test(app.output())) {
+    if (!added.ok && added.tag === "NotGitRepo" && GIT_RESOLVE_FAILED.test(app.bootLog())) {
       gitRetried = true;
       added = await rpc.call("AddProject", { path: repo }, 30_000);
     }

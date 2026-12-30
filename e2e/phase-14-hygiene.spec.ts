@@ -81,8 +81,8 @@ const PAIR_PATH = "/pair";
 const NONCE_HEADER = /^aftermath-nonce:\s*(\S+)\s*$/im;
 /** ed25519 pkcs8 DER ends in the 32-byte private seed. */
 const ED25519_SEED_BYTES = 32;
-/** A positive control: a line every instance's main prints (`apps/desktop/src/main.ts`). */
-const CONTROL_LINE = "server ready on port";
+/** A positive control: a line every instance's server writes to its log as it starts. */
+const CONTROL_LINE = "[server] agent claude";
 /** The capture browser's executable (`helpers/auth-browser`: Playwright's headless shell). */
 const CAPTURE_BROWSER_BINARY = "chrome-headless-shell";
 
@@ -301,15 +301,16 @@ type Census = {
 };
 
 /**
- * `onlyOwnGuards`: count only guards in `pids` (a hard kill of A leaves B's and C's discovery browse
- * guards of the same type running, rightly; A's own guard is in A's tree).
+ * `onlyOwnGuards`: count only the guards and `dns-sd` in `pids`. A hard kill of A leaves B's and C's
+ * running, rightly: their discovery browse, and their own adverts of the same type (signing in turns
+ * remote access on). A's own are in A's tree; a guard left with no parent is a leak whoever started it.
  */
 const census = (o: { pids: number[]; lanPort: number; serverPorts: number[]; type: string; roots: string[]; onlyOwnGuards?: boolean }): Census => ({
   pidsAlive: o.pids.filter(alive),
   lanSockets: tcpOn(o.lanPort, o.pids),
   serverPortSockets: o.serverPorts.flatMap((p) => tcpOn(p, o.pids)),
-  dnsSd: dnsSdProcessesFor(o.type),
-  guards: guardPidsFor(o.type).filter((p) => o.onlyOwnGuards !== true || o.pids.includes(p)),
+  dnsSd: dnsSdProcessesFor(o.type).filter((line) => o.onlyOwnGuards !== true || o.pids.includes(Number.parseInt(line, 10))),
+  guards: guardPidsFor(o.type).filter((p) => o.onlyOwnGuards !== true || o.pids.includes(p) || psAll().some((r) => r.pid === p && r.ppid === 1)),
   namedProcesses: processesNaming(o.roots),
 });
 
@@ -389,6 +390,8 @@ test("hygiene-secret-scan", async () => {
   // data dir's database (A's host id: A's `remote_host`, B's and C's `paired_hosts`; review M5).
   for (const inst of [r.a, r.b, r.c]) {
     expect(scanForSecrets(inst, [CONTROL_LINE])).toContain("output");
+    // The raw output is scanned on its own too: the log file is redacted, the pipes are not.
+    expect(inst.output(), `${inst.name}'s raw output is read`).toContain("[remote] ");
     expect(scanForSecrets(inst, [r.host.hostId]).filter((h) => h.startsWith(`data:${DB_FILE}`)), `${inst.name}'s database is scanned`).not.toEqual([]);
   }
 

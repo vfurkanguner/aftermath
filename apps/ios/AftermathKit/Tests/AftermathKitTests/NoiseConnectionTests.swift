@@ -315,19 +315,19 @@ final class RpcOnceNoiseTests: XCTestCase {
         let key = SoftDeviceKey()
 
         // Before registering: the host's iPhone transition (signed plaintext).
-        _ = await RpcOnce.send(host: host, key: key, threadId: "t", requestId: "r", decision: .approve, post: RpcOnce.post(for: host, noise: noise, plain: plain))
+        _ = await RpcOnce.send(host: host, key: key, call: .respond(threadId: "t", requestId: "r", decision: .approve), post: RpcOnce.post(for: host, noise: noise, plain: plain))
         XCTAssertEqual(used.value, ["plain"])
 
         // Registered: Noise.
         host.hostNoisePub = Base64URL.encode(X25519Private().publicKey.rawRepresentation)
         _ = try statics.noiseStatic(hostId: "h")
-        let answered = await RpcOnce.send(host: host, key: key, threadId: "t", requestId: "r", decision: .approve, post: RpcOnce.post(for: host, noise: noise, plain: plain))
+        let answered = await RpcOnce.send(host: host, key: key, call: .respond(threadId: "t", requestId: "r", decision: .approve), post: RpcOnce.post(for: host, noise: noise, plain: plain))
         XCTAssertEqual(answered, .answered)
         XCTAssertEqual(used.value, ["plain", "noise"])
 
         // Registered but the static is gone: never plaintext.
         statics.forgetNoiseStatic(hostId: "h")
-        let lost = await RpcOnce.send(host: host, key: key, threadId: "t", requestId: "r", decision: .approve, post: RpcOnce.post(for: host, noise: noise, plain: plain))
+        let lost = await RpcOnce.send(host: host, key: key, call: .respond(threadId: "t", requestId: "r", decision: .approve), post: RpcOnce.post(for: host, noise: noise, plain: plain))
         XCTAssertEqual(lost, .unreachable)
         XCTAssertEqual(used.value, ["plain", "noise"])
     }

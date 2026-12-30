@@ -3,6 +3,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 import { AccessRemoved, DbError, NotFound } from "./errors.js";
 import type { AftermathRpcs } from "./rpc.js";
 import { PROJECT_PERMISSIONS } from "./team-permissions.js";
+import { ThreadMoveRefused } from "./thread-move.js";
 
 export { AccessRemoved } from "./errors.js";
 
@@ -153,7 +154,7 @@ export const FoundRepo = Schema.Struct({
 export type FoundRepo = typeof FoundRepo.Type;
 
 /**
- * Why `CloneRepo` cloned nothing: `invalid` (not a GitHub repository: `owner/repo` or its URL),
+ * Why `CloneRepo` cloned nothing: `invalid` (not a repository: `owner/repo` on GitHub, or an https or ssh address),
  * `exists` (a folder of that name is already in the code folder), `failed` (git could not clone it:
  * no such repository, no access, no network).
  */
@@ -161,6 +162,26 @@ export const CLONE_FAILURES = ["invalid", "exists", "failed"] as const;
 export class CloneFailed extends Schema.TaggedError<CloneFailed>()("CloneFailed", {
   reason: Schema.Literals(CLONE_FAILURES),
 }) {}
+
+/** The most repositories `ListGithubRepos` answers with (the most recently pushed first). */
+export const GITHUB_REPOS_MAX = 1000;
+
+/** A GitHub repository the owner's `gh` account can clone. */
+export const GithubRepo = Schema.Struct({
+  /** `owner/repo`: what `CloneRepo` takes. */
+  name: Schema.String,
+  private: Schema.Boolean,
+  /** ISO time of the last push; null when nothing was pushed. */
+  pushedAt: Schema.NullOr(Schema.String),
+});
+export type GithubRepo = typeof GithubRepo.Type;
+
+/** The repositories, or why there is no list: no GitHub CLI, not signed in to it, or it failed. */
+export const GithubRepos = Schema.Struct({
+  state: Schema.Literals(["ok", "no-gh", "no-auth", "error"]),
+  repos: Schema.Array(GithubRepo),
+});
+export type GithubRepos = typeof GithubRepos.Type;
 
 /**
  * A git remote URL as `host/owner/repo` (lower case, no scheme, user, port or `.git`), so the
@@ -231,6 +252,11 @@ export const AccessRpcs = RpcGroup.make(
     error: CloneFailed,
   }),
   /**
+   * The repositories "Clone from GitHub" offers: every one the host's `gh` account owns, collaborates
+   * on or reaches through an organization (at most `GITHUB_REPOS_MAX`). The token stays inside `gh`.
+   */
+  Rpc.make("ListGithubRepos", { payload: {}, success: GithubRepos }),
+  /**
    * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
    * end that account's streams in them within `REMOTE_REVOKE_REACH_MS`; every change reaches the
    * account's filtered streams and `WatchRemoteSelf` without a reconnect.
@@ -253,10 +279,11 @@ export const AccessRpcs = RpcGroup.make(
 /**
  * The guard on every RPC (one middleware over the served group): reads the caller (this Mac's own
  * window, or a paired device) and the tag's class. Its failures are part of every RPC's errors, so
- * a client decodes them on any tag.
+ * a client decodes them on any tag. `ThreadMoveRefused`: the thread works on another machine, which
+ * could not be reached to do it there.
  */
 export class AccessGuard extends RpcMiddleware.Service<AccessGuard>()("aftermath/AccessGuard", {
-  error: Schema.Union([NotFound, AccessRemoved]),
+  error: Schema.Union([NotFound, AccessRemoved, ThreadMoveRefused]),
 }) {}
 
 // ---------------------------------------------------------------- the table
@@ -289,6 +316,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetThreadTriage: project("thread"),
   SetThreadShared: project("thread"),
   SetThreadAccount: project("thread"),
+  ListThreadAccounts: OWNER_REMOTE,
   // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
   SetThreadArchived: project("thread"),
   MoveThreadToProject: project("thread"),
@@ -372,7 +400,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CloseTerminal: project("terminal"),
   ListTerminals: filtered("terminals"),
   // ports (status bar, 2026-12-15): this Mac's listening ports; a row opens localhost on the host.
-  ListPorts: HOST_ONLY,
+  ListPorts: OWNER_REMOTE,
   RevealPortFolder: HOST_ONLY,
   // the status bar's Resources: the host's own processes and folders
   SampleResources: HOST_ONLY,
@@ -502,6 +530,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetAntigravitySignIn: HOST_ONLY,
   GetAntigravitySignIn: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
+  // Where pull requests live besides GitHub: the host's own sign-ins
+  ListForgeAccounts: HOST_ONLY,
+  ConnectForge: HOST_ONLY,
+  DisconnectForge: HOST_ONLY,
   // Onboarding: which agents this Mac has (file paths: the host's)
   DetectAgents: HOST_ONLY,
   // settings and the shell
@@ -625,6 +657,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DiagnoseMachine: HOST_ONLY,
   ConnectMachine: HOST_ONLY,
   WakeMachine: HOST_ONLY,
+  SleepCloudHost: HOST_ONLY,
   CreateCloudHost: HOST_ONLY,
   RemoveCloudHost: HOST_ONLY,
   RemoveMachine: HOST_ONLY,
@@ -670,6 +703,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListHostDirectory: OWNER_REMOTE,
   FindRepos: OWNER_REMOTE,
   CloneRepo: HOST_ONLY,
+  ListGithubRepos: HOST_ONLY,
   // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
   GetEnvironment: OWNER_REMOTE,
   SetEnvironment: OWNER_REMOTE,
@@ -752,6 +786,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorInspectPaths: OWNER_REMOTE,
   EditorOpenPath: OWNER_REMOTE,
   EditorKnownCommands: OWNER_REMOTE,
+  // Outside agents: this Mac's own window lets them in and says how far they go.
+  WatchOutsideAgents: HOST_ONLY,
+  AnswerOutsideRequest: HOST_ONLY,
+  UpdateOutsideAgent: HOST_ONLY,
+  DisconnectOutsideAgent: HOST_ONLY,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,
@@ -761,22 +800,51 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RunScheduledTaskNow: OWNER_REMOTE,
   CreateLoop: OWNER_REMOTE,
   ListScheduledTaskRuns: OWNER_REMOTE,
+  FindReposIn: OWNER_REMOTE,
+  CreateRepoProject: OWNER_REMOTE,
+  ReadProjectRepos: OWNER_REMOTE,
+  AddProjectRepo: OWNER_REMOTE,
+  RemoveProjectRepo: OWNER_REMOTE,
+  MoveProjectRepo: OWNER_REMOTE,
+  SetRepoMerging: OWNER_REMOTE,
+  AddThreadRepo: OWNER_REMOTE,
+  PlanThreadPulls: OWNER_REMOTE,
+  OpenThreadPulls: OWNER_REMOTE,
+  MergeThreadPulls: OWNER_REMOTE,
+  FixThreadPull: OWNER_REMOTE,
+  PushThreadPull: OWNER_REMOTE,
+  TakeBackThreadPull: OWNER_REMOTE,
+  WatchArrivals: OWNER_REMOTE,
+  AnswerArrivals: OWNER_REMOTE,
+  ReadEventSources: OWNER_REMOTE,
+  ConnectSlack: OWNER_REMOTE,
+  MakeWebhook: OWNER_REMOTE,
+  NewWebhookSecret: OWNER_REMOTE,
+  DropWebhook: OWNER_REMOTE,
+  ReadWebhookCall: OWNER_REMOTE,
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.
   MoveThreadTo: HOST_ONLY,
   BringThreadBack: HOST_ONLY,
   MessageMovedThread: HOST_ONLY,
   StopMovedThread: HOST_ONLY,
+  TakeBackMovedMessage: HOST_ONLY,
+  AnswerMovedThread: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
   StartAgentSignIn: HOST_ONLY,
   GetAgentSignIn: HOST_ONLY,
   SendAgentSignInCode: HOST_ONLY,
   GetHostAgentSignIns: HOST_ONLY,
+  GetHostGithub: HOST_ONLY,
+  ConnectHostGithub: HOST_ONLY,
+  DisconnectHostGithub: HOST_ONLY,
   // iPhone push (spec §6, §8): a device's own registration and switches; the APNs key is this Mac's.
   RegisterPush: OPEN,
   UnregisterPush: OPEN,
   SetPushPrefs: OPEN,
+  SetLiveActivity: OPEN,
+  ReadGlance: OPEN,
   GetPushPrefs: OPEN,
   SetApnsKey: HOST_ONLY,
   ClearApnsKey: HOST_ONLY,

@@ -64,6 +64,8 @@ export type Launched = {
    * scratch home, macOS only), every line from its first, boot included; "" when none.
    */
   serverLog: () => string;
+  /** `serverLog` from this launch on: a relaunch on the same home leaves the earlier run's lines out. */
+  bootLog: () => string;
   /** Closes the app and removes the temp dir. */
   cleanup: () => Promise<void>;
   /** `Date.now()` taken just before `_electron.launch`. */
@@ -182,7 +184,8 @@ export function makeScratchHome(): { root: string; home: string; env: Record<str
 }
 
 export const removeTempRoot = (root: string): void => {
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // Waits longer each time: a CLI the app asked for its version may still be setting itself up in this HOME.
+  rmSync(root, { recursive: true, force: true, maxRetries: 14, retryDelay: 100 });
   trackedRoots.delete(root);
 };
 
@@ -248,6 +251,8 @@ export async function launchApp(
     if (ownHome !== undefined) rmSync(ownHome, { recursive: true, force: true });
   };
   let app: ElectronApplication;
+  const serverLog = () => (opts.inheritHome === true ? "" : readFileOr(join(home, "Library", "Logs", "Aftermath", "server.log")));
+  const logBefore = serverLog().length;
   const launchedAt = Date.now();
   try {
     app = await _electron.launch({
@@ -320,6 +325,10 @@ export async function launchApp(
     })().catch(() => undefined);
   }
   // The server tees every line it prints into its log (packages/server/src/server-log.ts).
-  const serverLog = () => (opts.inheritHome === true ? "" : readFileOr(join(home, "Library", "Logs", "Aftermath", "server.log")));
-  return { app, page, dataDir, output: () => output, serverLog, cleanup, launchedAt };
+  const bootLog = () => {
+    const log = serverLog();
+    // Shorter than before the launch: rotated meanwhile, so all of it is this launch's.
+    return log.length < logBefore ? log : log.slice(logBefore);
+  };
+  return { app, page, dataDir, output: () => output, serverLog, bootLog, cleanup, launchedAt };
 }

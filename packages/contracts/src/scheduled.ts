@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt } from "./domain.js";
+import { EVENT_PROBLEMS, EventSource } from "./automations.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -10,7 +11,7 @@ import { DbError, NotFound } from "./errors.js";
  * reads or writes one.
  */
 
-export const SCHEDULE_TRIGGERS = ["cron", "once", "manual"] as const;
+export const SCHEDULE_TRIGGERS = ["cron", "once", "manual", "event"] as const;
 export type ScheduleTrigger = (typeof SCHEDULE_TRIGGERS)[number];
 
 export const SCHEDULE_TARGETS = ["chat", "card"] as const;
@@ -64,7 +65,7 @@ export const E2E_NIGHTLY_ENV = "E2E_NIGHTLY";
 /** 2026-12-13: told to a main batch's bisection probe: the merge's first parent, the base its affected tests are selected against. */
 export const E2E_BASE_ENV = "E2E_BASE";
 
-export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
+export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual", "event"] as const;
 export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];
 
 export const SCHEDULED_RUN_STATUSES = [
@@ -78,6 +79,8 @@ export const SCHEDULED_RUN_STATUSES = [
   "missed",
   /** 2026-12-10: a `main-e2e` slot with main where its last green run left it. */
   "skipped-unchanged",
+  /** Something came in and the owner said no. */
+  "declined",
 ] as const;
 export type ScheduledRunStatus = (typeof SCHEDULED_RUN_STATUSES)[number];
 
@@ -114,6 +117,8 @@ export const ScheduledTaskInput = Schema.Struct({
   scheduleText: Schema.optionalKey(Schema.String),
   /** For `once`: epoch ms. */
   runAt: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  /** For `event`: what starts it. */
+  event: Schema.optionalKey(EventSource),
   /** The owner's IANA time zone. */
   timezone: Schema.String,
   target: Schema.Literals(SCHEDULE_TARGETS),
@@ -150,6 +155,8 @@ export const ScheduledRun = Schema.Struct({
   endedAt: Schema.NullOr(NonNegativeInt),
   /** AFT-586: a loop's run the agent marked "no change" (`board_loop_next`). Absent: false. */
   noChange: Schema.optionalKey(Schema.Boolean),
+  /** What came in and started it. */
+  from: Schema.optionalKey(Schema.Struct({ who: Schema.String, title: Schema.String })),
 });
 export type ScheduledRun = typeof ScheduledRun.Type;
 
@@ -211,6 +218,9 @@ export const ScheduledTask = Schema.Struct({
   totalTokens: NonNegativeInt,
   createdAt: NonNegativeInt,
   updatedAt: NonNegativeInt,
+  /** What starts it (`event` trigger), and why it cannot hear it now. */
+  event: Schema.optionalKey(EventSource),
+  problem: Schema.optionalKey(Schema.Literals(EVENT_PROBLEMS)),
   /** AFT-586: a chat's `/loop` (absent: an ordinary task). */
   loop: Schema.optionalKey(ScheduledLoop),
 });
@@ -218,7 +228,7 @@ export type ScheduledTask = typeof ScheduledTask.Type;
 
 /** A field of the form the server could not accept, with the reason to show beside it. */
 export class ScheduleInvalid extends Schema.TaggedError<ScheduleInvalid>()("ScheduleInvalid", {
-  field: Schema.Literals(["title", "prompt", "schedule", "runAt", "timezone", "account", "maxTurns", "dailyCap"]),
+  field: Schema.Literals(["title", "prompt", "schedule", "runAt", "timezone", "account", "maxTurns", "dailyCap", "event"]),
   message: Schema.String,
 }) {}
 

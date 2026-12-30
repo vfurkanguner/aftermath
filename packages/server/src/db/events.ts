@@ -236,3 +236,63 @@ export const lastReplyOfTurn = (threadId: string, turnId: string) =>
     for (const row of rows) if (row.partId === last && typeof row.text === "string") text += row.text;
     return text.trim() === "" ? null : text;
   }).pipe(Effect.orDie);
+
+/** How far a turn is, in its own calls of these tools (never a subagent's), oldest first. */
+export const callsOfTurn = (threadId: string, turnId: string, names: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string; name: string; input: string | null }>`
+      SELECT json_extract(body, '$.toolCallId') AS id, json_extract(body, '$.name') AS name, json_extract(body, '$.input') AS input
+      FROM messages INDEXED BY messages_type_thread_turn
+      WHERE type = 'tool-call' AND thread_id = ${threadId} AND turn_id = ${turnId}
+        AND json_extract(body, '$.parentToolCallId') IS NULL AND json_extract(body, '$.name') IN ${sql.in(names)}
+      ORDER BY seq`;
+    if (rows.length === 0) return [];
+    const results = yield* sql<{ id: string }>`
+      SELECT json_extract(body, '$.toolCallId') AS id FROM messages INDEXED BY messages_type_thread_turn
+      WHERE type = 'tool-result' AND thread_id = ${threadId} AND turn_id = ${turnId}`;
+    const done = new Set(results.map((r) => r.id));
+    return rows.map((r) => ({ name: r.name, input: readJson(r.input), done: done.has(r.id) }));
+  }).pipe(Effect.orDie);
+
+const readJson = (raw: string | null): unknown => {
+  try {
+    return JSON.parse(raw ?? "null");
+  } catch {
+    return null;
+  }
+};
+
+/** How many files a turn changed. */
+export const filesChangedInTurn = (threadId: string, turnId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ files: number | null; more: number | null }>`
+      SELECT json_array_length(body, '$.files') AS files, json_extract(body, '$.more') AS more
+      FROM messages INDEXED BY messages_type_thread_turn
+      WHERE type = 'turn-changes' AND thread_id = ${threadId} AND turn_id = ${turnId}`;
+    return rows.reduce((n, r) => n + (r.files ?? 0) + (r.more ?? 0), 0);
+  }).pipe(Effect.orDie);
+
+/** How a turn ended; null while it has not. */
+export const endOfTurn = (threadId: string, turnId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ type: string; message: string | null }>`
+      SELECT type, json_extract(body, '$.message') AS message FROM messages INDEXED BY messages_type_thread_turn
+      WHERE thread_id = ${threadId} AND turn_id = ${turnId} AND type IN ('turn-completed', 'turn-failed', 'turn-interrupted')`;
+    const failed = rows.find((r) => r.type === "turn-failed");
+    if (failed !== undefined) return { how: "failed" as const, message: failed.message };
+    if (rows.some((r) => r.type === "turn-interrupted")) return { how: "stopped" as const, message: null };
+    return rows.length === 0 ? null : { how: "done" as const, message: null };
+  }).pipe(Effect.orDie);
+
+/** Whether the owner said no to a request for approval. */
+export const wasDenied = (threadId: string, turnId: string, requestId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ decision: string }>`
+      SELECT json_extract(body, '$.decision') AS decision FROM messages INDEXED BY messages_type_thread_turn
+      WHERE type = 'approval-resolved' AND thread_id = ${threadId} AND turn_id = ${turnId} AND json_extract(body, '$.requestId') = ${requestId}`;
+    return rows[0]?.decision === "deny";
+  }).pipe(Effect.orDie);

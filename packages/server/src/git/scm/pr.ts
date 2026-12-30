@@ -4,6 +4,7 @@ import {
   type ScmIssueFilter,
   type ScmIssueListItem,
   type ScmIssueListState,
+  type ForgePlace,
   type ScmPrAuthor,
   type ScmPrListItem,
   type ScmPrListState,
@@ -11,14 +12,26 @@ import {
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { ISSUE_LIST_FIELDS, ISSUE_LIST_JQ, ISSUE_VIEW_FIELDS, parseIssueList, parseIssueView, parsePrList, PR_LIST_FIELDS, PR_LIST_JQ, runGh, unavailable } from "../gh.js";
-import type { ScmRepo } from "./scm-service.js";
+import { asking, askingScm, forgeOfRemote, unavailableAt } from "../forge/index.js";
+import type { Forge } from "../forge/types.js";
+import { scmReadValue, type ScmRepo } from "./scm-service.js";
 
 /*
- * The Git page's Pull requests and Issues, through `gh` on the project checkout. Read only, except
+ * The Git page's Pull requests and Issues, through `gh` on the project checkout, or for a repository
+ * that lives elsewhere through that place (`../forge`). Read only, except
  * reading one issue for "Add to board".
  */
 
 const refused = (reason: ScmRefused["reason"], message: string) => new ScmRefused({ reason, message });
+
+/** Where the repository lives, when that is not GitHub. */
+export const forgeOf = (repo: ScmRepo): Effect.Effect<Forge | null> =>
+  scmReadValue(repo, ["config", "--get", "remote.origin.url"]).pipe(
+    Effect.flatMap((url) => Effect.promise(() => forgeOfRemote(url))),
+    Effect.orElseSucceed(() => null),
+  );
+
+type Unavailable = { readonly hint: string; readonly connect?: ForgePlace };
 
 /**
  * UI v2 Pull requests: the owner's pull requests of one project in `state` (`gh pr list --author
@@ -31,8 +44,15 @@ export const prList = (
   state: ScmPrListState,
   agentBranches: ReadonlySet<string>,
   author: ScmPrAuthor = "me",
-): Effect.Effect<{ readonly items: readonly ScmPrListItem[] } | { readonly hint: string }> =>
+): Effect.Effect<{ readonly items: readonly ScmPrListItem[] } | Unavailable> =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      return yield* asking(() => forge.pulls(state, author === "me")).pipe(
+        Effect.map((found) => ({ items: found.map((p): ScmPrListItem => ({ ...p, projectId: project.id, projectName: project.name, byAgent: agentBranches.has(p.head) })) })),
+        Effect.catch((e) => Effect.succeed(unavailableAt(e))),
+      );
+    }
     const whose = author === "me" ? ["--author", "@me"] : [];
     const r = yield* runGh(repo.dir, ["pr", "list", ...whose, "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS, "--jq", PR_LIST_JQ]);
     if (!r.ok) return { hint: unavailable(r).hint };
@@ -70,8 +90,15 @@ export const issueList = (
   project: { readonly id: string; readonly name: string },
   state: ScmIssueListState,
   filter?: ScmIssueFilter,
-): Effect.Effect<{ readonly items: readonly ScmIssueListItem[] } | { readonly hint: string }> =>
+): Effect.Effect<{ readonly items: readonly ScmIssueListItem[] } | Unavailable> =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      return yield* asking(() => forge.issues(state, filter)).pipe(
+        Effect.map((found) => ({ items: found.map((i): ScmIssueListItem => ({ ...i, projectId: project.id, projectName: project.name })) })),
+        Effect.catch((e) => Effect.succeed(unavailableAt(e))),
+      );
+    }
     const whose = filter === "assigned" ? ["--assignee", "@me"] : filter === "created" ? ["--author", "@me"] : [];
     const r = yield* runGh(repo.dir, ["issue", "list", ...whose, "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS, "--jq", ISSUE_LIST_JQ]);
     if (!r.ok) return { hint: unavailable(r).hint };
@@ -83,6 +110,8 @@ export const issueList = (
 /** P8b "Add to board": one issue of the project's repository (`gh issue view`), for its card. */
 export const issueView = (repo: ScmRepo, number: number) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* askingScm(() => forge.issue(number));
     const r = yield* runGh(repo.dir, ["issue", "view", String(number), "--json", ISSUE_VIEW_FIELDS]);
     if (!r.ok) return yield* Effect.fail(refused("gh", unavailable(r).hint));
     const issue = yield* Effect.try({ try: () => parseIssueView(r.stdout), catch: () => null }).pipe(Effect.catch(() => Effect.succeed(null)));

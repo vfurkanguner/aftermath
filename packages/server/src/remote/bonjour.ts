@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { BONJOUR_NAME_MAX_BYTES, BONJOUR_TXT_VERSION, REMOTE_DISCOVERY_MS } from "@aftermath/contracts";
+import { BONJOUR_NAME_MAX_BYTES, BONJOUR_TXT_VERSION, REMOTE_ADVERT_WAIT_MS, REMOTE_DISCOVERY_MS } from "@aftermath/contracts";
 import { Data, Effect, Queue, type Scope, Stream } from "effect";
 import { startDnsSd } from "./dns-sd.js";
 
@@ -62,7 +62,7 @@ export const instanceName = (name: string): string => {
 /**
  * Advertises until the scope closes; the daemon withdraws it when the registering `dns-sd` ends.
  * Fails (`AdvertFailed`) when `dns-sd` ends before the daemon says the name is live, or the daemon
- * has not said so within `REMOTE_DISCOVERY_MS`: a host that is not discoverable never reports On.
+ * has not said so within `REMOTE_ADVERT_WAIT_MS`: a host that is not discoverable never reports On.
  */
 export const advertise = (opts: {
   readonly type: string;
@@ -97,7 +97,7 @@ export const advertise = (opts: {
           const onLine = (line: string) => {
             if (REGISTERED.test(line)) done("registered");
           };
-          const timer = setTimeout(() => done("timeout"), REMOTE_DISCOVERY_MS);
+          const timer = setTimeout(() => done("timeout"), REMOTE_ADVERT_WAIT_MS);
           lines.on("line", onLine);
           void proc.exited.then(() => done("exited"));
         }),

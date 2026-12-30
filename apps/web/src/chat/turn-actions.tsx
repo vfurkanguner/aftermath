@@ -1,17 +1,24 @@
-import { isGeneralProject } from "@aftermath/contracts";
+import { isGeneralProject, lineCommentsOf, pagePicksOf, pullFixWord } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { call } from "@/data/connection";
-import { editMessage, forkThread, undoTurn, useWorkspaceSelector } from "@/data/store";
+import { editMessage, forkThread, undoTurn, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import type { ThreadView, TurnView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { openThread, openThreadReview } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
+import { OpenPulls } from "@/repos/open-pulls";
+import { isOver } from "@/repos/pulls-words";
+import { useThreadPulls } from "@/repos/thread-pulls";
+import { changedRepos, UndoTurnDialog } from "@/repos/undo-turn";
+import { useThreadRepos } from "@/repos/repos-store";
 import { openInBrowser } from "@/side/browser/browser-store";
 import { distinctPorts, portUrl } from "@/shell/status-ports-words";
+import { useThreadPlace } from "./thread-place";
 import { announceMessageSent } from "./sent-signal";
+import { NextSteps, useNextSteps } from "./next-steps";
 import { checksOf, checksText } from "./steps";
 import { CopyAction } from "./turn-chrome";
 import { startEdit } from "./turn-editing";
@@ -29,7 +36,7 @@ const useRewritable = (threadId: string): boolean => {
   const idle = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state !== "running");
   const free = useWorkspaceSelector((w) => {
     const thread = w?.projects.flatMap((p) => p.threads).find((t) => t.id === threadId);
-    return thread !== undefined && thread.card === undefined && thread.move === undefined && (thread.worktree?.cardId ?? null) === null;
+    return thread !== undefined && thread.card === undefined && (thread.move === undefined || thread.move.state === "moved") && (thread.worktree?.cardId ?? null) === null;
   });
   return idle && free;
 };
@@ -42,8 +49,44 @@ const useRootProject = (threadId: string): string | null =>
     return entry === undefined || thread === undefined || thread.worktree !== undefined || isGeneralProject(entry.project) ? null : entry.project.id;
   });
 
+interface TryProps {
+  threadId: string;
+  variant: "primary" | "chip";
+}
+
+/** "Try it" for a thread that works on another machine: its own dev server there (`localhost` in its Browser tab is that machine). */
+function TryItThere({ threadId, variant }: TryProps) {
+  const projectId = useWorkspaceSelector((w) => w?.projects.find((p) => p.threads.some((t) => t.id === threadId))?.project.id ?? null);
+  const up = useThreadPlace(threadId)?.state === "up";
+  const [port, setPort] = useState<number | null>(null);
+  const able = projectId !== null && window.aftermathShell?.browser !== undefined;
+  useEffect(() => {
+    if (!able || !up) return setPort(null);
+    let live = true;
+    const ask = (): void => {
+      if (document.visibilityState === "hidden") return;
+      void call((c) => c.ListPorts({ threadId })).then((r) => {
+        if (live && r.ok) setPort(distinctPorts(r.value.ports)[0]?.port ?? null);
+      });
+    };
+    ask();
+    window.addEventListener("focus", ask);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", ask);
+    };
+  }, [able, up, threadId]);
+  if (projectId === null || port === null) return null;
+  return (
+    <Button data-testid="turn-try" variant={variant} size="sm" onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+      <Icon name="play" weight="fill" aria-hidden />
+      Try it
+    </Button>
+  );
+}
+
 /** "Try it": the project's own running dev server, in the browser beside the thread. */
-function TryIt({ threadId }: { threadId: string }) {
+function TryIt({ threadId, variant }: TryProps) {
   const projectId = useRootProject(threadId);
   const [port, setPort] = useState<number | null>(null);
   const able = projectId !== null && !isRemoteWindow() && window.aftermathShell?.browser !== undefined;
@@ -66,7 +109,8 @@ function TryIt({ threadId }: { threadId: string }) {
   }, [able, projectId]);
   if (!able || port === null) return null;
   return (
-    <Button data-testid="turn-try" variant="primary" size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+    <Button data-testid="turn-try" variant={variant} size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+      <Icon name="play" weight="fill" aria-hidden />
       Try it
     </Button>
   );
@@ -79,17 +123,63 @@ const changedText = (changes: NonNullable<TurnView["changes"]>): string => {
   return `${plural(changes.files.length + (changes.more ?? 0), "file")} changed, +${total("additions")} -${total("deletions")}`;
 };
 
-/** Under a turn that changed files (or ran the checks): what can be done with it, and how the checks went. */
-export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
+/**
+ * One row where all of it fits, else one under the other, never two and one. Set on the element
+ * itself, before it is drawn; what does not fit wraps, so a button that comes or goes is seen too.
+ */
+const stackWhenTight = (row: HTMLDivElement | null): (() => void) | undefined => {
+  if (row === null) return undefined;
+  const fit = (): void => {
+    const items = [...row.children].flatMap((group) => [...group.children]);
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+    const needed = items.reduce((sum, item) => sum + item.getBoundingClientRect().width, gap * (items.length - 1));
+    row.toggleAttribute("data-stacked", needed > row.getBoundingClientRect().width + 0.5);
+  };
+  const observer = new ResizeObserver(fit);
+  observer.observe(row);
+  fit();
+  return () => observer.disconnect();
+};
+
+/** Under a finished turn, in one row: the ways on, what can be done with its changes, how the checks went. */
+export function TurnFoot({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const steps = useNextSteps(threadId, turn);
+  if (steps.length === 0 && turn.changes === undefined && checksOf(turn.parts) === null) return null;
+  return (
+    <div ref={stackWhenTight} data-testid="turn-foot" className="group/foot flex min-h-8 flex-wrap items-center gap-2 data-stacked:flex-col data-stacked:flex-nowrap data-stacked:items-start">
+      <NextSteps threadId={threadId} steps={steps} />
+      <TurnActions threadId={threadId} turn={turn} led={steps.length > 0} />
+    </div>
+  );
+}
+
+/** What can be done with a turn that changed files (or ran the checks). `led`: a way on comes first, as the row's one bright button. */
+function TurnActions({ threadId, turn, led }: { threadId: string; turn: TurnView; led: boolean }) {
   const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
   const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
   const [undoing, setUndoing] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const several = useThreadRepos(threadId);
+  const repos = changedRepos(turn.changes?.files ?? [], several);
+  const pulls = useThreadPulls(threadId);
+  // What a thread changed in several repositories goes out as pull requests of one set; once that is through, the next.
+  const mergedAt = Math.max(0, ...(pulls?.pulls.map((p) => p.mergedAt ?? 0) ?? []));
+  // While one is open: a repository it leaves out.
+  const left = isOver(pulls) ? repos : repos.filter((r) => pulls?.pulls.every((p) => p.repoId !== r.id) === true);
+  const openable = several.length > 1 && left.length > 0 && (turn.endedAt ?? 0) > mergedAt;
+  const elsewhere = useThreadMeta(threadId)?.move !== undefined;
   const { changes } = turn;
   const checks = checksOf(turn.parts);
   if (changes === undefined && checks === null) return null;
   const undone = turn.undone !== undefined;
+  const undo = (only?: ReadonlyArray<string>): void => {
+    setChoosing(false);
+    setUndoing(true);
+    void undoTurn(threadId, turn.turnId, only).finally(() => setUndoing(false));
+  };
+  const tryIt = led ? "chip" : "primary";
   return (
-    <div data-testid="turn-actions" className="flex min-h-8 flex-wrap items-center gap-2 text-ui-base text-text-muted">
+    <div data-testid="turn-actions" className="contents text-ui-base text-text-muted">
       {changes === undefined ? null : undone ? (
         <span data-testid="turn-undone" className="inline-flex items-center gap-1.5">
           <Icon name="undo" size="sm" aria-hidden />
@@ -97,8 +187,10 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         </span>
       ) : (
         <>
-          {last ? <TryIt threadId={threadId} /> : null}
+          {!last ? null : elsewhere ? <TryItThere threadId={threadId} variant={tryIt} /> : <TryIt threadId={threadId} variant={tryIt} />}
+          {last && !busy && openable ? <OpenPulls threadId={threadId} count={left.length} /> : null}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
+            <Icon name="diff" aria-hidden />
             Review changes
           </Button>
           {changes.undo ? (
@@ -107,18 +199,17 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
               variant="quiet"
               size="sm"
               disabled={undoing || busy}
-              onClick={() => {
-                setUndoing(true);
-                void undoTurn(threadId, turn.turnId).finally(() => setUndoing(false));
-              }}
+              onClick={() => (repos.length > 1 ? setChoosing(true) : undo())}
             >
+              <Icon name={undoing ? "spinner" : "undo"} aria-hidden className={undoing ? "motion-safe:animate-spin" : undefined} />
               Undo
             </Button>
           ) : null}
+          {choosing ? <UndoTurnDialog repos={repos} onCancel={() => setChoosing(false)} onUndo={undo} /> : null}
         </>
       )}
       {checks === null ? null : (
-        <span data-testid="turn-checks" data-ok={checks.ok} className="ml-auto inline-flex items-center gap-1.5">
+        <span data-testid="turn-checks" data-ok={checks.ok} className="ml-auto inline-flex items-center gap-1.5 group-data-stacked/foot:ml-0">
           <Icon name={checks.ok ? "check" : "close"} size="sm" aria-hidden className={checks.ok ? "text-ok" : "text-danger"} />
           {checksText(checks)}
         </span>
@@ -200,7 +291,8 @@ export function UserActions({ threadId, turn }: { threadId: string; turn: TurnVi
   if (turn.userText === "") return null;
   return (
     <div className="absolute top-2 right-full mr-1 flex gap-0.5">
-      {rewritable ? (
+      {/* Comments are changed where they were written: under their lines; what was selected, on its page. */}
+      {rewritable && lineCommentsOf(turn.userText) === null && pagePicksOf(turn.userText) === null && pullFixWord(turn.userText) === null ? (
         <IconAction icon="edit" label="Edit message" testId="message-user-edit" className={ON_HOVER} onClick={() => startEdit(threadId, turn.turnId, turn.userText)} />
       ) : null}
       <CopyAction text={turn.userText} label="Copy message" testId="message-user-copy" className={ON_HOVER} />

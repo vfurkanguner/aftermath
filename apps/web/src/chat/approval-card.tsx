@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { actorLine, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { actorLine, ADD_REPO_TOOL, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond, useThreadMeta } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
@@ -14,6 +14,8 @@ import { QuestionCard, QuestionDecided } from "./question-card";
 import { ToolDetails } from "./tool-details";
 import { toolSummary } from "./tool-summary";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { AddRepoCard, AddRepoDecided } from "@/repos/add-repo-card";
+import { AskedFromOutside } from "@/outside/outside-marks";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -108,6 +110,9 @@ export function ApprovalCard({
       <ComputerAccessDecided part={part} decision={decision} />
     );
   }
+  if (part.toolName === ADD_REPO_TOOL) {
+    return decision === null ? <AddRepoCard threadId={threadId} part={part} agentLabel={agentLabel} /> : <AddRepoDecided part={part} decision={decision} />;
+  }
   const reason = reasonLine(part);
   const summary = toolSummary(part.toolName, part.input, false);
   if (decision !== null) {
@@ -130,9 +135,14 @@ const DETAILS_LABEL = { command: "command", change: "change", details: "details"
 function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { threadId: string; part: ApprovalPart; agentLabel: string; summary: string; reason: string | null; pinned: boolean }) {
   const ask = useMemo(() => askWords(part), [part]);
   const [open, setOpen] = useState(ask.open);
+  // On another machine the answer takes a moment to arrive.
+  const [sending, setSending] = useState(false);
   const detailsId = useId();
-  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "approve-worktrees" | "deny") =>
-    void respond(threadId, part.requestId, decision);
+  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "approve-worktrees" | "deny") => {
+    if (sending) return;
+    setSending(true);
+    void respond(threadId, part.requestId, decision).finally(() => setSending(false));
+  };
   const command = bashCommand(part);
   // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
   // grants, maybe a whole repo, writes included, is spelled out under the request.
@@ -158,6 +168,7 @@ function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { thre
               {ask.note}
             </div>
           )}
+          <AskedFromOutside threadId={threadId} />
           {/* The exact call, for screen readers and for the guards that approve only that exact text. */}
           <span data-testid="approval-summary" className="sr-only">
             {summary}
@@ -191,24 +202,24 @@ function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { thre
         </Button>
         <span className="flex-1" />
         {folder === null ? null : (
-          <Button data-testid="approval-allow-folder" size="sm" variant="quiet" title={folder} aria-label="Always allow this folder" onClick={() => decide("approve-folder")}>
+          <Button data-testid="approval-allow-folder" disabled={sending} size="sm" variant="quiet" title={folder} aria-label="Always allow this folder" onClick={() => decide("approve-folder")}>
             Allow folder
           </Button>
         )}
         {worktrees === null ? null : (
-          <Button data-testid="approval-allow-worktrees" size="sm" variant="quiet" title={worktrees} aria-label="Always allow all worktrees of this repo" onClick={() => decide("approve-worktrees")}>
+          <Button data-testid="approval-allow-worktrees" disabled={sending} size="sm" variant="quiet" title={worktrees} aria-label="Always allow all worktrees of this repo" onClick={() => decide("approve-worktrees")}>
             All worktrees
           </Button>
         )}
         {part.allowAlways === true && part.reason !== "outside-cwd" ? (
-          <Button data-testid="approval-approve-always" size="sm" variant="quiet" title="Always allow this tool in this thread" onClick={() => decide("approve-always")}>
+          <Button data-testid="approval-approve-always" disabled={sending} size="sm" variant="quiet" title="Always allow this tool in this thread" onClick={() => decide("approve-always")}>
             Always allow
           </Button>
         ) : null}
-        <Button data-testid="approval-deny" size="sm" variant="chip" onClick={() => decide("deny")}>
+        <Button data-testid="approval-deny" disabled={sending} size="sm" variant="chip" onClick={() => decide("deny")}>
           Don't allow
         </Button>
-        <Button data-testid="approval-approve" size="sm" variant="primary" onClick={() => decide("approve")}>
+        <Button data-testid="approval-approve" disabled={sending} size="sm" variant="primary" onClick={() => decide("approve")}>
           Allow
         </Button>
       </div>

@@ -32,7 +32,7 @@ artifacts an account shares by link, nothing else. Observability is off and the 
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
-| `POST /push/send` | Desktop app token, or a managed cloud host's control token (then only as itself, to confirmed phones of the accounts it admits). `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
+| `POST /push/send` | Desktop app token, or a managed cloud host's control token (then only as itself, to confirmed phones of the accounts it admits). `{ "hostId", "token", "live"?, "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. With `live` (a Live Activity's push token of that phone) it goes there, with a payload whose `content-state` is only a sealed `e`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
 
 ### Push
 
@@ -65,6 +65,30 @@ Set up once, **before the first deploy that has the binding** (a deploy fails wi
 `npx wrangler r2 bucket create aftermath-shares`. The deploy makes `share.getaftermath.co` itself. The
 workflow's `CLOUDFLARE_API_TOKEN` needs *Workers R2 Storage: Edit*. Without `SHARES` or `SHARE_URL`
 the routes answer 503 and the rest works.
+
+### Hooks
+
+What starts an automation from outside. `POST https://hooks.getaftermath.co/w/<id>` takes a webhook's
+call (64 KB, its secret as a bearer token, in `x-aftermath-secret`, or as a URL's password) and keeps it
+until the Mac whose automation it is asks for it (`POST /hooks/pull`), 7 days at most. More than 60
+calls in a minute pause the address until its owner turns it on. That host answers nothing else; the
+deploy makes it. Without `HOOK_URL` the addresses are on the sign-in's host.
+
+### Slack
+
+Off (503) until three secrets are there. Set up once:
+
+1. https://api.slack.com/apps, *Create New App*, from scratch, named Aftermath.
+2. *OAuth & Permissions*: redirect URL `https://auth.getaftermath.co/slack/callback`; bot scopes
+   `app_mentions:read channels:history channels:read chat:write groups:history groups:read users:read`.
+3. `npx wrangler secret put` for `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `SLACK_SIGNING_SECRET`
+   (*Basic Information*).
+4. *Event Subscriptions*: request URL `https://auth.getaftermath.co/slack/events`; bot events
+   `app_mention message.channels message.groups app_uninstalled tokens_revoked`.
+5. *Manage Distribution*: public, so workspaces other than ours can add it.
+
+Workspaces' tokens are encrypted with a key derived from the client secret: a new client secret signs
+every workspace out.
 
 ### Clients
 
@@ -189,7 +213,8 @@ Email Sending is not on the Workers Free plan; Google and Apple work without it.
 4. Set `"EMAIL_ENABLED": "1"` in `wrangler.jsonc` `vars`, and deploy.
 
 A link works once, for 10 minutes, and only its hash is stored. Opening it shows a "Continue"
-button; only that press uses the link (mail scanners that fetch links do not burn it).
+button; only that press uses the link (mail scanners that fetch links do not burn it). In the browser
+that asked for the link (a `__Host-` cookie holds its hash) it signs in at once, without the button.
 
 ## Rate limits
 
@@ -240,6 +265,7 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
 | `POST /cloud/hosts/<id>/snapshot` | owner/admin | A snapshot at the provider (Hetzner: an image of the running server's system disk; Hetzner has no volume snapshots). |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
+| `POST /cloud/host/boot` | a ready server (its own secret) | The boot script of the host it was given to (see "Ready servers"). 401 before that, two minutes after the first time, and once the host no longer waits for it. |
 | `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, noisePub?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Spend of an account that is no longer one of the host's (removed from the team before the report) counts for the host's owner. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. `noisePub` is the host's key, for the directory. Health only. |
 | `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, `charges` (what the hosts' time costs their owner, in cents), and every limit with what was spent in its period. |
 | `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
@@ -262,7 +288,7 @@ at once.
 
 ### Packages (Stripe)
 
-A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 150 hours the
+A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 200 hours the
 host may be up, whatever number of agents work in them. On when both `STRIPE_SECRET_KEY` and
 `CLOUD_PACKAGES` are set; otherwise hosts run free and nothing below applies. `src/cloud/packages.ts` (what
 a package gives and what is left), `src/cloud/payments.ts` (buying, charging, changing),
@@ -329,7 +355,7 @@ is what that key spent, as the host reports it. Aftermath does not resell usage.
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
 `CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PACKAGES`
 (per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month
-costs, `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
+costs, `standard=2000:200:4:50:500:5500,large=3500:200:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 
@@ -357,9 +383,9 @@ volume snapshots, so each host backs its disk up itself, with restic, into one R
 
 Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
 bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not
-there yet, since a deploy fails while the bucket does not exist). Vars: `BACKUP_BUCKET`,
-`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_API_TOKEN`
-(the token's value) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
+there yet, since a deploy fails while the bucket does not exist). Var: `BACKUP_BUCKET`.
+Secrets: `BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id), `BACKUP_SECRET_KEY`
+(its secret access key) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
 can be read). Until all are set, hosts run without backups. Tried on a virtual machine against a stand-in
 for S3; not yet against R2 itself.
 
@@ -392,6 +418,28 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 - **Wake** (about a minute): a new server on the same volume and address, on the current
   `CLOUD_IMAGE`, without the control token (it is on the volume). Same host id, same Noise key,
   same address: clients see the same host.
+- **Ready servers** (`CLOUD_WARM`, off by default; `src/cloud/warm.ts`): servers made ahead of time
+  and never booted, so a wake or a creation skips copying the OS image to a new server.
+  - **Turn it on**: `CLOUD_WARM=hel1/standard:1,hel1/large:1` (how many per region and size, at most 5
+    in all) with `CLOUD_DEPLOYMENT` and `AUTH_URL` set; the next ticks make them. **Off**: remove it; the
+    next tick deletes them. Malformed, above 5, or a region this deployment lacks: none.
+  - **Cost**: Hetzner bills a server that is off in full, so each is billed all month, used or not: a
+    CX33 €8.49, a CX43 €15.99 (June 2026, without VAT), much more when only a CPX is in stock. No IPv4 is
+    billed for it. One used by a host is replaced at the next tick, up to 5 minutes later.
+  - **Gain** (estimated, not measured; Hetzner documents no times): making a server from the snapshot
+    takes maybe 25 to 45 s of today's minute; the address, the disk and turning a ready one on about 6 to 10 s.
+    So 15 to 35 s less. The boot (10 to 15 s) and the start of Aftermath stay. Measure on staging first.
+  - **Hand-over**: a ready server knows only a one-time secret (its SHA-256 is in `cloud_warm`). A host
+    claims it in one UPDATE; it gets the host's labels, address (only possible while it is off) and disk, is
+    turned on, and fetches the host's script from `POST /cloud/host/boot`. That deletes the row, so the
+    secret works once. A new host's control token is made in that request and never stored.
+  - **When it fails**: a step that fails, or takes over 15 s, deletes it and makes a new server as
+    always. One that has not fetched its script after 90 s is replaced by a new server, when the
+    owner's app next asks or at the next tick. One that fetched it and then died is a wake that never
+    reports in (10 minutes, below).
+  - The tick also replaces those made from another `HETZNER_OS_IMAGE` and those found turned on. When
+    Hetzner answers `resource_limit_exceeded` to a host's server or address, ready ones are deleted to
+    make room. A host's server is still deleted when it sleeps, never put back.
 - **Update**: a new server on the new image (a server's boot script cannot change).
 - **Remove**: servers, volume (detached first), address (unassigned first) and snapshots.
 - Create, wake, sleep, update and remove answer at once (202) and do the provider's work after the
@@ -437,9 +485,16 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `hel1,fsn1,nbg1` (Helsinki is the cheapest). The US (`ash`, `hil`) sells none of the default server types: to offer it, set `HETZNER_SERVER_TYPES` and `HETZNER_SERVER_TYPES_LARGE` to types it has (`cpx31`, `cpx41`) and check the prices, about twice the EU's. |
 | `HETZNER_SERVER_TYPES` | var | A standard host's types, tried in order. Default `cx33,cx43,cpx32,cpx42` (x86; the CX types are EU only and often sold out). |
 | `HETZNER_SERVER_TYPES_LARGE` | var | A large host's. Default `cx43,cpx42` (8 vCPU / 16 GB). |
+| `CLOUD_WARM` | var | Servers kept ready for quicker wakes, e.g. `hel1/standard:1`. Each is billed all month. Unset: none. See "Ready servers" above. |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker); better the id of a baked snapshot (above). |
 | `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate the apps verify. Default `sslip.io`. A bare IP would get only Caddy's own certificate, which the apps' TLS refuses, so hosts are always named. |
+| `CLOUD_OWN_DOMAIN` | var | Our own domain for hosts (e.g. `hosts.getaftermath.co`): each host's first name. `CLOUD_HOST_DOMAIN`'s stays its second: Caddy answers on both, the directory lists both, and the apps try them in turn. So a host is still reached when its record could not be made (a free zone holds 200 records, 1,000 when made before September 2024) or its certificate is not to be had yet (Let's Encrypt gives a domain 50 new ones a week: ask for more before many hosts are sold). The record goes before the host's address does. |
+| `CLOUD_DNS_ZONE_ID`, `CLOUD_DNS_TOKEN` | secret | That domain's zone at Cloudflare, and an API token for it: Zone > DNS > Edit, that zone only (`sh scripts/set-staging-dns-token.sh` for the test deployment). Without all three, hosts have only `CLOUD_HOST_DOMAIN`'s name; once hosts have records, keep them set, or removed hosts leave theirs behind. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
+
+**Opening the cloud on the live Worker**: put the vars above, `CLOUD_PACKAGES`, `BACKUP_BUCKET` and the
+`BACKUPS` binding in `wrangler.jsonc`, deploy, then run `sh scripts/set-live-cloud-secrets.sh`. It stops
+while one of them is missing, tries each key, and stores `HETZNER_TOKEN` last, which opens the cloud.
 
 **Tried on the real API** (2026-12-26, `src/cloud/hetzner.ts` in hel1, with a stand-in image): create 48 s,
 sleep 19 s, wake 47 s and update 74 s, with the same address after each, then removal, which left

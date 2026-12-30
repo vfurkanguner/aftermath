@@ -1,6 +1,17 @@
-import type { PrintPaper } from "@aftermath/contracts";
+import {
+  DRAW_SETTLE_MS,
+  DRAW_TIMEOUT_MS,
+  drawingPixels,
+  drawLoadedPage,
+  frameFolder,
+  type PageDrawing,
+  type PageSize,
+  paperPixels,
+  PRINT_NUMBERS,
+  type PrintPaper,
+  sizePage,
+} from "@aftermath/contracts";
 import { type Session, session, type WebContents, WebContentsView } from "electron";
-import { boxScript, svgScript } from "./page-svg.js";
 
 /*
  * Makes a PDF or a picture of a page the server holds (an artifact, or HTML an agent wrote) for the
@@ -9,13 +20,7 @@ import { boxScript, svgScript } from "./page-svg.js";
  * own files and nothing else, so it reaches neither the network nor this Mac's servers.
  */
 
-const CSS_INCH = 96;
-const LOAD_MS = 20_000;
-/** After the page is loaded: its scripts draw their charts. */
-const SETTLE_MS = 400;
 const PARTITION = "aftermath-print";
-/** A frame URL's path up to its files: `/frame/<cap>/`. */
-const FRAME = /^\/frame\/[A-Za-z0-9_-]{16,128}\//;
 
 /** What each page being printed may load: its own folder, by its web contents. */
 const allowed = new Map<number, string>();
@@ -36,16 +41,13 @@ const printSession = (): Session => {
   return ses;
 };
 
-/** The folder of a frame path on this app's server, as a URL prefix; null for any other path. */
-export const frameFolder = (port: number, path: string): string | null => {
-  const m = FRAME.exec(path);
-  return m === null ? null : `http://127.0.0.1:${port}${m[0]}`;
-};
-
-const NUMBERS = '<div style="width:100%;font-size:8px;color:#777;text-align:center"><span class="pageNumber"></span> / <span class="totalPages"></span></div>';
+const cdpOf =
+  (page: WebContents) =>
+  (method: string, params?: Record<string, unknown>): Promise<unknown> =>
+    page.debugger.sendCommand(method, params);
 
 /** Loads the page at a frame path in a page of its own, `size` CSS pixels, and closes it once `work` is done; null when either failed. */
-const withPage = async <A>(port: number, path: string, size: { readonly width: number; readonly height: number }, drawn: boolean, work: (page: WebContents) => Promise<A>): Promise<A | null> => {
+const withPage = async <A>(port: number, path: string, size: PageSize, drawn: boolean, work: (page: WebContents) => Promise<A>): Promise<A | null> => {
   const folder = frameFolder(port, path);
   if (folder === null) return null;
   const view = new WebContentsView({
@@ -62,17 +64,17 @@ const withPage = async <A>(port: number, path: string, size: { readonly width: n
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timeout")), LOAD_MS);
+      timer = setTimeout(() => reject(new Error("timeout")), DRAW_TIMEOUT_MS);
     });
     const made = async (): Promise<A> => {
       if (drawn) {
         // Sized before the page loads, which needs a page there: its own scripts see the size at once.
         await webContents.loadURL("about:blank");
         webContents.debugger.attach();
-        await metrics(webContents, size, 1);
+        await sizePage({ cdp: cdpOf(webContents) }, size, 1);
       }
       await webContents.loadURL(`http://127.0.0.1:${port}${path}`);
-      await new Promise((go) => setTimeout(go, SETTLE_MS));
+      await new Promise((go) => setTimeout(go, DRAW_SETTLE_MS));
       return work(webContents);
     };
     return await Promise.race([made(), late]);
@@ -86,9 +88,8 @@ const withPage = async <A>(port: number, path: string, size: { readonly width: n
   }
 };
 
-export const printPage = (port: number, path: string, paper: PrintPaper): Promise<string | null> => {
-  const pixels = (inches: number): number => Math.round(Math.min(40, Math.max(1, inches)) * CSS_INCH);
-  return withPage(port, path, { width: pixels(paper.width), height: pixels(paper.height) }, false, async (page) => {
+export const printPage = (port: number, path: string, paper: PrintPaper): Promise<string | null> =>
+  withPage(port, path, paperPixels(paper), false, async (page) => {
     const pdf = await page.printToPDF({
       pageSize: { width: paper.width, height: paper.height },
       landscape: paper.landscape,
@@ -97,52 +98,16 @@ export const printPage = (port: number, path: string, paper: PrintPaper): Promis
       preferCSSPageSize: paper.own,
       generateDocumentOutline: true,
       generateTaggedPDF: true,
-      ...(paper.numbers ? { displayHeaderFooter: true, headerTemplate: "<span></span>", footerTemplate: NUMBERS } : {}),
+      ...(paper.numbers ? { displayHeaderFooter: true, headerTemplate: "<span></span>", footerTemplate: PRINT_NUMBERS } : {}),
     });
     return pdf.toString("base64");
   });
-};
 
-const metrics = (page: WebContents, size: { readonly width: number; readonly height: number }, scale: number): Promise<unknown> =>
-  page.debugger.sendCommand("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: scale, mobile: false });
-/** The scripts below run apart from the page's own, which cannot change what they see. */
+/** The world of a picture's scripts, apart from the page's own. */
 const WORLD = 1001;
-/** The largest side of a picture, in its own pixels, and the tallest page drawn whole. */
-const PICTURE_MAX = 16_000;
-const PAGE_MAX = 12_000;
-const FIRST_HEIGHT = 900;
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
 
-export interface Drawing {
-  readonly as: "png" | "svg";
-  readonly width: number;
-  readonly height: number | null;
-  readonly selector: string | null;
-  readonly scale: number;
-  readonly clear?: boolean | undefined;
-}
 /** A picture of the page, or of one element of it: a PNG in base64, or an SVG's text. */
-export const drawPage = (port: number, path: string, d: Drawing): Promise<string | null> =>
-  withPage(port, path, { width: d.width, height: d.height ?? FIRST_HEIGHT }, true, async (page) => {
-    const run = <A>(code: string): Promise<A> => page.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]) as Promise<A>;
-    let height = d.height;
-    if (height === null) {
-      const own = await run<number>("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)");
-      height = Math.min(PAGE_MAX, Math.max(1, Math.ceil(own)));
-      await metrics(page, { width: d.width, height }, 1);
-    }
-    const whole: Box = { x: 0, y: 0, width: d.width, height };
-    const box = d.selector === null ? whole : await run<Box | null>(boxScript(d.selector));
-    if (box === null || !(box.width > 0 && box.height > 0)) throw new Error("nothing to draw");
-    if (d.as === "svg") return run<string>(svgScript(box, d.selector, d.clear === true));
-    const scale = Math.min(d.scale, PICTURE_MAX / box.width, PICTURE_MAX / box.height);
-    await metrics(page, { width: d.width, height }, scale);
-    if (d.clear === true) await page.debugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
-    const shot = (await page.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...box, scale: 1 } })) as { readonly data: string };
-    return shot.data;
-  });
+export const drawPage = (port: number, path: string, d: PageDrawing): Promise<string | null> =>
+  withPage(port, path, drawingPixels(d), true, (page) =>
+    drawLoadedPage({ cdp: cdpOf(page), run: <A>(code: string) => page.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]) as Promise<A> }, d),
+  );

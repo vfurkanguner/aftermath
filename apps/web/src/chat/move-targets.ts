@@ -100,7 +100,7 @@ export const moveRows = (machines: ReadonlyArray<Machine>, sshHosts: ReadonlyArr
       ? []
       : cloud.length === 0
       ? [{ value: "\u0000cloud-setup", label: COPY.cloud, icon: "cloud" as const, state: "Set up", line: from ?? COPY.cloudHint, target: null, setup: true, cloud: true, testId: "machine-picker-cloud-setup" }]
-      : cloud.map((m) => machineRow(m, cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`))),
+      : cloud.map((m) => machineRow(m, cloud.length === 1 ? COPY.cloud : m.name === COPY.cloud ? m.name : `${COPY.cloud} · ${m.name}`))),
   ];
 };
 

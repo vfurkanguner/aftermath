@@ -22,6 +22,8 @@ export interface TurnStarter {
   readonly caller: BackgroundCaller;
   readonly accountId: string | undefined;
   readonly turnMcpServers: Readonly<Record<string, TurnMcpServer>> | undefined;
+  /** An outside agent's message started it (`ChatServiceShape.sendOutside`). */
+  readonly outside?: boolean;
 }
 
 /**

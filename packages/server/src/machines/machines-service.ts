@@ -43,7 +43,7 @@ import type { AccountClient, CloudHostRow } from "../auth/account-client.js";
 import type { Sealer } from "../auth/sealed.js";
 import { DialError, dialRoute, type RemoteRoute } from "../remote/dialer.js";
 import type { LinkManagerShape } from "../remote/link-manager.js";
-import { routesOf } from "../remote/link-manager.js";
+import { routesOf, sameRoute } from "../remote/link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
 import { AdmitFailed, admitToHost } from "./admit.js";
@@ -54,7 +54,7 @@ import { diagnose, type NetworkProbe, type Probes } from "./diagnosis.js";
 import { makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
 import { healthNotices, measureHealth } from "./health.js";
-import { activityOfWorkspace, machineState, type ObservedActivity, problemOf } from "./state.js";
+import { isConnecting, activityOfWorkspace, machineState, type ObservedActivity, problemOf } from "./state.js";
 import { belowMinimumVersion, type TeamPolicy } from "@aftermath/contracts";
 
 /*
@@ -122,6 +122,7 @@ export interface MachinesDeps {
         readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | "no-hours" | "no-package" | undefined>;
         /** Undefined: this Mac is not signed in. */
         readonly create?: (name: string, size?: CloudSize) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
+        readonly sleep?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
         readonly billing?: (teamId?: string) => Effect.Effect<unknown>;
@@ -158,14 +159,14 @@ const connectErrorOf = (e: unknown): ConnectError =>
   e instanceof DialError ? (e.reason === "unresolved" ? "not-found" : e.reason === "timeout" ? "timeout" : "refused") : "other";
 
 /** A directory row's direct endpoint (`directoryRouteText`) and the kind it names, if it has one. */
-const directEntryOf = (routes: readonly string[]): { route: RemoteRoute; kind: "cloud" | "server" } | undefined => {
-  for (const text of routes) {
+const directEntriesOf = (routes: readonly string[]): { route: RemoteRoute; kind: "cloud" | "server" }[] =>
+  routes.flatMap((text) => {
     const parsed = parseDirectoryRoute(text);
-    if (parsed !== undefined) return { route: { kind: "direct", address: parsed.address, port: parsed.port }, kind: parsed.kind };
-  }
-  return undefined;
-};
-const directOf = (routes: readonly string[]): RemoteRoute | undefined => directEntryOf(routes)?.route;
+    return parsed === undefined ? [] : [{ route: { kind: "direct" as const, address: parsed.address, port: parsed.port }, kind: parsed.kind }];
+  });
+const directEntryOf = (routes: readonly string[]) => directEntriesOf(routes)[0];
+/** Its direct addresses, best first (a cloud host can have a second name). */
+const directsOf = (routes: readonly string[]): RemoteRoute[] => directEntriesOf(routes).map((e) => e.route);
 
 const withCapabilities = (c: MachineCapabilities | undefined): { capabilities?: MachineCapabilities } => (c === undefined ? {} : { capabilities: c });
 
@@ -220,6 +221,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.runFork(withSql(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE paired_hosts SET last_seen_at = ${at} WHERE host_id = ${hostId}`)).pipe(Effect.ignore));
   };
 
+  /** A managed host reports its container's id as its name: the control plane's is the one the owner gave it. */
+  const nameOf = (row: PairedRow, control: CloudHostRow | undefined): string => {
+    const name = control?.name;
+    if (name === undefined || name === "" || name === row.name) return row.name;
+    Effect.runFork(withSql(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE paired_hosts SET name = ${name} WHERE host_id = ${row.hostId}`)).pipe(Effect.ignore));
+    return name;
+  };
+
   /** The control plane's view (read at most every 15 s; it never reaches a host). */
   const readCloud = (force: boolean) =>
     deps.cloud === undefined ? Effect.succeed(new Map<string, CloudHostRow>() as ReadonlyMap<string, CloudHostRow>) : Effect.promise(() => deps.cloud!.gate.hosts(force));
@@ -251,19 +260,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const via = link?.via();
       const health = link?.health();
       const control = cloud.get(row.hostId);
+      const observed = { link: linkState, activity: link?.activity(), dialFailed: link?.dialFailed(), asleep: control !== undefined && control.state !== "running" };
       const said = link?.capabilities();
       if (said !== undefined) lastCapabilities.set(row.hostId, said);
       return {
         id: row.hostId,
         kind: row.kind,
-        name: row.name,
-        state: machineState({
-          kind: row.kind,
-          link: linkState,
-          activity: link?.activity(),
-          asleep: control !== undefined && control.state !== "running",
-          everSeen: row.lastSeenAt !== null || online,
-        }),
+        name: nameOf(row, control),
+        state: machineState({ kind: row.kind, ...observed, everSeen: row.lastSeenAt !== null || online }),
         route: online && via !== undefined ? via : null,
         routes: kindsOf([...routes, ...learned]),
         // Cloud 2: what the host itself measured, over its live link (none while it is not online).
@@ -272,6 +276,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         problem: problemOf(linkState),
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,
+        ...(isConnecting(observed) ? { connecting: true } : {}),
         cloud: cloudStatusOf(control),
         ...withCapabilities(lastCapabilities.get(row.hostId)),
       };
@@ -306,7 +311,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           id: d.hostId,
           // The route names its kind (`?kind=`); one the control plane lists is a cloud host whatever its route says.
           kind: control !== undefined ? "cloud" : direct === undefined ? "mac" : direct.kind,
-          name: d.name,
+          name: control?.name || d.name,
           state: control !== undefined && control.state !== "running" ? "asleep" : "unknown",
           route: null,
           routes: direct === undefined ? ["lan"] : ["direct"],
@@ -319,6 +324,13 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       });
     return [mine, ...paired, ...listed, ...controlOnly];
   });
+
+  /** The machine's name; null: not one of this account's. A cloud host bought a moment ago is not in the list yet, so it is asked for. */
+  const nameNow = (machineId: string) =>
+    Effect.gen(function* () {
+      const listed = (yield* snapshot).find((m) => m.id === machineId);
+      return listed?.name ?? (yield* readCloud(true)).get(machineId)?.name ?? null;
+    });
 
   /** The list, at once and on every change; holds the links of Macs and own servers meanwhile. */
   const watch: Stream.Stream<readonly Machine[]> = Stream.callback<readonly Machine[]>((queue) =>
@@ -371,7 +383,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
 
   // ---- connecting (Cloud 2: admission by account, or an own server's pair link)
 
-  const store = (o: { hostId: string; noisePub: string; route: RemoteRoute; admitted: Awaited<ReturnType<typeof admitToHost>> }) =>
+  const store = (o: { hostId: string; noisePub: string; route: RemoteRoute; others: readonly RemoteRoute[]; admitted: Awaited<ReturnType<typeof admitToHost>> }) =>
     Effect.gen(function* () {
       const sealer = deps.sealer;
       if (sealer === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "refused" }));
@@ -379,7 +391,9 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const sealed = sealer.seal(new Uint8Array(der));
       der.fill(0);
       const at = new Date(now()).toISOString();
-      const addresses = JSON.stringify([{ address: o.route.address, port: o.route.port, kind: o.route.kind }]);
+      const said = (r: RemoteRoute) => ({ address: r.address, port: r.port, kind: r.kind });
+      // Only the one it answered at is proven; the link tries the others when that one fails.
+      const addresses = JSON.stringify([said(o.route), ...o.others.map((r) => ({ ...said(r), untrusted: true }))]);
       const kind: MachineKind = o.admitted.machineKind === "cloud" ? "cloud" : o.admitted.machineKind === "mac" ? "mac" : "server";
       const stored = yield* withSql(
         Effect.gen(function* () {
@@ -409,7 +423,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return policy !== null && belowMinimumVersion(policy, deps.appVersion);
     });
 
-  const admit = (o: { hostId: string; noisePub: string; route: RemoteRoute; claim?: string }) =>
+  const admitAt = (o: { hostId: string; noisePub: string; route: RemoteRoute; others: readonly RemoteRoute[]; claim?: string }) =>
     Effect.gen(function* () {
       const self = yield* deps.self;
       const token = (nonce: string) => Effect.runPromise(deps.auth.machineHostToken(o.hostId, nonce));
@@ -426,16 +440,21 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           failed.reason !== "refused" ? Effect.fail(failed) : updateRequired(o.hostId).pipe(Effect.flatMap((update) => Effect.fail(update ? new MachineConnectFailed({ reason: "update-required" }) : failed))),
         ),
       );
-      yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, admitted });
+      yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, others: o.others, admitted });
       directory = undefined;
     });
+  /** At the first of its addresses that answers. */
+  const admit = ({ routes, ...o }: { hostId: string; noisePub: string; routes: readonly [RemoteRoute, ...RemoteRoute[]]; claim?: string }) => {
+    const at = (route: RemoteRoute) => admitAt({ ...o, route, others: routes.filter((r) => r !== route) });
+    return routes.slice(1).reduce((tried, route) => tried.pipe(Effect.catchTag("MachineConnectFailed", (e) => (e.reason === "unreachable" ? at(route) : Effect.fail(e)))), at(routes[0]));
+  };
 
   const connect = (machineId: string) =>
     Effect.gen(function* () {
       const rows = yield* readDirectory(true);
       const entry = rows.find((r) => r.hostId === machineId);
       if (entry === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
-      const route = directOf(entry.routes);
+      const [route, ...others] = directsOf(entry.routes);
       // A Mac in the directory pairs (the window's "Pair with a Mac"), it is not admitted by account.
       if (route === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "unreachable" }));
       // A cloud host that is not awake is not dialed: the person wakes it first.
@@ -443,7 +462,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (control !== undefined && control.state !== "running") return yield* Effect.fail(new MachineConnectFailed({ reason: "asleep" }));
       const pinned = (yield* readPaired).find((r) => r.hostId === machineId);
       if (pinned?.hostNoisePub != null && pinned.hostNoisePub !== entry.noisePub) return yield* Effect.fail(new MachineConnectFailed({ reason: "identity-changed" }));
-      yield* admit({ hostId: entry.hostId, noisePub: entry.noisePub, route });
+      yield* admit({ hostId: entry.hostId, noisePub: entry.noisePub, routes: [route, ...others] });
     });
 
   /** Cloud 3: a person opened (or retried) a cloud host: the control plane starts it. */
@@ -457,6 +476,16 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (typeof woken === "string") return yield* Effect.fail(new MachineConnectFailed({ reason: woken }));
       deps.cloud.gate.update(woken);
     });
+
+  /** Whether that is a paired cloud host last seen not running: a link to it would only be waited for. */
+  const resting = (machineId: string) =>
+    Effect.gen(function* () {
+      if (((yield* readCloud(false)).get(machineId)?.state ?? "running") === "running") return false;
+      return (yield* readPaired).some((r) => r.hostId === machineId);
+    });
+
+  /** Whether the control plane says that host did not start. */
+  const wakeFailed = (machineId: string) => Effect.map(readCloud(true), (hosts) => hosts.get(machineId)?.state === "wake_failed");
 
   /** Cloud 3: one click: a new cloud host for this Mac's account. */
   const createCloud = (name: string, size?: CloudSize) =>
@@ -473,18 +502,28 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId: result.host.hostId };
     });
 
-  /** Cloud 3: removes a cloud host and its disk (the control plane checks the caller may). */
-  const removeCloud = (machineId: string) =>
+  /** Asks the control plane something about a cloud host it lists (it checks the caller may). */
+  const askCloud = (machineId: string, ask: ((hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>) | undefined) =>
     Effect.gen(function* () {
-      const remove = deps.cloud?.remove;
-      if (remove === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      if (ask === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
       if (!(yield* readCloud(true)).has(machineId)) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
-      const result = yield* remove(machineId);
+      const result = yield* ask(machineId);
       if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
       if (!result.ok) return yield* Effect.fail(cloudFailure(result));
       yield* readCloud(true);
-      directory = undefined;
     });
+
+  const sleepCloud = (machineId: string) => askCloud(machineId, deps.cloud?.sleep);
+
+  /** Cloud 3: removes a cloud host and its disk. */
+  const removeCloud = (machineId: string) =>
+    askCloud(machineId, deps.cloud?.remove).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          directory = undefined;
+        }),
+      ),
+    );
 
   /**
    * Takes another Mac or an own server off the account and this Mac. The account's row first: when
@@ -565,7 +604,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.gen(function* () {
       const link = parseServerPairLink(text);
       if (link === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "invalid-link" }));
-      yield* admit({ hostId: link.hostId, noisePub: link.noisePub, route: { kind: "direct", address: link.address, port: link.port }, claim: link.code });
+      yield* admit({ hostId: link.hostId, noisePub: link.noisePub, routes: [{ kind: "direct", address: link.address, port: link.port }], claim: link.code });
       return { machineId: link.hostId };
     });
 
@@ -593,8 +632,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           ? { saved: fingerprintOf(row.hostNoisePub), fresh: fingerprintOf(entry.noisePub) }
           : null;
       const known = row === undefined ? [] : (({ routes, learned }) => [...routes, ...learned])(routesOf(row.lastAddresses));
-      const fromDirectory = entry === undefined ? undefined : directOf(entry.routes);
-      const candidates = makeFailover(now).order(fromDirectory === undefined ? known : [fromDirectory, ...known]);
+      const fromDirectory = entry === undefined ? [] : directsOf(entry.routes);
+      const candidates = makeFailover(now).order([...fromDirectory, ...known.filter((r) => !fromDirectory.some((d) => sameRoute(d, r)))]);
       const localNetwork = yield* firstLocalNetwork;
       // Network: the first route that opens, else what the first one said. A cloud host that is not
       // awake is not dialed (the check says so and how to wake it).
@@ -790,11 +829,16 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, nameNow, connect, wake, resting, wakeFailed, createCloud, sleepCloud, removeCloud, remove, cloudUsage, cloudBilling, buyCloudPackage, changeCloudPackage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;
 
-/** Keeps this Mac's own activity current (its workspace stream), for the list's first row. */
-export const followLocalActivity = (service: MachinesService) =>
-  Stream.runForEach(service.workspace(), (w) => Effect.sync(() => service.setLocalActivity(activityOfWorkspace(w))));
+/** Keeps this Mac's own activity current (its workspace stream), for the list's first row; `seen` is given each view too. */
+export const followLocalActivity = (service: MachinesService, seen?: (view: unknown) => void) =>
+  Stream.runForEach(service.workspace(), (w) =>
+    Effect.sync(() => {
+      service.setLocalActivity(activityOfWorkspace(w));
+      seen?.(w);
+    }),
+  );

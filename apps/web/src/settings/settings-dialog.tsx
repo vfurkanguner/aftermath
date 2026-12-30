@@ -1,3 +1,4 @@
+import { IS_MAC } from "@/lib/os";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -18,12 +19,14 @@ import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { McpServersSection } from "./mcp-servers-section";
 import { NotificationsSection } from "./notifications-section";
+import { OutsideSection } from "./outside-section";
 import { PowerSection } from "./power-section";
 import { AttachmentsSection } from "./attachments-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
 import { SetupSection } from "./setup-section";
 import { SETTINGS_TABS, type SettingsTabId, selectSettingsTab } from "./settings-store";
+import { GitAccountsSection } from "./git-accounts-section";
 import { SignInSection } from "./sign-in-section";
 import { ChatSection } from "./chat-section";
 import { OrganizationSection } from "./organization-section";
@@ -61,7 +64,12 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   // Cloud 2: every machine this Mac can use (its own list and connections).
   machines: { label: "Machines", icon: "computer", localOnly: true },
   remote: { label: "Remote access", icon: "remote", localOnly: true },
+  // Agents that do not run in the app, on this Mac: its own window lets them in.
+  outside: { label: "Outside agents", icon: "agent", localOnly: true },
 };
+
+/** Apple's speech recogniser, and the helper app that uses other Mac apps. */
+const MAC_ONLY: ReadonlySet<SettingsTabId> = new Set(["voice", "computer"]);
 
 const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
 const PANEL_DOM_ID = "settings-tabpanel";
@@ -76,7 +84,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
   // A host's window shows the host's shared settings only: accounts, sign-in, remote access and
   // pairing, this Mac's microphone and its sleep are host-only.
   const remote = isRemoteWindow();
-  const tabs = SETTINGS_TABS.filter((t) => (remote ? !TAB_META[t].localOnly : TAB_META[t].hostOnly !== true || t === requested));
+  const tabs = SETTINGS_TABS.filter((t) => (IS_MAC || !MAC_ONLY.has(t)) && (remote ? !TAB_META[t].localOnly : TAB_META[t].hostOnly !== true || t === requested));
   const tab = tabs.includes(requested) ? requested : "general";
   const ready = settings !== null && (remote || accounts !== null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -108,8 +116,8 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         <>
           {remote ? null : <UpdateRequiredNote policy={settings.policy} />}
           <NotificationsSection notify={settings.notify} />
-          {/* AFT-657: this Mac's menu bar, and only in the Mac app. */}
-          {remote || window.aftermathShell === undefined || !navigator.platform.startsWith("Mac") ? null : <BackgroundSection background={settings.background} />}
+          {/* AFT-657: this Mac's menu bar (elsewhere the tray), and only in the desktop app. */}
+          {remote || window.aftermathShell === undefined ? null : <BackgroundSection background={settings.background} />}
           {/* The host's upload caps: set on the host itself. */}
           {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
           {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
@@ -133,6 +141,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         {/* UI 13: who owns this Mac first, then the agents' own logins. */}
         <SignInSection />
         <AccountsSection accounts={accounts} />
+        {remote ? null : <GitAccountsSection />}
         {/* This Mac's own tools: set on the host itself. */}
         {remote || settings === null ? null : <AgentCliSection prefs={settings.agentCli} status={settings.agentCliStatus} />}
       </>
@@ -146,6 +155,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         <PairedHostsSection />
       </>
     ),
+    outside: () => (settings === null ? loading : <OutsideSection prefs={settings.outside} />),
   };
 
   const { label: title } = TAB_META[tab];

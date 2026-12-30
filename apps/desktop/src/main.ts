@@ -10,18 +10,21 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { drawPage, printPage } from "./print.js";
 import { announceWindowState, installNotifier } from "./notify.js";
-import { createShellWindow, e2eHidden, isAppPage, installEngineActions, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
+import { IS_WINDOWS } from "./os.js";
+import { linuxLogDir, pickedInLinux, pickerStart, windowsLinux } from "./windows-linux.js";
+import { SetupLeft } from "./wsl-setup.js";
+import { createShellWindow, e2eHidden, isAppPage, installEngineActions, installFolderPicker, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL, SHOW_MAIN_WINDOW_CHANNEL } from "./ipc.js";
-import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { APP_BUNDLE_ID, appFolders, BROWSER_COPY, LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installSpeechOutIpc } from "./speech-out.js";
 import { installBackground } from "./background.js";
 import { installPowerEvents } from "./power-events.js";
+import { makeRouteAsker, sessionFor } from "./browser/away-session.js";
 import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
-import { BROWSER_COPY } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
 import { APP_SCHEME, AppLinkInbox, handleAppLink, installAppLinks, linkInArgv, type AppLinkHandlers } from "./app-link.js";
 import { installChromeImportIpc } from "./browser/chrome-import/install.js";
@@ -255,6 +258,7 @@ const installShowMainWindowIpc = (win: BrowserWindow): void => {
 
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
+const browserRoutes = makeRouteAsker((m) => server?.post(m));
 
 /** The server's messages: the browser's commands go to the window's views, the rest to the notifier. */
 const onShellMessage = (m: SERVER_TO_SHELL): void => {
@@ -287,6 +291,10 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
     void drawPage(from?.endpoint.port ?? 0, m.url, m).then((drawn) => from?.post({ type: "draw-result", id: m.id, drawn }));
     return;
   }
+  if (m.type === "browser-route") {
+    browserRoutes.answered(m);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
@@ -314,7 +322,10 @@ const installWindow = (opened: BrowserWindow): void => {
   opened.webContents.send(APP_LINK_READY_CHANNEL);
   installDictationIpc(opened);
   installSpeechOutIpc(opened);
-  browserPanes = installBrowserIpc(opened);
+  browserPanes = installBrowserIpc(opened, {
+    sessionFor: (chatKey, projectId) => sessionFor(browserRoutes.ask, chatKey, projectId),
+    used: (threadId) => server?.post({ type: "browser-used", threadId }),
+  });
   installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {
     if (window !== opened) return;
@@ -372,11 +383,26 @@ const onServerStopped = (lastError: string): void => {
   if (window && !window.isDestroyed()) void showEngineStopped(window, lastError);
 };
 
+/** Windows: the window its setup shows in (an app opened at login may have none yet). */
+const setupWindow = (): BrowserWindow => {
+  if (window === undefined || window.isDestroyed()) {
+    window = createShellWindow().win;
+    background.syncDock();
+  }
+  return window;
+};
+if (IS_WINDOWS) {
+  installFolderPicker({ start: pickerStart, picked: pickedInLinux });
+  // Windows shows a notification only for an app it knows by this name, which the installer's shortcut carries.
+  if (process.platform === "win32") app.setAppUserModelId(APP_BUNDLE_ID);
+}
+
 /** Starts the server (and its respawns). The first start also installs what follows the server. */
 const startServer = async (): Promise<SupervisedServer> => {
   // The server learns the window state after every (re)ready, never before: its first
   // parentPort message must stay the config. A respawn starts blind, so it is told again.
-  const started = await superviseServer(APP_VERSION, { ...profile, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
+  const linux = IS_WINDOWS ? await windowsLinux(setupWindow) : undefined;
+  const started = await superviseServer(APP_VERSION, { ...profile, linux, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
     onShellMessage,
     onReady: () => queueMicrotask(sendWindowState),
   });
@@ -419,6 +445,7 @@ const restartEngine = async (): Promise<void> => {
     if (!installedWindows.has(win)) installWindow(win);
     else sendWindowState();
   } catch (error) {
+    if (error instanceof SetupLeft) return app.quit();
     const message = error instanceof Error ? error.message : String(error);
     if (server !== undefined) onServerStopped(message);
     else if (window !== undefined && !window.isDestroyed()) await showEngineNotStarted(window, message);
@@ -429,7 +456,7 @@ const restartEngine = async (): Promise<void> => {
 
 /** The engine page's Show log: the server's log file, or its folder before there is one. */
 const showServerLog = async (): Promise<void> => {
-  const dir = path.join(app.getPath("home"), "Library", "Logs", "Aftermath");
+  const dir = linuxLogDir() ?? path.join(appFolders(process.platform, process.env, app.getPath("home"), path.join).logs, "Aftermath");
   if ((await shell.openPath(path.join(dir, "server.log"))) !== "") await shell.openPath(dir);
 };
 installEngineActions((action) => void (action === "restart" ? restartEngine() : showServerLog()));
@@ -485,9 +512,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // macOS: closing the window keeps the app (and its server, agents and terminals) in the menu bar,
-  // or in the Dock when it has no menu bar item. Elsewhere, and for hidden E2E apps, closing quits.
+  // or in the Dock when it has no menu bar item. Linux and Windows have no Dock: without the tray item
+  // closing quits, as it does for hidden E2E apps.
   app.on("window-all-closed", () => {
-    if (background.allowed) background.syncDock();
+    if (background.staysWithoutWindow()) background.syncDock();
     else app.quit();
   });
   // macOS `aftermath://` links (the Info.plist's CFBundleURLTypes): `aftermath://signed-in` after a
@@ -512,6 +540,12 @@ if (!app.requestSingleInstanceLock()) {
     window = bootWindow?.win;
     try {
       const started = await startServer();
+      if (bootWindow === undefined && window !== undefined && !window.isDestroyed()) {
+        // The setup needed a window: it becomes the app's.
+        await reloadWindow(window, started.endpoint);
+        installWindow(window);
+        return;
+      }
       if (bootWindow === undefined) {
         const hidden = await background.staysHidden();
         if (!hidden || windowWanted) openMainWindow();
@@ -523,11 +557,17 @@ if (!app.requestSingleInstanceLock()) {
         if (stoppedWith !== undefined) await showEngineStopped(opened, stoppedWith);
       }
     } catch (error) {
+      if (error instanceof SetupLeft) {
+        console.error(`[desktop] setup left: ${error.message}`);
+        app.quit();
+        return;
+      }
       // Closing the pre-created boot window mid-load rejects `loadURL`/`loadFile` with ERR_ABORTED
       // even though the server is already healthy (Dock click reopens it cleanly).
       if (server !== undefined && bootWindow?.win.isDestroyed() !== false) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
+      background.startFailed();
       window = bootWindow === undefined || bootWindow.win.isDestroyed()
         ? await openWindow({ error: message })
         : await bootWindow.load({ error: message });

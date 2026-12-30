@@ -5,6 +5,7 @@ import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
+import { RepositoriesPane } from "./repositories";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardButton } from "../share/share-board-button";
 import { AdvancedPane, TestsPane } from "./advanced";
@@ -29,11 +30,12 @@ import { WorkflowPane } from "./workflow";
 export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans" | "runnerMachines";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
-type Pane = "general" | "workflow" | "automations" | "sources" | "tests" | "advanced";
+type Pane = "general" | "workflow" | "automations" | "repositories" | "sources" | "tests" | "advanced";
 const PANES: ReadonlyArray<{ readonly id: Pane; readonly label: string; readonly icon: IconName }> = [
   { id: "general", label: "General", icon: "settings" },
   { id: "workflow", label: "Workflow", icon: "board" },
   { id: "automations", label: "Automations", icon: "auto" },
+  { id: "repositories", label: "Repositories", icon: "repos" },
   { id: "sources", label: "Sources", icon: "external" },
   { id: "tests", label: "Tests", icon: "test" },
   { id: "advanced", label: "Advanced", icon: "tool" },
@@ -203,6 +205,9 @@ function BoardSettingsSheet({
               </div>
               <div hidden={pane !== "automations"} className="min-h-full">
                 <AutomationsPane projectId={projectId} openWorkflow={() => onPane("workflow")} />
+              </div>
+              <div hidden={pane !== "repositories"}>
+                <RepositoriesPane projectId={projectId} shown={pane === "repositories"} />
               </div>
               <div hidden={pane !== "sources"}>
                 <SourcesPane projectId={projectId} />

@@ -37,7 +37,10 @@ const SIMCTL_TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** `ps lstart` has one-second resolution. */
 const START_TOLERANCE_MS = 2_000;
+const MAC = process.platform === "darwin";
 const DISCOVERY_SUBPATH = "Library/Caches/TemporaryItems/avd/running";
+/** Where Android Studio puts the SDK when it is not told. */
+const SDK_SUBPATH = MAC ? "Library/Android/sdk" : "Android/Sdk";
 const IOS_RUNTIME = /SimRuntime\.iOS-(\d+(?:-\d+)*)$/;
 const API_FROM_IMAGE = /android-(\d+)/;
 
@@ -53,14 +56,16 @@ export interface DevicePaths {
 
 export const devicePaths = (env: NodeJS.ProcessEnv, simSet: string): DevicePaths => {
   const home = homedir();
-  const sdkCandidates = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, join(home, "Library/Android/sdk")];
+  const sdkCandidates = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, join(home, SDK_SUBPATH)];
   const sdk = sdkCandidates.find((p): p is string => p !== undefined && p !== "" && existsSync(join(p, "emulator/emulator"))) ?? null;
   const avdHome =
     env.ANDROID_AVD_HOME ||
     (env.ANDROID_USER_HOME ? join(env.ANDROID_USER_HOME, "avd") : "") ||
     (env.ANDROID_SDK_HOME ? join(env.ANDROID_SDK_HOME, ".android/avd") : "") ||
     join(home, ".android/avd");
-  return { sdk, avdHome, discoveryDir: join(home, DISCOVERY_SUBPATH), simSet };
+  // On Linux the emulator writes them in the session's runtime folder, else beside its own files.
+  const discoveryDir = MAC ? join(home, DISCOVERY_SUBPATH) : join(env.XDG_RUNTIME_DIR || join(home, ".android"), "avd/running");
+  return { sdk, avdHome, discoveryDir, simSet };
 };
 
 /** `simctl --set <set> …`: there is no form without a set (the default set is the owner's). */

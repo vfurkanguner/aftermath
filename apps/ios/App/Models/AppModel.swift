@@ -47,6 +47,8 @@ final class AppModel {
 
     /// A notification tapped (or an action that failed): the thread to open.
     var openThread: OpenThread?
+    /// The New thread widget tapped: the thread list opens the composer.
+    var startThread: StartThread?
 
     init() {
         // The device key stays in the app's own items; the hosts and their push keys go to the group
@@ -76,6 +78,7 @@ final class AppModel {
             self.paired(host, pushKey: pushKey, switchTab: switchTab)
         }
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
+        LiveCoordinator.shared.tidy(paired: hosts.map(\.id))
         account.onDirectoryLoaded = { [weak self] in self?.scheduleAutoConnect() }
         account.onSignedIn = { [weak self] in
             self?.pushVerified = false
@@ -298,7 +301,7 @@ final class AppModel {
     }
 
     private func makeHost(_ paired: PairedHost) -> HostModel {
-        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store, relayTickets: account.relayTickets)) { [store] updated in
+        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store, relayTickets: account.relayTickets), waker: account.waker) { [store] updated in
             try? store.update(updated.hostId) { $0 = updated }
         }
         host.network(cellular: cellular)
@@ -313,6 +316,18 @@ final class AppModel {
     func open(_ url: URL) {
         // `aftermath://auth/callback` belongs to a sign-in (its web session takes it), never a pairing.
         guard url.scheme == "aftermath", url.host != "auth" else { return }
+        switch AppLink(url) {
+        case let .thread(hostId, threadId, review):
+            if hosts.contains(where: { $0.id == hostId }) { show(thread: OpenThread(hostId: hostId, threadId: threadId, review: review)) }
+            return
+        case let .newThread(hostId, projectId):
+            guard let host = hosts.first(where: { $0.id == hostId }) ?? chosenHost else { return }
+            openThread = nil
+            choose(hostId: host.id)
+            startThread = StartThread(hostId: host.id, projectId: host.id == hostId ? projectId : nil)
+            return
+        case nil: break
+        }
         startPairing(text: url.absoluteString)
     }
 
@@ -401,6 +416,7 @@ final class AppModel {
         DraftStore.clear(host.id)
         Task { await ThreadCache.app.remove(host: host.id) }
         hosts.removeAll { $0.id == host.id }
+        LiveCoordinator.shared.tidy(paired: hosts.map(\.id))
         if chosenHostId == host.id { chosenHostId = nil }
         // AFT-553: shrink the Worker's paired hostIds list promptly when a host is unpaired/removed.
         registerPushWithAccount()
@@ -460,6 +476,12 @@ final class AppModel {
 extension ThreadCache {
     /// The threads kept on this iPhone.
     static let app = ThreadCache.standard(build: [AppModel.appVersion, Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"].joined(separator: "-"))
+}
+
+/// A new thread asked for from outside the app.
+struct StartThread: Equatable {
+    let hostId: String
+    let projectId: String?
 }
 
 /// The app's four tabs (Calm redesign 2), in the tab bar's order.

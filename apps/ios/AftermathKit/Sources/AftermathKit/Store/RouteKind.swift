@@ -9,6 +9,8 @@ public enum RouteKind: String, Equatable, Sendable {
     case relay
     /// AFT-551: a relay dial that punched a direct path through the NATs (`RelayRoute.directRoute`).
     case direct
+    /// A cloud host's own address (`CloudRoute`).
+    case cloud
 
     /// The chip's words.
     public var label: String {
@@ -17,6 +19,7 @@ public enum RouteKind: String, Equatable, Sendable {
         case .tailnet: return "Tailscale"
         case .relay: return "Relayed"
         case .direct: return "Direct"
+        case .cloud: return "Cloud"
         }
     }
 
@@ -28,6 +31,10 @@ public enum RouteKind: String, Equatable, Sendable {
         }
         if host == RelayRoute.directHost {
             self = .direct
+            return
+        }
+        if CloudRoute.isCloud(route) {
+            self = .cloud
             return
         }
         if host.hasSuffix(".ts.net") || host.hasPrefix("fd7a:115c:a1e0:") {

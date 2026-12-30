@@ -194,7 +194,9 @@ const restoredItem = (id: string, index: number, restored: RestoredAttachments):
 };
 
 /** A queued message's attachment, taken back for editing: still pending on the server, so ready. */
-const queuedItem = (a: QueuedAttachment, tag: string, label: TagLabel): TrayItem => ({
+/** A file the server has. */
+type KeptAttachment = Omit<QueuedAttachment, "mime">;
+const queuedItem = (a: KeptAttachment, tag: string, label: TagLabel): TrayItem => ({
   tag,
   label,
   localId: nextLocalId(),
@@ -232,7 +234,7 @@ export interface AttachmentTray {
    * tags. Returns the queued text's tags (`#1..n`, compacted when it was queued) mapped to the new
    * ones, for the text to be renamed with (`renameTags`).
    */
-  adopt(attachments: ReadonlyArray<QueuedAttachment>): ReadonlyMap<string, string>;
+  adopt(attachments: ReadonlyArray<KeptAttachment>): ReadonlyMap<string, string>;
   readyIds: string[];
   blocking: boolean;
   trayError: string | null;
@@ -491,7 +493,7 @@ export function useAttachmentTray(
   // from the draft's tags, so a message taken back next to a draft's own attachments never shares
   // a tag with them.
   const adopt = useCallback(
-    (attachments: ReadonlyArray<QueuedAttachment>): ReadonlyMap<string, string> => {
+    (attachments: ReadonlyArray<KeptAttachment>): ReadonlyMap<string, string> => {
       const renames = new Map<string, string>();
       const items = attachments.map((a, i) => {
         const label = tagLabelOf(a.kind);

@@ -1,8 +1,8 @@
-import { normalizeEmail, resolveAccount } from "./accounts.js";
+import { mayEnter, normalizeEmail, resolveAccount } from "./accounts.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered } from "./env.js";
 import { emailHtml, emailParagraph } from "./brand.js";
-import { ANOTHER_WAY, BACK_TO_APP, clientIp, escapeHtml, formOf, page } from "./http.js";
+import { ANOTHER_WAY, BACK_TO_APP, clientIp, cookieValue, escapeHtml, formOf, page } from "./http.js";
 import { randomToken, sha256b64url } from "./jose.js";
 import { finishSignIn, openRequest, parseRequestJson, sealRequest } from "./oidc.js";
 
@@ -11,10 +11,14 @@ import { finishSignIn, openRequest, parseRequestJson, sealRequest } from "./oidc
  * sent through the Worker's `send_email` binding. Limited per address (D1: links started for it in
  * the last 10 minutes) and per client IP (the `EMAIL_IP_LIMITER` binding; IPs are never stored).
  *
- * Opening the link shows a button; only pressing it (a POST) uses the link, so a mail scanner that
- * fetches links does not burn it. The link may be opened in any browser: the code it ends in still
- * needs the app's PKCE verifier.
+ * Opened in the browser that asked for it (it holds the link's hash in a cookie), the link signs in
+ * at once. Anywhere else it shows a button, and only pressing it (a POST) uses the link, so a mail
+ * scanner that fetches links does not burn it. The link may be opened in any browser: the code it
+ * ends in still needs the app's PKCE verifier.
  */
+
+const LINK_COOKIE = "__Host-aftermath-email";
+const linkCookie = (hash: string, maxAge: number): string => `${LINK_COOKIE}=${hash}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 
 export const LINK_TTL_S = 10 * 60;
 export const LINKS_PER_ADDRESS = 3;
@@ -76,14 +80,14 @@ export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Respons
   return sendLink(ctx, request, sealed, hint);
 };
 
-const checkInbox = (sealed: string, email: string): Response =>
+const checkInbox = (sealed: string, email: string, cookies: string[] = []): Response =>
   page(200, {
     title: "Check your inbox",
     icon: "mail",
     leadHtml: `We sent a sign-in link to <strong>${escapeHtml(email)}</strong>.`,
     next: "Open the link on this device to finish signing in. It works once, for 10 minutes.",
     note: `No email? Look in your spam folder, or ${differentEmail(sealed, "use a different email")}.`,
-  });
+  }, cookies);
 
 /** `GET /email?request=…` from the sign-in page. */
 export const emailPage = async (ctx: Ctx): Promise<Response> => {
@@ -135,6 +139,7 @@ export const emailStart = async (ctx: Ctx): Promise<Response> => {
 
 /** Sends a sign-in link for `request` to `email` (rate limited per address and per client IP). */
 const sendLink = async (ctx: Ctx, request: AuthRequest, sealed: string, email: string): Promise<Response> => {
+  if (!mayEnter(ctx.env, email)) return formPage(sealed, "This is a test server. Only its testers can sign in.");
   const tooMany = (): Response =>
     page(429, {
       title: "Too many links",
@@ -183,18 +188,22 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, sealed: string, email: s
       note: differentEmail(sealed),
     });
   }
-  return checkInbox(sealed, email);
+  return checkInbox(sealed, email, [linkCookie(hash, LINK_TTL_S)]);
 };
 
 const usedOrExpired = (): Response =>
   page(400, { title: "Link expired", icon: "clock", lead: "This link has expired or was already used.", next: "Go back to Aftermath and ask for a new link." });
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
-/** `GET /email/verify?token=…`: a button, so only a person (not a link scanner) uses the link. */
-export const emailConfirm = (ctx: Ctx): Response => {
+/** Loaded ahead of a click the person may never make (a prefetch, a prerender). */
+const loadedAhead = (request: Request): boolean => /prefetch|prerender/i.test(`${request.headers.get("sec-purpose") ?? ""} ${request.headers.get("purpose") ?? ""}`);
+
+/** `GET /email/verify?token=…`: signs in where the link was asked for; elsewhere a button, so only a person (not a link scanner) uses it. */
+export const emailConfirm = async (ctx: Ctx): Promise<Response> => {
   if (!offered(ctx.env, "email")) return unavailable();
   const token = ctx.url.searchParams.get("token") ?? "";
   if (!TOKEN_SHAPE.test(token)) return usedOrExpired();
+  if (ctx.request.method === "GET" && topLevelNavigation(ctx.request) && !loadedAhead(ctx.request) && cookieValue(ctx.request, LINK_COOKIE) === (await linkHash(token))) return signInWith(ctx, token);
   return page(200, {
     title: "Sign in to Aftermath",
     lead: "You opened your sign-in link. Continue to finish signing in.",
@@ -208,7 +217,10 @@ export const emailVerify = async (ctx: Ctx): Promise<Response> => {
   if (!offered(ctx.env, "email")) return unavailable();
   const form = await formOf(ctx.request);
   const token = form?.get("token") ?? "";
-  if (!TOKEN_SHAPE.test(token)) return usedOrExpired();
+  return TOKEN_SHAPE.test(token) ? signInWith(ctx, token) : usedOrExpired();
+};
+
+const signInWith = async (ctx: Ctx, token: string): Promise<Response> => {
   const row = await ctx.env.DB.prepare(
     "UPDATE email_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING email, request_json",
   )
@@ -216,6 +228,6 @@ export const emailVerify = async (ctx: Ctx): Promise<Response> => {
     .first<{ email: string; request_json: string }>();
   const request = row === null ? null : parseRequestJson(ctx, row.request_json);
   if (row === null || request === null) return usedOrExpired();
-  const account = await resolveAccount(ctx.env.DB, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
-  return finishSignIn(ctx, request, account, "email");
+  const account = await resolveAccount(ctx.env, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
+  return finishSignIn(ctx, request, account, "email", [linkCookie("", 0)]);
 };

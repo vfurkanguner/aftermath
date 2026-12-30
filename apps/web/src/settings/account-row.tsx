@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, ACCOUNT_NAME_MAX, type Account, type AccountMcpShare, accountName, DEFAULT_CLAUDE_ACCOUNT_ID, DEFAULT_CODEX_ACCOUNT_ID, type LinkState, type McpShareReason, SEEDED_AGENT_ACCOUNT_IDS } from "@aftermath/contracts";
+import { type Account, ACCOUNT_KIND_INFO, ACCOUNT_NAME_MAX, type AccountMcpShare, accountName, DEFAULT_CLAUDE_ACCOUNT_ID, DEFAULT_CODEX_ACCOUNT_ID, isMoreAgent, type LinkState, type McpShareReason, SEEDED_AGENT_ACCOUNT_IDS } from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -128,8 +128,8 @@ export const AccountRow = memo(function AccountRow({
 
   // The server never removes a seeded account, nor the one in use.
   const removable = !account.isDefault && id !== DEFAULT_CLAUDE_ACCOUNT_ID && id !== DEFAULT_CODEX_ACCOUNT_ID && !SEEDED_AGENT_ACCOUNT_IDS.includes(id);
-  // Only these two have an installer of their own (`INSTALL_COMMANDS`); Claude's CLI ships with the app.
-  const installable = !installed && !signedIn && (kind === "codex" || kind === "antigravity");
+  // Only these have an installer of their own (`INSTALL_COMMANDS`); Claude's CLI ships with the app.
+  const installable = !installed && !signedIn && (kind === "codex" || kind === "antigravity" || (isMoreAgent(kind) && ACCOUNT_KIND_INFO[kind].installUrl === undefined));
   const who = signedIn ? signedInAs(account) : installed ? "Not signed in" : "Not installed";
   const plan = account.identity?.plan;
   const title = [agent, who, account.identity?.name, account.identity?.orgName, plan == null ? null : `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan`]
@@ -203,7 +203,7 @@ export const AccountRow = memo(function AccountRow({
             <DropdownMenuItem data-testid={`account-rename-item-${id}`} onSelect={() => setTimeout(() => setMode("rename"))}>
               Rename
             </DropdownMenuItem>
-            {kind === "muse" ? null : (
+            {kind === "muse" || isMoreAgent(kind) ? null : (
               <DropdownMenuItem data-testid={`account-key-${id}`} onSelect={() => onSignIn(account, "key")}>
                 API key
               </DropdownMenuItem>
@@ -222,7 +222,7 @@ export const AccountRow = memo(function AccountRow({
                 {signedIn ? "Sign in again" : "Sign in"}
               </DropdownMenuItem>
             ) : null}
-            {signedIn && account.apiKey !== true ? (
+            {signedIn && account.apiKey !== true && ACCOUNT_KIND_INFO[kind].noSignOut !== true ? (
               <DropdownMenuItem data-testid={`account-logout-${id}`} onSelect={() => openAccountTerminal(id, "logout")}>
                 Sign out
               </DropdownMenuItem>

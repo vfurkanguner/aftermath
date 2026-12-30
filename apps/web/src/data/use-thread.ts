@@ -708,6 +708,9 @@ export const turnCount = (threadId: string): number => {
   return entry === undefined ? 0 : entry.trimmed + entry.view.turns.length;
 };
 
+/** The older turns a trimmed view lacks. */
+export const trimmedTurns = (threadId: string): number => entries.get(threadId)?.trimmed ?? 0;
+
 /**
  * Whether the server received a send whose reply was lost (the socket dropped): resolves
  * true once a turn after the first `turnsBefore` carries exactly `text` as its user

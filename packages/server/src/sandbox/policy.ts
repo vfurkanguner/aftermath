@@ -1,3 +1,4 @@
+import { MORE_AGENT_SECRET_PATHS } from "@aftermath/agent-cli";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -22,6 +23,9 @@ import { childPathDirs } from "../login-path.js";
 
 /** Package-manager caches a build writes, relative to the home dir (pnpm's macOS store included). */
 export const CACHE_WRITE_DIRS = [".cache", "Library/Caches", "Library/pnpm", ".local/share/pnpm"] as const;
+
+/** Programs an agent's own CLI keeps in a cache and runs outside this turn's sandbox (OpenCode's ripgrep and language servers). */
+const CACHE_PROGRAM_DIRS = [".cache/opencode"] as const;
 
 /** pnpm's macOS home (PNPM_HOME: its global bin, usually on PATH) and its store inside it. */
 const PNPM_HOME_DIR = "Library/pnpm";
@@ -368,6 +372,12 @@ type WriteRootIssue = Exclude<SandboxPathIssue, "duplicate">;
 export const PROTECTED_HOME_DIRS = [
   "Library/LaunchAgents",
   "Library/Application Support/com.apple.backgroundtaskmanagementagent",
+  // Linux's own: what a login starts, and what an app's icon runs.
+  ".config/autostart",
+  ".config/systemd",
+  ".config/environment.d",
+  ".local/share/systemd",
+  ".local/share/applications",
   ".ssh",
   ".gnupg",
   ".aws",
@@ -411,15 +421,16 @@ export const READ_DENIED_HOME_PATHS = [
   CLAUDE_STATE_FILE,
   CODEX_DIR,
   GEMINI_DIR,
+  ...MORE_AGENT_SECRET_PATHS,
 ] as const;
 
 /**
  * Cloud 1: credentials that macOS keeps in the Keychain but Linux keeps in plain files. On Linux
  * the CLI's login is `~/.claude/.credentials.json` (the default account's config dir is not read
  * denied as a whole: its skills and plugins are read), and git's `store` helper writes
- * `~/.git-credentials`. Every other account config dir is read denied whole already.
+ * `~/.git-credentials`. The desktop's keyrings are files too. Every other account config dir is read denied whole already.
  */
-export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials"] as const;
+export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials", ".local/share/keyrings", ".local/share/kwalletd"] as const;
 
 /** `READ_DENIED_HOME_PATHS`, plus the Linux credential files on Linux; macOS is unchanged. */
 export const readDeniedHomePathsFor = (platform: NodeJS.Platform): ReadonlyArray<string> =>
@@ -590,6 +601,8 @@ export interface SandboxPolicyInput {
   readonly cwdSockets?: boolean;
   /** A worktree thread's git common dir, resolved from the WORKTREE (not the root); else null. */
   readonly worktreeGitCommonDir: string | null;
+  /** The thread's worktrees in the project's other repositories, each with that repository's git dir: as writable as the cwd. */
+  readonly folders?: ReadonlyArray<{ readonly path: string; readonly gitDir: string }>;
   /** Phase 6's `excludedFor`: a root thread's `<root>/.aftermath`. */
   readonly excluded: ReadonlyArray<string>;
   readonly prefs: SandboxPrefs;
@@ -668,6 +681,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const allowWrite = dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
+    ...(input.folders ?? []).flatMap((f) => [f.path, f.gitDir]),
     ...tempRoots,
     ...caches,
     ...(pnpmStore === null ? [] : [pnpmStore]),
@@ -676,7 +690,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const projectClaude = dedupe([input.cwd, ...input.projectRoots]).flatMap((root) =>
     [...PROJECT_CLAUDE_DENIED, ...TOP_LEVEL_RULE_FILES, ...TOP_LEVEL_TOOL_CONFIG].map((rel) => join(root, rel)),
   );
-  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
+  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths([...CACHE_PROGRAM_DIRS.map((rel) => join(input.home, rel)), ...projectClaude])]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
     withRealpaths([
