@@ -6,6 +6,7 @@ pnpm monorepo on the Vite+ toolchain (`vp`).
 ## Layout
 
 - `apps/desktop` Electron shell, `apps/web` its UI, `apps/ios` the iPhone app, `apps/device-helper` Swift
+- `apps/android` the Android app (Kotlin): `core` is plain Kotlin, `app` its screens. `./gradlew :core:test :app:testDebugUnitTest`
 - `packages/server` board, harness, git, sandbox, database; `packages/contracts` shared types and models
 - `packages/agent-*` one adapter per coding agent; `packages/relay` and `infra/` remote access
 - `e2e/` Playwright suite; `scripts/board-e2e/` the board's own test harness
