@@ -46,6 +46,9 @@ const fs = require("node:fs"), path = require("node:path"), { execFileSync } = r
 const file = process.env.FAKE_GH_STATE, a = process.argv.slice(2);
 const git = (...x) => execFileSync("git", x).toString().trim();
 const remote = git("remote", "get-url", "origin").replace("file://", ""), repo = path.basename(remote, ".git");
+// Two repositories are asked at once: one at a time with the file.
+for (;;) { try { fs.mkdirSync(file + ".lock"); break; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } }
+process.on("exit", () => fs.rmdirSync(file + ".lock"));
 const s = JSON.parse(fs.readFileSync(file, "utf8")), me = s[repo];
 const opt = (n) => { const i = a.findIndex((x) => x === "--" + n || x.startsWith("--" + n + "=")); return i < 0 ? undefined : a[i].includes("=") ? a[i].slice(n.length + 3) : a[i + 1]; };
 const out = (v) => process.stdout.write(typeof v === "string" ? v : JSON.stringify(v));

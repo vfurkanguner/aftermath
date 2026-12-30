@@ -84,6 +84,9 @@ async function makeProject(page: Page): Promise<void> {
   await expect(page.getByTestId("composer-project")).toContainText("shop");
 }
 
+/** Checks count as all there a minute after a push (`CHECKS_SETTLE_MS`), at two looks; that there are none, after two. */
+const SETTLED_MS = 200_000;
+
 test("a-folder-of-repos-becomes-a-project", async () => {
   const { page, app } = launched!;
   await page.getByTestId("add-project").first().click();
@@ -244,6 +247,7 @@ test("the-repos-of-a-project", async () => {
 });
 
 test("the-pull-requests-of-a-thread-merge-together", async () => {
+  test.setTimeout(8 * 60_000);
   const { page } = launched!;
   const name = "the-pull-requests-of-a-thread-merge-together";
   const { web } = await changeBoth(page);
@@ -262,7 +266,7 @@ test("the-pull-requests-of-a-thread-merge-together", async () => {
   await expect(page.getByTestId("thread-pulls-headline")).toHaveText("Both are open. They merge together when the checks pass.", { timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("turn-open-pulls")).toHaveCount(0);
   await expect(row("shop-web")).toContainText("3 of 5 checks passed", { timeout: UI_TIMEOUT_MS });
-  await expect(row("shop-api")).toContainText("Passed, waits for shop-web");
+  await expect(row("shop-api")).toContainText("Passed, waits for shop-web", { timeout: SETTLED_MS });
   expect(github.pulls("shop-web").map((p) => [p.title, p.head])).toEqual([["Add profile photos", web.branch]]);
   await screenshot(page, name, "waiting");
 
@@ -278,7 +282,7 @@ test("the-pull-requests-of-a-thread-merge-together", async () => {
   expect(github.pulls("shop-api")[0]!.state).toBe("OPEN");
 
   github.change("shop-web", 212, { checks: [PASSED("build")] });
-  await expect(page.getByTestId("thread-pulls-headline")).toHaveText("Both are merged.", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("thread-pulls-headline")).toHaveText("Both are merged.", { timeout: SETTLED_MS });
   const [api, site] = [github.pulls("shop-api")[0]!, github.pulls("shop-web")[0]!];
   expect([api.state, site.state]).toEqual(["MERGED", "MERGED"]);
   await screenshot(page, name, "merged");
@@ -287,6 +291,7 @@ test("the-pull-requests-of-a-thread-merge-together", async () => {
 });
 
 test("only-one-pull-request-could-merge", async () => {
+  test.setTimeout(8 * 60_000);
   const { page } = launched!;
   const name = "only-one-pull-request-could-merge";
   const { web } = await changeBoth(page);
@@ -310,7 +315,7 @@ test("only-one-pull-request-could-merge", async () => {
   await screenshot(page, name, "half-merged");
 
   await page.getByTestId("thread-pulls-back").click();
-  await expect(row("shop-api")).toContainText("Taken back with #85", { timeout: UI_TIMEOUT_MS });
+  await expect(row("shop-api")).toContainText("Taken back with #85", { timeout: SETTLED_MS });
 
   // The merge is begun in the thread's folder; the agent resolves it and the app finishes and pushes it.
   script("shop-web", write(join(web.path, "src/api.ts"), calls.replace("{\n", "{\n  base: 1,\n")), { type: "text", text: "Both changes are in." });
@@ -319,7 +324,7 @@ test("only-one-pull-request-could-merge", async () => {
   await expect.poll(() => git(join(root, "shop-web.git"), "show", `${web.branch}:src/api.ts`), { timeout: UI_TIMEOUT_MS }).toContain("base: 1");
   github.change("shop-web", 212, { mergeable: "MERGEABLE", checks: [PASSED("build")] });
   // It was to go with the one that was taken back: the owner says when it merges.
-  await page.getByTestId("thread-pulls-merge").click({ timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("thread-pulls-merge").click({ timeout: SETTLED_MS });
   await expect(row("shop-web")).toHaveAttribute("data-state", "merged", { timeout: UI_TIMEOUT_MS });
 });
 

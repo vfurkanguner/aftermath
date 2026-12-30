@@ -136,7 +136,7 @@ test("an-outside-agent-starts-a-thread-and-the-owner-decides", async () => {
   const id = /thread (\S+)/.exec((await agent.call("start_thread", { project, message: "find the slowest test and make it faster" })).text)![1]!;
   expect((await agent.call("wait_for_answer", { thread: id })).text).toContain("It now takes under one.");
   const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
-  const tools = (db.prepare("SELECT body FROM events WHERE thread_id = ?").all(id) as { body: string }[]).map((r) => r.body).find((b) => b.includes("aftermath-artifacts: ")) ?? "";
+  const tools = (db.prepare("SELECT body FROM messages WHERE thread_id = ?").all(id) as { body: string }[]).map((r) => r.body).find((b) => b.includes("aftermath-artifacts: ")) ?? "";
   db.close();
   expect(tools, "the turn's tools were written down").toContain("artifact_publish");
   for (const owner of ["artifact_share", "aftermath-browser", "aftermath-terminal", "aftermath-notes", "aftermath-sessions", "aftermath-consult", "aftermath-device"]) expect(tools).not.toContain(owner);
