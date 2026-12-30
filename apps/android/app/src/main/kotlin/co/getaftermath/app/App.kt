@@ -12,6 +12,7 @@ import androidx.core.content.edit
 import co.getaftermath.core.Account
 import co.getaftermath.core.AccountError
 import co.getaftermath.core.B64
+import co.getaftermath.core.Bot
 import co.getaftermath.core.DeviceKey
 import co.getaftermath.core.HostConnection
 import co.getaftermath.core.HostStore
@@ -23,6 +24,7 @@ import co.getaftermath.core.SecretStore
 import co.getaftermath.core.StartOptions
 import co.getaftermath.core.ThreadView
 import co.getaftermath.core.Workspace
+import co.getaftermath.core.arr
 import co.getaftermath.core.obj
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +128,10 @@ class Computer(val connection: HostConnection, val relayed: Boolean, parent: Cor
     val link: StateFlow<Link> = connection.link
     /** Null until its first list came. */
     val workspace = MutableStateFlow<Workspace?>(null)
+    /** Its bots, or those shared with this person; null: it has none to give. */
+    val bots = MutableStateFlow<List<Bot>?>(null)
+    /** The owner makes and changes them. */
+    val owner: Boolean get() = connection.host.owner
     val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
 
     init {
@@ -133,8 +139,15 @@ class Computer(val connection: HostConnection, val relayed: Boolean, parent: Cor
         scope.launch {
             while (true) {
                 // Refused only as a removed phone or a changed grant: asked again, slowly.
-                quietly { connection.follow("WatchWorkspace") { workspace.value = Workspace.of(it.last()) } }
+                quietly { connection.follow("WatchWorkspace") { workspace.value = Workspace.of(it.last(), connection.host.owner) } }
                 delay(5_000)
+            }
+        }
+        scope.launch {
+            while (true) {
+                // A computer from before the bots refuses it: there are none then.
+                quietly { connection.follow("WatchBots") { all -> bots.value = all.last().arr()?.mapNotNull(Bot::of).orEmpty() } }
+                delay(30_000)
             }
         }
     }

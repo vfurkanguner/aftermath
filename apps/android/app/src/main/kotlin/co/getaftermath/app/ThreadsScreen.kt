@@ -46,6 +46,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,23 +86,40 @@ fun Field(value: String, onValue: (String) -> Unit, hint: String, modifier: Modi
 }
 
 @Composable
-fun ThreadsScreen(model: AppModel, computer: Computer, computers: List<Computer>, onOpen: (String) -> Unit) {
+fun ThreadsScreen(model: AppModel, computer: Computer, computers: List<Computer>, chose: Boolean, onChoose: (Boolean) -> Unit, onOpen: (String) -> Unit, onNewBot: () -> Unit) {
     val c = colors
     val workspace by computer.workspace.collectAsState()
     val link by computer.link.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
     var byProject by rememberSaveable { mutableStateOf(false) }
     var closed by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val bots by computer.bots.collectAsState()
+    // Someone no bot is shared with has the threads only.
+    val hasBots = bots?.let { it.isNotEmpty() || computer.owner } == true
+    val onBots = chose && hasBots
     var starting by rememberSaveable { mutableStateOf(false) }
     val now by produceState(Instant.now()) { while (true) { delay(20_000); value = Instant.now() } }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         Row(Modifier.padding(start = 20.dp, end = 18.dp, top = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            Text("Threads", style = Type.title, color = c.text, maxLines = 1)
+            if (!hasBots) Text("Threads", style = Type.title, color = c.text, maxLines = 1)
+            else for ((words, on) in listOf("Threads" to !onBots, "Bots" to onBots)) Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Tab) { onChoose(words == "Bots") }.semantics { selected = on }.padding(end = 8.dp), Arrangement.spacedBy(5.dp)) {
+                Text(words, style = Type.title.copy(fontSize = 30.sp), color = if (on) c.text else c.muted, maxLines = 1)
+                // One of them needs a look, and this is not their list.
+                if (words == "Bots" && !on && bots.orEmpty().any { it.line(workspace?.find(it.threadId)?.thread).state == WorkState.NEEDS_YOU }) StateShape(Shape.NEEDS_YOU, 10.dp, Modifier.padding(top = 6.dp))
+            }
             Box(Modifier.weight(1f), Alignment.CenterEnd) {
                 if (computers.size > 1) ComputerPill(computer, computers) { model.choose(it) } else Text(computer.name, style = Type.label, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            RoundButton(Icons.Plus, "New thread", size = 36.dp, solid = true, enabled = link is Link.Connected) { starting = true }
+            if (!onBots || computer.owner) RoundButton(Icons.Plus, if (onBots) "New bot" else "New thread", size = 36.dp, solid = true, enabled = link is Link.Connected) { if (onBots) onNewBot() else starting = true }
+        }
+        if (onBots) {
+            LinkLine(link, computer)
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp)) {
+                items(bots.orEmpty(), key = { it.id }) { b -> BotRow(b, workspace?.find(b.threadId)?.thread, now) { onOpen(b.threadId) } }
+                if (bots.orEmpty().isEmpty()) item { Text("No bots yet. Give one a job.", Modifier.fillMaxWidth().padding(24.dp), style = Type.label, color = c.text3) }
+            }
+            return@Column
         }
         Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Row(Modifier.weight(1f).height(44.dp).background(c.fill, CircleShape).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

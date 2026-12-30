@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "show_items",
+      "input": {
+        "items": "[{\"title\": \"Paid twice for one order\", \"kind\": \"bug\", \"number\": 491, \"level\": \"High\", \"note\": \"Bug\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "remember",
+      "input": {
+        "text": "Payment bugs come first."
+      }
+    },
+    {
+      "type": "text",
+      "text": "This one is real. A second click pays again."
+    }
+  ]
+}

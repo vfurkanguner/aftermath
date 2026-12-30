@@ -46,16 +46,16 @@ class TestApp : App() {
     }
 }
 
-/** The whole app, drawn on the build machine, against a real computer; `e2e/android-app.spec.ts` gives its link. */
+/** The whole app, drawn on the build machine, against a real computer; an e2e spec gives its link. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = TestApp::class, sdk = [35], qualifiers = "w393dp-h852dp-night-xhdpi")
-class PhoneTest {
+abstract class OnPhone {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
-    private val link: String? = System.getenv("AFTERMATH_TEST_LINK")
-    private val shots = System.getenv("AFTERMATH_TEST_SHOTS")?.let(::File)
+    protected val link: String? = System.getenv("AFTERMATH_TEST_LINK")
+    protected val shots = System.getenv("AFTERMATH_TEST_SHOTS")?.let(::File)
 
-    private fun shot(name: String) {
+    protected fun shot(name: String) {
         rule.waitForIdle()
         rule.runOnUiThread {
             val view = rule.activity.window.decorView
@@ -65,27 +65,19 @@ class PhoneTest {
         }
     }
 
-    private fun see(text: String, ms: Long = 15_000) = try {
+    protected fun see(text: String, ms: Long = 15_000) = try {
         rule.waitUntil(ms) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     } catch (e: Throwable) {
         shot("failed")
         throw AssertionError("never saw \"$text\"", e)
     }
 
-    private fun touch(text: String) = rule.onNodeWithText(text).performClick()
-    private fun write(hint: String, text: String) = rule.onNode(hasSetTextAction() and hasText(hint)).performTextInput(text)
-    private fun button(words: String) = rule.onNode(hasContentDescription(words))
+    protected fun touch(text: String) = rule.onNodeWithText(text).performClick()
+    protected fun write(hint: String, text: String) = rule.onNode(hasSetTextAction() and hasText(hint)).performTextInput(text)
+    protected fun button(words: String) = rule.onNode(hasContentDescription(words))
 
-    @Test fun `the first screen offers both ways in`() {
-        see("Your agents, in your pocket")
-        shot("welcome")
-        touch("Scan the code on your computer")
-        see("Scan the code")
-        write("Or paste its link", "https://example.com")
-        see("That isn't a link from Aftermath.")
-    }
-
-    @Test fun `pairs, starts a thread, allows, answers`() {
+    /** Up to its list; the computer's owner approves it in the spec. */
+    protected fun pair() {
         assumeTrue("no computer given", link != null)
         rule.runOnUiThread { rule.activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setClass(rule.activity, MainActivity::class.java)) }
         rule.runOnUiThread { rule.activity.model.handle(link!!) }
@@ -96,6 +88,22 @@ class PhoneTest {
         // The computer's owner approves (the spec). Then the list.
         see("Threads", 30_000)
         rule.waitUntil(15_000) { rule.onAllNodesWithContentDescription("New thread").fetchSemanticsNodes().isNotEmpty() && rule.onAllNodesWithText("Connecting", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+}
+
+/** `e2e/android-app.spec.ts`. */
+class PhoneTest : OnPhone() {
+    @Test fun `the first screen offers both ways in`() {
+        see("Your agents, in your pocket")
+        shot("welcome")
+        touch("Scan the code on your computer")
+        see("Scan the code")
+        write("Or paste its link", "https://example.com")
+        see("That isn't a link from Aftermath.")
+    }
+
+    @Test fun `pairs, starts a thread, allows, answers`() {
+        pair()
         shot("threads-empty")
 
         button("New thread").performClick()

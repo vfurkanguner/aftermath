@@ -77,7 +77,7 @@ private fun Part.Tool.kind(): WorkKind = when (name) {
     "Edit", "MultiEdit", "NotebookEdit", "Write" -> WorkKind.EDIT
     "Grep", "Glob" -> WorkKind.SEARCH
     "WebSearch", "WebFetch" -> WorkKind.WEB
-    else -> if (name.startsWith("mcp__")) WorkKind.MCP else WorkKind.OTHER
+    else -> if (name.startsWith("mcp__") && botTool == null) WorkKind.MCP else WorkKind.OTHER
 }
 
 private fun sentence(s: String) = s.replace(Regex("[_-]+"), " ").trim().replaceFirstChar(Char::uppercase)
@@ -113,6 +113,7 @@ private val VERBS = """
 
 /** One call in plain words: never a raw command or a tool's own name. */
 fun Part.Tool.plain(): String {
+    botWords()?.let { return it }
     val now = output == null
     fun say(running: String, done: String, failed: String) = if (now) running else if (isError) failed else done
     fun about(running: String, done: String, verb: String, what: String) = say("$running $what", "$done $what", "Could not $verb $what")

@@ -35,6 +35,8 @@ sealed interface Part {
     data class Notice(val text: String) : Part
 }
 
+data class Author(val accountId: String, val name: String)
+
 data class Turn(
     val id: String,
     val said: String = "",
@@ -45,6 +47,10 @@ data class Turn(
     val startedAt: Instant? = null,
     val endedAt: Instant? = null,
     val workedMs: Long? = null,
+    /** What started it, when no one wrote: a bot's own start. */
+    val cause: BotCause? = null,
+    /** Who wrote it, when that is not the computer's owner. */
+    val by: Author? = null,
 ) {
     val worked: Duration? get() = workedMs?.let(Duration::ofMillis) ?: endedAt?.let { end -> startedAt?.let { Duration.between(it, end) } }
     fun waits(a: Part.Approval) = a.decision == null && (state == TurnState.RUNNING || a.app)
@@ -76,7 +82,8 @@ fun Turn.blocks(): List<Block> {
     for (p in parts) when (p) {
         is Part.Text -> if (p.text.isNotBlank()) if (p.thought || p.parent in calls) work(p) else out += Block.Words(p.text.trim())
         // The call that waits is what the question is about, not yet a step.
-        is Part.Tool -> if (p.output != null || pending.isEmpty()) work(p)
+        // Its list is shown as one, and its last word is for the bots' list.
+        is Part.Tool -> if (p.botTool in listOf("show_items", "say_done") && !p.isError) Unit else if (p.output != null || pending.isEmpty()) work(p)
         is Part.Approval -> if (waits(p)) out += Block.Ask(p) else work(p)
         is Part.Notice -> out += Block.Note(p.text)
     }
@@ -126,13 +133,13 @@ class ThreadView private constructor(val lastSeq: Long, val turns: List<Turn>, p
                     turns.subList(from, i).mapTo(gone) { it.id }
                     turns.subList(from, i).clear()
                 }
-            } else turns[i] = turns[i].with(type, body, instant(e.str("at")))
+            } else turns[i] = turns[i].with(type, body, instant(e.str("at"))).let { t -> if (type != "user-message") t else t.copy(by = e["actor"].obj()?.let { a -> a.str("accountId")?.let { Author(it, a.str("name").orEmpty()) } }) }
         }
         return ThreadView(seq, turns, gone)
     }
 
     private fun Turn.with(type: String, b: JsonObject, at: Instant?): Turn = when (type) {
-        "user-message" -> copy(said = b.str("text").orEmpty(), attachments = b.items("attachments").mapNotNull { it.str("name") }, startedAt = startedAt ?: at)
+        "user-message" -> copy(said = b.str("text").orEmpty(), attachments = b.items("attachments").mapNotNull { it.str("name") }, startedAt = startedAt ?: at, cause = BotCause.of(b["cause"].obj()))
         "turn-started" -> copy(startedAt = at ?: startedAt)
         "text-delta", "reasoning-delta" -> {
             val thought = type == "reasoning-delta"

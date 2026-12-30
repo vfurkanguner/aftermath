@@ -66,6 +66,7 @@ fun notices(before: Workspace?, now: Workspace): List<Notice> = now.threads.mapN
     val state = n.thread.state
     when {
         state == was || state == WorkState.WORKING -> null
+        state == WorkState.NEEDS_YOU && !n.thread.mine -> null
         state == WorkState.NEEDS_YOU -> Notice(n.thread, state)
         was == WorkState.WORKING || was == WorkState.NEEDS_YOU -> Notice(n.thread, state)
         else -> null

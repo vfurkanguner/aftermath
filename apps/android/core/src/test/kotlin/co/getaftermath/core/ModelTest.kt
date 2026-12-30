@@ -157,3 +157,52 @@ class MarkdownTest {
         assertEquals(listOf(Span("snake_case_name 2 * 3 * 4")), spans("snake_case_name 2 * 3 * 4"))
     }
 }
+
+class BotsTest {
+    private fun bot(more: String = "", step: String = "done") = Bot.of(json("""{"id":"b","projectId":"p","threadId":"t","name":"Otto","role":"Bug triage","look":{"shape":"arcs","hue":52},"job":"Sort","asks":{"code":true,"issues":false,"people":true,"keys":true},"on":true,"github":true,"keys":[],"keyWish":null,"setup":{"step":"$step","wishes":[{"kind":"issue"}],"tried":null,"backlog":2,"problem":null},"starts":[{"id":"s","event":{"kind":"issue"},"words":"A new issue comes in","nextRunAt":null,"problem":null}],"memory":[],"last":"","lastAt":0,"createdAt":0,"people":[]$more}""")!!)!!
+    private fun thread(status: String, more: String = "") = ThreadSummary.of(json("""{"id":"t","projectId":"p","status":"$status","bot":"b"$more}""").obj()!!)
+    private fun call(name: String, input: String) = Part.Tool("c", "mcp__aftermath-bot__$name", json(input).obj()!!, "ok", false, null)
+    private fun ask(name: String, input: String) = Part.Approval("r", "mcp__aftermath-bot__$name", json(input).obj()!!, "", null, null, false).botQuestion()!!
+
+    @Test fun `its line says what it needs first`() {
+        assertEquals("Waiting for new issues", bot().line(null).text)
+        assertEquals(BotLine("Working", WorkState.WORKING), bot().line(thread("running")))
+        assertEquals("Mina wants to close #4", bot().line(thread("awaiting-approval", ""","waiting":{"text":"Wants to close #4","by":"Mina Koc"}""")).text)
+        assertEquals(BotLine("Waiting for Deniz", WorkState.QUIET), bot(""","owner":{"name":"Deniz Ak"}""").line(thread("awaiting-approval")))
+        assertEquals("Needs a name", bot(step = "name").line(null).text)
+        assertEquals("You, Mina and Tom", bot().copy(people = listOf(BotPerson("1", "Mina K", "ask"), BotPerson("2", "Tom R", "work"))).under)
+        assertEquals("Before it changes code or writes to people", bot().asks.words(false))
+        assertNull(Bot.of(json("""{"id":"b"}""")!!))
+    }
+
+    @Test fun `its conversation is not among the threads, and only the owner is asked`() {
+        val snapshot = json("""{"projects":[{"project":{"id":"p","name":"web"},"threads":[{"id":"t","projectId":"p","status":"awaiting-approval","bot":"b","title":"Otto"},{"id":"u","projectId":"p","status":"idle","title":"Mine"}]}]}""")!!
+        val mine = Workspace.of(snapshot)
+        assertEquals(listOf("u"), mine.sections().flatMap { it.nodes }.map { it.thread.id })
+        assertEquals(listOf("u"), mine.sections("m").flatMap { it.nodes }.map { it.thread.id })
+        assertEquals("Otto", mine.find("t")?.thread?.title)
+        assertEquals(1 to 1, mine.waiting to notices(null, mine).size)
+        assertEquals(0 to 0, Workspace.of(snapshot, owner = false).let { it.waiting to notices(null, it).size })
+    }
+
+    @Test fun `a key's request is always shown as it is`() {
+        val q = ask("use_key", """{"key":"Stripe","method":"POST","path":"/v1/refunds","what":"Refund  $24.00 ?","yes":"Refund","body":"a=1"}""")
+        assertEquals(listOf("Refund $24.00?", "Refund", "POST /v1/refunds", "a=1"), listOf(q.title, q.yes, q.request, q.body))
+        assertEquals("Change something with your Stripe key?", ask("use_key", """{"key":"Stripe","method":"steal","path":"/"}""").title)
+        assertEquals("Mina wants to close #483", ask("close_issue", """{"number":"483"}""").by("Mina Koc"))
+    }
+
+    @Test fun `what it shows, used and was started by`() {
+        val turn = Turn("1", parts = listOf(call("show_items", """{"items":"[{\"title\":\"Crash\",\"kind\":\"bug\",\"number\":4,\"level\":\"High\"}]"}"""), call("use_key", """{"key":"Stripe","method":"GET"}"""), call("say_done", "{}"), Part.Text("x", "Done.", null, false)), state = TurnState.COMPLETED)
+        assertEquals(listOf(BotItem("Crash", "bug", 4, null, "High")), turn.botItems())
+        assertEquals("High · Bug", turn.botItems().single().end)
+        assertEquals(listOf("Stripe"), turn.keysUsed())
+        assertEquals(listOf("Looked in Stripe"), assertIs<Block.Work>(turn.blocks().first()).steps.rows(false).map { it.label })
+        val v = ThreadView().fold(listOf(event("z", """{"type":"user-message","text":"Go","cause":{"kind":"issue","title":"Crash","number":4}}""")))
+        assertEquals(BotCause("issue", "Crash", 4, null, null, null), v.turns.single().cause)
+        val all = listOf(turn, turn.copy(id = "2", cause = BotCause("try", "", null, null, null, null)))
+        assertEquals(listOf(BotPlace(true, true, false, false), BotPlace(false, false, true, true)), all.indices.map(all::botPlace))
+        assertEquals("Crash", all.issueTitle(4))
+        assertEquals(listOf(0, 1, 2, 4), listOf(0L, 1, 4, 8).map { levelOf(it, 8) })
+    }
+}

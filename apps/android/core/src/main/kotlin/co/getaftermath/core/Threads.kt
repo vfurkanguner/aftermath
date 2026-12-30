@@ -31,6 +31,11 @@ data class ThreadSummary(
     /** Messages that wait for the running turn. */
     val queued: List<Queued>,
     val permissionMode: String?,
+    /** The bot whose one conversation this is: it is listed with the bots. */
+    val bot: String? = null,
+    val waiting: Waiting? = null,
+    /** Whoever holds this phone answers it. False: a bot of someone else's waits for its owner. */
+    val mine: Boolean = true,
 ) {
     companion object {
         fun of(o: JsonObject): ThreadSummary? {
@@ -52,10 +57,15 @@ data class ThreadSummary(
                 branch = o["worktree"].obj()?.str("branch"),
                 queued = o.items("queue").mapNotNull { Queued(it.str("id") ?: return@mapNotNull null, it.str("text").orEmpty()) },
                 permissionMode = o.str("permissionMode"),
+                bot = o.str("bot"),
+                waiting = o["waiting"].obj()?.let { Waiting(it.str("text").orEmpty(), it.str("by")) },
             )
         }
     }
 }
+
+/** What it asks, in a few words; `by`: someone a bot is shared with wants it. */
+data class Waiting(val text: String, val by: String?)
 
 data class Queued(val id: String, val text: String)
 
@@ -78,22 +88,23 @@ data class ThreadNode(val thread: ThreadSummary, val project: Project, val child
 data class ThreadSection(val title: String, val nodes: List<ThreadNode>, val pinned: Boolean = false, val id: String = title)
 
 /** `WatchWorkspace`'s snapshot. */
-class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>) {
+class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>, /** The bots' conversations: not in the list. */ private val talks: List<ThreadNode> = emptyList()) {
     private val byId: Map<String, ThreadNode> = HashMap<String, ThreadNode>().also { all ->
         fun add(n: ThreadNode) {
             all[n.thread.id] = n
             n.children.forEach(::add)
         }
         nodes.forEach(::add)
+        talks.forEach(::add)
     }
     val threads: Collection<ThreadNode> get() = byId.values
-    val waiting: Int get() = threads.count { it.thread.state == WorkState.NEEDS_YOU }
+    val waiting: Int get() = threads.count { it.thread.state == WorkState.NEEDS_YOU && it.thread.mine }
 
     fun find(id: String): ThreadNode? = byId[id]
 
     fun sections(query: String = "", byProject: Boolean = false): List<ThreadSection> {
         val q = query.trim()
-        if (q.isNotEmpty()) return listOf(ThreadSection("Threads", threads.filter { it.matches(q) }.sortedByDescending { it.latest })).filter { it.nodes.isNotEmpty() }
+        if (q.isNotEmpty()) return listOf(ThreadSection("Threads", threads.filter { it.thread.bot == null && it.matches(q) }.sortedByDescending { it.latest })).filter { it.nodes.isNotEmpty() }
         if (byProject) return nodes.groupBy { it.project }.map { (p, n) -> ThreadSection(p.label, n, id = p.id) }
         val (pinned, rest) = nodes.partition { it.thread.pinned }
         return listOf(ThreadSection("Pinned", pinned.sortedBy { it.thread.position }, pinned = true), ThreadSection("Threads", rest)).filter { it.nodes.isNotEmpty() }
@@ -102,15 +113,17 @@ class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>) {
     companion object {
         val EMPTY = Workspace(emptyList(), emptyList())
 
-        fun of(value: JsonElement): Workspace {
+        /** `owner`: this phone is the computer's owner's. */
+        fun of(value: JsonElement, owner: Boolean = true): Workspace {
             val projects = LinkedHashMap<String, Project>()
-            val threads = ArrayList<ThreadSummary>()
+            val everything = ArrayList<ThreadSummary>()
             for (entry in value.obj()?.items("projects").orEmpty()) {
                 val p = entry["project"].obj() ?: continue
                 val id = p.str("id") ?: continue
                 projects[id] = Project(id, p.str("name").orEmpty(), p.str("kind") == "general")
-                entry.items("threads").mapNotNullTo(threads, ThreadSummary::of)
+                entry.items("threads").mapNotNullTo(everything, ThreadSummary::of)
             }
+            val (bots, threads) = everything.partition { it.bot != null }
             val ids = threads.mapTo(HashSet()) { it.id }
             val under = threads.filter { it.parentId != null && it.parentId != it.id && it.parentId in ids }.groupBy { it.parentId }
             val placed = HashSet<String>()
@@ -123,7 +136,7 @@ class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>) {
             // Threads that name each other as their starter would vanish otherwise.
             val all = roots + threads.filter { it.id !in placed }.mapNotNull(::node)
             val rank = { n: ThreadNode -> if (n.state == WorkState.NEEDS_YOU) 0 else if (n.state == WorkState.WORKING) 1 else 2 }
-            return Workspace(all.sortedWith(compareBy(rank).thenByDescending { it.latest }), projects.values.toList())
+            return Workspace(all.sortedWith(compareBy(rank).thenByDescending { it.latest }), projects.values.toList(), bots.mapNotNull { t -> projects[t.projectId]?.let { ThreadNode(t.copy(mine = owner), it, emptyList()) } })
         }
     }
 }

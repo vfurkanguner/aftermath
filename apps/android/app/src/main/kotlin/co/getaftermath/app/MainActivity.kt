@@ -89,6 +89,9 @@ fun Screens(model: AppModel) {
     val message by model.message.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.THREADS) }
     var thread by rememberSaveable { mutableStateOf<String?>(null) }
+    // Which of the two lists: kept while a conversation is open.
+    var bots by rememberSaveable { mutableStateOf(false) }
+    var newBot by rememberSaveable { mutableStateOf(false) }
     var pairing by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(opened, computers) {
@@ -121,10 +124,14 @@ fun Screens(model: AppModel) {
                 BackHandler { thread = null }
                 ThreadScreen(model, computer, open, onBack = { thread = null }, onOpen = { thread = it })
             }
+            newBot && computer != null -> NewBot(model, computer, onClose = { newBot = false }) {
+                newBot = false
+                thread = it
+            }
             else -> {
                 if (tab != Tab.THREADS) BackHandler { tab = Tab.THREADS }
                 when (tab) {
-                    Tab.THREADS -> if (computer != null) ThreadsScreen(model, computer, computers, onOpen = { thread = it })
+                    Tab.THREADS -> if (computer != null) ThreadsScreen(model, computer, computers, bots, { bots = it }, onOpen = { thread = it }, onNewBot = { newBot = true })
                     Tab.COMPUTERS -> ComputersScreen(model, computers, onPair = { pairing = "" })
                     Tab.SETTINGS -> SettingsScreen(model)
                 }

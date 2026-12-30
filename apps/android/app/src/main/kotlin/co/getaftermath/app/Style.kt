@@ -148,11 +148,13 @@ fun RoundButton(icon: ImageVector, words: String, modifier: Modifier = Modifier,
 enum class Kind { ACTION, PLAIN, DANGER }
 
 @Composable
-fun BigButton(text: String, modifier: Modifier = Modifier, kind: Kind = Kind.ACTION, enabled: Boolean = true, onClick: () -> Unit) {
+fun BigButton(text: String, modifier: Modifier = Modifier, kind: Kind = Kind.ACTION, enabled: Boolean = true, icon: ImageVector? = null, onClick: () -> Unit) {
     val c = colors
     val back = if (kind == Kind.ACTION && enabled) c.action else c.fill
-    Row(modifier.clip(CircleShape).background(back).clickable(enabled = enabled, role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 54.dp).padding(horizontal = 24.dp, vertical = 12.dp), Arrangement.Center, Alignment.CenterVertically) {
-        Text(text, style = Type.row.copy(fontWeight = FontWeight.SemiBold), color = if (!enabled) c.muted else when (kind) { Kind.ACTION -> Color.White; Kind.PLAIN -> c.text; Kind.DANGER -> c.danger })
+    Row(modifier.clip(CircleShape).background(back).clickable(enabled = enabled, role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 54.dp).padding(horizontal = 24.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        val ink = if (!enabled) c.muted else when (kind) { Kind.ACTION -> Color.White; Kind.PLAIN -> c.text; Kind.DANGER -> c.danger }
+        if (icon != null) Glyph(icon, 18.dp, ink)
+        Text(text, style = Type.row.copy(fontWeight = FontWeight.SemiBold), color = ink)
     }
 }
 

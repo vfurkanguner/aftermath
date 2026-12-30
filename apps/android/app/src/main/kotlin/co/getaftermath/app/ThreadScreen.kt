@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,6 +67,17 @@ import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import co.getaftermath.core.Block
+import co.getaftermath.core.Bot
+import co.getaftermath.core.BotCalls
+import co.getaftermath.core.BotPlace
+import co.getaftermath.core.BotStep
+import co.getaftermath.core.botPlace
+import co.getaftermath.core.botQuestion
+import co.getaftermath.core.firstName
+import co.getaftermath.core.keysUsed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import co.getaftermath.core.Link
 import co.getaftermath.core.Md
 import co.getaftermath.core.Part
@@ -115,6 +126,13 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
     var view by remember(id) { mutableStateOf<ThreadView?>(null) }
     var gone by remember(id) { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    val bots = computer.bots.collectAsState().value.orEmpty()
+    val bot = bots.firstOrNull { it.threadId == id }
+    val calls = remember(computer, bot?.id) { bot?.let { BotCalls(computer.connection, it.id) } }
+    var editing by rememberSaveable(id) { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    var sent by remember(id) { mutableIntStateOf(0) }
+    if (editing && bot != null && bot.owner == null) return BotEdit(model, computer, bot) { editing = false }
     LaunchedEffect(computer, id) {
         try {
             computer.thread(id).collect { view = it }
@@ -132,19 +150,46 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             RoundButton(Icons.CaretLeft, "Back", onClick = onBack)
-            Column(Modifier.weight(1f)) {
+            if (bot != null) Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                BotAvatar(bot.look, 34.dp, bot.grey)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(bot.title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (bot.under.isNotEmpty()) Text(bot.under, style = Type.small, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else Column(Modifier.weight(1f)) {
                 Text(node?.thread?.title?.ifEmpty { null } ?: "Thread", style = Type.row.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (node != null) Text(listOfNotNull(node.project.label, node.thread.branch).joinToString(" · "), style = Type.small, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            RoundButton(Icons.DotsThree, "More", enabled = node != null) { menu = true }
+            if (bot == null) RoundButton(Icons.DotsThree, "More", enabled = node != null) { menu = true }
+            else if (bot.owner == null && bot.isSetUp) RoundButton(Icons.DotsThree, "Edit ${bot.title}") { editing = true }
+            // The name stays in the middle.
+            else Box(Modifier.size(48.dp))
         }
         LinkLine(link, computer)
         gone?.let { Text(it, Modifier.padding(20.dp), style = Type.label, color = c.text3) }
-        Conversation(turns, Modifier.weight(1f))
+        Conversation(turns, sent, Modifier.weight(1f)) { turn, at ->
+            if (bot == null || calls == null) return@Conversation TurnView(turn)
+            val place = remember(turns, at) { turns.botPlace(at) }
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // The try stands by itself: nobody asked for it, and nothing outside did.
+                turn.cause?.takeIf { it.kind != "try" }?.let { CauseLine(it, turn.startedAt, bots, onOpen) }
+                val by = turn.by
+                if (bot.shared && turn.cause == null && turn.said.isNotBlank()) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Alignment.CenterVertically) {
+                    val name = by?.name ?: bot.owner?.ifEmpty { "Owner" } ?: "You"
+                    Text(firstName(name), style = Type.small, color = c.text3)
+                    Face(name, by?.accountId ?: name, 22.dp)
+                }
+                TurnView(turn, bot, place)
+                if (!place.plan) BotShown(model, bot, calls, turn, place.last, bots, onOpen)
+                if (bot.owner == null) BotAfterTurn(model, computer, bot, calls, turn, place, node?.project?.label.orEmpty()) { focus.requestFocus() }
+            }
+        }
         if (gone == null) when {
-            ask == null -> Composer(model, computer, id, node?.thread?.state == WorkState.WORKING || turns.lastOrNull()?.state == TurnState.RUNNING, node?.thread?.queued.orEmpty(), link is Link.Connected)
+            ask != null && bot?.owner != null -> BotWaits(model, computer, bot, ask.botQuestion()?.needs ?: "This", turns.lastOrNull { it.state == TurnState.RUNNING }?.by)
+            ask == null -> Composer(model, computer, id, bot, calls, focus, { sent++ }, node?.thread?.state == WorkState.WORKING || turns.lastOrNull()?.state == TurnState.RUNNING, node?.thread?.queued.orEmpty(), link is Link.Connected)
             ask.isQuestion && ask.questions.isNotEmpty() -> Questions(model, computer, id, ask)
             ask.isPlan -> Plan(model, computer, id, ask)
+            bot != null && ask.botQuestion() != null -> BotPermission(model, computer, bot, ask, ask.botQuestion()!!, turns)
             else -> Permission(model, computer, id, ask)
         }
     }
@@ -165,7 +210,7 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
 }
 
 @Composable
-private fun Conversation(turns: List<Turn>, modifier: Modifier) {
+private fun Conversation(turns: List<Turn>, sent: Int, modifier: Modifier, turn: @Composable (Turn, Int) -> Unit) {
     val list = rememberLazyListState()
     // At the end, it stays at the end as words come; scrolled up, it is left alone.
     val atEnd by remember { derivedStateOf { !list.canScrollForward } }
@@ -174,23 +219,35 @@ private fun Conversation(turns: List<Turn>, modifier: Modifier) {
         androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to atEnd }.collect { (moving, end) -> if (moving) follow = end }
     }
     LaunchedEffect(turns) { if (follow && turns.isNotEmpty()) list.scrollToItem(turns.size) }
+    // A card opened below it, or its last turn grew without a new word.
+    LaunchedEffect(list) {
+        androidx.compose.runtime.snapshotFlow { follow && !atEnd && !list.isScrollInProgress }.collect { if (it) list.scrollToItem(list.layoutInfo.totalItemsCount - 1) }
+    }
+    // One's own message is always seen.
+    LaunchedEffect(sent) {
+        if (sent > 0) {
+            follow = true
+            list.scrollToItem(turns.size)
+        }
+    }
     LazyColumn(modifier.fillMaxWidth(), list, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        items(turns, key = { it.id }) { TurnView(it) }
+        itemsIndexed(turns, key = { _, t -> t.id }) { i, t -> turn(t, i) }
         item(key = "end") { Box(Modifier.size(1.dp)) }
     }
 }
 
 @Composable
-private fun TurnView(turn: Turn) {
+private fun TurnView(turn: Turn, bot: Bot? = null, place: BotPlace? = null) {
     val c = colors
     val blocks = remember(turn) { turn.blocks() }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (turn.said.isNotBlank() || turn.attachments.isNotEmpty()) Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
+        if (turn.cause == null) if (turn.said.isNotBlank() || turn.attachments.isNotEmpty()) Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
             SelectionContainer {
                 Text((listOf(turn.said.trim()).filter { it.isNotEmpty() } + turn.attachments).joinToString("\n"), Modifier.padding(start = 48.dp).widthIn(max = 480.dp).background(c.fill, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(horizontal = 16.dp, vertical = 11.dp), style = Type.body, color = c.text)
             }
         }
-        for (b in blocks) when (b) {
+        if (bot != null && place?.plan == true) BotPlanTurn(bot, turn, place.last)
+        else for (b in blocks) when (b) {
             is Block.Words -> Words(b.text)
             is Block.Work -> Work(b.steps, turn)
             // The panel below asks it.
@@ -230,6 +287,11 @@ private fun Work(steps: List<Part>, turn: Turn) {
             if (live && !waits && tasks.isNotEmpty()) Text("${tasks.place()} ·", style = Type.small, color = c.muted)
             if (live) turn.startedAt?.let { Clock(it) }
             if (opens) Glyph(if (open) Icons.CaretDown else Icons.CaretRight, 14.dp, c.text3)
+            val keys = turn.keysUsed()
+            if (!live && keys.isNotEmpty()) Row(Modifier.padding(start = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Glyph(Icons.Key, 14.dp, c.text3)
+                Text("Used ${keys.joinToString(", ")}", style = Type.small, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (open && opens) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, c.line, RoundedCornerShape(18.dp))) {
             tasks.forEachIndexed { i, t ->
@@ -365,10 +427,19 @@ private fun Said(spans: List<Span>, style: androidx.compose.ui.text.TextStyle = 
 private fun Double.em() = androidx.compose.ui.unit.TextUnit(toFloat(), androidx.compose.ui.unit.TextUnitType.Em)
 
 @Composable
-private fun Composer(model: AppModel, computer: Computer, id: String, running: Boolean, queued: List<co.getaftermath.core.Queued>, connected: Boolean) {
+private fun Composer(model: AppModel, computer: Computer, id: String, bot: Bot?, calls: BotCalls?, focus: FocusRequester, onSent: () -> Unit, running: Boolean, queued: List<co.getaftermath.core.Queued>, connected: Boolean) {
     val c = colors
     val text = drafts[id].orEmpty()
     var sending by remember(id) { mutableStateOf(false) }
+    if (bot != null && calls != null && bot.owner == null) bot.keyWish.let { wish -> if (wish != null) BotNeedsKey(model, bot, wish, calls) else BotRemember(model, bot, calls) }
+    // In these steps of a bot's set-up the words are its name, or what it should do differently.
+    val step = bot?.step?.takeIf { bot.owner == null && !running }
+    val hint = when {
+        step == BotStep.NAME -> "Or type a name"
+        step == BotStep.TRIED -> "Or tell me what to change"
+        running -> "Send for later"
+        else -> bot?.let { "Message ${it.title}" } ?: "Message"
+    }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
         for (q in queued) Row(Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(18.dp)).padding(start = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             StateShape(Shape.QUEUED)
@@ -376,13 +447,14 @@ private fun Composer(model: AppModel, computer: Computer, id: String, running: B
             Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { model.act { Steer.removeQueued(computer.connection, id, q.id) } }.padding(14.dp)) { Glyph(Icons.X, 16.dp, c.text3, "Don't send") }
         }
         Row(Modifier.fillMaxWidth().background(c.fill, RoundedCornerShape(28.dp)).padding(start = 18.dp, end = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            Field(text, { drafts[id] = it }, if (running) "Send for later" else "Message", Modifier.weight(1f).padding(vertical = 16.dp), lines = 8)
+            Field(text, { drafts[id] = it }, hint, Modifier.weight(1f).focusRequester(focus).padding(vertical = 16.dp), lines = 8)
             if (running && text.isBlank()) RoundButton(Icons.StopFill, "Stop", size = 40.dp, solid = true, enabled = connected) { model.act { Steer.stop(computer.connection, id) } }
             else RoundButton(Icons.ArrowUp, "Send", size = 40.dp, solid = true, enabled = connected && text.isNotBlank() && !sending) {
                 sending = true
                 model.act {
                     try {
-                        Steer.send(computer.connection, id, text, running)
+                        if (step == BotStep.NAME) calls!!.name(text) else if (step == BotStep.TRIED) calls!!.tell(text) else Steer.send(computer.connection, id, text, running)
+                        onSent()
                         // What was typed while it went stays.
                         if (drafts[id] == text) drafts.remove(id)
                     } finally {
