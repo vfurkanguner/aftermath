@@ -415,7 +415,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           bot === null
             ? null
             : {
-                ...(asking === null ? {} : { guest: true as const }),
+                ...(asking === null ? {} : { guest: { name: known.get(threadId)?.guest?.name ?? "Someone" } }),
                 own: (tool) => tool.startsWith(botTool("")),
                 asks: (tool) => {
                   // For someone else, whatever changes something waits for the owner.
@@ -427,7 +427,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
               },
         ),
         // Fail closed: a bot's thread whose rules cannot be read asks for everything of its own.
-        Effect.catchCause(() => Effect.succeed<BotRules>({ ...(asking === null ? {} : { guest: true as const }), own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), asks: () => true })),
+        Effect.catchCause(() => Effect.succeed<BotRules>({ ...(asking === null ? {} : { guest: { name: "Someone" } }), own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), asks: () => true })),
       );
 
     // ── What starts it ────────────────────────────────────────────────────────────────────

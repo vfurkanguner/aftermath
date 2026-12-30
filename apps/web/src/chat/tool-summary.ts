@@ -11,6 +11,7 @@ import {
   PEER_ASK_TOOL,
   PEER_LIST_TOOL,
 } from "@aftermath/contracts";
+import { botAsk } from "@/bots/bot-words";
 import { doneCount, parseTodos, TASK_UPDATE_TOOL, TODO_WRITE_TOOL } from "@/data/task-list";
 
 const field = (input: unknown, key: string): string | null => {
@@ -126,6 +127,8 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
   if (name === `mcp__${CONSULT_SERVER_NAME}__${PEER_ASK_TOOL}`) {
     return completed ? "Asked another thread" : "Ask another thread";
   }
+  const bot = botAsk(name, input);
+  if (bot !== null) return bot.title.replace(/\?$/, "");
   const own = OWN_TOOL_TEXT[name];
   if (own !== undefined) return own[completed ? 1 : 0];
   const verbs = VERBS[name];

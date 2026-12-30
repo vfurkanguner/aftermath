@@ -66,6 +66,7 @@ import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
 import { LastTurnPulls } from "@/repos/thread-pulls";
 import { BotAfterTurn, BotPlanTurn } from "@/bots/bot-setup";
+import { BotAuthorAvatar, BotAuthorName, isShared } from "@/bots/bot-people";
 import { BotCauseLine, BotShown, useSetupPlace } from "@/bots/bot-turn";
 import { useBotOf } from "@/bots/bots-store";
 import { MessageActions, TurnFoot, UserActions } from "./turn-actions";
@@ -808,6 +809,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const liveSteps: PartSegment[] = [];
   const body = bot !== undefined && place.plan ? null : renderBody();
   const planning = bot !== undefined && place.plan;
+  /** A shared bot's conversation says who wrote each message. */
+  const beside = bot !== undefined && isShared(bot);
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
       {turn.switched === undefined ? null : <AgentSwitchedLine threadId={threadId} switched={turn.switched} />}
@@ -823,7 +826,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       )}
       {source === undefined || edit !== null ? null : <SourceCard source={source} />}
       {/* A soft fill, 14 px round, at most 72 % of the column. */}
-      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", (edit !== null || source !== undefined) && "hidden")}>
+      {beside && edit === null && source === undefined ? <BotAuthorName bot={bot} actor={turn.userActor} /> : null}
+      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", beside && "mr-10", (edit !== null || source !== undefined) && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
           {build === null ? null : <DesignBuildCard threadId={threadId} build={build} />}
           {picked === null ? null : <SentPicks picks={picked.picks} attachments={turn.userAttachments} />}
@@ -861,13 +865,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             </span>
           )}
           {/* Attribution (remote-access Task 11): a message another Mac sent, named as this Mac stored it. */}
-          {turn.userActor === null ? null : (
+          {turn.userActor === null || beside ? null : (
             <span data-testid="message-actor" className="mt-1 block text-xs text-text-muted">
               {actorLine(turn.userActor)}
             </span>
           )}
         </MessageContent>
         <UserActions threadId={threadId} turn={turn} />
+        {beside ? <BotAuthorAvatar bot={bot} actor={turn.userActor} /> : null}
       </Message>
       <FromParent threadId={threadId} turnId={turn.turnId} />
       <FromOutside turnId={turn.turnId} />
@@ -887,7 +892,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             </TurnAgentContext.Provider>
             {planning ? <BotPlanTurn bot={bot} turn={turn} last={place.last} /> : null}
             {bot === undefined || planning ? null : <BotShown bot={bot} turn={turn} last={place.last} />}
-            {running && !onTask && !planning ? (
+            {running && !onTask && !planning && !(beside && awaitingApproval) ? (
               <TurnRunning
                 turnId={turn.turnId}
                 agent={agent}

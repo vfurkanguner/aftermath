@@ -1,3 +1,4 @@
+import { useBotOf } from "@/bots/bots-store";
 import { isGeneralProject, lineCommentsOf, pagePicksOf, pullFixWord } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -287,7 +288,9 @@ const ON_HOVER = "opacity-0 focus:opacity-100 group-hover/user:opacity-100";
 
 /** At a sent message's left, on hover or focus only: it takes no room in the thread. */
 export function UserActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
-  const rewritable = useRewritable(threadId);
+  // Someone a bot is shared with takes nothing of its conversation back.
+  const guest = useBotOf(threadId)?.owner !== undefined;
+  const rewritable = useRewritable(threadId) && !guest;
   if (turn.userText === "") return null;
   return (
     <div className="absolute top-2 right-full mr-1 flex gap-0.5">

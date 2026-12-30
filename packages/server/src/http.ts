@@ -1754,7 +1754,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
       ),
-      botHandlersLayer.pipe(Layer.provide(Layer.succeed(Bots, bots)), Layer.provide(Layer.succeedContext(access))),
+      botHandlersLayer.pipe(Layer.provide(Layer.succeed(Bots, bots)), Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(auth))),
       automationHandlersLayer.pipe(Layer.provide(Layer.succeed(Automations, automations))),
       outsideAgentHandlersLayer.pipe(Layer.provide(Layer.succeed(OutsideAgents, outsideAgents))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),

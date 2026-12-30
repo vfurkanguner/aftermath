@@ -112,7 +112,7 @@ export function ChatArea({
   const cancelStart = useCancelStart(thread);
   const bot = useBotOf(threadId);
   const [editing, setEditing] = useState(false);
-  const edits = editing && bot !== undefined && isSetUp(bot);
+  const edits = editing && bot !== undefined && bot.owner === undefined && isSetUp(bot);
 
   /** Esc stops the running turn (or a start still on its way), unless something in the panel (a menu, a field's own Esc) took the key. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {

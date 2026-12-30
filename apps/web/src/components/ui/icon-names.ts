@@ -48,6 +48,8 @@ export const ICON_NAMES = [
   "error",
   "agent",
   "account",
+  "accountAdd",
+  "accountRemove",
   "accounts",
   "phone",
   "remote",

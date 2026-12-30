@@ -204,6 +204,8 @@ import { TerminalWindowIcon } from "@phosphor-icons/react/TerminalWindow";
 import { TrashIcon } from "@phosphor-icons/react/Trash";
 import { TrayIcon } from "@phosphor-icons/react/Tray";
 import { UserIcon } from "@phosphor-icons/react/User";
+import { UserMinusIcon } from "@phosphor-icons/react/UserMinus";
+import { UserPlusIcon } from "@phosphor-icons/react/UserPlus";
 import { UsersIcon } from "@phosphor-icons/react/Users";
 import { WarningIcon } from "@phosphor-icons/react/Warning";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
@@ -261,6 +263,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   error: WarningCircleIcon,
   agent: RobotIcon,
   account: UserIcon,
+  accountAdd: UserPlusIcon,
+  accountRemove: UserMinusIcon,
   accounts: UsersIcon,
   phone: DeviceMobileIcon,
   remote: CellTowerIcon,

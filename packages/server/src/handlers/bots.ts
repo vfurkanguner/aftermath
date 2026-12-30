@@ -1,6 +1,7 @@
 import { type Bot, BotFailed, BotRpcs } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { AuthService } from "../auth/auth-service.js";
 import { Bots } from "../bots/service.js";
 import { ownerName } from "../bots/store.js";
 import { currentRemote } from "../remote/caller.js";
@@ -14,7 +15,7 @@ const forGuest = (bots: ReadonlyArray<Bot>, accountId: string, projects: Readonl
   bots.flatMap((b) => {
     const me = b.people.find((p) => p.accountId === accountId);
     if (me === undefined || !projects.has(b.projectId)) return [];
-    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", wishes: [], tried: null, backlog: 0, problem: null }, people: [me], owner: { name: owner } }];
+    return [{ ...b, job: "", personality: "", memory: [], starts: [], setup: { ...b.setup, step: "done", tried: null, backlog: 0, problem: null }, people: [me], owner: { name: owner } }];
   });
 const broken = (rpc: string) => Effect.logError(`[server] ${rpc}: a database error`).pipe(Effect.andThen(Effect.fail(new BotFailed({ reason: "db", message: "" }))));
 const boundary =
@@ -25,6 +26,7 @@ const boundary =
 export const botHandlersLayer = BotRpcs.toLayer(
   Effect.gen(function* () {
     const bots = yield* Bots;
+    const auth = yield* Effect.serviceOption(AuthService);
     const registry = yield* RemoteAccessRegistry;
     const sql = yield* SqlClient.SqlClient;
     return {
@@ -33,7 +35,8 @@ export const botHandlersLayer = BotRpcs.toLayer(
           Effect.gen(function* () {
             const caller = yield* currentRemote;
             if (caller === undefined || caller.isOwner) return bots.watch;
-            const owner = yield* Effect.provideService(ownerName, SqlClient.SqlClient, sql);
+            const signedIn = Option.isSome(auth) ? yield* auth.value.owner.pipe(Effect.orElseSucceed(() => Option.none())) : Option.none();
+            const owner = Option.isSome(signedIn) && signedIn.value.name.trim() !== "" ? signedIn.value.name : yield* Effect.provideService(ownerName, SqlClient.SqlClient, sql);
             return Stream.zipLatestWith(bots.watch, registry.watchGrants(caller.accountId, false), (all, projects) => forGuest(all, caller.accountId, projects, owner));
           }),
         ).pipe(Stream.catchDefect(() => Stream.fromEffect(broken("WatchBots")))),

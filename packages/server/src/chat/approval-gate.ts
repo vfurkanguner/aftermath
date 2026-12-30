@@ -91,7 +91,7 @@ export interface BotRules {
   readonly asks: (toolName: string, input: unknown) => boolean;
   readonly own: (toolName: string) => boolean;
   /** Someone the bot is shared with wrote: beside its own tools the agent only reads the project. */
-  readonly guest?: true;
+  readonly guest?: { readonly name: string };
 }
 export const BOT_GUEST_DENY = "This was asked by someone who is not your owner: only reading the project (Read, Grep, Glob) and your own tools work now. Answer with what you can read.";
 export const BOT_WRITE_DENY = "Files are not changed in this conversation. Use start_work: it opens a thread with its own copy of the project.";
@@ -778,7 +778,7 @@ export const decide = (d: DecideInput): Decision => {
     if (WRITE_TOOLS.includes(d.toolName)) return { kind: "deny", message: BOT_WRITE_DENY };
     if (d.bot.own(d.toolName)) return d.bot.asks(d.toolName, d.input) ? { kind: "ask", reason: "ask-mode", allowAlways: false } : { kind: "allow" };
     // Nobody is asked: the owner would be, for things someone else wants to look at.
-    if (d.bot.guest === true) {
+    if (d.bot.guest !== undefined) {
       return d.blockedPath === undefined && !botGuestDenies(d.cwd, d.toolName, d.input, d.excluded) ? { kind: "allow" } : { kind: "deny", message: BOT_GUEST_DENY };
     }
     // Without its sandbox a command could change anything.
@@ -1018,7 +1018,7 @@ export const approvalGateLayer = Layer.effect(
               threadId,
               turnId,
               toolName: ask.toolName,
-              words: waitingWords(ask.toolName, ask.input),
+              words: { ...waitingWords(ask.toolName, ask.input), ...(turnGate.bot?.guest === undefined ? {} : { by: turnGate.bot.guest.name }) },
               // "Always allow this tool" only: a `"folder"` ask never adds its tool to the always-list.
               allowAlways: decision.allowAlways === true,
               // Round 4 (R3-1): keyed on the tool, not the reason: an unsandboxed ask-mode install

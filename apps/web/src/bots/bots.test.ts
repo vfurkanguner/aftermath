@@ -4,23 +4,24 @@ import { describe, expect, it } from "vite-plus/test";
 import type { PartView } from "@/data/thread-view";
 import { BOT_FIGURES, HUE_NAMES } from "./bot-figures";
 import { anotherLook } from "./bot-look";
-import { botAsk, botLine, isGrey, setupPlaceOf } from "./bot-words";
+import { matching } from "./bot-share";
+import { botAsk, botLine, isGrey, issueTitleIn, setupPlaceOf } from "./bot-words";
 import { calendarOf, levelOf } from "./usage-calendar";
 
 const bot = (over: Partial<Bot> = {}, step: Bot["setup"]["step"] = "done"): Bot => ({
   id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true,
-  setup: { step, wishes: [], tried: null, backlog: 0, problem: null }, starts: [], memory: [], last: "Sorted 3 issues", lastAt: 0, createdAt: 0, ...over,
+  setup: { step, wishes: [], tried: null, backlog: 0, problem: null }, people: [], starts: [], memory: [], last: "Sorted 3 issues", lastAt: 0, createdAt: 0, ...over,
 });
 
 describe("its line in the list", () => {
   it("says what it needs before what it did, and off before what it would remember", () => {
     const memory = [{ id: "m", text: "x", who: "Otto", at: 0, proposed: true, replaces: [] }];
-    expect(botLine(bot(), "idle")).toEqual({ text: "Sorted 3 issues", state: "idle" });
-    expect(botLine(bot(), "running").state).toBe("working");
-    expect(botLine(bot({ memory }), "awaiting-approval").text).toBe("Needs your answer");
-    expect(botLine(bot({ memory }), "idle").state).toBe("needs-you");
-    expect(botLine(bot({ memory, on: false }), "idle").text).toBe("Off");
-    expect(botLine(bot({}, "connect"), "idle").text).toBe("Needs GitHub");
+    expect(botLine(bot(), { status: "idle" })).toEqual({ text: "Sorted 3 issues", state: "idle" });
+    expect(botLine(bot(), { status: "running" }).state).toBe("working");
+    expect(botLine(bot({ memory }), { status: "awaiting-approval" }).text).toBe("Needs your answer");
+    expect(botLine(bot({ memory }), { status: "idle" }).state).toBe("needs-you");
+    expect(botLine(bot({ memory, on: false }), { status: "idle" }).text).toBe("Off");
+    expect(botLine(bot({}, "connect"), { status: "idle" }).text).toBe("Needs GitHub");
   });
   it("is grey without a name or when off, but not while it is set up", () => {
     expect([isGrey(bot({ name: "" })), isGrey(bot({ on: false })), isGrey(bot({ on: false }, "look"))]).toEqual([true, true, false]);
@@ -70,4 +71,32 @@ it("draws every figure, names every colour, and another look differs in both", (
 it("asks in words only for its own tools", () => {
   expect(botAsk(botTool(BOT_TOOLS.close), { number: 483, repeat_of: 482 })).toEqual({ title: "Close #483?", line: "Repeat of #482" });
   expect(botAsk("Bash", {})).toBeNull();
+});
+
+describe("shared with others", () => {
+  const wants = { status: "awaiting-approval", waiting: { requestId: "r", kind: "approval", text: "Wants to close #483", by: "Mina Kaya" } } as const;
+  it("says who wants what to its owner, and whom it waits for to them", () => {
+    expect(botLine(bot(), wants)).toEqual({ text: "Mina wants to close #483", state: "needs-you" });
+    expect(botLine(bot({ owner: { name: "Ada Lin" } }), wants)).toEqual({ text: "Waiting for Ada", state: "idle" });
+    expect(botLine(bot({ owner: { name: "" } }), wants).text).toBe("Waiting for the owner");
+    expect(botLine(bot({ owner: { name: "Ada" }, last: "" }), { status: "idle" }).text).toBe("Bug triage");
+  });
+  it("finds the issue's title in what was shown or read", () => {
+    const part = (name: string, input: unknown, output: string): PartView => ({ kind: "tool", toolCallId: name, name: botTool(name), input, output, isError: false }) as PartView;
+    const turns = [
+      { parts: [part(BOT_TOOLS.listIssues, {}, "#484 Cart crashes (again)\n#483 Dark mode on the receipt")] },
+      { parts: [part(BOT_TOOLS.readIssue, { number: 482 }, "#482 Crash on an empty cart (open, by lena, labels: bug)\n\nIt happens.")] },
+    ];
+    expect(issueTitleIn(turns, 483)).toBe("Dark mode on the receipt");
+    expect(issueTitleIn(turns, 484)).toBe("Cart crashes (again)");
+    expect(issueTitleIn(turns, 482)).toBe("Crash on an empty cart");
+    expect(issueTitleIn(turns, 48)).toBeNull();
+  });
+  it("finds a person by name or email, a whole email first", () => {
+    const p = (name: string, email: string | null) => ({ accountId: name, name, email, can: null });
+    const all = [p("Mina Kaya", "mina@acme.com"), p("Tom", null), p("Mina Two", "xmina@acme.com")];
+    expect(matching(all, "mina").map((x) => x.name)).toEqual(["Mina Kaya", "Mina Two"]);
+    expect(matching(all, " MINA@acme.com ").map((x) => x.name)).toEqual(["Mina Kaya"]);
+    expect(matching(all, "zed")).toEqual([]);
+  });
 });

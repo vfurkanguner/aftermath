@@ -31,7 +31,7 @@ export const showList = (next: SidebarList): void => {
   }
   for (const l of listeners) l();
 };
-/** The bots are the owner's: anyone else has the threads. */
+/** Someone no bot is shared with has the threads only. */
 export const useSidebarList = (): SidebarList => {
   const chosen = useSyncExternalStore(subscribe, () => list);
   return useHasBots() ? chosen : "threads";
@@ -50,8 +50,8 @@ export function ListSwitch() {
   const workspace = useWorkspace();
   const waiting = useMemo(() => {
     if (shown === "bots" || bots.length === 0) return false;
-    const status = new Map((workspace?.projects ?? []).flatMap(({ threads }) => threads.map((t) => [t.id, t.status] as const)));
-    return bots.some((b) => botLine(b, status.get(b.threadId)).state === "needs-you");
+    const byId = new Map((workspace?.projects ?? []).flatMap(({ threads }) => threads.map((t) => [t.id, t] as const)));
+    return bots.some((b) => botLine(b, byId.get(b.threadId)).state === "needs-you");
   }, [bots, workspace, shown]);
   if (!has) {
     return (

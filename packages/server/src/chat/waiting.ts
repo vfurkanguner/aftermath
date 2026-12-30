@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { ADD_REPO_TOOL, addRepoAsk, COMPUTER_ACCESS_TOOL, DEVICE_INSTALL_TOOL, PLAN_TOOL, QUESTION_TOOL, type ThreadWaiting } from "@aftermath/contracts";
+import { ADD_REPO_TOOL, BOT_TOOLS, botTool, addRepoAsk, COMPUTER_ACCESS_TOOL, DEVICE_INSTALL_TOOL, PLAN_TOOL, QUESTION_TOOL, type ThreadWaiting } from "@aftermath/contracts";
 
 /*
  * What a waiting thread asks of the owner, in a few plain words, for the "Needs you" list: a pending
@@ -29,6 +29,27 @@ const firstQuestion = (input: unknown): string | undefined => {
 
 const FILE_VERB: Readonly<Record<string, string>> = { Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Write: "write", Read: "read", LS: "look in" };
 
+/** What a bot asks with its own tools: the number may come as words. */
+const botWants = (toolName: string, input: unknown): string | undefined => {
+  const raw = (input as { readonly number?: unknown } | null)?.number;
+  const at = typeof raw === "number" || typeof raw === "string" ? `#${raw}` : "an issue";
+  const title = field(input, "title");
+  switch (toolName) {
+    case botTool(BOT_TOOLS.label):
+      return `label ${at}`;
+    case botTool(BOT_TOOLS.close):
+      return `close ${at}`;
+    case botTool(BOT_TOOLS.comment):
+      return `write on ${at}`;
+    case botTool(BOT_TOOLS.work):
+      return title === undefined ? "start on something" : `start on “${oneLine(title)}”`;
+    case botTool(BOT_TOOLS.handOver):
+      return title === undefined ? "hand something over" : `hand over “${oneLine(title)}”`;
+    default:
+      return undefined;
+  }
+};
+
 const wants = (what: string, detail?: string): Omit<ThreadWaiting, "requestId"> => ({
   kind: "approval",
   text: clip(`Wants to ${what}`),
@@ -41,6 +62,8 @@ export const waitingWords = (toolName: string, input: unknown): Omit<ThreadWaiti
   if (toolName === COMPUTER_ACCESS_TOOL) return wants("use apps on this Mac");
   if (toolName === ADD_REPO_TOOL) return wants(`change ${addRepoAsk(input).repo} too`);
   if (toolName === DEVICE_INSTALL_TOOL) return wants("install a build on a device");
+  const bot = botWants(toolName, input);
+  if (bot !== undefined) return wants(bot);
   const command = field(input, "command");
   if (toolName === "Bash" && command !== undefined) {
     const description = field(input, "description");

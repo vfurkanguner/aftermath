@@ -401,7 +401,7 @@ export function BotAfterTurn({ bot, turn, place }: { readonly bot: Bot; readonly
 }
 
 /** What its message box says and does in the steps that take words. */
-export const botComposer = (bot: Bot): { readonly placeholder: string; readonly onWords?: (words: string) => Promise<boolean> } => {
+export const botComposer = (bot: Bot): { readonly placeholder: string; readonly talkOnly?: boolean; readonly onWords?: (words: string) => Promise<boolean> } => {
   const say = (f: Change) => async (): Promise<boolean> => (await changeBot(f)) === null;
   switch (bot.setup.step) {
     case "name":
@@ -409,6 +409,6 @@ export const botComposer = (bot: Bot): { readonly placeholder: string; readonly 
     case "tried":
       return { placeholder: "Or tell me what to do differently", onWords: (words) => say((c) => c.TellBot({ botId: bot.id, text: words }))() };
     default:
-      return { placeholder: `Message ${bot.name === "" ? "New bot" : bot.name}` };
+      return { placeholder: `Message ${bot.name === "" ? "New bot" : bot.name}`, talkOnly: bot.owner !== undefined };
   }
 };

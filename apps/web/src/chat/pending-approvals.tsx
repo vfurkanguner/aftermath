@@ -3,6 +3,9 @@ import { useEffect } from "react";
 import type { PartView, ThreadView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { setPendingApprovals } from "@/voice/voice-targets";
+import { BotAsked } from "@/bots/bot-asked";
+import { isShared } from "@/bots/bot-people";
+import { useBotOf } from "@/bots/bots-store";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -42,6 +45,8 @@ const sameApprovals = (a: ApprovalPart[], b: ApprovalPart[]): boolean => {
  */
 export function PendingApprovals({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
   const pending = useThreadSelector(threadId, selectPendingApprovals, sameApprovals);
+  const bot = useBotOf(threadId);
+  if (bot !== undefined && pending.length > 0 && isShared(bot)) return <BotAsked bot={bot} pending={pending} other={(part) => <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />} />;
   return <ApprovalStack threadId={threadId} agentLabel={agentLabel} pending={pending} />;
 }
 

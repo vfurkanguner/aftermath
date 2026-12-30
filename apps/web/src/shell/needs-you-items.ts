@@ -1,5 +1,6 @@
 import { isGeneralProject, MOVE_COPY, type Project, type Thread, type ThreadMoveView, triageOf } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
+import { waitingOf } from "@/lib/first-name";
 import { childState } from "./sidebar-tree";
 
 /*
@@ -29,7 +30,10 @@ type Words = Pick<NeedsYouItem, "text" | "tone" | "action" | "ask">;
 const wordsOf = (thread: Thread, now: number): Words | null => {
   if (thread.status === "awaiting-approval") {
     const w = thread.waiting;
+    // A bot someone shared with whoever looks waits for its owner.
+    if (w === undefined && thread.bot !== undefined) return null;
     if (w === undefined) return { text: "Waiting for approval", tone: "ask", action: "Open" };
+    if (w.by !== undefined) return { text: waitingOf(w, w.by), tone: "ask", action: "Open" };
     if (w.kind === "question") return { text: w.text, tone: "decide", action: "Answer" };
     if (w.kind === "plan") return { text: w.text, tone: "review", action: "Review" };
     return w.detail === undefined

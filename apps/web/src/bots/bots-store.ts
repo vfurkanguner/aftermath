@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { call, onConnected } from "@/data/connection";
 import { useIsHostOwner } from "@/remote/remote-config";
 
-/* Every bot of this machine, as the server says it. The owner's only. */
+/* Every bot of this machine as the server says it, or those shared with whoever looks. */
 
 let bots: ReadonlyArray<Bot> = [];
 let byThread: ReadonlyMap<string, Bot> = new Map();
@@ -25,7 +25,11 @@ export const watchBots = (): (() => void) =>
 export const useBots = (): ReadonlyArray<Bot> => useSyncExternalStore(subscribe, () => bots);
 export const useBotOf = (threadId: string | null | undefined): Bot | undefined => useSyncExternalStore(subscribe, () => (threadId == null ? undefined : byThread.get(threadId)));
 export const useBot = (botId: string | undefined): Bot | undefined => useSyncExternalStore(subscribe, () => (botId === undefined ? undefined : bots.find((b) => b.id === botId)));
-export const useHasBots = (): boolean => useIsHostOwner();
+/** The owner has the list, empty too; someone else once a bot is shared with them. */
+export const useHasBots = (): boolean => {
+  const owner = useIsHostOwner();
+  return useBots().length > 0 || owner;
+};
 
 const SAID: Readonly<Record<BotFailed["reason"], string>> = {
   db: "It could not be saved. Try again.",

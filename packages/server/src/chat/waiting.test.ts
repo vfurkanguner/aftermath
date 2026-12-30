@@ -14,6 +14,11 @@ test("a call too long to show, or one with no plain detail, is left for its thre
   expect(waitingWords("mcp__linear__create_issue", { title: "x" })).toEqual({ kind: "approval", text: "Wants to use linear create issue" });
 });
 
+test("a bot's own tools say what they do", () => {
+  expect(waitingWords("mcp__aftermath-bot__close_issue", { number: "483" }).text).toBe("Wants to close #483");
+  expect(waitingWords("mcp__aftermath-bot__start_work", { title: "Fix the\ntotal" }).text).toBe("Wants to start on “Fix the total”");
+});
+
 test("a question is itself; a plan says there is one", () => {
   expect(waitingWords(QUESTION_TOOL, { questions: [{ question: "How should people\nsign in?" }] })).toEqual({ kind: "question", text: "How should people sign in?" });
   expect(waitingWords(QUESTION_TOOL, null).text).toBe("Has a question for you");

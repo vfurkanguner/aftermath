@@ -597,6 +597,8 @@ export const toThread = (
   // 0097: who reads it besides the owner.
   ...(row.private === true ? { private: true as const } : {}),
   ...(row.startedBy === undefined ? {} : { startedBy: row.startedBy }),
+  // Who a bot is shared with (stripped from what anyone but its owner gets).
+  ...(row.people === undefined ? {} : { people: row.people }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */

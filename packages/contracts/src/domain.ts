@@ -314,6 +314,8 @@ export const ThreadWaiting = Schema.Struct({
   text: Schema.String,
   /** The whole call (a command, a path, an address), when it is short enough to answer on without opening the thread. */
   detail: Schema.optionalKey(Schema.String),
+  /** Someone else a bot is shared with wants it, by name: only the owner answers. */
+  by: Schema.optionalKey(Schema.String),
 });
 export type ThreadWaiting = typeof ThreadWaiting.Type;
 

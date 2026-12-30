@@ -56,7 +56,8 @@ export const workspaceFor = (w: Workspace, g: Grants, accountId: string): Worksp
         threads: p.threads
           .filter((t) => !hidden.has(t.id))
           // Who else a bot is shared with is its owner's to see.
-          .map(({ people: _people, ...t }): Thread => t)
+          // What it asks waits for its owner, not for them.
+          .map(({ people, waiting, ...t }): Thread => (people === undefined && waiting !== undefined ? { ...t, waiting } : t))
           .map((t) => (t.parentThreadId !== null && hidden.has(t.parentThreadId) ? { ...t, parentThreadId: null } : t)),
       };
     }),

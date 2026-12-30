@@ -351,11 +351,14 @@ export function Composer({
   suggestion = null,
   placeholder,
   onWords,
+  talkOnly = false,
 }: {
   /** In place of "Message Claude". */
   placeholder?: string | undefined;
   /** Takes the words in place of the thread (a bot being set up); false puts them back. */
   onWords?: ((words: string) => Promise<boolean>) | undefined;
+  /** Someone else's bot: how and where it works is its owner's to choose. */
+  talkOnly?: boolean | undefined;
   /**
    * AFT-530: the suggested next message, shown as ghost text while the input is empty (`id`: its
    * turn, so a dismissed one stays dismissed). Tab or → fills it in; Esc dismisses; never sent.
@@ -1747,7 +1750,7 @@ export function Composer({
               <Icon name="add" size="sm" />
             </Button>
             <div data-testid="composer-controls" data-fold-part="" className="flex min-w-0 flex-1 items-center gap-1">
-              <AgentModelPill
+              {talkOnly ? null : <AgentModelPill
                 agents={agents}
                 agent={pending?.agent ?? values.agent}
                 model={pending?.model ?? values.model}
@@ -1756,7 +1759,7 @@ export function Composer({
                 // AFT-651: a thread's pick applies from its next turn.
                 onChange={target.kind === "draft" ? onDraftModelChange : switchingAccount || waitsThere ? undefined : onThreadModelChange}
                 {...(waitsThere ? {} : { onEffortChange })}
-              />
+              />}
             </div>
             <div data-fold-part="" className="flex shrink-0 items-center gap-1">
             <DictationButton panelId={panelId} disabled={starting} />
@@ -1836,7 +1839,7 @@ export function Composer({
         </PromptInput>
         </ComposerTray>
         {/* Under the box at every width: what is rarely changed. */}
-        <div data-testid="composer-under" className="flex items-center justify-between gap-2 px-1 pt-1">
+        <div data-testid="composer-under" className={cn("flex items-center justify-between gap-2 px-1 pt-1", talkOnly && "hidden")}>
             <div data-fold-part="" className="flex min-w-0 items-center gap-1.5">
               {target.kind === "draft" ? (
                 <ProjectChip

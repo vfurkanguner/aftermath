@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { lazyComponent } from "@/lib/lazy-component";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { watchArrivals } from "@/automations/arrivals-store";
-import { useHasBots, watchBots } from "@/bots/bots-store";
+import { watchBots } from "@/bots/bots-store";
 import { useOutside, watchOutside } from "./outside-store";
 
 const LazyApprove = lazyComponent<{ readonly request: OutsideRequest; readonly onLater: () => void }>(() => import("./outside-dialogs").then((m) => m.ApproveOutsideDialog));
@@ -16,8 +16,7 @@ export function OutsidePrompt() {
   useEffect(() => (isRemoteWindow() ? undefined : watchOutside()), []);
   // What started a thread from outside shows in every window.
   useEffect(() => watchArrivals(), []);
-  const owner = useHasBots();
-  useEffect(() => (owner ? watchBots() : undefined), [owner]);
+  useEffect(() => watchBots(), []);
   const request = requests.find((r) => !later.has(r.id));
   return request === undefined ? null : <LazyApprove key={request.id} request={request} onLater={() => setLater((was) => new Set(was).add(request.id))} />;
 }

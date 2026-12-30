@@ -10,12 +10,13 @@ import { shortAgo } from "@/shell/sidebar-details";
 import { ROW_FOCUS } from "@/shell/sidebar-rows";
 import { BotAvatar, BotWorking, NeedsStar } from "./bot-avatar";
 import { botLine, botName, isGrey } from "./bot-words";
+import { useIsHostOwner } from "@/remote/remote-config";
 import { useBots } from "./bots-store";
 
 /* The sidebar's other list: the bots, each with what it did last. */
 
 function BotRow({ bot, active, now }: { readonly bot: Bot; readonly active: boolean; readonly now: number }) {
-  const line = botLine(bot, useThreadMeta(bot.threadId)?.status);
+  const line = botLine(bot, useThreadMeta(bot.threadId));
   const grey = isGrey(bot);
   return (
     <button
@@ -41,6 +42,7 @@ function BotRow({ bot, active, now }: { readonly bot: Bot; readonly active: bool
 }
 
 export function BotsSection({ projectIds, projectId, activeThreadId }: { readonly projectIds: ReadonlySet<string>; readonly projectId: string | null; readonly activeThreadId: string | null | undefined }) {
+  const owner = useIsHostOwner();
   const all = useBots();
   const now = useNow();
   const bots = useMemo(() => all.filter((b) => projectIds.has(b.projectId)).sort((a, b) => b.lastAt - a.lastAt), [all, projectIds]);
@@ -48,9 +50,11 @@ export function BotsSection({ projectIds, projectId, activeThreadId }: { readonl
     <section data-testid="sidebar-bots" aria-label="Bots" className="flex shrink-0 grow flex-col gap-0.5">
       <div className="flex h-7 shrink-0 items-center gap-0.5 pr-0.5 pl-2.5">
         <ListSwitch />
-        <button type="button" data-testid="new-bot-open" aria-label="New bot" title="New bot" onClick={() => openNewBot(projectId)} className={HEAD_BUTTON}>
-          <Icon name="add" size="sm" />
-        </button>
+        {owner ? (
+          <button type="button" data-testid="new-bot-open" aria-label="New bot" title="New bot" onClick={() => openNewBot(projectId)} className={HEAD_BUTTON}>
+            <Icon name="add" size="sm" />
+          </button>
+        ) : null}
       </div>
       <div className="mt-1 flex flex-col gap-0.5">
         {bots.length === 0 ? <p className="m-0 px-2.5 text-ui-sm leading-8 text-s3-muted">No bots yet</p> : bots.map((b) => <BotRow key={b.id} bot={b} active={b.threadId === activeThreadId} now={now} />)}

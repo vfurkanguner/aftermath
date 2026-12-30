@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "list_issues",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Not yet. It is #483, and it has no owner."
+    }
+  ]
+}

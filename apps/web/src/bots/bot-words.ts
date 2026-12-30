@@ -1,6 +1,7 @@
-import { type Bot, BOT_TOOLS, type BotCause, type BotItemKind, type BotStart, botTool, type EventSource, type Thread } from "@aftermath/contracts";
+import { type Bot, BOT_TOOLS, type BotCause, type BotItemKind, botItemsOf, type BotStart, botTool, type EventSource, type Thread } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon-names";
 import type { TurnView } from "@/data/thread-view";
+import { firstName, waitingOf } from "@/lib/first-name";
 import { type StepState, stringField, type ToolPart } from "@/chat/steps";
 
 /* What a bot's rows, lines and cards say. Pure. */
@@ -22,11 +23,18 @@ export interface BotLine {
   readonly text: string;
   readonly state: "idle" | "working" | "needs-you";
 }
+/** Whose bot it is, for someone it is shared with: a first name, or "the owner". */
+export const ownerFirst = (bot: Pick<Bot, "owner">): string => firstName(bot.owner?.name ?? "") || "the owner";
 /** Its second line in the list: what it needs, what it does, or what it did last. */
-export const botLine = (bot: Bot, status: Thread["status"] | undefined): BotLine => {
+export const botLine = (bot: Bot, thread: Pick<Thread, "status" | "waiting"> | undefined): BotLine => {
+  const status = thread?.status;
   const needs = (text: string): BotLine => ({ text, state: "needs-you" });
   const { step, problem } = bot.setup;
-  if (status === "awaiting-approval") return needs("Needs your answer");
+  if (status === "awaiting-approval") {
+    if (bot.owner !== undefined) return { text: `Waiting for ${ownerFirst(bot)}`, state: "idle" };
+    const by = thread?.waiting?.by;
+    return needs(by === undefined ? "Needs your answer" : waitingOf(thread!.waiting!, by));
+  }
   if (step === "connect") return needs("Needs GitHub");
   if (problem !== null && !isSetUp(bot)) return needs("Could not go on");
   switch (step) {
@@ -47,7 +55,8 @@ export const botLine = (bot: Bot, status: Thread["status"] | undefined): BotLine
   if (!bot.on) return { text: "Off", state: "idle" };
   if (bot.starts.some((s) => s.problem !== null)) return needs("Cannot see what starts it");
   if (bot.memory.some((m) => m.proposed)) return needs("Wants to remember something");
-  return { text: bot.last === "" ? waitsWords(bot.starts) : bot.last, state: "idle" };
+  if (bot.last !== "") return { text: bot.last, state: "idle" };
+  return { text: bot.owner === undefined ? waitsWords(bot.starts) : bot.role, state: "idle" };
 };
 
 export const START_ICON = (event: EventSource | null): IconName =>
@@ -159,9 +168,47 @@ export const botAsk = (toolName: string, input: unknown): { readonly title: stri
       return { title: `Write on ${issue(part)}?`, line: stringField(part, "text") ?? null };
     case BOT_TOOLS.work:
       return { title: `Start on “${stringField(part, "title") ?? "this"}”?`, line: "In its own copy of the project. You merge it." };
+    case BOT_TOOLS.handOver:
+      return { title: `Give “${stringField(part, "title") ?? "this"}” to ${stringField(part, "to") ?? "another bot"}?`, line: null };
     default:
       return null;
   }
+};
+/**
+ * What someone else asks for with one of its tools: the owner's yes in words, what they read while
+ * they wait, and the call's own line, if it says more than its title.
+ */
+export const botAskedFor = (toolName: string, input: unknown): { readonly yes: string; readonly needs: string; readonly line: string | null } => {
+  const line = botAsk(toolName, input)?.line ?? null;
+  switch (toolName) {
+    case botTool(BOT_TOOLS.close):
+      return { yes: "Close it", needs: "Closing an issue", line };
+    case botTool(BOT_TOOLS.label):
+      return { yes: "Label it", needs: "Labelling an issue", line };
+    case botTool(BOT_TOOLS.comment):
+      return { yes: "Send it", needs: "Writing on an issue", line };
+    case botTool(BOT_TOOLS.work):
+      return { yes: "Start it", needs: "Starting work", line };
+    case botTool(BOT_TOOLS.handOver):
+      return { yes: "Hand it over", needs: "Giving work to another bot", line };
+    default:
+      return { yes: "Allow", needs: "This", line };
+  }
+};
+
+/** An issue's title, from what the conversation has already shown or read of it. */
+export const issueTitleIn = (turns: ReadonlyArray<Pick<TurnView, "parts" | "cause">>, number: number): string | null => {
+  const listed = new RegExp(`^#${number} (.+)$`, "m");
+  for (const turn of turns.toReversed()) {
+    if (turn.cause?.number === number) return turn.cause.title;
+    for (const p of turn.parts) {
+      if (p.kind !== "tool" || !p.name.startsWith(PREFIX)) continue;
+      const shown = p.name === botTool(BOT_TOOLS.show) ? botItemsOf(p.input).find((x) => x.number === number)?.title : undefined;
+      const read = shown ?? listed.exec(p.output ?? "")?.[1]?.replace(/ \([^)]*, by [^)]*\)$/, "");
+      if (read !== undefined) return read;
+    }
+  }
+  return null;
 };
 export const botAskIcon = (toolName: string): IconName | undefined =>
   toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName.startsWith(PREFIX) ? "github" : undefined;

@@ -87,7 +87,7 @@ export function BotShown({ bot, turn, last }: { readonly bot: Bot; readonly turn
           </button>
         );
       })}
-      {turn.state !== "running" && last && turn.cause?.kind !== "try" ? <FixBugs botId={bot.id} threadId={bot.threadId} items={items} /> : null}
+      {turn.state !== "running" && last && bot.owner === undefined && turn.cause?.kind !== "try" ? <FixBugs botId={bot.id} threadId={bot.threadId} items={items} /> : null}
     </div>
   );
 }

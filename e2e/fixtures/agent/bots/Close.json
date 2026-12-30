@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "close_issue",
+      "input": {
+        "number": "483"
+      }
+    },
+    {
+      "type": "text",
+      "text": "That is settled."
+    }
+  ]
+}
