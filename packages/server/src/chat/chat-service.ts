@@ -43,6 +43,7 @@ import {
   TITLE_MAX,
   DEFAULT_MODEL_ID,
   type AgentEvent,
+  type BotCause,
   type AgentId,
   type AgentInfo,
   type AgentModel,
@@ -110,7 +111,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
-import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from "./peer-consult.js";
+import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, readOnlySandboxOf, runEphemeralConsult } from "./peer-consult.js";
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
@@ -155,7 +156,7 @@ import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
 import { makePlaces, placeNotice } from "../cloud-host/places.js";
-import { ApprovalGate, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
+import { ApprovalGate, type BotRules, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
   DELTA_COALESCE_MS,
@@ -586,6 +587,7 @@ export const toThread = (
   // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
   ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
   ...(row.unattended === true ? { unattended: true as const } : {}),
+  ...(row.bot === undefined ? {} : { bot: row.bot }),
   // Thread move: a moving, moved or arriving thread says so (the banner where its composer was).
   ...(row.move === undefined ? {} : { move: row.move }),
   // UI v3 P8d (chat details): archived, and the pinned files.
@@ -1129,6 +1131,14 @@ export interface ChatServiceShape {
     threadId: string,
     text: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /** Internal: a bot's own start (`cause` null: the owner's words that set it up): `text` is what the thread shows, `bot.prompt` what the agent reads, in a new session. */
+  readonly sendBot: (
+    threadId: string,
+    text: string,
+    bot: { readonly prompt: string; readonly cause: BotCause | null },
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /** Internal: whose thread is a bot's, and what that bot may do now (null: no bot's). Never fails. */
+  readonly setBotRules: (rules: (threadId: string) => Effect.Effect<BotRules | null>) => void;
   /**
    * An outside agent's message (internal): the turn is not the owner's own chat (none of their
    * other threads, browser, terminal, MCP servers or environment), but its asks are theirs to answer.
@@ -1425,6 +1435,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     ];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
+    let botRulesOf: ((threadId: string) => Effect.Effect<BotRules | null>) | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
@@ -1629,6 +1640,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let cardTurn = false;
       /** The thread is a card's (`Threads.isCardThread`): what the turn tools see as `cardTurn`. */
       let cardThread = false;
+      /** A bot's conversation: what it may do, as its owner has it now. */
+      let botRules: BotRules | null = null;
       /** Scheduled tasks §2: an unattended scheduled chat (no card); its turn cap, if any. */
       let unattendedChat = false;
       let turnMaxTurns: number | null = null;
@@ -1722,6 +1735,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         projectRoot: project.path,
         forbiddenRoots,
         ...(turn.accountId === undefined ? {} : { accountId: turn.accountId }),
+        ...(botRules === null ? {} : { bot: botRules }),
       });
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
         let opened: string | undefined;
@@ -1922,6 +1936,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 ? yield* turnAllowedHosts(project.id, project.path).pipe(withDb)
                 : undefined;
             sandbox = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
+            // A bot reads the project; what it changes, it changes in a thread of its own.
+            if (botRules !== null) sandbox = readOnlySandboxOf(sandbox);
           }
           const ready: { readonly ok: true; readonly account: AccountContext; readonly sandbox: SandboxPolicy | null } = {
             ok: true,
@@ -2084,6 +2100,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         unattendedChat = scheduled.unattended && !cardThread;
         turnMaxTurns = unattendedChat ? scheduled.maxTurns : null;
         cardTurn = cardThread || unattendedChat;
+        botRules = botRulesOf === null ? null : yield* botRulesOf(threadId);
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
         // outside write goes to the gate, which reads the table on every ask and refills it).
@@ -2124,7 +2141,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
          */
-        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn || turn.outside);
+        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn || turn.outside || botRules !== null);
         const agentEnvAllow = allowlisted
           ? parseAgentEnvAllow(
               Option.getOrUndefined(
@@ -2257,7 +2274,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const denyRules = turnDenyRules(turnPrompt.disallowedTools ?? []);
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's, an outside agent's or a remote non-owner's turn).
-            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat && !turn.outside;
+            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat && !turn.outside && botRules === null;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             // Settings › Agent account: the host's key, for every turn on the default agent account
             // (its owner pays for them). A Claude account added in Settings › Accounts has its own key, or its own login.
@@ -2324,7 +2341,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
-              ...(!cardTurn && !nonOwnerTurn && !turn.outside && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
+              ...(!cardTurn && !nonOwnerTurn && !turn.outside && botRules === null && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
               // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
@@ -2666,6 +2683,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       rewind?: { readonly fromTurnId: string; readonly attachments: ReadonlySet<string> },
       /** An outside agent's message (`sendOutside`), or its session's own later work. */
       outside = false,
+      /** A bot's own start (`sendBot`): what the agent is told, in a session of its own, and what set it off. */
+      bot?: { readonly prompt: string; readonly cause: BotCause | null },
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -2697,7 +2716,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           openSubagents: new Set(),
           steps: 0,
           waiting: false,
-          said: unprompted || internalPrompt || attachmentIds.length > 0 ? null : text,
+          said: unprompted || internalPrompt || bot !== undefined || attachmentIds.length > 0 ? null : text,
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
           // Remote final wave M1: a board run records its starter's account too, so only that
           // person (or the owner, for an owner's run) answers its asks.
@@ -2749,12 +2768,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             background.closeThread(threadId, registry.get(thread.agent));
             yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
           }
+          if (bot !== undefined) {
+            commandsRegistry.forget(threadId);
+            background.closeThread(threadId, registry.get(thread.agent));
+            yield* Threads.clearSessionId(threadId).pipe(withDb);
+          }
           // AFT-651: the first message on an agent the chat switched to carries the handoff.
           // A note from a design's canvas (a comment, a picked element): the chat keeps its label and the
           // owner's words, the agent is told where it is and what to do with it.
           const note = turn.caller === "remote-non-owner" ? null : designNoteOf(text);
-          const told = note === null ? withPickGuidance(withCommentGuidance(text)) : designNotePrompt(note);
-          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
+          const told = bot !== undefined ? bot.prompt : note === null ? withPickGuidance(withCommentGuidance(text)) : designNotePrompt(note);
+          const handoff = unprompted || internalPrompt || bot !== undefined ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
           // One transaction: a user message never exists without its turn. An unprompted turn has
@@ -2769,7 +2793,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 ? [started]
                 : [
                     refs.length === 0
-                      ? { type: "user-message", text }
+                      ? { type: "user-message", text, ...(bot === undefined || bot.cause === null ? {} : { cause: bot.cause }) }
                       : { type: "user-message", text, attachments: refs },
                     started,
                     ...(rewind === undefined ? [] : [{ type: "turns-rewound" as const, fromTurnId: rewind.fromTurnId }]),
@@ -2790,7 +2814,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             fibers,
             Effect.interruptible(
               runTurn(
-                rewind === undefined ? thread : { ...thread, agentSessionId: null },
+                rewind === undefined && bot === undefined ? thread : { ...thread, agentSessionId: null },
                 project.value,
                 // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote
@@ -4004,6 +4028,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
+      sendBot: (threadId, text, bot) =>
+        sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true, false, undefined, false, bot),
+      setBotRules: (rules) => {
+        botRulesOf = rules;
+      },
       sendOutside: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, false, false, undefined, true),
       renameThread,

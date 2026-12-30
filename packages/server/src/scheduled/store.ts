@@ -59,6 +59,8 @@ export interface TaskRow {
   /** What starts it (`event` trigger); why that cannot be heard now. */
   readonly event: EventSource | null;
   readonly eventProblem: EventProblem | null;
+  /** What it starts: a bot's next turn. Such a task is the bot's, not one of the automations. */
+  readonly botId: string | null;
 }
 
 /** `noChange` as stored (0/1). */
@@ -68,7 +70,7 @@ const TASK_COLUMNS = `id, project_id AS projectId, title, prompt, CASE WHEN even
   run_at AS runAt, timezone, target, card_column AS cardColumn, action, agent, model, account_id AS accountId,
   permission_mode AS permissionMode, max_turns AS maxTurns, daily_cap AS dailyCap, enabled, next_run_at AS nextRunAt,
   last_run_at AS lastRunAt, created_at AS createdAt, updated_at AS updatedAt, loop_thread_id AS loopThreadId,
-  loop_mode AS loopMode, loop_expires_at AS loopExpiresAt, loop_reason AS loopReason, loop_ended_reason AS loopEndedReason`;
+  loop_mode AS loopMode, loop_expires_at AS loopExpiresAt, loop_reason AS loopReason, loop_ended_reason AS loopEndedReason, bot_id AS botId`;
 
 const RUN_COLUMNS = `id, task_id AS taskId, scheduled_for AS scheduledFor, "trigger", status, waiting_for AS waitingFor,
   thread_id AS threadId, card_id AS cardId, tokens, error, retries, created_at AS createdAt, started_at AS startedAt,
@@ -86,9 +88,17 @@ export const listTasks = (projectId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql.unsafe<StoredTask>(
-      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE project_id = ? ORDER BY created_at, id`,
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE project_id = ? AND bot_id IS NULL ORDER BY created_at, id`,
       [projectId],
     );
+    return rows.map(toTask);
+  }).pipe(Effect.orDie);
+
+/** What starts a bot, oldest first. */
+export const tasksOfBot = (botId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(`SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE bot_id = ? ORDER BY created_at, id`, [botId]);
     return rows.map(toTask);
   }).pipe(Effect.orDie);
 
@@ -102,8 +112,8 @@ export const getTask = (id: string) =>
 
 type LoopFields = "loopThreadId" | "loopMode" | "loopExpiresAt" | "loopReason" | "loopEndedReason";
 /** The loop fields are written on insert only (absent: not a loop); an update keeps them. */
-export type TaskWrite = Omit<TaskRow, "id" | "createdAt" | "updatedAt" | "lastRunAt" | "event" | "eventProblem" | LoopFields> &
-  Partial<Pick<TaskRow, "event" | "loopThreadId" | "loopMode" | "loopExpiresAt">> & { readonly id?: string | undefined };
+export type TaskWrite = Omit<TaskRow, "id" | "createdAt" | "updatedAt" | "lastRunAt" | "event" | "eventProblem" | "botId" | LoopFields> &
+  Partial<Pick<TaskRow, "event" | "botId" | "loopThreadId" | "loopMode" | "loopExpiresAt">> & { readonly id?: string | undefined };
 
 /** Inserts or updates (by id) a task; returns its id. */
 export const saveTask = (t: TaskWrite, nowMs: number) =>
@@ -117,10 +127,10 @@ export const saveTask = (t: TaskWrite, nowMs: number) =>
     if (t.id === undefined) {
       yield* sql`INSERT INTO scheduled_tasks (id, project_id, title, prompt, trigger_kind, cron, schedule_text, run_at, timezone,
           target, card_column, action, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at,
-          loop_thread_id, loop_mode, loop_expires_at, event)
+          loop_thread_id, loop_mode, loop_expires_at, event, bot_id)
         VALUES (${id}, ${t.projectId}, ${t.title}, ${t.prompt}, ${trigger}, ${t.cron}, ${t.scheduleText}, ${t.runAt}, ${t.timezone},
           ${t.target}, ${t.cardColumn}, ${t.action}, ${t.agent}, ${t.model}, ${t.accountId}, ${t.permissionMode}, ${t.maxTurns}, ${t.dailyCap},
-          ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs}, ${t.loopThreadId ?? null}, ${t.loopMode ?? null}, ${t.loopExpiresAt ?? null}, ${event})`;
+          ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs}, ${t.loopThreadId ?? null}, ${t.loopMode ?? null}, ${t.loopExpiresAt ?? null}, ${event}, ${t.botId ?? null})`;
     } else {
       yield* sql`UPDATE scheduled_tasks SET title = ${t.title}, prompt = ${t.prompt}, trigger_kind = ${trigger}, cron = ${t.cron},
           schedule_text = ${t.scheduleText}, run_at = ${t.runAt}, timezone = ${t.timezone}, target = ${t.target},

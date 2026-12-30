@@ -76,6 +76,8 @@ export interface CreateWorktreeChat {
   readonly accountId?: string | undefined;
   /** The project's other repositories it may change: a worktree in each, all under one branch name. */
   readonly repos?: ReadonlyArray<string> | undefined;
+  /** A bot opens it: it hangs under the bot's conversation, stays in the sandbox, and is unattended until the owner writes in it. */
+  readonly bot?: { readonly threadId: string } | undefined;
 }
 
 export interface WorktreeChatServiceShape {
@@ -315,7 +317,8 @@ export const worktreeChatServiceLayer = Layer.effect(
                 accountId,
                 bindWorktreeId: w.id,
                 // The owner opened it: Settings › Sandbox's choice, like any chat they open.
-                ownerChat: true,
+                ownerChat: p.bot === undefined,
+                ...(p.bot === undefined ? {} : { parentThreadId: p.bot.threadId, unattended: true }),
                 ...(p.startedBy === undefined ? {} : { startedBy: p.startedBy }),
               })
               .pipe(Effect.onError(() => rollback(root, w)));

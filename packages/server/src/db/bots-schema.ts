@@ -1,0 +1,63 @@
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+
+/*
+ * Bots (`bots/`). A bot is its thread and its row here; the thread's end is its end. What starts it
+ * are ordinary scheduled tasks with its `bot_id`, which the Automations list leaves out.
+ * `bot_memory.state`: `saved`, or `proposed` until the owner says yes. `bot_log` is what it did, a
+ * line a turn, kept by the app. `bot_inbox` is what waits for its turn to be free: what another bot
+ * handed over (`chain`: the bots it went through), and the result of work it had done.
+ */
+export const BOTS_DDL: ReadonlyArray<string> = [
+  `CREATE TABLE IF NOT EXISTS bots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    shape TEXT NOT NULL,
+    hue INTEGER NOT NULL,
+    job TEXT NOT NULL,
+    personality TEXT NOT NULL DEFAULT '',
+    asks TEXT NOT NULL,
+    is_on INTEGER NOT NULL DEFAULT 0,
+    setup TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS bot_memory (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    who TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    replaces TEXT NOT NULL DEFAULT '[]'
+  )`,
+  `CREATE INDEX IF NOT EXISTS bot_memory_bot ON bot_memory (bot_id, at)`,
+  `CREATE TABLE IF NOT EXISTS bot_log (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    about TEXT NOT NULL,
+    line TEXT NOT NULL,
+    said TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS bot_log_bot ON bot_log (bot_id, at)`,
+  `CREATE TABLE IF NOT EXISTS bot_inbox (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    cause TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    chain TEXT NOT NULL
+  )`,
+];
+
+/** Migration `0116_bots`. Idempotent. */
+export const botsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const statement of BOTS_DDL) yield* sql.unsafe(statement);
+  const columns = yield* sql.unsafe<{ name: string }>("PRAGMA table_info(scheduled_tasks)");
+  if (!columns.some((c) => c.name === "bot_id")) yield* sql.unsafe("ALTER TABLE scheduled_tasks ADD COLUMN bot_id TEXT");
+});

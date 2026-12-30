@@ -1,0 +1,217 @@
+import { randomUUID } from "node:crypto";
+import { BOT_ASKS_DEFAULT, type Bot, BotAsks, type BotCause, type BotLook, type BotMemory, BotSetup, type BotStart, type BotUsageDay, botEventWords } from "@aftermath/contracts";
+import { Effect, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { tasksOfBot, type TaskRow } from "../scheduled/store.js";
+import { taskWords } from "../scheduled/scheduler.js";
+
+/* The bots' rows (`db/bots-schema.ts`). Times are epoch ms. */
+
+/** How many lines of what it did are kept. */
+const LOG_MAX = 200;
+const DAY_MS = 86_400_000;
+export const USAGE_DAYS = 30;
+
+export const NEW_SETUP: BotSetup = { step: "reading", wishes: [], tried: null, backlog: 0, problem: null };
+const setupOf = Schema.decodeUnknownOption(BotSetup);
+const asksOf = Schema.decodeUnknownOption(BotAsks);
+const json = (raw: string): unknown => {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+
+interface Row {
+  readonly id: string;
+  readonly projectId: string;
+  readonly threadId: string;
+  readonly name: string;
+  readonly role: string;
+  readonly shape: string;
+  readonly hue: number;
+  readonly job: string;
+  readonly personality: string;
+  readonly asks: string;
+  readonly isOn: number;
+  readonly setup: string;
+  readonly timezone: string;
+  readonly createdAt: number;
+}
+/** A bot as stored: without what starts it, what it remembers and what it did. */
+export type BotRow = Omit<Bot, "starts" | "memory" | "last" | "lastAt"> & { readonly timezone: string };
+const COLUMNS = `id, project_id AS projectId, thread_id AS threadId, name, role, shape, hue, job, personality, asks, is_on AS isOn, setup, timezone, created_at AS createdAt`;
+const toRow = ({ shape, hue, asks, isOn, setup, ...r }: Row): BotRow => ({
+  ...r,
+  look: { shape, hue } as BotLook,
+  asks: Option.getOrElse(asksOf(json(asks)), () => BOT_ASKS_DEFAULT),
+  on: isOn === 1,
+  // One written by a version this one cannot read is set up already.
+  setup: Option.getOrElse(setupOf(json(setup)), (): BotSetup => ({ ...NEW_SETUP, step: "done" })),
+});
+
+const rows = (where: string, params: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql.unsafe<Row>(`SELECT ${COLUMNS} FROM bots ${where} ORDER BY created_at, id`, [...params])).map(toRow);
+  }).pipe(Effect.orDie);
+export const list = () => rows("", []);
+export const get = (id: string) => rows("WHERE id = ?", [id]).pipe(Effect.map((r) => r[0] ?? null));
+export const ofThread = (threadId: string) => rows("WHERE thread_id = ?", [threadId]).pipe(Effect.map((r) => r[0] ?? null));
+
+export const insert = (b: { readonly projectId: string; readonly threadId: string; readonly look: BotLook; readonly job: string; readonly timezone: string }, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = randomUUID();
+    yield* sql`INSERT INTO bots (id, project_id, thread_id, shape, hue, job, asks, setup, timezone, created_at)
+      VALUES (${id}, ${b.projectId}, ${b.threadId}, ${b.look.shape}, ${b.look.hue}, ${b.job}, ${JSON.stringify(BOT_ASKS_DEFAULT)}, ${JSON.stringify(NEW_SETUP)}, ${b.timezone}, ${nowMs})`;
+    return id;
+  }).pipe(Effect.orDie);
+
+export type BotPatch = Partial<Pick<BotRow, "name" | "role" | "look" | "job" | "personality" | "asks" | "on" | "setup">>;
+export const patch = (id: string, p: BotPatch) =>
+  Effect.gen(function* () {
+    const sets: Array<readonly [string, string | number]> = [
+      ...(p.name === undefined ? [] : [["name", p.name] as const]),
+      ...(p.role === undefined ? [] : [["role", p.role] as const]),
+      ...(p.look === undefined ? [] : [["shape", p.look.shape] as const, ["hue", p.look.hue] as const]),
+      ...(p.job === undefined ? [] : [["job", p.job] as const]),
+      ...(p.personality === undefined ? [] : [["personality", p.personality] as const]),
+      ...(p.asks === undefined ? [] : [["asks", JSON.stringify(p.asks)] as const]),
+      ...(p.on === undefined ? [] : [["is_on", p.on ? 1 : 0] as const]),
+      ...(p.setup === undefined ? [] : [["setup", JSON.stringify(p.setup)] as const]),
+    ];
+    if (sets.length === 0) return;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.unsafe(`UPDATE bots SET ${sets.map(([c]) => `${c} = ?`).join(", ")} WHERE id = ?`, [...sets.map(([, v]) => v), id]);
+  }).pipe(Effect.orDie);
+
+// ── What it remembers ─────────────────────────────────────────────────────────────────────
+
+export const memory = (botId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const found = yield* sql<Omit<BotMemory, "proposed" | "replaces"> & { readonly state: string; readonly replaces: string }>`
+      SELECT id, text, who, at, state, replaces FROM bot_memory WHERE bot_id = ${botId} ORDER BY at, rowid`;
+    return found.map(({ state, replaces, ...m }): BotMemory => {
+      const ids = json(replaces);
+      return { ...m, proposed: state === "proposed", replaces: Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [] };
+    });
+  }).pipe(Effect.orDie);
+
+export const addMemory = (botId: string, m: Pick<BotMemory, "text" | "who" | "at" | "proposed" | "replaces">) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO bot_memory (id, bot_id, text, who, at, state, replaces)
+      VALUES (${randomUUID()}, ${botId}, ${m.text}, ${m.who}, ${m.at}, ${m.proposed ? "proposed" : "saved"}, ${JSON.stringify(m.replaces)})`;
+  }).pipe(Effect.orDie);
+
+export const removeMemory = (botId: string, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of ids) yield* sql`DELETE FROM bot_memory WHERE bot_id = ${botId} AND id = ${id}`;
+  }).pipe(Effect.orDie);
+
+/** The owner's yes: it is remembered, and takes the place of what it said it would. */
+export const keepMemory = (botId: string, m: BotMemory) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const id of m.replaces) yield* sql`DELETE FROM bot_memory WHERE bot_id = ${botId} AND id = ${id}`;
+        yield* sql`UPDATE bot_memory SET state = 'saved', replaces = '[]' WHERE bot_id = ${botId} AND id = ${m.id}`;
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+// ── What it did ───────────────────────────────────────────────────────────────────────────
+
+export interface LogLine {
+  readonly at: number;
+  /** What it was about. */
+  readonly about: string;
+  /** What it did, in a few words. */
+  readonly line: string;
+  readonly said: string;
+}
+export const addLog = (botId: string, l: LogLine) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO bot_log (id, bot_id, at, about, line, said) VALUES (${randomUUID()}, ${botId}, ${l.at}, ${l.about}, ${l.line}, ${l.said})`;
+    yield* sql`DELETE FROM bot_log WHERE bot_id = ${botId} AND rowid NOT IN (SELECT rowid FROM bot_log WHERE bot_id = ${botId} ORDER BY at DESC, rowid DESC LIMIT ${LOG_MAX})`;
+  }).pipe(Effect.orDie);
+/** The newest `max`, oldest first. */
+export const log = (botId: string, max: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<LogLine>`SELECT at, about, line, said FROM bot_log WHERE bot_id = ${botId} ORDER BY at DESC, rowid DESC LIMIT ${max}`).toReversed();
+  }).pipe(Effect.orDie);
+
+// ── What waits for it ─────────────────────────────────────────────────────────────────────
+
+export interface Waiting {
+  readonly id: string;
+  readonly cause: BotCause;
+  readonly prompt: string;
+  readonly chain: ReadonlyArray<string>;
+}
+export const addWaiting = (botId: string, w: Omit<Waiting, "id">, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO bot_inbox (id, bot_id, at, cause, prompt, chain) VALUES (${randomUUID()}, ${botId}, ${nowMs}, ${JSON.stringify(w.cause)}, ${w.prompt}, ${JSON.stringify(w.chain)})`;
+  }).pipe(Effect.orDie);
+export const firstWaiting = (botId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const row = (yield* sql<{ readonly id: string; readonly cause: string; readonly prompt: string; readonly chain: string }>`SELECT id, cause, prompt, chain FROM bot_inbox WHERE bot_id = ${botId} ORDER BY at, rowid LIMIT 1`)[0];
+    return row === undefined ? null : ({ ...row, cause: json(row.cause) as BotCause, chain: json(row.chain) as ReadonlyArray<string> } satisfies Waiting);
+  }).pipe(Effect.orDie);
+export const dropWaiting = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM bot_inbox WHERE id = ${id}`;
+  }).pipe(Effect.orDie);
+
+// ── The whole bot ─────────────────────────────────────────────────────────────────────────
+
+const toStart = (t: TaskRow): BotStart => ({
+  id: t.id,
+  event: t.event,
+  words: t.event === null ? taskWords(t) : botEventWords(t.event),
+  nextRunAt: t.nextRunAt,
+  problem: t.eventProblem,
+});
+export const whole = ({ timezone: _timezone, ...row }: BotRow) =>
+  Effect.gen(function* () {
+    const [starts, remembered, last] = [yield* tasksOfBot(row.id), yield* memory(row.id), (yield* log(row.id, 1))[0]];
+    return { ...row, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
+  });
+
+/** Its turns of the last 30 days, a day at a time in the owner's time zone, days without any too. */
+export const usage = (threadId: string, timezone: string, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const found = yield* sql<{ readonly at: number; readonly tokens: number; readonly cost: number | null }>`
+      SELECT at_ms AS at, input_tokens + output_tokens AS tokens, cost_usd AS cost FROM usage_turns WHERE thread_id = ${threadId} AND at_ms > ${nowMs - (USAGE_DAYS + 1) * DAY_MS}`;
+    const format = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+    const days = new Map<string, { runs: number; tokens: number; costUsd: number | null }>();
+    // From noon, a day at a time: a clock change never skips or doubles one.
+    const [y, m, d] = format.format(nowMs).split("-").map(Number) as [number, number, number];
+    for (let i = USAGE_DAYS - 1; i >= 0; i--) days.set(new Date(Date.UTC(y, m - 1, d - i, 12)).toISOString().slice(0, 10), { runs: 0, tokens: 0, costUsd: null });
+    for (const t of found) {
+      const day = days.get(format.format(t.at));
+      if (day === undefined) continue;
+      day.runs += 1;
+      day.tokens += t.tokens;
+      if (t.cost !== null) day.costUsd = (day.costUsd ?? 0) + t.cost;
+    }
+    return [...days].map(([day, u]): BotUsageDay => ({ day, ...u }));
+  }).pipe(Effect.orDie);
+
+/** What starts a bot that is gone. */
+export const strays = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<{ readonly id: string }>`SELECT id FROM scheduled_tasks WHERE bot_id IS NOT NULL AND bot_id NOT IN (SELECT id FROM bots)`).map((r) => r.id);
+  }).pipe(Effect.orDie);

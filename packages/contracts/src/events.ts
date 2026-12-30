@@ -4,6 +4,7 @@ import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 import { McpAppEvent, type McpAppResultSignal, type McpAppViewSignal } from "./mcp-apps.js";
 import type { CommandsSignal } from "./commands.js";
+import { BotCause } from "./bots.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -21,6 +22,8 @@ export const UserMessage = Schema.Struct({
    * string, so a later allow-list change never breaks replay of stored rows.
    */
   attachments: Schema.optionalKey(Schema.Array(StoredAttachmentRef)),
+  /** A bot's own start: what set it off, shown as a line in place of a message. */
+  cause: Schema.optionalKey(BotCause),
 });
 export const TurnStarted = Schema.Struct({
   type: Schema.Literal("turn-started"),

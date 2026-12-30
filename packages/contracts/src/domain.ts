@@ -497,6 +497,8 @@ export const Thread = Schema.Struct({
   private: Schema.optionalKey(Schema.Literal(true)),
   /** The person on the project who started it, by their name here; absent when the owner did. */
   startedBy: Schema.optionalKey(Schema.Struct({ accountId: Schema.String, name: Schema.String })),
+  /** The bot whose one conversation this is (`bots.ts`): it is listed with the bots. */
+  bot: Schema.optionalKey(Schema.String),
 });
 export type Thread = typeof Thread.Type;
 

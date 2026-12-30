@@ -144,6 +144,8 @@ import { Automations, makeAutomations } from "./automations/service.js";
 import { makeThreadPulls } from "./thread-pulls/service.js";
 import { repoHandlersLayer } from "./handlers/repos.js";
 import { automationHandlersLayer } from "./handlers/automations.js";
+import { botHandlersLayer } from "./handlers/bots.js";
+import { Bots, makeBots } from "./bots/service.js";
 import { outsideAgentHandlersLayer } from "./handlers/outside-agents.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
@@ -1651,6 +1653,21 @@ export const startServer = (
         return text === null ? {} : { systemPromptAppend: text };
       }),
     );
+    // Bots: their turns run in their own threads, started by the scheduler.
+    const bots = yield* makeBots({
+      db,
+      now: remoteWallClock(opts.testSchedulerClockFile),
+      chat: chatService,
+      openWork: (p) => Context.get(worktreeChats, WorktreeChatService).create(p),
+      scheduler,
+      sources: automations.sources,
+      resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
+      log: (line) => Effect.logInfo(line),
+    });
+    chatService.setBotRules(bots.rules);
+    chatService.addTurnPrompt(bots.turnPrompt);
+    chatService.addTurnTools(bots.turnTools);
+    yield* bots.listen.pipe(Scope.provide(scope));
     // AFT-586: `/loop` fill-in for agents without their own `/loop` (Codex, Antigravity, Muse).
     // Claude chats keep Claude Code's own `/loop` (`AGENT_BUILTINS.claude` includes `loop`).
     chatService.registerFillIn("loop", (req) =>
@@ -1737,6 +1754,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
       ),
+      botHandlersLayer.pipe(Layer.provide(Layer.succeed(Bots, bots))),
       automationHandlersLayer.pipe(Layer.provide(Layer.succeed(Automations, automations))),
       outsideAgentHandlersLayer.pipe(Layer.provide(Layer.succeed(OutsideAgents, outsideAgents))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),

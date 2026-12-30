@@ -177,7 +177,22 @@ export interface SchedulerDeps {
   };
 }
 
+/** A bot's turn at its start: `busy` waits for the turn that runs there; `off`: it is gone or off. */
+export type BotStarted = { readonly kind: "started"; readonly turnId: string } | { readonly kind: "busy" } | { readonly kind: "off" } | { readonly kind: "failed"; readonly error: string };
+/** Set by the bots (`bots/service.ts`), which are made after the scheduler. */
+export interface BotHooks {
+  readonly thread: (botId: string) => Effect.Effect<{ readonly threadId: string; readonly accountId: string } | null>;
+  readonly start: (p: { readonly botId: string; readonly task: Store.TaskRow; readonly arrivals: ReadonlyArray<Arrivals.RunArrival> }) => Effect.Effect<BotStarted>;
+  /** Something about what starts a bot changed. */
+  readonly changed: Effect.Effect<void>;
+}
+/** What came in together is read together, up to this many (a Slack message gets its own answer, so it comes alone). */
+const BOT_ARRIVALS_MAX = 10;
+
 export interface SchedulerShape {
+  /** What starts a bot: saved like a task, but its own (never in `list`). */
+  readonly saveForBot: (input: ScheduledTaskInput, botId: string) => Effect.Effect<Store.TaskRow, NotFound | ScheduleInvalid>;
+  readonly setBotHooks: (hooks: BotHooks) => void;
   readonly list: (projectId: string) => Effect.Effect<ReadonlyArray<ScheduledTask>, NotFound>;
   readonly watch: (projectId: string) => Stream.Stream<ReadonlyArray<ScheduledTask>, NotFound>;
   readonly save: (input: ScheduledTaskInput) => Effect.Effect<ScheduledTask, NotFound | ScheduleInvalid>;
@@ -346,7 +361,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
   Effect.gen(function* () {
     const withDb = Effect.provideContext(deps.db);
     const signals = yield* PubSub.unbounded<string>();
-    const changed = (projectId: string) => PubSub.publish(signals, projectId).pipe(Effect.asVoid);
+    let botHooks: BotHooks | null = null;
+    const changed = (projectId: string) => PubSub.publish(signals, projectId).pipe(Effect.andThen(Effect.suspend(() => botHooks?.changed ?? Effect.void)));
     /** One pass at a time (claims, starts and turn ends never interleave). */
     const lock = yield* Semaphore.make(1);
     /** Running chat runs by thread: the run, its turn (null until `send` returned), its account. */
@@ -358,6 +374,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         readonly accountId: string;
         readonly projectId: string;
         /** AFT-586: a loop's run (no board slot): its task, and what the agent said through the loop tools. */
+        /** A bot's run (no board slot). */
+        readonly bot?: true;
         readonly loop?: { readonly taskId: string; readonly mode: "interval" | "self-paced"; nextSet: boolean; stopped: boolean };
       }
     >();
@@ -848,6 +866,34 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         yield* changed(task.projectId);
       });
 
+    /** A bot's run: a turn in its own conversation, about everything that came in meanwhile. */
+    const startBot = (run: Store.RunRow, task: Store.TaskRow, botId: string) =>
+      Effect.gen(function* () {
+        const at = botHooks === null ? null : yield* botHooks.thread(botId);
+        if (botHooks === null || at === null) return yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: LOOP_GONE_COPY });
+        const block = deps.engine.accountBlockOf(at.accountId);
+        if (block !== null) return yield* wait(run, task.projectId, block.kind === "login" ? "account-login" : "rate-limit");
+        const hold = Effect.sync(() => waitingThreads.add(at.threadId)).pipe(Effect.andThen(wait(run, task.projectId, "turn")));
+        if (live.has(at.threadId) || deps.loop?.busy(at.threadId) === true) return yield* hold;
+        const arrivals = task.event === null ? [] : yield* Arrivals.joinRun(run.id, task.id, task.event.kind === "slack" ? 0 : BOT_ARRIVALS_MAX - 1).pipe(withDb);
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", waitingFor: null, threadId: at.threadId, startedAt: nowMs }).pipe(withDb);
+        const entry = { runId: run.id, turnId: null as string | null, accountId: at.accountId, projectId: task.projectId, bot: true as const };
+        live.set(at.threadId, entry);
+        const got = yield* botHooks.start({ botId, task, arrivals });
+        if (got.kind === "started") {
+          yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+          if (live.get(at.threadId) === entry) entry.turnId = got.turnId;
+          return;
+        }
+        live.delete(at.threadId);
+        if (got.kind === "busy") {
+          yield* Store.patchRun(run.id, { status: "claimed" }).pipe(withDb);
+          return yield* hold;
+        }
+        yield* finish(run.id, task.projectId, { status: "failed", error: got.kind === "off" ? "The bot is off." : got.error });
+      });
+
     /** AFT-586: a loop's run failed: a line in its chat and one notice; a self-paced loop goes on after the default wait. */
     const loopRunFailed = (task: Store.TaskRow, threadId: string, why: string) =>
       Effect.gen(function* () {
@@ -873,7 +919,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (task === null) continue;
         const project = yield* Projects.get(task.projectId).pipe(withDb);
         const name = project._tag === "Some" ? project.value.name : "";
-        yield* (task.loopThreadId !== null
+        yield* (task.botId !== null
+          ? startBot(run, task, task.botId)
+          : task.loopThreadId !== null
           ? startLoop(run, task, name)
           : task.action === "follow-ups"
           ? startFollowUps(run, task)
@@ -1036,6 +1084,16 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (entry.loop !== undefined) {
           if (run !== null) yield* onLoopTurnEnded(a, run, entry.loop, entry.projectId);
           waitingThreads.delete(a.threadId);
+          yield* pump;
+          return;
+        }
+        if (entry.bot === true) {
+          waitingThreads.delete(a.threadId);
+          if (run !== null) {
+            const completed = a.outcome === "completed";
+            yield* finish(run.id, entry.projectId, { status: completed ? "done" : "failed", error: completed ? null : a.outcome === "interrupted" ? STOPPED_COPY : (a.message ?? "The run failed.") });
+            if (completed && deps.events !== undefined) yield* Effect.forkDetach(deps.events.runDone(run.id, a.threadId, a.turnId));
+          }
           yield* pump;
           return;
         }
@@ -1220,7 +1278,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
 
     // ── The owner's operations ──────────────────────────────────────────────────────────────
 
-    const save = (input: ScheduledTaskInput) =>
+    const save = (input: ScheduledTaskInput, botId: string | null = null) =>
       Effect.gen(function* () {
         const previous = input.id === undefined ? null : yield* requireTask(input.id);
         const projectId = previous?.projectId ?? input.projectId;
@@ -1300,6 +1358,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             enabled: enabled && (input.trigger !== "once" || nextRunAt !== null),
             nextRunAt,
             event,
+            botId,
           },
           nowMs,
         ).pipe(withDb);
@@ -1409,7 +1468,11 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
     return {
       list,
       watch,
-      save,
+      save: (input) => save(input),
+      saveForBot: (input, botId) => save(input, botId).pipe(Effect.flatMap((t) => requireTask(t.id))),
+      setBotHooks: (hooks) => {
+        botHooks = hooks;
+      },
       remove,
       setEnabled,
       runNow,

@@ -1,0 +1,199 @@
+import {
+  BOT_ITEMS_MAX,
+  BOT_MEMORY_TEXT_MAX,
+  BOT_PERSONALITY_MAX,
+  BOT_ROLE_MAX,
+  BOT_SERVER,
+  BOT_TOOLS,
+  type BotItem,
+  type BotWish,
+  botItemsOf,
+  parseSchedule,
+  PULL_REQUEST_WHEN,
+  type TurnTool,
+  type TurnToolResult,
+  type TurnToolServer,
+} from "@aftermath/contracts";
+import { Effect } from "effect";
+import { flag, ok, refused, whole, word } from "../panel/tool-input.js";
+import type { Answer } from "./issues.js";
+import { ITEM_KINDS_TEXT } from "./prompt.js";
+
+/* A bot's own tools. What they do is the app's; which of them ask first is the owner's (`asks`, kept by the approval gate). */
+
+export interface Plan {
+  readonly role: string;
+  readonly personality: string;
+  readonly wishes: ReadonlyArray<BotWish>;
+}
+export interface BotToolDeps {
+  /** `plan`: its job is worked out. `try`: it shows what it would do, and changes nothing. */
+  readonly mode: "plan" | "try" | "work";
+  readonly plan: (plan: Plan) => void;
+  readonly shown: (items: ReadonlyArray<BotItem>) => void;
+  readonly done: (words: string) => void;
+  readonly remember: (text: string, replaces: ReadonlyArray<string>) => Effect.Effect<TurnToolResult>;
+  readonly list: Effect.Effect<Answer<string>>;
+  readonly read: (number: number) => Effect.Effect<Answer<string>>;
+  readonly label: (number: number, labels: ReadonlyArray<string>) => Effect.Effect<Answer<null>>;
+  readonly close: (number: number, repeatOf: number | undefined) => Effect.Effect<Answer<null>>;
+  readonly comment: (number: number, text: string) => Effect.Effect<Answer<null>>;
+  /** The other bots of the project that are on, by name; empty: nobody to give anything to. */
+  readonly mates: ReadonlyArray<string>;
+  readonly handOver: (to: string, title: string, task: string) => Effect.Effect<TurnToolResult>;
+  readonly work: (title: string, task: string) => Effect.Effect<TurnToolResult>;
+}
+
+const TRY_COPY = "This is a try: nothing is changed. Say what you would do instead.";
+const NUMBER = { name: "number", description: "The issue's number.", required: true, type: "number" } as const;
+const answered = (said: string) => Effect.map((a: Answer<unknown>) => (a.ok ? ok(typeof a.value === "string" ? a.value : said) : refused(a.why)));
+const listOf = (raw: string | undefined): ReadonlyArray<string> => (raw ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
+
+const planTool = (d: BotToolDeps): TurnTool => ({
+  name: BOT_TOOLS.plan,
+  description: "Say how you will do your job. Call it once, when you know.",
+  params: [
+    { name: "role", description: "What you do, in two or three words: “Bug triage”. In the owner's language.", required: true },
+    {
+      name: "personality",
+      description: "How you are in this job: how you talk, what you care about, when you stay silent. Four to eight short lines, in the owner's language. Nothing about what you are allowed to do.",
+      required: true,
+    },
+    { name: "on_new_issue", description: "true when a new issue starts you.", required: false, values: ["true", "false"] },
+    { name: "on_pull_request", description: "When a pull request starts you, which moment.", required: false, values: [...PULL_REQUEST_WHEN] },
+    { name: "at_time", description: "When a time starts you: “every weekday at 9:00”, “Mondays at 9:00”, “every day at 3:00”. In English.", required: false },
+  ],
+  call: (input) =>
+    Effect.sync(() => {
+      const [role, personality, time, pull] = [word(input, "role"), word(input, "personality"), word(input, "at_time"), word(input, "on_pull_request")];
+      if (role === undefined || personality === undefined) return refused("role and personality are needed.");
+      const when = PULL_REQUEST_WHEN.find((w) => w === pull);
+      const read = time === undefined ? undefined : parseSchedule(time);
+      if (read !== undefined && !read.ok) return refused(`at_time could not be read: ${read.error}`);
+      const wishes: BotWish[] = [
+        ...(flag(input, "on_new_issue") === true ? [{ kind: "issue" } as const] : []),
+        ...(when === undefined ? [] : [{ kind: "pull-request", when } as const]),
+        ...(read?.ok === true ? [{ kind: "time", text: read.words } as const] : []),
+      ];
+      if (wishes.length === 0) return refused("Say what starts you: on_new_issue, on_pull_request or at_time.");
+      d.plan({ role: role.slice(0, BOT_ROLE_MAX), personality: personality.slice(0, BOT_PERSONALITY_MAX), wishes });
+      return ok("Noted. The owner sees it now.");
+    }),
+});
+
+const showTool = (d: BotToolDeps): TurnTool => ({
+  name: BOT_TOOLS.show,
+  description: `Show the owner a list as a card, at most ${BOT_ITEMS_MAX} rows. Do not repeat it in your text.`,
+  params: [
+    {
+      name: "items",
+      description: `A JSON list of rows: {"title": "Paid twice for one order", "kind": "bug", "number": 491, "level": "High", "note": "Bug"}. kind is one of ${ITEM_KINDS_TEXT}. number is the issue's. level and note are a word or two, such as “High” and “Repeat of #482”.`,
+      required: true,
+    },
+  ],
+  call: (input) =>
+    Effect.sync(() => {
+      const items = botItemsOf(input);
+      if (items.length === 0) return refused("items must be a JSON list of rows with a title.");
+      d.shown(items);
+      return ok("Shown.");
+    }),
+});
+
+/** Changes nothing during a try. */
+const changing = (d: BotToolDeps, tool: TurnTool): TurnTool => (d.mode === "try" ? { ...tool, call: () => Effect.succeed(refused(TRY_COPY)) } : tool);
+
+export const botToolServer = (d: BotToolDeps): TurnToolServer => {
+  if (d.mode === "plan") return { name: BOT_SERVER, tools: [planTool(d)] };
+  const number = (input: Readonly<Record<string, unknown>>, then: (n: number) => Effect.Effect<TurnToolResult>) => {
+    const n = whole(input, "number", 1);
+    return n === undefined ? Effect.succeed(refused("number must be an issue's number.")) : then(n);
+  };
+  return {
+    name: BOT_SERVER,
+    tools: [
+      showTool(d),
+      { name: BOT_TOOLS.listIssues, description: "The repository's open issues, newest first.", params: [], call: () => d.list.pipe(answered("")) },
+      { name: BOT_TOOLS.readIssue, description: "One issue with its labels and comments.", params: [NUMBER], call: (input) => number(input, (n) => d.read(n).pipe(answered(""))) },
+      changing(d, {
+        name: BOT_TOOLS.label,
+        description: "Add labels to an issue. They must exist in the repository.",
+        params: [NUMBER, { name: "labels", description: "The labels, with commas between them.", required: true }],
+        call: (input) =>
+          number(input, (n) => {
+            const labels = listOf(word(input, "labels"));
+            return labels.length === 0 ? Effect.succeed(refused("labels is empty.")) : d.label(n, labels).pipe(answered("Labelled."));
+          }),
+      }),
+      changing(d, {
+        name: BOT_TOOLS.close,
+        description: "Close an issue that needs no work, such as a repeat.",
+        params: [NUMBER, { name: "repeat_of", description: "The number of the issue it repeats, if it does.", required: false, type: "number" }],
+        call: (input) => number(input, (n) => d.close(n, whole(input, "repeat_of", 1)).pipe(answered("Closed."))),
+      }),
+      changing(d, {
+        name: BOT_TOOLS.comment,
+        description: "Write a comment on an issue, for the people who read it there.",
+        params: [NUMBER, { name: "text", description: "The comment.", required: true }],
+        call: (input) =>
+          number(input, (n) => {
+            const text = word(input, "text");
+            return text === undefined ? Effect.succeed(refused("text is empty.")) : d.comment(n, text).pipe(answered("Written."));
+          }),
+      }),
+      changing(d, {
+        name: BOT_TOOLS.work,
+        description: "Have code changed or tests run: opens a thread with its own copy of the project, which does this one task. Its result comes to you later; do not wait for it.",
+        params: [
+          { name: "title", description: "The task in a few words.", required: true },
+          { name: "task", description: "The whole task: what is wrong, what you know, and what done looks like. The thread knows nothing else.", required: true },
+        ],
+        call: (input) => {
+          const [title, task] = [word(input, "title"), word(input, "task")];
+          return title === undefined || task === undefined ? Effect.succeed(refused("title and task are needed.")) : d.work(title, task);
+        },
+      }),
+      changing(d, {
+        name: BOT_TOOLS.remember,
+        description: "Propose something lasting to remember. It is kept only when the owner says yes.",
+        params: [
+          { name: "text", description: `One short sentence, at most ${BOT_MEMORY_TEXT_MAX} characters.`, required: true },
+          { name: "replaces", description: "The ids in brackets of what it takes the place of, with commas between them.", required: false },
+        ],
+        call: (input) => {
+          const text = word(input, "text");
+          return text === undefined ? Effect.succeed(refused("text is empty.")) : d.remember(text, listOf(word(input, "replaces")).map((s) => s.replace(/[[\]]/g, "")));
+        },
+      }),
+      ...(d.mates.length === 0
+        ? []
+        : [
+            changing(d, {
+              name: BOT_TOOLS.handOver,
+              description: "Give something to another bot: it starts on it in its own conversation. The owner sees it in both. You get no answer.",
+              params: [
+                { name: "to", description: "Who.", required: true, values: d.mates },
+                { name: "title", description: "What it is, in a few words.", required: true },
+                { name: "task", description: "Everything it needs to know. It has not read your conversation.", required: true },
+              ],
+              call: (input) => {
+                const [to, title, task] = [word(input, "to"), word(input, "title"), word(input, "task")];
+                return to === undefined || title === undefined || task === undefined ? Effect.succeed(refused("to, title and task are needed.")) : d.handOver(to, title, task);
+              },
+            }),
+          ]),
+      {
+        name: BOT_TOOLS.done,
+        description: "Say at the very end what you did, for the list of bots.",
+        params: [{ name: "words", description: "At most six words, in the owner's language: “Sorted #491 as a bug”.", required: true }],
+        call: (input) =>
+          Effect.sync(() => {
+            const words = word(input, "words");
+            if (words === undefined) return refused("words is empty.");
+            d.done(words);
+            return ok("Noted.");
+          }),
+      },
+    ],
+  };
+};

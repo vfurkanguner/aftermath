@@ -111,8 +111,8 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
 
     /** `mine`: the owner's own, never asked about. */
     const take = (task: Arrivals.EventTask, a: Arrivals.NewArrival, mine: boolean, late: boolean) => {
-      const asks = "askFirst" in task.event && task.event.askFirst && !mine;
-      return Arrivals.keep(task.id, { ...a, title: firstLine(a.title) || "Untitled", body: a.body.slice(0, BODY_MAX) }, late || asks ? "waiting" : "queued", late).pipe(withDb);
+      const asks = task.botId === null && (late || ("askFirst" in task.event && task.event.askFirst && !mine));
+      return Arrivals.keep(task.id, { ...a, title: firstLine(a.title) || "Untitled", body: a.body.slice(0, BODY_MAX) }, asks ? "waiting" : "queued", late).pipe(withDb);
     };
 
     const lookAtGithub = (task: Arrivals.EventTask, source: Extract<EventSource, { kind: "issue" | "pull-request" }>) =>

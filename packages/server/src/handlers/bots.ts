@@ -1,0 +1,36 @@
+import { BotFailed, BotRpcs } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { Bots } from "../bots/service.js";
+
+/** Bots: the owner's only (owner-remote in the access table). */
+const broken = (rpc: string) => Effect.logError(`[server] ${rpc}: a database error`).pipe(Effect.andThen(Effect.fail(new BotFailed({ reason: "db", message: "" }))));
+const boundary =
+  (rpc: string) =>
+  <A>(effect: Effect.Effect<A, BotFailed>): Effect.Effect<A, BotFailed> =>
+    effect.pipe(Effect.catchDefect(() => broken(rpc)));
+
+export const botHandlersLayer = BotRpcs.toLayer(
+  Effect.gen(function* () {
+    const bots = yield* Bots;
+    return {
+      WatchBots: () => bots.watch.pipe(Stream.catchDefect(() => Stream.fromEffect(broken("WatchBots")))),
+      CreateBot: (p) => bots.create(p).pipe(boundary("CreateBot")),
+      SetBotWishes: ({ botId, wishes }) => bots.setWishes(botId, wishes).pipe(boundary("SetBotWishes")),
+      NameBot: ({ botId, name }) => bots.name(botId, name).pipe(boundary("NameBot")),
+      SetBotLook: ({ botId, look, keep }) => bots.setLook(botId, look, keep).pipe(boundary("SetBotLook")),
+      CheckBotGithub: ({ botId }) => bots.checkGithub(botId).pipe(boundary("CheckBotGithub")),
+      TellBot: ({ botId, text }) => bots.tell(botId, text).pipe(boundary("TellBot")),
+      StartBot: ({ botId }) => bots.start(botId).pipe(boundary("StartBot")),
+      AnswerBotBacklog: ({ botId, sort }) => bots.backlog(botId, sort).pipe(boundary("AnswerBotBacklog")),
+      StartBotWork: ({ botId, number }) => bots.startWork(botId, number).pipe(boundary("StartBotWork")),
+      UpdateBot: ({ botId, ...p }) => bots.update(botId, p).pipe(boundary("UpdateBot")),
+      AddBotStart: ({ botId, timezone, start }) => bots.addStart(botId, timezone, start).pipe(boundary("AddBotStart")),
+      RemoveBotStart: ({ botId, startId }) => bots.removeStart(botId, startId).pipe(boundary("RemoveBotStart")),
+      AddBotMemory: ({ botId, text }) => bots.addMemory(botId, text).pipe(boundary("AddBotMemory")),
+      RemoveBotMemory: ({ botId, memoryId }) => bots.removeMemory(botId, memoryId).pipe(boundary("RemoveBotMemory")),
+      AnswerBotMemory: ({ botId, memoryId, keep }) => bots.answerMemory(botId, memoryId, keep).pipe(boundary("AnswerBotMemory")),
+      ReadBotUsage: ({ botId, timezone }) => bots.usage(botId, timezone).pipe(boundary("ReadBotUsage")),
+      DeleteBot: ({ botId }) => bots.remove(botId).pipe(boundary("DeleteBot")),
+    };
+  }),
+);

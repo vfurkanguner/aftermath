@@ -85,7 +85,17 @@ export type Decision =
       readonly allowAlways: false;
     };
 
+/** What a bot may do in its own conversation (`bots/`): its tools by name, and nothing that changes the project. */
+export interface BotRules {
+  /** Its own tools that wait for the owner's yes now. */
+  readonly asks: (toolName: string, input: unknown) => boolean;
+  readonly own: (toolName: string) => boolean;
+}
+export const BOT_WRITE_DENY = "Files are not changed in this conversation. Use start_work: it opens a thread with its own copy of the project.";
+
 export interface DecideInput {
+  /** A bot's turn. */
+  readonly bot?: BotRules | undefined;
   readonly mode: PermissionMode;
   readonly toolName: string;
   readonly input: unknown;
@@ -191,6 +201,8 @@ export interface TurnGate {
    * when unknown (a board run): any person with the grant may answer, as before.
    */
   readonly accountId?: string;
+  /** See `DecideInput.bot`. */
+  readonly bot?: BotRules;
 }
 
 /** The raw `path` a `device_install_app` call names (trimmed, as the tool reads it), or "". */
@@ -733,6 +745,15 @@ export const decide = (d: DecideInput): Decision => {
   // AFT-600: so does its dependency install (the harness's own fixed install, the step it already
   // runs before every run of a card that changed its dependencies). A non-owner's falls through.
   if (d.cardTurn === true && d.toolName === DEPS_TOOL && d.forceAsk !== true) return { kind: "allow" };
+  // A bot changes nothing here itself, and its own tools ask as its owner set them.
+  if (d.bot !== undefined) {
+    if (WRITE_TOOLS.includes(d.toolName)) return { kind: "deny", message: BOT_WRITE_DENY };
+    if (d.forceAsk !== true && d.bot.own(d.toolName)) return d.bot.asks(d.toolName, d.input) ? { kind: "ask", reason: "ask-mode", allowAlways: false } : { kind: "allow" };
+    // Without its sandbox a command could change anything.
+    if (d.toolName === "Bash" && d.sandboxed !== true) return { kind: "ask", reason: "ask-mode", allowAlways: false };
+    // The app's other tools act outside its sandbox (a card, a device, a job): each time a yes.
+    if (d.toolName.startsWith("mcp__") && !READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
+  }
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".
@@ -911,6 +932,7 @@ export const approvalGateLayer = Layer.effect(
           sandboxed: turnGate.sandboxed,
           forceAsk: turnGate.forceAsk,
           cardTurn: turnGate.cardTurn,
+          bot: turnGate.bot,
           ...(owner
             ? {
                 writableRoots: turnGate.writableRoots,

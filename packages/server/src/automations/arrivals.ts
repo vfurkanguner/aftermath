@@ -34,6 +34,8 @@ export interface EventTask {
   readonly event: EventSource;
   readonly seenAt: number | null;
   readonly problem: EventProblem | null;
+  /** A bot waits for it: nobody is asked before it starts. */
+  readonly botId: string | null;
 }
 
 /** Every automation that waits for something, off ones too. */
@@ -41,7 +43,7 @@ export const eventTasks = () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<Omit<EventTask, "enabled" | "event"> & { readonly enabled: number; readonly event: string }>`
-      SELECT id, project_id AS "projectId", enabled, event, event_seen_at AS "seenAt", event_problem AS problem FROM scheduled_tasks WHERE event IS NOT NULL ORDER BY created_at, id`;
+      SELECT id, project_id AS "projectId", enabled, event, event_seen_at AS "seenAt", event_problem AS problem, bot_id AS "botId" FROM scheduled_tasks WHERE event IS NOT NULL ORDER BY created_at, id`;
     return rows.map((r): EventTask => ({ ...r, enabled: r.enabled === 1, event: JSON.parse(r.event) as EventSource }));
   }).pipe(Effect.orDie);
 
@@ -90,7 +92,7 @@ export const waiting = () =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<Omit<Arrival, "late"> & { readonly late: number }>`
       SELECT a.id, a.task_id AS "taskId", t.project_id AS "projectId", t.title AS "taskTitle", a.kind, a.who, a.title, a.place, a.url, a.at, a.late
-      FROM automation_arrivals a JOIN scheduled_tasks t ON t.id = a.task_id WHERE a.state = 'waiting' ORDER BY a.at DESC, a.id`;
+      FROM automation_arrivals a JOIN scheduled_tasks t ON t.id = a.task_id WHERE a.state = 'waiting' AND t.bot_id IS NULL ORDER BY a.at DESC, a.id`;
     return rows.map((r): Arrival => ({ ...r, late: flag(r.late) }));
   }).pipe(Effect.orDie);
 
@@ -172,6 +174,15 @@ export const claimQueued = (nowMs: number) =>
         return [...projects];
       }),
     );
+  }).pipe(Effect.orDie);
+
+/** Everything else queued for a run's task joins it, oldest first, up to `max`: a bot reads what came at once together. */
+export const joinRun = (runId: string, taskId: string, max: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE automation_arrivals SET state = 'started', run_id = ${runId} WHERE id IN (
+      SELECT id FROM automation_arrivals WHERE task_id = ${taskId} AND state = 'queued' ORDER BY at, rowid LIMIT ${max})`;
+    return yield* sql<RunArrival>`SELECT id, task_id AS "taskId", dedupe, kind, who, title, body, place, number, url, reply, at FROM automation_arrivals WHERE run_id = ${runId} ORDER BY at, rowid`;
   }).pipe(Effect.orDie);
 
 export interface RunArrival extends NewArrival {
