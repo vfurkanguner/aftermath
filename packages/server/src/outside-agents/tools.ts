@@ -163,6 +163,8 @@ export const callOutsideTool = async (world: OutsideWorld, log: OutsideLog, agen
       if ("text" in t) return t;
       if (log.ownTurn(t.id) === undefined) return no("You can write only in threads you started yourself.");
       if (t.status !== "idle") return no("It still works on your last message. Call wait_for_answer first.");
+      // The owner may have given the thread more freedom since than this agent has.
+      if (t.sandbox === "off" || (mode === "ask" && t.permissionMode === "auto")) return no("The owner gave this thread more freedom than you have, so you cannot write in it any more. Start a new one.");
       const { turnId } = await world.send(t.id, word(input.message));
       log.sent(t.id, turnId, t.title, false);
       return { text: "Sent. Call wait_for_answer for the result." };

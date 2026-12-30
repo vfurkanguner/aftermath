@@ -6,10 +6,12 @@
 // - an agent gets in without the owner's yes, or a refused one gets a token;
 // - a real MCP client cannot find its way through the sign-in;
 // - a thread it starts does not say who asked, or a risky step goes on without the owner;
+// - the thread it starts can use what is the owner's (their other threads, browser, terminal, notes);
 // - its answer does not come back, or the thread does not say that it did;
 // - an agent that may only look can start work; a disconnected one still gets in;
 // - the command the app shows does not work when it is typed.
 import { execFile } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -133,6 +135,11 @@ test("an-outside-agent-starts-a-thread-and-the-owner-decides", async () => {
   const project = (await agent.call("list_projects")).text.split("  ")[0]!;
   const id = /thread (\S+)/.exec((await agent.call("start_thread", { project, message: "find the slowest test and make it faster" })).text)![1]!;
   expect((await agent.call("wait_for_answer", { thread: id })).text).toContain("It now takes under one.");
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  const tools = (db.prepare("SELECT body FROM events WHERE thread_id = ?").all(id) as { body: string }[]).map((r) => r.body).find((b) => b.includes("aftermath-artifacts: ")) ?? "";
+  db.close();
+  expect(tools, "the turn's tools were written down").toContain("artifact_publish");
+  for (const owner of ["artifact_share", "aftermath-browser", "aftermath-terminal", "aftermath-notes", "aftermath-sessions", "aftermath-consult", "aftermath-device"]) expect(tools).not.toContain(owner);
   await agent.call("add_card", { project, title: "Speed up the login test" });
   await agent.call("add_card", { project, title: "Speed up the cart test" });
 

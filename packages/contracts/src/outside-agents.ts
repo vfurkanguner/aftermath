@@ -80,6 +80,8 @@ export const OutsideState = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   /** On, but no port could be opened. */
   failed: Schema.Boolean,
+  /** Another program holds the port agents were given: those connected before cannot reach it. */
+  moved: Schema.optionalKey(Schema.Boolean),
   /** The `aftermath` command as typed in a terminal here; null when there is none. */
   command: Schema.NullOr(Schema.String),
   agents: Schema.Array(OutsideAgent),

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type AgentId,
+  type AgentInfo,
   type AppSettings,
   NotFound,
   OUTSIDE_EMPTY,
@@ -51,7 +52,7 @@ export interface OutsideDeps {
   /** The port tried first; 0: any. */
   readonly port: number;
   readonly settings: Stream.Stream<AppSettings>;
-  readonly chat: Pick<ChatServiceShape, "getAgents" | "watchWorkspace" | "createThreadInternal" | "sendMessage" | "turnActivity" | "activity">;
+  readonly chat: Pick<ChatServiceShape, "getAgents" | "watchWorkspace" | "createThreadInternal" | "sendOutside" | "turnActivity" | "activity">;
   readonly board: Pick<BoardServiceShape, "create">;
   readonly accounts: AccountServiceShape;
   readonly now?: () => number;
@@ -105,6 +106,7 @@ export const makeOutsideAgents = (deps: OutsideDeps): Effect.Effect<OutsideAgent
         SubscriptionRef.set(state, {
           url: endpoint === null ? null : `http://localhost:${endpoint.port}/mcp`,
           failed,
+          moved: endpoint !== null && registry.port !== null && registry.port !== endpoint.port,
           command: typedCommand(deps.dataDir, homedir()),
           agents: registry.agents(),
           requests: endpoint === null ? [] : registry.requests(),
@@ -124,6 +126,14 @@ export const makeOutsideAgents = (deps: OutsideDeps): Effect.Effect<OutsideAgent
     const room = (): void => {
       if (working() >= WORKING_MAX) throw new Refused("Too many threads you started are at work. Wait for one of them first.");
     };
+    const signedIn = (kind: AgentId): Promise<boolean> =>
+      run(deps.accounts.defaultFor(kind).pipe(Effect.map((a) => a.status === "ok"), Effect.catchCause(() => Effect.succeed(false))));
+    const agentFor = async (wanted: AgentId | undefined): Promise<AgentInfo | undefined> => {
+      const all = chat.getAgents();
+      if (wanted !== undefined) return all.find((a) => a.id === wanted);
+      for (const a of all) if (await signedIn(a.id)) return a;
+      return all[0];
+    };
     const world: OutsideWorld = {
       projects: () => run(Projects.list()),
       threads: async (projectId) => (await threads()).filter((t) => t.projectId === projectId).toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)),
@@ -133,8 +143,8 @@ export const makeOutsideAgents = (deps: OutsideDeps): Effect.Effect<OutsideAgent
       agents: () => chat.getAgents().map((a) => ({ id: a.id, label: a.label })),
       start: async ({ projectId, title, text, agent, permissionMode }) => {
         room();
-        // As a new thread of the owner's: the first agent, its first model, its usual account.
-        const by = chat.getAgents().find((a) => agent === undefined || a.id === agent);
+        // As a new thread of the owner's: the first agent that is signed in, its first model, its usual account.
+        const by = await agentFor(agent);
         const model = by?.models[0]?.id;
         if (by === undefined || model === undefined) throw new Refused("Aftermath has no agent to work with yet.");
         return run(
@@ -142,14 +152,14 @@ export const makeOutsideAgents = (deps: OutsideDeps): Effect.Effect<OutsideAgent
             const accountId = yield* resolveAccountFor(deps.accounts, by.id as AgentId, undefined);
             // `ownerChat` false: sandboxed, whatever the owner chose for their own threads.
             const thread = yield* chat.createThreadInternal({ projectId, agent: by.id, model, permissionMode, title, accountId, ownerChat: false });
-            const { turnId } = yield* chat.sendMessage(thread.id, text, []);
+            const { turnId } = yield* chat.sendOutside(thread.id, text);
             return { threadId: thread.id, turnId };
           }),
         );
       },
       send: (threadId, text) => {
         room();
-        return run(chat.sendMessage(threadId, text, []));
+        return run(chat.sendOutside(threadId, text));
       },
       addCard: ({ projectId, title, description, permissionMode, madeBy }) =>
         run(deps.board.create({ projectId, column: "backlog", title, description, permissionMode, createdByTask: { label: madeBy, runId: null }, keepSandboxed: true })),
@@ -192,7 +202,7 @@ export const makeOutsideAgents = (deps: OutsideDeps): Effect.Effect<OutsideAgent
       endpoint = await openEndpoint(registry.port ?? deps.port, (port) => outsideHandler(registry, port, handlers)).catch(() => null);
       failed = endpoint === null;
       if (endpoint !== null) {
-        registry.setPort(endpoint.port);
+        registry.keepPort(endpoint.port);
         writeFileSync(portFile, String(endpoint.port), { mode: 0o600 });
         installCommand(deps.dataDir);
       }

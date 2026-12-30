@@ -43,11 +43,14 @@ export interface ArtifactToolsTurn {
   readonly projectId: string;
   readonly caller: TurnCaller;
   readonly cardTurn: boolean;
+  readonly outside?: boolean | undefined;
 }
 
 export const artifactToolsAllowedFor = (turn: ArtifactToolsTurn): boolean => turn.caller !== "remote-non-owner";
 /** What a card's turn gets. */
 const CARD_TOOLS: ReadonlyArray<string> = ["artifact_read"];
+/** What a turn an outside agent wrote does not: only the owner's own words put something online. */
+const OWNER_TOOLS: ReadonlyArray<string> = ["artifact_share", "artifact_unshare", "artifact_delete"];
 
 /** The most text one `artifact_read` returns; `offset` reads on. */
 export const READ_MAX_CHARS = 100_000;
@@ -494,5 +497,6 @@ export const artifactToolsProvider =
   (turn: ArtifactToolsTurn): ReadonlyArray<TurnToolServer> => {
     if (!artifactToolsAllowedFor(turn)) return [];
     const server = artifactToolServer(artifacts, comments, shares, live, turn);
-    return [turn.cardTurn ? { ...server, tools: server.tools.filter((t) => CARD_TOOLS.includes(t.name)) } : server];
+    if (turn.cardTurn) return [{ ...server, tools: server.tools.filter((t) => CARD_TOOLS.includes(t.name)) }];
+    return [turn.outside === true ? { ...server, tools: server.tools.filter((t) => !OWNER_TOOLS.includes(t.name)) } : server];
   };

@@ -88,6 +88,8 @@ test("Codex: ~/.codex (its plain-file login, auth.json) is read denied, write de
   if (!result.ok) return;
   expect(result.policy.denyRead).toContain(join(home, ".codex"));
   expect(result.policy.denyWrite).toContain(join(home, ".codex"));
+  // Programs OpenCode runs outside this turn sit in a cache every turn writes.
+  expect(result.policy.denyWrite).toContain(join(home, ".cache/opencode"));
   expect(result.policy.allowRead.some((path) => path.startsWith(join(home, ".codex")))).toBe(false);
   const into = policyFor([join(home, ".codex/sessions")]);
   expect(into.ok).toBe(false);

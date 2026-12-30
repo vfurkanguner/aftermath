@@ -1,6 +1,7 @@
 {
   "steps": [
     { "type": "tool", "name": "Read", "input": { "file_path": "README.md" }, "output": "# fixture" },
+    { "type": "turnTools" },
     { "type": "text", "text": "The checkout test waited 8 seconds for nothing. It now takes under one." }
   ]
 }

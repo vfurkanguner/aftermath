@@ -102,7 +102,7 @@ export const MORE_AGENT_SPECS: Readonly<Record<MoreAgent, MoreAgentSpec>> = {
     make: [".cache/opencode/bin", ".config/opencode"],
     makeFiles: { ".config/opencode/.gitignore": "node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore" },
     writeFiles: [],
-    secrets: [".local/share/opencode/auth.json", ".local/share/opencode/opencode.db"],
+    secrets: [".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json", ".local/share/opencode/opencode.db", ".local/share/opencode/opencode.db-wal"],
   },
   copilot: {
     command: "copilot",

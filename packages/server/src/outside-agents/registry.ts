@@ -25,7 +25,7 @@ export interface StoredAgent extends Omit<OutsideAgent, "signedOut"> {
 export interface OutsideStore {
   readonly agents: ReadonlyArray<StoredAgent>;
   readonly turns: ReadonlyArray<OutsideTurn>;
-  /** The port it opened last: agents keep the address they were given. */
+  /** The port it first opened: agents keep the address they were given. */
   readonly port: number | null;
 }
 export const OUTSIDE_STORE_EMPTY: OutsideStore = { agents: [], turns: [], port: null };
@@ -141,8 +141,9 @@ export class OutsideRegistry {
   get port(): number | null {
     return this.store.port;
   }
-  setPort(port: number): void {
-    if (port !== this.store.port) this.put({ port });
+  /** Kept from the first time: another program on it later moves the listener only until it is free again. */
+  keepPort(port: number): void {
+    if (this.store.port === null) this.put({ port });
   }
   agents(): ReadonlyArray<OutsideAgent> {
     return this.store.agents.map(({ tokenHash: _, ...a }) => ({ ...a, signedOut: this.expired({ ...a, tokenHash: _ }) })).toSorted((a, b) => b.lastUsedAt - a.lastUsedAt);

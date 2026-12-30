@@ -221,6 +221,12 @@ describe("a connected agent", () => {
   });
 });
 
+it("remembers the port it first had, however often another is taken", () => {
+  registry.keepPort(4780);
+  registry.keepPort(4781);
+  expect([registry.port, store.port]).toEqual([4780, 4780]);
+});
+
 it("takes the next port when one is held, on ::1 too", async () => {
   const other = createServer();
   const ipv6 = await new Promise<boolean>((r) => {

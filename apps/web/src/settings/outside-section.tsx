@@ -51,7 +51,7 @@ const Can = ({ dim = false }: { readonly dim?: boolean }) => (
 
 /** Settings › Outside agents: the switch, the agents let in, and the terminal's own line. */
 export function OutsideSection({ prefs }: { readonly prefs: OutsidePrefs }) {
-  const { agents, command, failed, url } = useOutside();
+  const { agents, command, failed, moved, url } = useOutside();
   const locked = useLocked("outside.allowed");
   const [error, setError] = useState(false);
   const [connecting, setConnecting] = useState<OutsideKind | "choose" | null>(null);
@@ -90,6 +90,11 @@ export function OutsideSection({ prefs }: { readonly prefs: OutsidePrefs }) {
         {prefs.allowed && failed ? (
           <RowNote data-testid="outside-failed" tone="danger">
             Other apps on this Mac hold every address Aftermath tried. Turn this off and on to try again.
+          </RowNote>
+        ) : null}
+        {prefs.allowed && moved === true && agents.length > 0 ? (
+          <RowNote data-testid="outside-moved" tone="danger">
+            Another app holds the address your agents connect to, so they can’t reach Aftermath. Quit that app, then turn this off and on.
           </RowNote>
         ) : null}
       </SectionGroup>

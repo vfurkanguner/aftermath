@@ -481,6 +481,8 @@ interface RunningTurn {
    * no user message, and the adapter streams the agent's own work (`TurnContext.unprompted`).
    */
   readonly unprompted: boolean;
+  /** An outside agent wrote its message (`sendOutside`): the owner answers its asks, it gets nothing of theirs. */
+  readonly outside: boolean;
   /** Takes in a repository the thread joined while it runs; unset until it is in its folder. */
   joinRepos?: Effect.Effect<void>;
 }
@@ -656,8 +658,10 @@ export type TurnToolsProvider = (turn: {
   readonly starterAccountId: string | undefined;
   /** C1 §7: the thread is a card's (its implement thread, or a review or test run's: `Threads.isCardThread`). */
   readonly cardTurn: boolean;
-  /** Scheduled tasks §2: an unattended scheduled chat (no card): never the owner's own chat. */
+  /** Scheduled tasks §2: an unattended scheduled chat (no card), or an outside agent's message: never the owner's own chat. */
   readonly unattended: boolean;
+  /** An outside agent wrote the turn's message (`sendOutside`). */
+  readonly outside?: boolean | undefined;
   /** Who started the turn: the owner's own message, a board run, or the agent unprompted. */
   readonly origin: TurnOrigin;
   /** The project's repositories the thread is not in and could join (it has a worktree of its own). */
@@ -1110,6 +1114,14 @@ export interface ChatServiceShape {
    * it leaves the chat unattended.
    */
   readonly sendScheduled: (
+    threadId: string,
+    text: string,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /**
+   * An outside agent's message (internal): the turn is not the owner's own chat (none of their
+   * other threads, browser, terminal, MCP servers or environment), but its asks are theirs to answer.
+   */
+  readonly sendOutside: (
     threadId: string,
     text: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
@@ -2095,7 +2107,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
          */
-        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn);
+        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn || turn.outside);
         const agentEnvAllow = allowlisted
           ? parseAgentEnvAllow(
               Option.getOrUndefined(
@@ -2197,7 +2209,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               agent: thread.agent,
               starterAccountId: turn.accountId,
               cardTurn: cardThread,
-              unattended: unattendedChat,
+              unattended: unattendedChat || turn.outside,
+              outside: turn.outside,
               origin: turn.origin,
               moreRepos,
             });
@@ -2226,8 +2239,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // AFT-611: the deny rules the gate itself applies to every ask (built-in ones always).
             const denyRules = turnDenyRules(turnPrompt.disallowedTools ?? []);
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
-            // (never a card's, a scheduled chat's or a remote non-owner's turn).
-            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
+            // (never a card's, a scheduled chat's, an outside agent's or a remote non-owner's turn).
+            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat && !turn.outside;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             // Settings › Agent account: the host's key, for every turn on the default agent account
             // (its owner pays for them). A Claude account added in Settings › Accounts has its own key, or its own login.
@@ -2294,7 +2307,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
-              ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
+              ...(!cardTurn && !nonOwnerTurn && !turn.outside && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
               // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
@@ -2634,6 +2647,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       internalPrompt = false,
       /** An edited message (`editMessage`): the turn it takes the place of, and its attachments, which go again. */
       rewind?: { readonly fromTurnId: string; readonly attachments: ReadonlySet<string> },
+      /** An outside agent's message (`sendOutside`), or its session's own later work. */
+      outside = false,
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -2671,6 +2686,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // person (or the owner, for an owner's run) answers its asks.
           accountId: callerOverride === undefined ? actor?.accountId : starterAccountId,
           unprompted,
+          outside,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -2678,7 +2694,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turns.set(threadId, turn);
           // The agent's own later work answers to whoever started this turn (an unprompted turn).
           if (!unprompted) {
-            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers });
+            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers, outside });
           }
           return Effect.void;
         });
@@ -2763,7 +2779,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote
                 // non-owner's turn: the context is the owner's, and the reply goes to that person.
                 {
-                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner"
+                  text: !unprompted && !outside && origin === "owner" && turn.caller !== "remote-non-owner"
                     ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? told}${undone === 0 || isSlashCommand(text) ? "" : undoneNote(undone)}`
                     : (handoff?.prompt ?? told),
                   attachments: turnAttachments,
@@ -2817,6 +2833,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           starter?.accountId,
           undefined,
           true,
+          false,
+          false,
+          undefined,
+          starter?.outside === true,
         ),
       taskIdOf: (threadId, runId) => hub.subagentTaskId(threadId, runId),
       log,
@@ -3591,10 +3611,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const repoFolders = (threadId: string) =>
       Effect.gen(function* () {
         const rows = yield* Worktrees.reposOfThread(threadId).pipe(withDb);
+        const names = new Map(Option.match(yield* Threads.get(threadId).pipe(withDb), { onNone: () => [], onSome: (t) => t.repos ?? [] }).map((r) => [r.id, r.name]));
         const out: RepoFolder[] = [];
         for (const w of rows) {
           const repo = yield* Projects.get(w.projectId).pipe(withDb);
-          if (Option.isSome(repo)) out.push({ id: w.projectId, name: basename(repo.value.path), root: repo.value.path, cwd: w.path, active: w.state === "active" });
+          if (Option.isSome(repo)) out.push({ id: w.projectId, name: names.get(w.projectId) ?? basename(repo.value.path), root: repo.value.path, cwd: w.path, active: w.state === "active" });
         }
         return out;
       });
@@ -3940,6 +3961,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
+      sendOutside: (threadId, text) =>
+        sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, false, false, undefined, true),
       renameThread,
       setPinned,
       placeThread,

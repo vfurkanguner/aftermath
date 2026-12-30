@@ -6,7 +6,7 @@ import { callOutsideTool, findProject, type OutsideLog, type OutsideWorld, spoke
 const project = (id: string, name: string, path: string): Project => ({ id, name, path }) as Project;
 const SHOP = project("p1", "shop", "/w/shop");
 const API = project("p2", "api", "/w/shop/api");
-const thread = (id: string, projectId: string, status = "idle"): Thread => ({ id, projectId, title: `T ${id}`, status }) as Thread;
+const thread = (id: string, projectId: string, status = "idle", over: Partial<Thread> = {}): Thread => ({ id, projectId, title: `T ${id}`, status, sandbox: "workspace", permissionMode: "ask", ...over }) as Thread;
 const agent = (over: Partial<OutsideAgent> = {}): OutsideAgent => ({ id: "a", name: "Claude Code", kind: "claude-code", permission: "ask", projectIds: null, connectedAt: 0, lastUsedAt: 0, signedOut: false, lately: [], ...over });
 
 let started: object[];
@@ -14,7 +14,7 @@ let sent: string[];
 const world: OutsideWorld = {
   projects: async () => [SHOP, API],
   threads: async (id) => [thread("t1", "p1"), thread("t2", "p2")].filter((t) => t.projectId === id),
-  thread: async (id) => ({ t1: thread("t1", "p1"), t2: thread("t2", "p2"), busy: thread("busy", "p1", "running") })[id],
+  thread: async (id) => ({ t1: thread("t1", "p1"), t2: thread("t2", "p2"), busy: thread("busy", "p1", "running"), free: thread("free", "p1", "idle", { sandbox: "off" }), auto: thread("auto", "p1", "idle", { permissionMode: "auto" }) })[id],
   words: async () => [],
   cards: async () => [{ id: "c1", title: "Fix", description: "All of it", column: "backlog" }],
   agents: () => [{ id: "claude", label: "Claude" }],
@@ -76,6 +76,14 @@ it("writes only in threads it started, once they are done", async () => {
   expect(sent).toEqual(["t1"]);
   expect((await call("wait_for_answer", { thread: "t1" })).text).toBe("All good.");
   expect(await call("wait_for_answer", { thread: "t2" })).toMatchObject({ isError: true });
+});
+
+it("writes no more in a thread the owner gave more freedom than it has", async () => {
+  expect(await call("send_message", { thread: "auto", message: "hi" })).toMatchObject({ isError: true });
+  expect(await call("send_message", { thread: "free", message: "hi" }, agent({ permission: "own" }))).toMatchObject({ isError: true });
+  expect(sent).toEqual([]);
+  await call("send_message", { thread: "auto", message: "hi" }, agent({ permission: "own" }));
+  expect(sent).toEqual(["auto"]);
 });
 
 it("reads a thread as a conversation, and names things in few words", () => {

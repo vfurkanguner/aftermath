@@ -24,6 +24,9 @@ import { childPathDirs } from "../login-path.js";
 /** Package-manager caches a build writes, relative to the home dir (pnpm's macOS store included). */
 export const CACHE_WRITE_DIRS = [".cache", "Library/Caches", "Library/pnpm", ".local/share/pnpm"] as const;
 
+/** Programs an agent's own CLI keeps in a cache and runs outside this turn's sandbox (OpenCode's ripgrep and language servers). */
+const CACHE_PROGRAM_DIRS = [".cache/opencode"] as const;
+
 /** pnpm's macOS home (PNPM_HOME: its global bin, usually on PATH) and its store inside it. */
 const PNPM_HOME_DIR = "Library/pnpm";
 /**
@@ -687,7 +690,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const projectClaude = dedupe([input.cwd, ...input.projectRoots]).flatMap((root) =>
     [...PROJECT_CLAUDE_DENIED, ...TOP_LEVEL_RULE_FILES, ...TOP_LEVEL_TOOL_CONFIG].map((rel) => join(root, rel)),
   );
-  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
+  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths([...CACHE_PROGRAM_DIRS.map((rel) => join(input.home, rel)), ...projectClaude])]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
     withRealpaths([
