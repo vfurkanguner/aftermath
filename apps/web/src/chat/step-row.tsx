@@ -59,11 +59,15 @@ export const WORK_HUE: Partial<Record<IconName, Hue>> = {
 /** Steps inside a task or another step: the same rows, smaller. */
 export const DenseSteps = createContext(false);
 
+/** The rows of a turn's opened work (`StepsBox`): what was done in plain words, no marks and no times. What a row opens to is not. */
+export const PlainSteps = createContext(false);
+
 /** The mark of work done: its kind, on a tile. The live line's dots while it runs, a cross once it failed. `bare`: no tile (a row of a batch). */
 export function WorkGlyph({ icon, state, bare = false, ref }: { icon: IconName; /** Left out where the words say it all (a thought). */ state?: StepMarkState; bare?: boolean; ref?: RefObject<HTMLSpanElement | null> }) {
   const own = useRef<HTMLSpanElement>(null);
   useImperativeHandle<HTMLSpanElement | null, HTMLSpanElement | null>(ref, () => own.current);
   const dense = useContext(DenseSteps);
+  const plain = useContext(PlainSteps);
   const shows = state === "running" ? "dots" : state === "error" ? "close" : icon;
   const hue = state === "error" ? "red" : WORK_HUE[icon];
   const shown = useRef(shows);
@@ -72,6 +76,7 @@ export function WorkGlyph({ icon, state, bare = false, ref }: { icon: IconName; 
     shown.current = shows;
     swapIn(own.current);
   }, [shows]);
+  if (plain) return state === undefined || state === "done" ? null : <span className="sr-only">{MARK_LABEL[state]}</span>;
   return (
     <span
       data-slot="step-glyph"
@@ -137,6 +142,9 @@ export function StepWordsLine({ label, detail, diff, small = false }: { label: s
   );
 }
 
+const PLAIN_ROW =
+  "flex h-10.5 w-full min-w-0 items-center gap-3 px-4 text-left text-ui-base text-text-muted outline-none transition-colors duration-(--motion-fast) hover:bg-s3-fill hover:text-text focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset data-[state=open]:text-text";
+
 /** A step that opens. `glyph` is left out where the row above already says the kind of work. */
 export function StepTrigger({
   glyph,
@@ -147,8 +155,9 @@ export function StepTrigger({
   ...props
 }: { glyph?: ReactNode; words: ReactNode; time?: ReactNode; /** Said in passing (a thought). */ quiet?: boolean } & Omit<ComponentProps<typeof CollapsibleTrigger>, "children">) {
   const size = useRowSize(quiet);
+  const plain = useContext(PlainSteps);
   return (
-    <CollapsibleTrigger className={cn(WORK_ROW_BUTTON, size, "group/trigger", quiet ? "text-text-muted" : "text-text", className)} {...props}>
+    <CollapsibleTrigger className={cn(plain ? PLAIN_ROW : cn(WORK_ROW_BUTTON, size, quiet ? "text-text-muted" : "text-text"), "group/trigger", className)} {...props}>
       {glyph}
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {words}
@@ -156,10 +165,13 @@ export function StepTrigger({
           name="chevronRight"
           size="auto"
           aria-hidden
-          className="size-3 shrink-0 text-text-muted opacity-0 transition-[rotate,opacity] duration-(--motion-fast) group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-[state=open]/trigger:rotate-90 group-data-[state=open]/trigger:opacity-100"
+          className={cn(
+            "size-3 shrink-0 text-text-muted transition-[rotate,opacity] duration-(--motion-fast) group-data-[state=open]/trigger:rotate-90",
+            !plain && "opacity-0 group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-[state=open]/trigger:opacity-100",
+          )}
         />
       </span>
-      {time === undefined || time === null ? null : <span className="shrink-0 pl-1.5 text-ui-sm text-text-muted tabular-nums">{time}</span>}
+      {plain || time === undefined || time === null ? null : <span className="shrink-0 pl-1.5 text-ui-sm text-text-muted tabular-nums">{time}</span>}
     </CollapsibleTrigger>
   );
 }

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { useThreadMeta } from "@/data/store";
 import { focusComposerIn } from "@/dock/dock-store";
@@ -10,6 +11,8 @@ import { useLeaving } from "./leaving";
 import { say } from "./leaving-send";
 import { shortReply, threadEnd } from "./next-step";
 import { composerSuggestion } from "./suggestion";
+
+const ICON: Readonly<Record<string, IconName>> = { "find-out-why": "search", "run-again": "retry" };
 
 /**
  * The ways on under a thread's last reply, by what that reply is about (`threadEnd`). Where the
@@ -64,6 +67,7 @@ export function NextSteps({ threadId, turn }: { threadId: string; turn: TurnView
             void say(threadId, step.text).finally(() => setSending(false));
           }}
         >
+          <Icon name={ICON[step.id] ?? "reply"} aria-hidden />
           <span className="truncate">{step.label}</span>
         </Button>
       ))}

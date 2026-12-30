@@ -9,6 +9,7 @@ import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } f
 import { memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
+import { ThreadCloudCard } from "./cloud-card";
 import { LeavingMessages } from "./leaving-messages";
 import { onMessageSent } from "./sent-signal";
 import { useSentSlide } from "./sent-slide";
@@ -1281,6 +1282,7 @@ export function TurnList({
       {skeleton ? <TurnsSkeleton /> : null}
       <Turns {...props} />
       <LeavingMessages threadId={threadId} turns={turns} />
+      <ThreadCloudCard threadId={threadId} turns={turns} />
     </>
   );
 }

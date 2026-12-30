@@ -12,7 +12,7 @@
 // - a file, the permission mode or a page made there stays on one side only;
 // - GitHub is connected without being asked, or the press does not reach the host;
 // - its terminal, files or dev server are this Mac's, or none; or looking at them wakes a sleeping host;
-// - a page server that stopped there leaves no way to start it, or its card says what is not so;
+// - its machine sleeps and the chat does not say so, or gives no way to wake it;
 // - it does not come back, or comes back without what was said there.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,7 +23,6 @@ import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { draftPanel } from "./helpers/phase10";
 import { openColumn } from "./helpers/phase11";
 import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
-import { FIXTURES_DIR } from "./helpers/project";
 import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
 
 /** The host is found, dialed, paired and handed the thread: several timers of a few seconds each. */
@@ -505,80 +504,60 @@ test("cloud5-long-message-here-comes-into-view", async () => {
   await expect(panel.getByTestId("message-user").last()).toBeInViewport({ ratio: 0.99, timeout: UI_MS });
 });
 
-// The page server an agent runs there: a card says how it is, stops it, starts it again through the
-// agent and opens its page here.
-test("cloud5-page-server-stops-starts-and-sleeps", async () => {
+// Its machine asleep: a card under the last turn says so and wakes it; what is said meanwhile waits above
+// the composer, where it can still be changed or dropped, and is said once the machine is up.
+test("cloud5-sleeping-machine-has-a-card-and-messages-wait", async () => {
   test.setTimeout(240_000);
   const { page, issuer, draft } = await open();
-  await draft.getByTestId("composer-input").fill("cloud-serve");
+  await draft.getByTestId("composer-input").fill("echo first");
   const { cloud, host } = await buy(page, issuer);
-  // Its second script starts with the word the board's note on an ended job puts before the message.
-  box = await startCloudBox(issuer, host.hostId, undefined, join(FIXTURES_DIR, "cloud-server"));
+  box = await startCloudBox(issuer, host.hostId);
   await signIn(page);
   await cloud.getByTestId("cloud-first-thread").click({ timeout: HOST_MS });
   const panel = page.getByTestId("chat-panel").filter({ visible: true }).last();
-  const server = panel.getByTestId("server-card");
-  await expect(server).toHaveAttribute("data-state", "running", { timeout: HOST_MS });
-  await expect(server.getByTestId("server-open")).toBeVisible();
-  await expect(server).toHaveCount(1);
-  await shot(page, "1-running");
+  await expect(panel).toContainText("You said: echo first", { timeout: HOST_MS });
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
+  const card = panel.getByTestId("cloud-card");
+  await expect(card).toHaveCount(0);
 
-  await server.getByTestId("server-stop").click();
-  await expect(server).toHaveAttribute("data-state", "stopped", { timeout: HOST_MS });
-  await shot(page, "2-stopped");
-
-  await server.getByTestId("server-start").click();
-  // At once, with what was said in the chat; then in the turn it started.
-  await expect(panel.getByTestId("message-leaving")).toContainText("Start the page server again", { timeout: 1_000 });
-  await expect(server.first()).toHaveAttribute("data-state", "starting", { timeout: 1_000 });
-  await expect(server.getByTestId("server-cancel")).toBeVisible({ timeout: HOST_MS });
-  await shot(page, "3-starting");
-  await expect(server).toHaveAttribute("data-state", "running", { timeout: HOST_MS });
-  await expect(panel.getByTestId("message-user").last()).toContainText("Start the page server again in the background: Serve the page");
-  await server.getByTestId("server-open").click();
-  await expect(page.getByTestId("browser-title")).toHaveText("Served there", { timeout: HOST_MS });
-  await shot(page, "4-open");
-
-  issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, state: "asleep" });
+  box.freeze(true);
+  const setState = (state: "asleep" | "running") => issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, state });
+  setState("asleep");
   await expect(async () => {
     await look(page);
-    await expect(server).toHaveAttribute("data-state", "asleep", { timeout: 1_000 });
+    await expect(card).toHaveAttribute("data-look", "asleep", { timeout: 1_000 });
   }).toPass({ timeout: HOST_MS });
-  await expect(server.getByTestId("server-start")).toHaveText("Wake and start");
-  await shot(page, "5-asleep");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Your cloud machine");
+  await expect(card.getByTestId("cloud-card-wake")).toHaveText("Wake up");
+  await shot(page, "1-asleep");
 
-  // Pressed while it sleeps: it is woken, and what was said waits above the composer, which says so.
-  box.freeze(true);
-  await server.getByTestId("server-start").click();
+  await card.getByTestId("cloud-card-wake").click();
+  await expect(card).toHaveAttribute("data-look", "waking", { timeout: 1_000 });
+  await expect(card.getByTestId("cloud-card-wake")).toHaveCount(0);
   const waiting = panel.getByTestId("queued-message-leaving");
-  await expect(waiting).toContainText("Start the page server again", { timeout: 1_000 });
-  await expect(panel.getByTestId("queue-waking")).toContainText("Waking");
-  await expect(server).toContainText("Waking", { timeout: 1_000 });
-  await expect(panel.getByTestId("message-leaving")).toHaveCount(0);
-  // Two more go behind it; one is taken back to be changed, one is dropped.
   const input = panel.getByTestId("composer-input");
   for (const words of ["echo changed my mind", "echo not this one"]) {
     await input.fill(words);
     await input.press("Enter");
   }
-  await expect(waiting).toHaveCount(3);
-  await shot(page, "6-waking");
-  await waiting.nth(2).getByTestId("queued-message-remove").click();
-  await waiting.nth(1).getByTestId("queued-message-edit").click();
-  await expect(waiting).toHaveCount(1);
-  await expect(input).toHaveValue("echo changed my mind");
-  await waiting.getByTestId("queued-message-remove").click();
+  await expect(waiting).toHaveCount(2);
+  await expect(panel.getByTestId("message-leaving")).toHaveCount(0);
+  await expect(card).toHaveCount(1);
+  await shot(page, "2-waking");
+  await waiting.nth(1).getByTestId("queued-message-remove").click();
+  await waiting.nth(0).getByTestId("queued-message-edit").click();
   await expect(waiting).toHaveCount(0);
-  await expect(server.getByTestId("server-start")).toBeEnabled();
-  // Sent while it sleeps, it is said once that machine is up; the ones taken back never are.
+  await expect(input).toHaveValue("echo changed my mind");
   await input.press("Enter");
   await expect(waiting).toContainText("echo changed my mind");
   const said = await panel.getByTestId("message-user").count();
   box.freeze(false);
-  issuer.setCloudHost("owner", { ...issuer.cloudHosts().find((h) => h.hostId === host.hostId)!, state: "running" });
+  setState("running");
   await expect(panel).toContainText("You said: echo changed my mind", { timeout: HOST_MS });
   await expect(panel.getByTestId("queued-messages")).toHaveCount(0, { timeout: HOST_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: HOST_MS });
   await expect(panel.getByTestId("message-user")).toHaveCount(said + 1);
-  await shot(page, "7-up");
+  await expect(card).toHaveCount(0, { timeout: HOST_MS });
+  await shot(page, "3-up");
 });

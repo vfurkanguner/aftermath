@@ -585,7 +585,9 @@ test("ask-mode-deny", async () => {
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
   await completed(page);
-  // A step that failed is open on why.
+  // The step says that it did not work, and opens to why.
+  await expect(row).toContainText("Could not edit");
+  await expand(row);
   await expect(row).toContainText("Denied by the user.");
   await screenshot(page, "ask-mode-deny", "denied");
 });
@@ -2244,4 +2246,31 @@ test("live-home-shape", async () => {
   expect(links.every((l) => l.isLink && l.namesSource)).toBe(true);
   expect(secondFacts).toEqual({ rel: true, empty: true, mode: "700" });
   expect(after).toEqual({ rootGone: true, plainRootGone: true, linkedTargetKept: true, sourceClaudeKept: true, sourceClaudeJsonKept: true });
+});
+
+// A running turn is one live line, not a list of commands: what was done opens from it, and what the
+// agent made stays on show, under a task of its own list too.
+test("running-turn-is-one-line", async () => {
+  const { page } = await chatWithProject();
+  await send(page, "commands");
+  await expect(page.getByTestId("turn-running")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("tool-row")).toHaveCount(0);
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("tool-row")).toHaveCount(0);
+  await expect(assistant(page)).not.toContainText("ls -d");
+
+  await send(page, "one-line");
+  const turn = lastTurn(page);
+  await expect(turn.getByTestId("turn-task").first()).toContainText("Waiting a moment", { timeout: UI_TIMEOUT_MS });
+  await expect(turn.getByTestId("tool-row")).toHaveCount(0);
+  await expect(turn).not.toContainText("sleep 5");
+  await expect(turn.getByTestId("html-render-open")).toHaveCount(2);
+  await screenshot(page, "running-turn-is-one-line", "task");
+  await turn.getByTestId("turn-task-toggle").click();
+  await expect(turn.getByTestId("tool-row").first()).toContainText("Wrote second.html");
+  await screenshot(page, "running-turn-is-one-line", "task-open");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  await expect(turn.getByTestId("html-render-open")).toHaveCount(2);
+  await expect(turn).toContainText("Both pages are there.");
+  await screenshot(page, "running-turn-is-one-line", "done");
 });

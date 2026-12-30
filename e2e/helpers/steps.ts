@@ -6,7 +6,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * page, so a spec that reads a tool row, a decision or a thought opens it first, on purpose.
  */
 export async function openSteps(scope: Page | Locator): Promise<void> {
-  for (const id of ["turn-steps-toggle", "turn-steps-so-far", "turn-steps-earlier", "turn-tasks-done-toggle", "turn-tasks-more", "turn-task-toggle"]) await openAll(scope.getByTestId(id));
+  for (const id of ["turn-steps-toggle", "turn-steps-so-far", "turn-steps-live", "turn-tasks-done-toggle", "turn-tasks-more", "turn-task-toggle"]) await openAll(scope.getByTestId(id));
   for (const id of ["command-group", "step-batch"]) await openAll(scope.getByTestId(id).locator(":scope > button"));
 }
 

@@ -164,6 +164,28 @@ export const stepLine = (part: ToolPart, state: StepState = stepState(part)): St
   }
 };
 
+/** One call in plain words alone: no command, no pattern, for whoever does not read code. */
+export const plainLine = (part: ToolPart, state: StepState = stepState(part)): Omit<StepWords, "icon"> => {
+  const label = plainLabel(part, state);
+  // Words of the agent's own, or a tool's name, do not say that it did not work.
+  return { label, diff: diffOf(part), detail: state === "error" && !/^Could not |\b(?:failed|did not pass)$/.test(label) ? "failed" : undefined };
+};
+
+const plainLabel = (part: ToolPart, state: StepState): string => {
+  if (part.name === "Grep" || part.name === "Glob") return pick(state, "Searching the files", "Searched the files", "Could not search the files");
+  if (part.name === UNKNOWN_TOOL) return stepLine(part, state).label;
+  const [, server = "", tool = ""] = part.name.startsWith("mcp__") ? part.name.split("__") : [];
+  if (tool === "board_run_job") return pick(state, "Starting a background job", "Started a background job", "Could not start a background job");
+  // "Browser: click", not "Browser: browser click".
+  const own = `${server.replace(/^aftermath[-_]/, "").replaceAll("-", "_")}_`;
+  if (server !== "" && tool.startsWith(own)) return stepText({ ...part, name: `mcp__${server}__${tool.slice(own.length)}` }, state);
+  // Some agents describe a command by the command itself.
+  const description = stringField(part, "description");
+  const command = stringField(part, "command");
+  const same = part.name === "Bash" && description !== undefined && command !== undefined && oneLine(plainCommand(description)) === oneLine(plainCommand(command));
+  return stepText(same ? { ...part, input: { command } } : part, state);
+};
+
 /** A run of calls of one kind, as one row. */
 export const batchLine = (kind: BatchKind, parts: readonly ToolPart[]): StepWords => {
   const icon = BATCH_ICON[kind];
@@ -207,11 +229,11 @@ export const nestedLine = (kind: BatchKind, part: ToolPart, state: StepState = s
 };
 
 /** What the turn is doing now, for its live line: the running step's own words. */
-export const activityLine = (parts: readonly PartView[]): Pick<StepWords, "label" | "detail"> => {
+export const activityLine = (parts: readonly PartView[]): { readonly label: string } => {
   const last = parts.at(-1);
   if (last?.kind === "text") return { label: "Writing" };
   const running = parts.findLast((p) => p.kind === "tool" && p.output === null);
-  if (running?.kind === "tool") return isConsultTool(running.name) ? { label: "Waiting for an answer" } : running.name === "Agent" || running.name === "Task" ? { label: "Working with a helper" } : stepLine(running, "running");
+  if (running?.kind === "tool") return isConsultTool(running.name) ? { label: "Waiting for an answer" } : running.name === "Agent" || running.name === "Task" ? { label: "Working with a helper" } : { label: plainLine(running, "running").label };
   return { label: "Thinking" };
 };
 

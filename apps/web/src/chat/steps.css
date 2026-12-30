@@ -19,6 +19,13 @@
 .am-rail > [data-rail="quiet"]:has(+ [data-rail])::after {
   top: 24px;
 }
+/* The rows of what a turn did (turn-steps.tsx, StepsBox): a line between two; words among them take the same room. */
+.am-steps > * + * {
+  border-top: 1px solid var(--sidebar-line);
+}
+.am-steps > :not([data-rail]) {
+  padding: 12px 16px;
+}
 /* A helper's or a task's steps: smaller tiles, closer rows. */
 .am-rail[data-dense] > [data-rail]:has(+ [data-rail])::after {
   top: 33px;

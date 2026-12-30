@@ -8,7 +8,7 @@ import { announceReaderJump, requestReveal } from "./reveal";
 const HIGHLIGHT = "thread-find";
 const CURRENT = "thread-find-current";
 /** Text on show in a turn that no match may sit in: what a turn's own controls and steps say. */
-const SKIP = 'button, svg, [aria-hidden="true"], .sr-only, [data-testid="turn-steps"], [data-testid="turn-steps-card"], [data-testid="message-actions"]';
+const SKIP = 'button, svg, [aria-hidden="true"], .sr-only, [data-testid="turn-steps"], [data-testid="turn-steps-box"], [data-testid="message-actions"]';
 const WORDS = '[data-testid="message-user-text"], [data-testid="message-assistant"]';
 
 /** The places `query` stands in the words `turn` draws. A match may run over bold or a link. */

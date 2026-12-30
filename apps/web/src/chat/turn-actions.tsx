@@ -68,6 +68,7 @@ function TryItThere({ threadId }: { threadId: string }) {
   if (projectId === null || port === null) return null;
   return (
     <Button data-testid="turn-try" variant="primary" size="sm" onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+      <Icon name="play" weight="fill" aria-hidden />
       Try it
     </Button>
   );
@@ -98,6 +99,7 @@ function TryIt({ threadId }: { threadId: string }) {
   if (!able || port === null) return null;
   return (
     <Button data-testid="turn-try" variant="primary" size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+      <Icon name="play" weight="fill" aria-hidden />
       Try it
     </Button>
   );
@@ -131,6 +133,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
         <>
           {!last ? null : elsewhere ? <TryItThere threadId={threadId} /> : <TryIt threadId={threadId} />}
           <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
+            <Icon name="diff" aria-hidden />
             Review changes
           </Button>
           {changes.undo ? (
@@ -144,6 +147,7 @@ export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnVi
                 void undoTurn(threadId, turn.turnId).finally(() => setUndoing(false));
               }}
             >
+              <Icon name={undoing ? "spinner" : "undo"} aria-hidden className={undoing ? "motion-safe:animate-spin" : undefined} />
               Undo
             </Button>
           ) : null}

@@ -64,7 +64,6 @@ import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
-  sendThere,
   stopThere,
   useProject,
   sendQueuedNow,

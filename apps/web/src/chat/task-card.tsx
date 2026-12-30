@@ -7,15 +7,14 @@ import { Elapsed, LiveWords } from "./live-words";
 import { LiveTime } from "./live-time";
 import { announceReaderJump } from "./reveal";
 import type { PartSegment } from "./segments";
-import { DenseSteps, WorkGlyph } from "./step-row";
 import { spentTime } from "./steps";
 import type { TaskWork } from "./task-work";
 import { StopTurn, useElapsed } from "./turn-chrome";
-import { StepsCard } from "./turn-steps";
+import { StepsBox } from "./turn-steps";
 
 /*
  * The agent's own task list, live: how far it is and for how long, every task with its mark and
- * time, and the steps of the one it is on under it. A task done folds its steps, and opens to them.
+ * time, and what it does now under the one it is on. A task opens to its steps.
  */
 
 type TaskState = "done" | "running" | "waiting" | "pending" | "stopped" | "left";
@@ -119,7 +118,7 @@ interface TaskRowProps {
   task: TaskWork;
   state: TaskState;
   steps: readonly PartSegment[];
-  /** What the agent does between two calls ("Thinking"), on the task it is on. */
+  /** What the agent does now, on the task it is on. */
   doing?: string | undefined;
   children: (list: readonly PartSegment[]) => ReactNode;
 }
@@ -146,36 +145,34 @@ function TaskRow({ id, task, state, steps, doing, children }: TaskRowProps) {
       spentTime(task.spentMs)
     ) : null;
   const end = time === null ? null : <span className="ml-auto shrink-0 pl-2 text-ui-sm text-text-muted tabular-nums">{time}</span>;
-  if (steps.length === 0 && doing === undefined) {
+  const now =
+    doing === undefined ? null : (
+      <div className="mb-1.5 ml-8 flex min-w-0 text-ui-base text-text-muted">
+        <LiveWords label={doing} />
+      </div>
+    );
+  if (steps.length === 0) {
     return (
-      <div data-testid="turn-task" data-state={state} className={TASK_ROW}>
-        {words}
-        {end}
+      <div data-testid="turn-task" data-state={state} className="min-w-0">
+        <div className={TASK_ROW}>
+          {words}
+          {end}
+        </div>
+        {now}
       </div>
     );
   }
   return (
-    <Collapsible open={chosen ?? state !== "done"} onOpenChange={setChosen} data-testid="turn-task" data-state={state} className="group/task min-w-0">
+    <Collapsible open={chosen ?? false} onOpenChange={setChosen} data-testid="turn-task" data-state={state} className="group/task min-w-0">
       <CollapsibleTrigger data-testid="turn-task-toggle" className={cn(TASK_ROW, TASK_BUTTON)} onClick={(e) => announceReaderJump(e.currentTarget)}>
         {words}
-        {live ? null : <Chevron />}
+        <Chevron />
         {end}
       </CollapsibleTrigger>
+      {now}
       <CollapsibleContent>
-        <div className={TASK_STEPS}>
-          <DenseSteps.Provider value={true}>
-            {steps.length === 0 ? null : (
-              <StepsCard id={id} segments={steps} dense>
-                {children}
-              </StepsCard>
-            )}
-            {doing === undefined ? null : (
-              <div className="flex h-8.5 items-center gap-3 text-ui-sm text-text-muted">
-                <WorkGlyph icon="thought" />
-                <LiveWords label={doing} />
-              </div>
-            )}
-          </DenseSteps.Provider>
+        <div className="mb-2 pl-8">
+          <StepsBox live={live}>{children(steps)}</StepsBox>
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -194,7 +191,7 @@ export interface TaskCardProps {
   /** The turn as it is: running, waiting for the owner, stopped before its end, or over. */
   turn: "running" | "waiting" | "stopped" | "over";
   /** The card stands for the turn's live line: its clock, what it does, and Stop. */
-  live?: { readonly turnId: string; readonly startedAt: number | undefined; readonly activity: string; /** Words of its own, while no step says it. */ readonly doing: string | undefined; readonly onStop: () => void } | undefined;
+  live?: { readonly turnId: string; readonly startedAt: number | undefined; readonly activity: string; /** What it does now, in plain words. */ readonly doing: string; readonly onStop: () => void } | undefined;
 }
 
 function LiveHead({ live, waiting }: { live: NonNullable<TaskCardProps["live"]>; waiting: boolean }) {

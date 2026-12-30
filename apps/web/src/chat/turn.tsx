@@ -4,7 +4,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, useReasoning } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, type AgentId, type CommandSource, designBuildOf, designNoteOf, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
@@ -38,12 +38,11 @@ import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
 import { liveCall, type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { PageCard } from "./page-card";
-import { ThreadServerCard } from "./server-card";
 import { inPageCard, pageOfTurn } from "./page-of-turn";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
 import { activityLine } from "./step-line";
-import { StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
+import { PlainSteps, StepTrigger, StepWordsLine, WorkGlyph } from "./step-row";
 import { spentTime, stringField, type ToolPart, workedText } from "./steps";
 import { subagentTitle, type SubagentSegment } from "./sub-threads";
 import { SubThreads } from "./sub-threads-card";
@@ -55,8 +54,7 @@ import { ConsultGroup, ConsultRow, TurnAgentContext } from "./consult-row";
 import { PeerAskedNotes } from "./peer-asked";
 import { doneOf, TaskCard, TaskProgress } from "./task-card";
 import { segmentsByTask, turnTasks } from "./task-work";
-import { Fold, StepsCard } from "./turn-steps";
-import { WorkCounts } from "./work-counts";
+import { Fold, StepsBox } from "./turn-steps";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
 import { MessageEditor } from "./message-edit";
@@ -194,14 +192,15 @@ function ReasoningRow() {
 function ReasoningPart({ id, text, streaming, scopeId, turnOpen }: { id: string; text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
   // so a block that streamed live collapses once, and a historical one starts closed.
-  const [openAtMount] = useState(streaming);
+  const plain = useContext(PlainSteps);
+  const [openAtMount] = useState(streaming && !plain);
   const row = useRef<HTMLDivElement>(null);
   useArrival(id, row);
   return (
     <div ref={row} data-rail="quiet" data-testid="reasoning">
       <Reasoning isStreaming={streaming} defaultOpen={openAtMount} className="flex flex-col">
         <ReasoningRow />
-        <ReasoningContent scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
+        <ReasoningContent className={plain ? "px-4 pb-3" : undefined} scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
           {text}
         </ReasoningContent>
       </Reasoning>
@@ -266,8 +265,8 @@ const Part = memo(function Part({
       return (
         <>
           {isConsultPart(part) ? <ConsultRow part={part} turnOpen={turnOpen} /> : <ToolRow part={part} turnOpen={turnOpen} />}
-          {/* A page the agent wrote or published: behind the fold only its row stays, the Render or card moves beside the answer. */}
-          {turnOpen || part.parent !== undefined ? (
+          {/* A page the agent wrote or published: behind the live line or the fold only its row stays, its Render or card stands in the turn. */}
+          {part.parent !== undefined ? (
             <>
               <HtmlFileRender threadId={threadId} part={part} />
               <ArtifactCard threadId={threadId} part={part} />
@@ -446,6 +445,8 @@ function SubagentReport({ turn, segment: { part } }: { turn: TurnView; segment: 
 }
 
 /** A level of the turn: parts, folded commands, and a subagent's own subagents with their steps inside. */
+const isConsult = (s: PartSegment): boolean => s.kind === "part" && isConsultPart(s.part);
+
 /** Questions to other agents asked one after another, before anything else was done, are drawn as one. */
 const consultRuns = (list: readonly PartSegment[]): readonly (PartSegment | { kind: "consults"; parts: ToolPart[] })[] => {
   const out: (PartSegment | { kind: "consults"; parts: ToolPart[] })[] = [];
@@ -615,8 +616,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       const open = all.length > 0 && !explained && (turn.state !== "completed" || !answered);
       return [
         all.length === 0 ? null : (
-          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? <WorkCounts segments={all} /> : <TasksDone tasks={plan.tasks} />}>
-            {renderSegments(work)}
+          <Fold key="work" id={turn.turnId} label={webWorkText(all) ?? workedText(turn)} byDefault={open} end={plan === null ? undefined : <TasksDone tasks={plan.tasks} />}>
+            {work.length === 0 ? null : <StepsBox>{renderSegments(work)}</StepsBox>}
             {plan === null || tasks === null ? null : (
               <TaskCard id={turn.turnId} tasks={plan.tasks} stepsOf={tasks.of} turn={turn.state === "completed" ? "over" : "stopped"}>
                 {renderSegments}
@@ -635,46 +636,53 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       ];
     }
     const out: ReactNode[] = [];
-    let run: PartSegment[] = [];
     let started: SubagentSegment[] = [];
     const flushThreads = (): void => {
       if (started.length === 0) return;
       out.push(<SubThreads key={`threads:${started[0]!.part.toolCallId}`} threadId={threadId} turn={turn} subagents={started} children={false} />);
       started = [];
     };
-    const flush = (): void => {
-      if (run.length === 0) return;
-      const list = run;
-      const id = `${turn.turnId}:${list[0]!.index}`;
-      out.push(
-        plan === null ? (
-          <StepsCard key={`steps:${id}`} id={id} segments={list}>
-            {renderSegments}
-          </StepsCard>
-        ) : (
-          // The agent's own list is on show below; the steps behind it stay one click away.
-          <Fold key={`steps:${id}`} id={id} label={`${list.length} ${list.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far" end={<WorkCounts segments={list} />}>
-            {renderSegments(list)}
-          </Fold>
-        ),
-      );
-      run = [];
+    let said: PartSegment[] = [];
+    const flushSaid = (): void => {
+      if (said.length === 0) return;
+      out.push(...(renderSegments(said) as ReactNode[]));
+      said = [];
     };
+    // Pages and artifacts stay on show where they were made: only their rows are behind the live line.
+    const kept = splitTurn(segments);
+    const keepOnShow = (s: PartSegment): void => {
+      const calls = s.kind === "batch" ? s.parts : s.kind === "part" && s.part.kind === "tool" ? [s.part] : [];
+      if (calls.some((p) => kept.pages.includes(p) || kept.artifacts.includes(p))) {
+        flushSaid();
+        flushThreads();
+      }
+      // Keys of their own while it runs: a finished turn draws them over an app's view, which must not move.
+      for (const p of calls) {
+        if (kept.pages.includes(p)) out.push(<HtmlFileRender key={`page:live:${p.toolCallId}`} threadId={threadId} part={p} />);
+        if (kept.artifacts.includes(p)) out.push(<ArtifactCard key={`artifact:live:${p.toolCallId}`} threadId={threadId} part={p} />);
+      }
+    };
+    /** The agent's list has the live line's place: what is not under a task is one click away over it. */
+    const pushCard = (): void => {
+      if (onTask) stepsAt = out.length;
+      out.push(card);
+    };
+    let stepsAt = 0;
     const card =
       plan === null || byTask === null ? null : (
         <TaskCard
           key="tasks"
           id={turn.turnId}
           tasks={plan.tasks}
-          stepsOf={byTask.of}
+          stepsOf={new Map([...byTask.of].map(([key, list]) => [key, list.filter((s) => !isConsult(s))]))}
           turn={awaitingApproval ? "waiting" : "running"}
           live={
             onTask
               ? {
                   turnId: turn.turnId,
                   startedAt: isRemoteWindow() ? undefined : turn.startedAt,
-                  activity: waiting ?? [doing.label, doing.detail].filter(Boolean).join(" "),
-                  doing: turn.parts.some((p) => p.kind === "tool" && p.output === null) ? undefined : doing.label,
+                  activity: waiting ?? doing.label,
+                  doing: doing.label,
                   onStop: () => void interrupt(threadId),
                 }
               : undefined
@@ -687,11 +695,20 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     const closed = plan !== null && plan.tasks.every((t) => t.status === "completed") ? turn.parts.findLastIndex((_, i) => plan.wrote(i)) : null;
     let drawn = card === null;
     let pageDrawn = pageCard === null;
-    for (const s of byTask?.rest ?? segments) {
+    const rest = new Set(byTask?.rest ?? segments);
+    const underTask = new Set([...(byTask?.of.values() ?? [])].flat());
+    for (const s of segments) {
+      if (underTask.has(s) && !isConsult(s)) {
+        if (said.length > 0 && isConsult(said.at(-1)!)) flushSaid();
+        keepOnShow(s);
+        continue;
+      }
+      // A write of the list itself: the card shows it.
+      if (!rest.has(s) && !underTask.has(s)) continue;
       if (!drawn && closed !== null && s.index > closed) {
-        flush();
+        flushSaid();
         flushThreads();
-        out.push(card);
+        pushCard();
         drawn = true;
       }
       // An open request is drawn above the composer, not here: it never breaks a run of steps.
@@ -699,7 +716,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       // The page's card stands where the first one opened, and speaks for what the agent does there.
       if (page !== null && s.kind === "part" && s.index >= page.at && inPageCard(s.part, page)) {
         if (!pageDrawn) {
-          flush();
+          flushSaid();
           flushThreads();
           out.push(pageCard);
           pageDrawn = true;
@@ -707,25 +724,38 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         continue;
       }
       if (s.kind === "subagent") {
-        flush();
+        flushSaid();
         started.push(s);
         continue;
       }
-      flushThreads();
-      if (roleOf(s) === "work") run.push(s);
-      else {
-        flush();
-        out.push(...(renderSegments([s]) as ReactNode[]));
+      // Two agents talking stay in view; every other call is behind the live line.
+      if (roleOf(s) === "work" && !isConsult(s)) {
+        // Questions with work between them were not asked at once.
+        if (said.length > 0 && isConsult(said.at(-1)!)) flushSaid();
+        liveSteps.push(s);
+        keepOnShow(s);
+      } else {
+        flushThreads();
+        said.push(s);
       }
     }
-    flush();
+    flushSaid();
     flushThreads();
     // Opened as part of a task, whose steps are in the task's card.
     if (!pageDrawn) out.push(pageCard);
     // The keys keep their order once the turn ends: a row that jumps ahead makes React move an app's
     // view (mcp-app-view.tsx), and a moved iframe loads again, empty.
     out.push(<SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
-    if (!drawn) out.push(card);
+    if (!drawn) pushCard();
+    if (onTask && liveSteps.length > 0) {
+      out.splice(
+        stepsAt,
+        0,
+        <Fold key="steps" id={`${turn.turnId}:live`} label={`${liveSteps.length} ${liveSteps.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far">
+          <StepsBox live>{renderSegments(liveSteps)}</StepsBox>
+        </Fold>,
+      );
+    }
     return out;
   };
   const sources = useMemo(() => (running ? [] : turnSources(turn.parts)), [running, turn.parts]);
@@ -755,6 +785,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     () => splitTags(userCommand === null ? userText : userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
     [userText, tags, userCommand],
   );
+  /** What a running turn did, outside its tasks: behind its live line. Filled as the body is drawn. */
+  const liveSteps: PartSegment[] = [];
+  const body = renderBody();
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
       {turn.switched === undefined ? null : <AgentSwitchedLine threadId={threadId} switched={turn.switched} />}
@@ -825,7 +858,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full gap-4 overflow-visible">
             <TurnAgentContext.Provider value={agent}>
-              <ArrivalsContext.Provider value={arrived}>{renderBody()}</ArrivalsContext.Provider>
+              <ArrivalsContext.Provider value={arrived}>{body}</ArrivalsContext.Provider>
             </TurnAgentContext.Provider>
             {running && !onTask ? (
               <TurnRunning
@@ -833,13 +866,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
                 agent={agent}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
                 label={helpers ?? doing.label}
-                detail={helpers === null ? doing.detail : undefined}
+                steps={liveSteps.length === 0 ? null : <ArrivalsContext.Provider value={arrived}><StepsBox live>{renderSegments(liveSteps)}</StepsBox></ArrivalsContext.Provider>}
                 onStop={() => void interrupt(threadId)}
                 waiting={waiting}
               />
             ) : null}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
-            <ThreadServerCard threadId={threadId} turn={turn} otherwise={running ? null : <NextSteps threadId={threadId} turn={turn} />} />
+            {running ? null : <NextSteps threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>

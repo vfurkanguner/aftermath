@@ -1,1 +1,0 @@
-{ "steps": [{ "type": "text", "text": "You said: {{prompt}}" }] }

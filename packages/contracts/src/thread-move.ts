@@ -457,7 +457,6 @@ export const MOVE_COPY = {
     away: { title: "{name} can’t start a thread right now", action: "Open Machines" },
     failed: "The thread didn’t start on {name}. {why}",
     /** In the thread, while its first message waits. */
-    waking: "Starting {name}",
     waitsHost: "It can take a few minutes. You can close this thread.",
     on: "Starting on {name}",
   },

@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils";
 import { call } from "@/data/connection";
 import { followThread, openThread, openThreadReview } from "@/dock/dock-store";
 import { isRemoteWindow, localCall } from "@/remote/remote-config";
+import { CloudCard, CloudMachineCard } from "./cloud-card";
+import { startLookOf } from "./cloud-look";
 import { COMPOSER_COLUMN as COLUMN } from "./composer-tray";
 import { AgentTile, isSignInAgent } from "./draft-machine";
 import { fill, isLiveMove, isOf, movesOf, moveStep, reachingWords, refusalOf, startingOf } from "./moves";
@@ -183,9 +185,7 @@ function StartLine({ thread, move }: { readonly thread: Thread; readonly move: T
     const agent = isSignInAgent(thread.agent) ? thread.agent : null;
     return (
       <Box state="waits-agent" mark={<AgentTile agent={thread.agent} />} title={fill(copy.connect.here, { agent: agentLabel })} text={fill(copy.connect.note, { agent: agentLabel })}>
-        <Button type="button" variant="chip" size="sm" data-testid="thread-move-cancel" onClick={() => cancelMove(moveId)}>
-          {MOVE_COPY.cancel}
-        </Button>
+        <CancelMove moveId={moveId} />
         {agent === null || hostId === null ? null : (
           <Button type="button" size="sm" data-testid="thread-move-connect" onClick={() => connectAgentsOn(hostId, { project, text: move.message ?? "", start: () => undefined, agent })}>
             {copy.connect.action}
@@ -194,18 +194,38 @@ function StartLine({ thread, move }: { readonly thread: Thread; readonly move: T
       </Box>
     );
   }
-  const { cloud, name } = placeOf(machines, hostId, move.peer.name);
+  // Not read yet: what kind of machine it is, is not known. A window of another Mac never reads them.
+  if (machines === null && !isRemoteWindow()) return null;
+  const { name } = placeOf(machines, hostId, move.peer.name);
+  const machine = machines?.find((m) => m.id === hostId) ?? null;
+  if (machine?.kind === "cloud") {
+    return (
+      <div data-testid="thread-move-banner" data-state={waits === "host" ? "waits-host" : "moving"}>
+        <CloudMachineCard look={waits === "host" ? startLookOf(machine) : "moving"} machine={machine} thread={thread}>
+          {live ? <CancelMove moveId={moveId} /> : null}
+        </CloudMachineCard>
+      </div>
+    );
+  }
   return (
     <div data-testid="thread-move-banner" data-state={waits === "host" ? "waits-host" : "moving"} role="status">
       <TurnRunning
         turnId={moveId}
         agent={thread.agent}
         {...(move.at === undefined || isRemoteWindow() ? {} : { startedAt: move.at })}
-        label={waits !== "host" ? fill(copy.on, { name }) : cloud ? fill(copy.waking, { name }) : reachingWords(machines?.find((m) => m.id === hostId))}
+        label={waits !== "host" ? fill(copy.on, { name }) : reachingWords(machines?.find((m) => m.id === hostId))}
         onCancel={live ? () => cancelMove(moveId) : undefined}
       />
       <p className="pl-6.5 text-ui-sm text-text-muted">{waits === "host" ? copy.waitsHost : moveStep(live ? move.state : "committing", thread.worktree !== undefined)}</p>
     </div>
+  );
+}
+
+function CancelMove({ moveId }: { readonly moveId: string }) {
+  return (
+    <Button type="button" variant="chip" size="sm" data-testid="thread-move-cancel" onClick={() => cancelMove(moveId)}>
+      {MOVE_COPY.cancel}
+    </Button>
   );
 }
 
@@ -234,7 +254,7 @@ export function MoveComposer({ threadId, thread, composer }: { threadId: string;
   const agentLabel = useAgents().find((a) => a.id === thread?.agent)?.label ?? "Claude";
   const { mine, back } = movesOf(moves, threadId);
   const away = remote || move?.state !== "moved" ? undefined : mine?.away;
-  const machines = useMachines(away !== undefined || starting !== null);
+  const machines = useMachines(!remote && (move !== undefined || starting !== null));
   const answered = useAnsweredThere();
   const awayAsks = away?.state === "asking" ? away.asks : undefined;
   // The same parts until another look brings other questions: a card half filled in keeps its answers.
@@ -274,17 +294,29 @@ export function MoveComposer({ threadId, thread, composer }: { threadId: string;
     }
   }, [returning, returned, threadId, projectId]);
 
-  /** A move under way: how far, and Cancel while it can still be undone. */
-  const progress = (state: string, title: string, step: string, live: ThreadMoveView | undefined) => (
-    <Banner state={state} icon="computer" title={title} text={step} {...(live === undefined ? {} : { percent: percentOf(live) })}>
-      {/* Once imported, the source may already have committed: only it can still undo the move. */}
-      {live === undefined || live.state === "committing" ? null : (
-        <Button type="button" variant="chip" size="sm" data-testid="thread-move-cancel" onClick={() => cancelMove(live.moveId)}>
-          {MOVE_COPY.cancel}
-        </Button>
-      )}
-    </Banner>
-  );
+  /** A move under way: how far, and Cancel while it can still be undone. To or from the owner's cloud machine it is that machine's card. */
+  const progress = (state: string, title: string, step: string, live: ThreadMoveView | undefined, look?: "moving" | "back") => {
+    // Once imported, the source may already have committed: only it can still undo the move.
+    const cancel = live === undefined || live.state === "committing" ? null : <CancelMove moveId={live.moveId} />;
+    const peer = move?.peer?.hostId ?? live?.peer.hostId;
+    // Not known yet for a moment: neither, rather than one and then the other.
+    if (look !== undefined && !remote && machines === null) return null;
+    if (look !== undefined && !remote && thread !== undefined && machines?.find((m) => m.id === peer)?.kind === "cloud")
+      return (
+        <div className={cn(COLUMN, "mx-auto pb-4")}>
+          <div data-testid="thread-move-banner" data-state={state}>
+            <CloudCard look={look} thread={thread} words={live?.state === "finishing" ? step : undefined} percent={live === undefined || live.bytesTotal === 0 ? undefined : percentOf(live)}>
+              {cancel}
+            </CloudCard>
+          </div>
+        </div>
+      );
+    return (
+      <Banner state={state} icon="computer" title={title} text={step} {...(live === undefined ? {} : { percent: percentOf(live) })}>
+        {cancel}
+      </Banner>
+    );
+  };
   const branch = thread?.worktree !== undefined;
   const live = mine !== undefined && isLiveMove(mine) ? mine : undefined;
 
@@ -320,9 +352,9 @@ export function MoveComposer({ threadId, thread, composer }: { threadId: string;
     );
   if (startUnread(thread, moves)) return null;
   if (move.state === "arriving") return progress("arriving", fill(MOVE_COPY.arriving, { name }), MOVE_COPY.arrivingHint, undefined);
-  if (move.state === "moving") return progress("moving", fill(MOVE_COPY.movingTo, { name }), moveStep(live?.state ?? "preparing", branch), live);
+  if (move.state === "moving") return progress("moving", fill(MOVE_COPY.movingTo, { name }), moveStep(live?.state ?? "preparing", branch), live, "moving");
 
-  if (back !== undefined && isLiveMove(back)) return progress("moved", fill(MOVE_COPY.bringingBack, { name }), moveStep(back.state, branch), back);
+  if (back !== undefined && isLiveMove(back)) return progress("moved", fill(MOVE_COPY.bringingBack, { name }), moveStep(back.state, branch), back, "back");
   if (back?.state === "done" && back.threadId !== null) {
     const { threadId } = back;
     return (

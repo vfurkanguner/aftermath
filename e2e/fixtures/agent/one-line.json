@@ -1,0 +1,11 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Bash", "input": { "command": "grep -rn maxSpeed src | head -40", "description": "Find the top speed" }, "output": "game.js:4" },
+    { "type": "text", "text": "I will make the page first." },
+    { "type": "tool", "name": "Write", "input": { "file_path": "first.html", "content": "<p>one</p>" }, "output": "ok" },
+    { "type": "tool", "name": "TodoWrite", "input": { "todos": [{ "content": "Make the page", "status": "in_progress", "activeForm": "Making the page" }, { "content": "Try it", "status": "pending", "activeForm": "Trying it" }] }, "output": "ok" },
+    { "type": "tool", "name": "Write", "input": { "file_path": "second.html", "content": "<p>two</p>" }, "output": "ok" },
+    { "type": "tool", "name": "Bash", "input": { "command": "sleep 5", "description": "Wait a moment" }, "output": "", "holdMs": 5000 },
+    { "type": "text", "text": "Both pages are there." }
+  ]
+}

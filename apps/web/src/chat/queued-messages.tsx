@@ -1,11 +1,9 @@
-import { type QueuedAttachment, type QueuedMessage, type QueuePauseReason, MOVE_COPY, withoutNoteMarker } from "@aftermath/contracts";
+import { type QueuedAttachment, type QueuedMessage, type QueuePauseReason, withoutNoteMarker } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
 import { resetTime } from "./turn-end";
 import { arrivedOf, inQueue, type Leaving } from "./leaving";
 import { LeavingFailed } from "./leaving-failed";
 import { takeBack } from "./leaving-send";
-import { RunningDots } from "./composer-tray";
-import { fill } from "./moves";
 import { useWaking } from "./thread-place";
 import { StoredThumb } from "./attachment-thumb";
 import { cn } from "@/lib/utils";
@@ -115,12 +113,7 @@ export function QueuedMessages({
       className="mb-2 flex flex-col overflow-hidden rounded-card border border-sidebar-line bg-surface"
     >
       <header className="flex min-h-8.5 shrink-0 items-center gap-2 border-b border-sidebar-line pr-1.5 pl-3.5 text-ui-sm text-text-muted">
-        {waking !== null && coming.some((m) => m.failed === undefined) ? (
-          <div data-testid="queue-waking" role="status" className="flex min-w-0 flex-1 items-center gap-2">
-            <RunningDots />
-            <span className="min-w-0 flex-1 truncate">{fill(MOVE_COPY.there.waking, { name: waking })}</span>
-          </div>
-        ) : resumesAt !== undefined ? (
+        {resumesAt !== undefined ? (
           <div data-testid="queue-waits" role="status" className="flex min-w-0 flex-1 items-center gap-2">
             <Icon name="clock" size="sm" aria-hidden="true" className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">{`Goes on at ${resetTime(resumesAt) ?? "its time"}`}</span>
