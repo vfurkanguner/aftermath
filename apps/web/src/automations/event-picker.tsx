@@ -1,5 +1,6 @@
 import { callFields, type EventKind, type EventSource, type EventSources, type EventWho, type PullRequestWhen } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -10,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { CopyButton } from "@/outside/outside-dialogs";
+import { ConnectForgeButton, ForgeTile, forgeLogo } from "@/settings/connect-forge";
 import { openSettingsTab } from "@/settings/settings-store";
 import { EVENT_ICON } from "./arrivals-store";
 import { channelsOf, type EventDraft, repoOf } from "./event-draft";
@@ -38,9 +40,10 @@ export const connectSlack = async (): Promise<string | null> => {
   return null;
 };
 
-/** What a project's automations can start from; read again while `again` (Slack is being connected). */
+/** What a project's automations can start from; read again while `again` (Slack is being connected) and until where its repository lives is. */
 export function useEventSources(projectId: string, on: boolean, again: boolean): EventSources | null {
   const [read, setRead] = useState<{ readonly projectId: string; readonly sources: EventSources } | null>(null);
+  const unconnected = read?.projectId === projectId && read.sources.repoProblem === "place";
   useEffect(() => {
     if (!on) return;
     let live = true;
@@ -49,12 +52,12 @@ export function useEventSources(projectId: string, on: boolean, again: boolean):
         if (live && r.ok) setRead({ projectId, sources: r.value });
       });
     look();
-    const timer = again ? setInterval(look, LOOK_AGAIN_MS) : undefined;
+    const timer = again || unconnected ? setInterval(look, LOOK_AGAIN_MS) : undefined;
     return () => {
       live = false;
       clearInterval(timer);
     };
-  }, [projectId, on, again]);
+  }, [projectId, on, again, unconnected]);
   return read?.projectId === projectId ? read.sources : null;
 }
 
@@ -100,13 +103,15 @@ function Toggle({ label, hint, testId, on, onChange }: { readonly label: string;
 }
 
 /** Something to do first: its mark, what and why in a few words, one button. */
-function First({ icon, title, hint, children }: { readonly icon: IconName; readonly title: string; readonly hint: string; readonly children?: ReactNode }) {
+function First({ icon, mark, title, hint, children }: { readonly icon: IconName; readonly mark?: ReactNode; readonly title: string; readonly hint: string; readonly children?: ReactNode }) {
   return (
     <SectionGroup data-testid="event-first">
       <div className="flex min-h-15 items-center gap-3 px-3.5 py-2.5">
-        <span aria-hidden="true" className="inline-flex size-8 shrink-0 items-center justify-center rounded-tile bg-s3-fill text-text">
-          <Icon name={icon} size="sm" />
-        </span>
+        {mark ?? (
+          <span aria-hidden="true" className="inline-flex size-8 shrink-0 items-center justify-center rounded-tile bg-s3-fill text-text">
+            <Icon name={icon} size="sm" />
+          </span>
+        )}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-ui-base font-medium text-text">{title}</span>
           <span className="text-ui-sm text-text-muted">{hint}</span>
@@ -198,7 +203,7 @@ const PULL_REQUEST_WHO: ReadonlyArray<readonly [EventWho, string]> = [["me", "My
 const WHEN: ReadonlyArray<readonly [PullRequestWhen, string]> = [["check-fails", "A check fails"], ["opened", "It opens"], ["changes-requested", "Changes are requested"]];
 const ANY_LABEL = "__any";
 
-function GithubRows({ kind, draft, sources, saved, onChange }: Rows & { readonly kind: "issue" | "pull-request" }) {
+function RepoRows({ kind, draft, sources, saved, onChange }: Rows & { readonly kind: "issue" | "pull-request" }) {
   const repo = repoOf(sources, saved);
   if (repo === null) {
     if (sources === null) return <Loading />;
@@ -211,10 +216,18 @@ function GithubRows({ kind, draft, sources, saved, onChange }: Rows & { readonly
         </First>
       );
     }
+    const { place } = sources;
+    if (sources.repoProblem === "place" && place !== undefined) {
+      return (
+        <First icon="github" mark={<ForgeTile kind={place.kind} name={place.name} className="size-8" />} title={`Connect ${place.name}`} hint={`This project lives on ${place.host}.`}>
+          <ConnectForgeButton place={place} variant="secondary" size="row" className="px-3" onConnected={() => undefined} />
+        </First>
+      );
+    }
     return sources.repoProblem === "github" ? (
       <First icon="github" title="Sign in to GitHub" hint="Run gh auth login in a terminal, then come back." />
     ) : (
-      <First icon="github" title="Not on GitHub yet" hint="This project has no repository there." />
+      <First icon="github" title="Not online yet" hint="This project has no repository on GitHub or another server." />
     );
   }
   const who = draft.who[kind];
@@ -223,7 +236,7 @@ function GithubRows({ kind, draft, sources, saved, onChange }: Rows & { readonly
     <SectionGroup>
       <Line label="Repository">
         <span data-testid="event-repo" className="flex min-w-0 items-center gap-1.5 px-2 text-ui-base text-text">
-          <Icon name="github" size="sm" aria-hidden="true" />
+          <BrandLogo id={sources?.place === undefined ? "github" : forgeLogo(sources.place.kind, sources.place.name)} size="sm" />
           <span className="truncate">{repo}</span>
         </span>
       </Line>
@@ -417,7 +430,7 @@ export function EventPicker({ draft, sources, saved, connecting, onConnecting, o
       ) : draft.kind === "webhook" ? (
         <WebhookRows {...rows} error={error} />
       ) : draft.kind === null ? null : (
-        <GithubRows {...rows} kind={draft.kind} />
+        <RepoRows {...rows} kind={draft.kind} />
       )}
     </div>
   );

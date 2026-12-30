@@ -13,6 +13,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
 import { codexKeysLayer } from "./accounts/codex-keys.js";
+import { forgeHandlersLayer } from "./git/forge/accounts.js";
 import { accountHandlersLayer } from "./accounts/handlers.js";
 import { startCliUpdates } from "./agents/cli-update-boot.js";
 import { AgentRegistry, agentRegistryLayer } from "./agents/registry.js";
@@ -1738,6 +1739,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(links)),
       ),
       accessParts.handlers,
+      forgeHandlersLayer(opts.secrets?.sealer).pipe(Layer.provide(Layer.succeedContext(db))),
       accountHandlersLayer.pipe(
         Layer.provide(codexKeysLayer(opts.secrets?.sealer)),
         Layer.provide(Layer.succeedContext(terminals)),

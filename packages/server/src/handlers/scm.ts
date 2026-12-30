@@ -397,7 +397,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
             const unavailable = results.flatMap((x) =>
-              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint, ...(x.listed.connect === undefined ? {} : { connect: x.listed.connect }) }] : [],
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmPrList")),
@@ -447,8 +447,8 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         // "Push and open": the branch's sha is read under the lock and pushed by it, never forced.
         ScmPrCreate: ({ projectId, head, base, title, body, reviewers, draft }) =>
           Effect.gen(function* () {
-            yield* PrPage.checkNewPr({ title, reviewers });
             const r = yield* writableFor(projectId, { kind: "project" });
+            yield* PrPage.checkNewPr({ title, reviewers }, (yield* Pr.forgeOf(r.repo)) !== null);
             const target = yield* locked(r, PrPage.headOf(r.repo, head, base));
             yield* Scm.push(r.repo, target).pipe(Effect.ensuring(after(r, false)));
             return yield* PrPage.prCreate(r.repo, { head, base, title, body, reviewers, draft });
@@ -481,7 +481,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
             const unavailable = results.flatMap((x) =>
-              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint, ...(x.listed.connect === undefined ? {} : { connect: x.listed.connect }) }] : [],
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmIssueList")),

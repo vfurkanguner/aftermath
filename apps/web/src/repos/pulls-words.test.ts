@@ -27,5 +27,5 @@ test("without checks, on their own, and one alone", () => {
   expect(headline(set([pull("api"), pull("web")], { together: false }))).toBe("Both are open.");
   expect(headline(set([pull("api", { state: "merged", mergedAt: 1 })], { together: false }))).toBe("The pull request is merged.");
   expect(standing(pull("web", { unpushed: true }), none)).toBe("The thread's newest changes are not in it");
-  expect(headline(set([pull("a", { state: "merged", mergedAt: 1 }), pull("b", { state: "closed" }), pull("c")]))).toBe("a is merged, but b was closed on GitHub.");
+  expect(headline(set([pull("a", { state: "merged", mergedAt: 1 }), pull("b", { state: "closed", url: "https://github.com/o/b/pull/1" }), pull("c")]))).toBe("a is merged, but b was closed on GitHub.");
 });

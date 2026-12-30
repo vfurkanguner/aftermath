@@ -34,26 +34,37 @@ const executable = async (path: string) =>
   );
 
 /**
- * `gh`'s absolute path: the test switch (`AFTERMATH_TEST_GH_BIN`, honoured only with the scripted
- * agent or under vitest, as C2's e2e switches), the login PATH, then Homebrew's usual places.
+ * A command's absolute path: its test switch (honoured only with the scripted agent or under
+ * vitest, as C2's e2e switches), the login PATH, then Homebrew's usual places.
  */
-export const resolveGh = async (): Promise<string | null> => {
-  const forced = process.env.AFTERMATH_TEST_GH_BIN;
+const resolveCli = async (name: string, forced: string | undefined): Promise<string | null> => {
   const testing = process.env.AFTERMATH_TEST_SCRIPTED_AGENT !== undefined || process.env.VITEST !== undefined;
   if (testing && forced !== undefined && forced !== "") return (await executable(forced)) ? forced : null;
   for (const dir of [...childPathDirs(), ...EXTRA_DIRS]) {
     if (dir === "" || !dir.startsWith("/")) continue;
-    const path = join(dir, "gh");
+    const path = join(dir, name);
     if (await executable(path)) return path;
   }
   return null;
 };
 
-const ghEnv = (): NodeJS.ProcessEnv => {
+export const resolveGh = () => resolveCli("gh", process.env.AFTERMATH_TEST_GH_BIN);
+/** GitLab's own command. A test run without its switch has none. */
+export const resolveGlab = () =>
+  process.env.AFTERMATH_TEST_GLAB_BIN === undefined && (process.env.AFTERMATH_TEST_SCRIPTED_AGENT !== undefined || process.env.VITEST !== undefined)
+    ? Promise.resolve(null)
+    : resolveCli("glab", process.env.AFTERMATH_TEST_GLAB_BIN);
+
+/** The owner's own environment, without Aftermath's. */
+export const cliEnv = (): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("AFTERMATH_")) env[k] = v;
+  return env;
+};
+
+const ghEnv = (): NodeJS.ProcessEnv => {
   return {
-    ...env,
+    ...cliEnv(),
     GH_PROMPT_DISABLED: "1",
     GH_NO_UPDATE_NOTIFIER: "1",
     GH_SPINNER_DISABLED: "1",
@@ -63,62 +74,67 @@ const ghEnv = (): NodeJS.ProcessEnv => {
   };
 };
 
+export interface CliOptions {
+  readonly stdin?: string;
+  readonly timeoutMs?: number;
+  readonly acceptExit?: readonly number[];
+  readonly maxOutput?: number;
+}
+
+/** Runs a place's own command (`bin`, absolute); never fails (the result says what happened). */
+export const runCli = (bin: string, cwd: string, args: readonly string[], env: NodeJS.ProcessEnv, opts: CliOptions = {}): Effect.Effect<GhResult> =>
+  Effect.callback<GhResult>((resume) => {
+    const child = spawn(bin, [...args], {
+      cwd,
+      env,
+      detached: true,
+      windowsHide: true,
+      stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    });
+    if (opts.stdin !== undefined && child.stdin !== null) {
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(opts.stdin);
+    }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let failure: "timeout" | "overflow" | null = null;
+    const stop = (why: "timeout" | "overflow") => {
+      failure ??= why;
+      killGroup(child.pid, "SIGKILL");
+    };
+    const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? TIMEOUT_MS);
+    const take = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > (opts.maxOutput ?? MAX_OUTPUT)) stop("overflow");
+      else into.push(chunk);
+    };
+    child.stdout?.on("data", take(out));
+    child.stderr?.on("data", take(err));
+    child.on("error", () => {
+      clearTimeout(timer);
+      resume(Effect.succeed({ ok: false, failure: "missing", stdout: "", stderr: "", exitCode: null }));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const stdout = Buffer.concat(out).toString("utf8");
+      const stderr = Buffer.concat(err).toString("utf8");
+      if (failure !== null) resume(Effect.succeed({ ok: false, failure, stdout, stderr, exitCode: code }));
+      else if (code === 0 || (code !== null && (opts.acceptExit ?? []).includes(code))) {
+        resume(Effect.succeed({ ok: true, stdout, exitCode: code ?? 0 }));
+      } else resume(Effect.succeed({ ok: false, failure: "exit", stdout, stderr, exitCode: code }));
+    });
+    return Effect.sync(() => {
+      clearTimeout(timer);
+      killGroup(child.pid, "SIGKILL");
+    });
+  });
+
 /** Runs `gh <args>` in `cwd`; never fails (the result says what happened). */
-export const runGh = (
-  cwd: string,
-  args: readonly string[],
-  opts: { readonly stdin?: string; readonly timeoutMs?: number; readonly acceptExit?: readonly number[] } = {},
-): Effect.Effect<GhResult> =>
+export const runGh = (cwd: string, args: readonly string[], opts: CliOptions = {}): Effect.Effect<GhResult> =>
   Effect.promise(() => resolveGh()).pipe(
     Effect.flatMap((gh) =>
-      gh === null
-        ? Effect.succeed<GhResult>({ ok: false, failure: "missing", stdout: "", stderr: "", exitCode: null })
-        : Effect.callback<GhResult>((resume) => {
-            const child = spawn(gh, [...args], {
-              cwd,
-              env: ghEnv(),
-              detached: true,
-              windowsHide: true,
-              stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-            });
-            if (opts.stdin !== undefined && child.stdin !== null) {
-              child.stdin.on("error", () => undefined);
-              child.stdin.end(opts.stdin);
-            }
-            const out: Buffer[] = [];
-            const err: Buffer[] = [];
-            let size = 0;
-            let failure: "timeout" | "overflow" | null = null;
-            const stop = (why: "timeout" | "overflow") => {
-              failure ??= why;
-              killGroup(child.pid, "SIGKILL");
-            };
-            const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? TIMEOUT_MS);
-            const take = (into: Buffer[]) => (chunk: Buffer) => {
-              size += chunk.length;
-              if (size > MAX_OUTPUT) stop("overflow");
-              else into.push(chunk);
-            };
-            child.stdout?.on("data", take(out));
-            child.stderr?.on("data", take(err));
-            child.on("error", () => {
-              clearTimeout(timer);
-              resume(Effect.succeed({ ok: false, failure: "missing", stdout: "", stderr: "", exitCode: null }));
-            });
-            child.on("close", (code) => {
-              clearTimeout(timer);
-              const stdout = Buffer.concat(out).toString("utf8");
-              const stderr = Buffer.concat(err).toString("utf8");
-              if (failure !== null) resume(Effect.succeed({ ok: false, failure, stdout, stderr, exitCode: code }));
-              else if (code === 0 || (code !== null && (opts.acceptExit ?? []).includes(code))) {
-                resume(Effect.succeed({ ok: true, stdout, exitCode: code ?? 0 }));
-              } else resume(Effect.succeed({ ok: false, failure: "exit", stdout, stderr, exitCode: code }));
-            });
-            return Effect.sync(() => {
-              clearTimeout(timer);
-              killGroup(child.pid, "SIGKILL");
-            });
-          }),
+      gh === null ? Effect.succeed<GhResult>({ ok: false, failure: "missing", stdout: "", stderr: "", exitCode: null }) : runCli(gh, cwd, args, ghEnv(), opts),
     ),
   );
 

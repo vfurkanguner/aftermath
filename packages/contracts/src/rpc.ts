@@ -10,6 +10,7 @@ import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
 import { AutomationRpcs } from "./automations.js";
 import { RepoRpcs } from "./repos.js";
+import { ForgeRpcs } from "./forges.js";
 import { OutsideAgentRpcs } from "./outside-agents.js";
 import { ArtifactRpcs } from "./artifacts.js";
 import { GuestRpcs } from "./guest.js";
@@ -561,6 +562,7 @@ export const AftermathRpcs = AppRpcs.merge(
   EditorRpcs,
   ScheduledRpcs,
   OutsideAgentRpcs,
+  ForgeRpcs,
   AutomationRpcs,
   RepoRpcs,
   ThreadMoveRpcs,

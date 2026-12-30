@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { cloneRepo, parseGithubRepo } from "./clone-repo.js";
+import { cloneRepo, parseCloneSource, parseGithubRepo } from "./clone-repo.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -36,6 +36,27 @@ describe("parseGithubRepo", () => {
   it("refuses other hosts, paths, options and traversal", () => {
     for (const bad of ["", "api", "https://gitlab.com/acme/api", "acme/api/tree/main", "--upload-pack=x/y", "acme/..", "-acme/api", "acme/-x", "../etc/passwd", "file:///etc/x"]) {
       expect(parseGithubRepo(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe("parseCloneSource", () => {
+  it("keeps the way in that was given, for any other place", () => {
+    const urlOf = (s: string) => parseCloneSource(s)?.url;
+    expect(urlOf("acme/api")).toBe("https://github.com/acme/api.git");
+    expect(urlOf("https://gitlab.com/acme/tools/api/-/tree/main")).toBe("https://gitlab.com/acme/tools/api.git");
+    expect(urlOf("codeberg.org/acme/api")).toBe("https://codeberg.org/acme/api.git");
+    expect(urlOf("git@bitbucket.org:acme/api.git")).toBe("git@bitbucket.org:acme/api.git");
+    expect(urlOf("ssh://git@git.acme.io:2222/acme/api")).toBe("ssh://git@git.acme.io:2222/acme/api.git");
+    expect(parseCloneSource("git@gitlab.com:acme/tools/api.git")?.name).toBe("api");
+  });
+
+  it("refuses options, paths, other transports and passwords in an address", () => {
+    for (const bad of [
+      "", "api", "-oProxyCommand=x@gitlab.com:a/b", "git@-oProxyCommand=x:a/b", "https://gitlab.com/acme", "https://gitlab.com/acme/..", "https://gitlab.com/acme/--upload-pack=x", "http://git.acme.io/a/b",
+      "https://me:secret@gitlab.com/a/b", "file:///etc/x/y", "ext::sh -c x/y", "/etc/passwd/x", "git@github.com:acme/api/tree", "https://github.com/acme",
+    ]) {
+      expect(parseCloneSource(bad), bad).toBeNull();
     }
   });
 });

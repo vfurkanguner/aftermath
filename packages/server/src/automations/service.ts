@@ -15,7 +15,7 @@ import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Arrivals from "./arrivals.js";
-import { type Found, type Gh, gh as ownGh, lookForIssues, lookForPullRequests, mayStart, readRepository, whoAmI } from "./github.js";
+import { type Found, type Gh, gh as ownGh, readerOf } from "./github.js";
 
 /*
  * Automations that start when something happens. This listens: GitHub once a minute, the account
@@ -96,7 +96,8 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
     /** Calls kept here that the account's server is still to forget. */
     let done: number[] = [];
     let githubAt = Number.NEGATIVE_INFINITY;
-    let me = "";
+    /** Who the owner is, at each place their repositories live. */
+    const owner = new Map<string, string>();
 
     const problem = (task: Arrivals.EventTask, next: EventProblem | null) =>
       task.problem === next ? Effect.void : Arrivals.setProblem(task.id, next).pipe(withDb, Effect.andThen(deps.changed(task.projectId)));
@@ -111,8 +112,8 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
       Effect.gen(function* () {
         const project = yield* Projects.get(task.projectId).pipe(withDb);
         if (Option.isNone(project)) return false;
-        const cwd = project.value.path;
-        const looked = yield* source.kind === "issue" ? lookForIssues(gh, cwd, source) : lookForPullRequests(gh, cwd, source);
+        const reader = yield* readerOf(gh, project.value.path);
+        const looked = yield* reader.look(source);
         if (!looked.ok) {
           if (looked.problem !== null) yield* problem(task, looked.problem);
           return false;
@@ -133,7 +134,8 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
             yield* seen(f);
             continue;
           }
-          if (me === "") me = yield* whoAmI(gh, cwd);
+          const me = owner.get(reader.at) || (yield* reader.whoAmI);
+          owner.set(reader.at, me);
           // Not known who the owner is: nothing is the owner's own, and "only me" waits.
           if (me === "" && source.who === "me") return false;
           if (source.kind === "pull-request" && source.when !== "opened") {
@@ -143,7 +145,7 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
               continue;
             }
           }
-          if (!(yield* mayStart(gh, cwd, source.repo, source.who, f, me))) {
+          if (!(yield* reader.mayStart(source.repo, source.who, f, me))) {
             yield* seen(f);
             continue;
           }
@@ -274,13 +276,11 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
         Effect.gen(function* () {
           const project = yield* Projects.get(projectId).pipe(withDb);
           if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
-          const [repository, slack] = yield* Effect.all([readRepository(gh, project.value.path), deps.request("GET", "/slack")], { concurrency: 2 });
+          const [repository, slack] = yield* Effect.all([readerOf(gh, project.value.path).pipe(Effect.flatMap((r) => r.repository)), deps.request("GET", "/slack")], { concurrency: 2 });
           const connected = slack?.body.connected === true;
           const channels = Array.isArray(slack?.body.channels) ? (slack.body.channels as Record<string, unknown>[]).map((c) => ({ id: str(c.id), name: str(c.name) })) : [];
           return {
-            repo: repository.repo,
-            repoProblem: repository.problem,
-            labels: repository.labels,
+            ...repository,
             account: slack !== undefined && slack.status !== 401,
             slack: { state: connected ? "connected" : slack?.body.off === true ? "off" : "signed-out", workspace: str(slack?.body.workspace), channels },
           } satisfies EventSources;

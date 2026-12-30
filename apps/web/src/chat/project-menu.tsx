@@ -116,8 +116,8 @@ export function ProjectMenu({
       {/* The clone lands on the host's disk with its git: only the host can ask for it. */}
       {isRemoteWindow() ? null : (
         <Button type="button" variant="chip" data-testid="composer-clone" className="h-9 flex-1 gap-2 rounded-lg text-ui-base font-medium" onClick={() => setCloning(true)}>
-          <Icon name="github" size="sm" aria-hidden />
-          Clone from GitHub
+          <Icon name="branch" size="sm" aria-hidden />
+          Clone a repository
         </Button>
       )}
     </div>
@@ -142,7 +142,7 @@ export function ProjectMenu({
             <div className="flex flex-col gap-3 border-b border-sidebar-line px-3.5 pt-5 pb-3">
               <div>
                 <p className="m-0 text-ui-md font-semibold text-text">Add your first project</p>
-                <p className="m-0 mt-1 text-ui-base text-text-muted">{isRemoteWindow() ? "Pick a folder on the host." : "Pick a folder on this Mac or bring one from GitHub."}</p>
+                <p className="m-0 mt-1 text-ui-base text-text-muted">{isRemoteWindow() ? "Pick a folder on the host." : "Pick a folder on this Mac or clone a repository."}</p>
               </div>
               {add}
             </div>

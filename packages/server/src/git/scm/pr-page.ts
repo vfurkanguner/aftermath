@@ -14,14 +14,18 @@ import {
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { FAILED, type GhResult, PASSED, runGh, unavailable } from "../gh.js";
+import { asking, askingScm, unavailableAt } from "../forge/index.js";
+import { revertBy } from "../forge/revert.js";
 import type { RemoteRunError } from "../remote.js";
 import { isPlainBranchName } from "./paths.js";
+import { forgeOf } from "./pr.js";
 import { branchDetails } from "./scm-p8b.js";
 import { capPatch, scmRead, scmReadValue, type ScmRepo, scmToRefused, toDiffFile } from "./scm-service.js";
 
 /*
- * The Git page's pull request page and "New pull request", through `gh` on the project checkout.
- * `merge`, `rerun` and `create` change GitHub: each runs only from the owner's own click (its RPC),
+ * The Git page's pull request page and "New pull request", through `gh` on the project checkout, or
+ * for a repository that lives elsewhere through that place (`../forge`).
+ * `merge`, `rerun` and `create` change what is there: each runs only from the owner's own click (its RPC),
  * never from a poll or an agent.
  */
 
@@ -132,6 +136,11 @@ const unreadable = () => refused("gh", "gh answered something unreadable");
 
 export const prView = (repo: ScmRepo, number: number, agentBranches: ReadonlySet<string>) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      const seen = yield* askingScm(() => forge.view(number));
+      return { ...seen, byAgent: agentBranches.has(seen.head) } satisfies ScmPrDetail;
+    }
     const [view, settings] = yield* Effect.all(
       [
         runGh(repo.dir, ["pr", "view", String(number), "--json", PR_VIEW_FIELDS]),
@@ -166,6 +175,11 @@ export const parsePatch = (patch: string, cut: boolean): { files: DiffFile[]; tr
 
 export const prFiles = (repo: ScmRepo, number: number) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      const patch = yield* askingScm(() => forge.patch(number));
+      return parsePatch(patch.text, patch.cut);
+    }
     const r = yield* runGh(repo.dir, ["pr", "diff", String(number), "--color", "never"], { timeoutMs: MERGE_TIMEOUT_MS });
     if (!r.ok && r.failure === "overflow") return parsePatch(r.stdout, true);
     return parsePatch(yield* answered(r), false);
@@ -182,6 +196,8 @@ export const prMerge = (
 ) =>
   Effect.gen(function* () {
     if (!FULL_SHA.test(opts.headSha)) return yield* Effect.fail(refused("changed", "The pull request changed; open it again"));
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return { message: yield* askingScm(() => forge.merge(opts)) };
     const before = yield* answered(yield* runGh(repo.dir, ["pr", "view", String(opts.number), "--json", "headRefName,isCrossRepository,state"]));
     const pr = yield* Effect.try({ try: () => obj(JSON.parse(before) as unknown), catch: unreadable });
     yield* answered(
@@ -204,6 +220,12 @@ export const prMerge = (
 export const checkLog = (repo: ScmRepo, runId: string, jobId: string | undefined) =>
   Effect.gen(function* () {
     if (!DIGITS.test(runId) || (jobId !== undefined && !DIGITS.test(jobId))) return yield* Effect.fail(refused("not-allowed", "Not a check run"));
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      const { text: said, cut: short } = yield* askingScm(() => forge.log(runId, jobId));
+      const words = said.trim();
+      return { log: words.slice(-SCM_CHECK_LOG_MAX), truncated: short || words.length > SCM_CHECK_LOG_MAX };
+    }
     const r = yield* runGh(repo.dir, ["run", "view", runId, ...(jobId === undefined ? [] : ["--job", jobId]), "--log-failed"], { timeoutMs: MERGE_TIMEOUT_MS });
     const cut = !r.ok && r.failure === "overflow";
     const text = cut ? r.stdout : yield* answered(r);
@@ -217,6 +239,11 @@ export const rerun = (repo: ScmRepo, runIds: readonly string[]) =>
   Effect.gen(function* () {
     const ids = [...new Set(runIds)];
     if (ids.length === 0 || !ids.every((id) => DIGITS.test(id))) return yield* Effect.fail(refused("not-allowed", "These checks can't be run again from here"));
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      for (const id of ids) yield* askingScm(() => forge.rerun(id));
+      return { message: "The failed checks run again" };
+    }
     for (const id of ids) yield* answered(yield* runGh(repo.dir, ["run", "rerun", id, "--failed"]));
     return { message: "The failed checks run again" };
   });
@@ -261,6 +288,22 @@ export const prStart = (repo: ScmRepo, want: { readonly head?: string; readonly 
             scmRead(repo, ["diff", "--name-only", "-z", `${both.baseSha}...${both.headSha}`, "--"]).pipe(Effect.catch(() => Effect.succeed(""))),
             scmReadValue(repo, ["show", "-s", "--format=%s", both.headSha, "--"]),
           ]);
+    const forge = yield* forgeOf(repo);
+    const here = { ...none, commits: Number(commits) || 0, files: names.split("\0").filter((n) => n !== "").length, subject };
+    if (forge !== null) {
+      const [there, known, self] = yield* Effect.all(
+        [
+          (head === "" ? Effect.succeed(null) : asking(() => forge.openPull(head))).pipe(
+            Effect.map((pr) => (pr === null ? {} : { existing: pr.number })),
+            Effect.catch((e) => Effect.succeed(unavailableAt(e))),
+          ),
+          asking(forge.people).pipe(Effect.orElseSucceed(() => undefined)),
+          asking(forge.me).pipe(Effect.map((m) => m.login), Effect.orElseSucceed(() => "")),
+        ],
+        { concurrency: 3 },
+      );
+      return { ...here, ...there, place: forge.name, ...(known === undefined ? {} : { people: known.filter((p) => p.login !== "" && p.login !== self) }) };
+    }
     const [open, people, me] = yield* Effect.all(
       [
         head === "" ? Effect.succeed<GhResult>({ ok: true, stdout: "[]", exitCode: 0 }) : runGh(repo.dir, ["pr", "list", "--head", head, "--state", "open", "--limit", "1", "--json", "number"]),
@@ -281,10 +324,7 @@ export const prStart = (repo: ScmRepo, want: { readonly head?: string; readonly 
     const self = me.ok ? me.stdout.trim() : "";
     const asked = parsed(people, (v) => list(obj(v).assignableUsers).map(person).filter((p) => p.login !== "" && p.login !== self));
     return {
-      ...none,
-      commits: Number(commits) || 0,
-      files: names.split("\0").filter((n) => n !== "").length,
-      subject,
+      ...here,
       ...(asked === undefined ? {} : { people: asked }),
       ...(existing === 0 ? {} : { existing }),
       ...(open.ok ? {} : { hint: unavailable(open).hint }),
@@ -292,7 +332,7 @@ export const prStart = (repo: ScmRepo, want: { readonly head?: string; readonly 
   });
 
 export const PR_DRAFT_SYSTEM =
-  "You write GitHub pull requests. Reply with the title on the first line (at most 72 characters, imperative, no trailing period), a blank line, " +
+  "You write pull requests. Reply with the title on the first line (at most 72 characters, imperative, no trailing period), a blank line, " +
   "then a short description in plain words: what changes for the people who use it and why, in one to three short paragraphs. " +
   "No headings, no checklists, no code fences, no preamble. Say only what the commits and the diff show.";
 
@@ -330,6 +370,12 @@ export const prCreate = (
   opts: { readonly head: string; readonly base: string; readonly title: string; readonly body: string; readonly reviewers: readonly string[]; readonly draft: boolean },
 ) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) {
+      return yield* asking(() => forge.create({ ...opts, title: opts.title.trim() })).pipe(
+        Effect.mapError((e) => refused("gh", `${opts.head} is pushed, but the pull request could not be opened: ${e.message}`)),
+      );
+    }
     const r = yield* runGh(
       repo.dir,
       [
@@ -352,6 +398,8 @@ export const prCreate = (
 /** Where a pull request stands, in one cheap call (it is asked again and again). */
 export const prStanding = (repo: ScmRepo, number: number) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* askingScm(() => forge.standing(number));
     const text = yield* answered(yield* runGh(repo.dir, ["pr", "view", String(number), "--json", "number,state,headRefOid,mergeable,mergeStateStatus,mergedAt,statusCheckRollup"]));
     const p = yield* Effect.try({ try: () => obj(JSON.parse(text) as unknown), catch: unreadable });
     if (num(p.number) !== number) return yield* Effect.fail(unreadable());
@@ -367,29 +415,37 @@ export const prStanding = (repo: ScmRepo, number: number) =>
   });
 
 export const mergeMethods = (repo: ScmRepo) =>
-  runGh(repo.dir, ["repo", "view", "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"]).pipe(
-    Effect.flatMap(answered),
-    Effect.flatMap((text) => Effect.try({ try: () => methodsOf(JSON.parse(text)), catch: unreadable })),
-  );
+  Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* askingScm(forge.methods);
+    const text = yield* answered(yield* runGh(repo.dir, ["repo", "view", "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"]));
+    return yield* Effect.try({ try: (): readonly ScmMergeMethod[] => methodsOf(JSON.parse(text)), catch: unreadable });
+  });
 
 /** The branch pull requests go into when nothing else says it. */
 export const defaultBranch = (repo: ScmRepo) =>
-  runGh(repo.dir, ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]).pipe(Effect.flatMap(answered), Effect.map((out) => out.trim() || "main"));
+  Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* askingScm(forge.defaultBranch);
+    return (yield* answered(yield* runGh(repo.dir, ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]))).trim() || "main";
+  });
 
 /** The open pull request of a branch of this repository; null when there is none. */
 export const openPrOf = (repo: ScmRepo, head: string) =>
-  runGh(repo.dir, ["pr", "list", "--head", head, "--state", "open", "--limit", "1", "--json", "number,url,isCrossRepository"]).pipe(
-    Effect.flatMap(answered),
-    Effect.flatMap((text) => Effect.try({ try: () => list(JSON.parse(text)), catch: unreadable })),
-    Effect.map((found) => {
-      const pr = found.find((p) => p.isCrossRepository !== true);
-      return pr === undefined || num(pr.number) === 0 ? null : { number: num(pr.number), url: str(pr.url) };
-    }),
-  );
+  Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* askingScm(() => forge.openPull(head));
+    const text = yield* answered(yield* runGh(repo.dir, ["pr", "list", "--head", head, "--state", "open", "--limit", "1", "--json", "number,url,isCrossRepository"]));
+    const found = yield* Effect.try({ try: () => list(JSON.parse(text)), catch: unreadable });
+    const pr = found.find((p) => p.isCrossRepository !== true);
+    return pr === undefined || num(pr.number) === 0 ? null : { number: num(pr.number), url: str(pr.url) };
+  });
 
 /** GitHub's own "Revert" of a merged pull request: a new one that undoes it. */
 export const prRevert = (repo: ScmRepo, number: number) =>
   Effect.gen(function* () {
+    const forge = yield* forgeOf(repo);
+    if (forge !== null) return yield* revertBy(repo, forge, number);
     const id = (yield* answered(yield* runGh(repo.dir, ["pr", "view", String(number), "--json", "id", "--jq", ".id"]))).trim();
     const made = yield* answered(
       yield* runGh(
@@ -402,9 +458,10 @@ export const prRevert = (repo: ScmRepo, number: number) =>
     return num(pr.number) === 0 ? yield* Effect.fail(unreadable()) : { number: num(pr.number), url: str(pr.url) };
   });
 
-export const checkNewPr = (opts: { readonly title: string; readonly reviewers: readonly string[] }) =>
+/** `elsewhere`: names are that place's own, which it checks itself. */
+export const checkNewPr = (opts: { readonly title: string; readonly reviewers: readonly string[] }, elsewhere = false) =>
   opts.title.trim() === ""
     ? Effect.fail(refused("not-allowed", "Give the pull request a title first"))
-    : opts.reviewers.every((r) => REVIEWER.test(r))
+    : opts.reviewers.every((r) => (elsewhere ? r.trim() !== "" && r.length <= 200 : REVIEWER.test(r)))
       ? Effect.void
       : Effect.fail(refused("not-allowed", "One of the reviewers is not a GitHub name"));

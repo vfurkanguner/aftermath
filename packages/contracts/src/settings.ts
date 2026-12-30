@@ -195,6 +195,12 @@ export const HARNESS_DENY_RULES: ReadonlyArray<string> = [
   // Merging outside the merge queue.
   "Bash(gh pr merge)",
   "Bash(gh pr merge *)",
+  "Bash(glab mr merge)",
+  "Bash(glab mr merge *)",
+  "Bash(glab mr accept)",
+  "Bash(glab mr accept *)",
+  "Bash(tea pr merge *)",
+  "Bash(fj pr merge *)",
   // Reading env files (secrets).
   "Read(**/.env*)",
   "Read(//**/.env*)",

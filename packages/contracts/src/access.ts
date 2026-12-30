@@ -153,7 +153,7 @@ export const FoundRepo = Schema.Struct({
 export type FoundRepo = typeof FoundRepo.Type;
 
 /**
- * Why `CloneRepo` cloned nothing: `invalid` (not a GitHub repository: `owner/repo` or its URL),
+ * Why `CloneRepo` cloned nothing: `invalid` (not a repository: `owner/repo` on GitHub, or an https or ssh address),
  * `exists` (a folder of that name is already in the code folder), `failed` (git could not clone it:
  * no such repository, no access, no network).
  */
@@ -502,6 +502,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetAntigravitySignIn: HOST_ONLY,
   GetAntigravitySignIn: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
+  // Where pull requests live besides GitHub: the host's own sign-ins
+  ListForgeAccounts: HOST_ONLY,
+  ConnectForge: HOST_ONLY,
+  DisconnectForge: HOST_ONLY,
   // Onboarding: which agents this Mac has (file paths: the host's)
   DetectAgents: HOST_ONLY,
   // settings and the shell

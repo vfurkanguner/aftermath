@@ -8,6 +8,7 @@ import { HUE_TEXT } from "@/components/ui/hue";
 import { type CallResult, call } from "@/data/connection";
 import { setThreadArchived, useWorkspaceSelector } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
+import { openOn } from "@/scm/place-words";
 import { errorText } from "@/scm/scm-view";
 import { cn } from "@/lib/utils";
 import { allMerged, canTakeBack, headline, isOver, mergeLabel, standing } from "./pulls-words";
@@ -35,7 +36,7 @@ function Row({ pull, set, children }: { pull: ThreadPull; set: ThreadPulls; chil
       <span className="min-w-0 flex-1">
         <span className="block truncate text-ui-base font-medium text-text">
           {pull.name}{" "}
-          <a href={pull.url} target="_blank" rel="noreferrer" title="Open on GitHub" className="font-normal text-text-muted hover:text-text hover:underline">
+          <a href={pull.url} target="_blank" rel="noreferrer" title={openOn(pull.url)} className="font-normal text-text-muted hover:text-text hover:underline">
             #{pull.number}
           </a>
         </span>

@@ -1,7 +1,9 @@
 import type { ThreadPull, ThreadPulls } from "@aftermath/contracts";
+import { placeOf } from "@/scm/place-words";
 
 /* What a thread's pull requests are called and how they stand, in words (pure). */
 
+const upper = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const MIN_MS = 60_000;
 export const all = (n: number): string => (n === 1 ? "The pull request" : n === 2 ? "Both" : `All ${n}`);
 const are = (n: number): string => (n === 1 ? "is" : "are");
@@ -40,8 +42,8 @@ export const headline = (s: ThreadPulls): string => {
   const but = went.length > 0 ? ", but " : ". ";
   if (bad.state === "conflict") return `${start}${but}${bad.name} no longer fits. Someone else changed the same lines${nothing}.`;
   if (bad.state === "failed") return `${start}${went.length > 0 ? ", but a" : ". A"} check failed in ${bad.name}${nothing}.`;
-  if (bad.state === "stuck") return `${start}${but}GitHub did not merge ${bad.name}${nothing}.`;
-  return `${start}${but}${bad.name} was closed on GitHub${nothing}.`;
+  if (bad.state === "stuck") return `${start}${but}${upper(placeOf(bad.url))} did not merge ${bad.name}${nothing}.`;
+  return `${start}${but}${bad.name} was closed on ${placeOf(bad.url)}${nothing}.`;
 };
 
 const later = (ms: number): string => {
@@ -66,7 +68,7 @@ export const standing = (p: ThreadPull, s: ThreadPulls): string => {
       return lead === p ? "Merged first" : later(p.mergedAt - first);
     }
     case "closed":
-      return "Closed on GitHub";
+      return `Closed on ${placeOf(p.url)}`;
     case "conflict":
       return p.note === "" ? "Someone else changed the same lines" : `Conflict in ${p.note}`;
     case "failed":
@@ -77,8 +79,8 @@ export const standing = (p: ThreadPull, s: ThreadPulls): string => {
   }
   if (p.unpushed) return "The thread's newest changes are not in it";
   if (p.state === "checking") return p.total === 0 ? "Waits for its checks" : `${p.passed} of ${p.total} checks passed`;
-  if (p.state === "review") return "Passed, waits for a review on GitHub";
-  if (p.state === "queued") return "In GitHub's merge queue";
+  if (p.state === "review") return `Passed, waits for a review on ${placeOf(p.url)}`;
+  if (p.state === "queued") return "In the merge queue";
   const others = s.pulls.filter((x) => x !== p && !over(x) && x.state !== "passed");
   const ok = p.total === 0 ? "Has no checks" : "Passed";
   return s.together && others.length > 0 ? `${ok}, waits for ${names(others)}` : ok;

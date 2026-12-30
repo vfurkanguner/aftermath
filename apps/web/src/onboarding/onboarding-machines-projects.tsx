@@ -194,13 +194,13 @@ const ORG_BOARDS: ReadonlyArray<OrgBoard> = [];
 // snapshot carries no per-board card count yet, and `ORG_BOARDS` (above) is the only source.
 
 const COPY_SEARCHING = "Looking for git repositories…";
-const COPY_NO_PROJECT = "No git repositories found. Choose a folder, or clone one from GitHub.";
+const COPY_NO_PROJECT = "No git repositories found. Choose a folder, or clone one.";
 const COPY_LOCAL_BOARD = "Local board";
 const COPY_CARDS = (n: number) => `${n} ${n === 1 ? "card" : "cards"}`;
 const COPY_JOINS = (org: string) => `Joins ${org} board`;
 const COPY_ON_BOARD = (org: string) => `${org} board`;
 const COPY_CHOOSE_FOLDER = "Choose a folder";
-const COPY_CLONE = "Clone from GitHub";
+const COPY_CLONE = "Clone a repository";
 const COPY_ADD_FAILED = (path: string) => `Could not add ${path}`;
 const COPY_SETUP_NOTE = (name: string) => `${name} has a setup script (`;
 const COPY_SETUP_NOTE_END = "). Cloud machines run it before an agent starts";

@@ -17,8 +17,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { call } from "@/data/connection";
 import { openCardTarget } from "@/spotlight/openers";
 import { useNow } from "@/lib/use-now";
+import { NotConnected } from "@/settings/connect-forge";
 import { agoShort, unavailableLines } from "@/shell/pull-requests-view";
-import { GitHubItems } from "./git-github-items";
+import { PageItems } from "./git-page-items";
 import { GitRowMenu } from "./git-row-menu";
 import { GitBar, GitCell, GitLabel, GitWho } from "./git-ui";
 import { labelsOf, newIssueUrl } from "./git-view";
@@ -86,6 +87,7 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
   const items = labels.length === 0 ? all : all.filter((i) => i.labels.some((l) => labels.includes(l)));
   const known = labelsOf(all);
   const hints = unavailableLines(list?.unavailable ?? [], 1);
+  const missing = list?.unavailable.find((u) => u.connect !== undefined);
   const newUrl = newIssueUrl(all[0]?.url);
   // P8b "Make a card": one issue at a time; a refusal shows above the list.
   const [adding, setAdding] = useState<number | null>(null);
@@ -186,12 +188,14 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
             </li>
           ))}
         </ul>
+      ) : missing?.connect !== undefined ? (
+        <NotConnected place={missing.connect} what="issues" projectName={missing.projectName} onConnected={() => void load()} />
       ) : (
         <EmptyState
           data-testid="git-issues-empty"
           icon="todo"
           title={labels.length > 0 ? "No issue has those labels" : state === "open" ? "No open issues" : "No closed issues"}
-          description={hints.length > 0 ? hints[0] : "Issues opened on GitHub show here."}
+          description={hints.length > 0 ? hints[0] : "New issues show here."}
         />
       )}
     </div>
@@ -280,7 +284,7 @@ function IssueRow({
         ) : null}
       </GitCell>
       <GitRowMenu label={`More for #${issue.number}`} data-testid="git-issue-menu">
-        <GitHubItems url={issue.url} />
+        <PageItems url={issue.url} />
       </GitRowMenu>
     </div>
   );

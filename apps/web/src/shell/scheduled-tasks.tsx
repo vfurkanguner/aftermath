@@ -172,7 +172,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
   const mend = async () => {
     if (problem?.fix?.does === "slack") setError(await connectSlack());
     else if (problem?.fix?.does === "github") openWeb(GITHUB_ACCESS_URL);
-    else if (problem?.fix?.does === "account") openSettingsTab("accounts");
+    else if (problem?.fix?.does === "account" || problem?.fix?.does === "git-account") openSettingsTab("accounts");
     else void call((c) => c.SetScheduledTaskEnabled({ taskId: task.id, enabled: true }));
   };
   // What starts by itself shows when it last did; a run that goes or failed says so.

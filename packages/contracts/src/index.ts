@@ -28,6 +28,7 @@ export * from "./bookmarks.js";
 export * from "./board-sharing.js";
 export * from "./notes.js";
 export * from "./outside-agents.js";
+export * from "./forges.js";
 export * from "./artifacts.js";
 export * from "./design-model.js";
 export * from "./design-live.js";

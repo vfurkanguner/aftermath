@@ -1,16 +1,17 @@
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { copyText } from "./git-row-menu";
+import { openOn } from "./place-words";
 
-/** A pull request's or issue's "…" items (`GitRowMenu`): open it on GitHub, copy its link. */
-export function GitHubItems({ url }: { readonly url: string }) {
+/** A pull request's or issue's "…" items (`GitRowMenu`): open it where it lives, copy its link. */
+export function PageItems({ url }: { readonly url: string }) {
   if (url === "") return null;
   return (
     <>
       <DropdownMenuItem asChild>
         <a href={url} target="_blank" rel="noreferrer">
           <Icon name="external" size="sm" />
-          Open on GitHub
+          {openOn(url)}
         </a>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => copyText(url)}>

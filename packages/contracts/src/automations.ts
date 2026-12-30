@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { NonNegativeInt } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
+import { ForgePlace } from "./forges.js";
 
 /*
  * Automations that start when something happens: a Slack message, a new issue, a pull request or a
@@ -18,8 +19,8 @@ export type EventWho = (typeof EVENT_WHO)[number];
 export const PULL_REQUEST_WHEN = ["check-fails", "opened", "changes-requested"] as const;
 export type PullRequestWhen = (typeof PULL_REQUEST_WHEN)[number];
 
-/** `owner/name` on GitHub. */
-export const GithubRepo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/));
+/** `owner/name`, on GitHub or where the project's repository lives (GitLab: with every group). */
+export const GithubRepo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/));
 
 export const EventSource = Schema.Union([
   Schema.Struct({
@@ -57,10 +58,11 @@ export const PULL_REQUEST_TRIES = 3;
 
 /**
  * Why an automation cannot hear what it waits for. `slack`: signed out there; `access`: the
- * repository cannot be read; `github`: the GitHub CLI is missing or signed out; `account`: this Mac
+ * repository cannot be read; `github`: the GitHub CLI is missing or signed out; `place`: nobody is
+ * signed in where the repository lives; `account`: this Mac
  * is signed out of Aftermath; `paused`: too many calls at once turned it off; `gone`: its address ended.
  */
-export const EVENT_PROBLEMS = ["slack", "access", "github", "account", "paused", "gone"] as const;
+export const EVENT_PROBLEMS = ["slack", "access", "github", "place", "account", "paused", "gone"] as const;
 export type EventProblem = (typeof EVENT_PROBLEMS)[number];
 
 const repoName = (repo: string): string => repo.split("/").at(-1) ?? repo;
@@ -138,9 +140,11 @@ export type ArrivalsState = typeof ArrivalsState.Type;
 export const ARRIVALS_EMPTY: ArrivalsState = { waiting: [], started: [] };
 
 export const EventSources = Schema.Struct({
-  /** The project's repository on GitHub; null with a `github` or `access` problem, or when it has none. */
+  /** The project's repository; null with a `github`, `access` or `place` problem, or when it has none. */
   repo: Schema.NullOr(Schema.String),
-  repoProblem: Schema.NullOr(Schema.Literals(["github", "access"])),
+  repoProblem: Schema.NullOr(Schema.Literals(["github", "access", "place"])),
+  /** Where the repository lives, when that is not GitHub. */
+  place: Schema.optionalKey(ForgePlace),
   labels: Schema.Array(Schema.String),
   /** This Mac is signed in to an account that can take calls for it. */
   account: Schema.Boolean,

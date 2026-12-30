@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ArrivalsState, EventSource, ScheduledTask } from "@aftermath/contracts";
@@ -7,6 +10,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
+import { setForgeLogins } from "../git/forge/index.js";
 import type { GhResult } from "../git/gh.js";
 import { makeScheduler, type SchedulerShape, type TurnEnded } from "../scheduled/scheduler.js";
 import { ASLEEP_MS, makeAutomations } from "./service.js";
@@ -196,6 +200,45 @@ describe("issues", () => {
         expect((yield* w.task).problem).toBeUndefined();
       }),
     ));
+
+  it("reads a project on another server there, and says which account it needs", async () => {
+    let issues: object[] = [];
+    const server = createServer((req, res) => {
+      const path = (req.url ?? "").replace("/api/v1/", "").split("?")[0];
+      const said = path === "user" ? { login: "ada" } : path === "repos/acme/web/issues" ? issues : path === "repos/acme/web/labels" ? [{ name: "bug" }] : null;
+      res.writeHead(said === null ? 404 : 200).end(JSON.stringify(said));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await run((w) =>
+        Effect.gen(function* () {
+          const dir = dirs.at(-1)!;
+          execFileSync("git", ["init", "-q", dir]);
+          execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://codeberg.org/Acme/web.git"]);
+          w.github.error = "gh must not be asked";
+          const projectId = (yield* Projects.list().pipe(Effect.provideContext(w.db)))[0]!.id;
+          expect(yield* w.automations.sources(projectId)).toMatchObject({ repo: null, repoProblem: "place", place: { kind: "gitea", host: "codeberg.org", name: "Codeberg" } });
+          yield* w.make({ ...ISSUE, who: "project" } as EventSource);
+          yield* w.automations.look;
+          expect((yield* w.task).problem).toBe("place");
+          setForgeLogins([{ kind: "gitea", host: "codeberg.org", name: "Codeberg", base, authorization: "token x" }]);
+          expect(yield* w.automations.sources(projectId)).toMatchObject({ repo: "acme/web", repoProblem: null, labels: ["bug"] });
+          yield* w.automations.look;
+          expect((yield* w.task).problem).toBeUndefined();
+          const at = "2027-01-01T00:00:00Z";
+          issues = [5, 4].map((number) => ({ number, title: `Issue ${number}`, html_url: `${base}/acme/web/issues/${number}`, body: "Blank.", user: { login: number === 4 ? "ada" : "lena" }, created_at: at }));
+          yield* w.automations.look;
+          // The owner's own starts; one who has no part in the project does not.
+          expect(w.sent.map((s) => s.title)).toEqual(["Issue 4"]);
+          expect((yield* w.state).waiting).toEqual([]);
+        }),
+      );
+    } finally {
+      setForgeLogins([]);
+      server.close();
+    }
+  });
 
   it("skips past the day's cap", () =>
     run((w) =>

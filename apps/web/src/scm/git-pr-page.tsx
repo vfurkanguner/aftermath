@@ -14,6 +14,7 @@ import { Counts, HeadButton, PathText } from "./git-diff-head";
 import { ChangeLetter } from "./git-file";
 import { failedChecks, fixPrompt, MERGE_LABEL, mergeOff, personName, reviewPrompt, statusRows } from "./git-pr-view";
 import { copyText, GitRowMenu } from "./git-row-menu";
+import { openOn } from "./place-words";
 import { changeOfDiffStatus } from "./git-status";
 import { BarButton, FILLED, GitNote, Initial, ToneMark } from "./git-ui";
 import { errorText, whenIso } from "./scm-view";
@@ -168,7 +169,7 @@ export function GitPullRequestPage({ projectId, number, visible, onBack }: { rea
                   </Button>
                 )}
                 <Button asChild variant="quiet" size="icon-compact">
-                  <a href={pr.url} target="_blank" rel="noreferrer" aria-label="Open on GitHub" title="Open on GitHub" data-testid="pull-request-github">
+                  <a href={pr.url} target="_blank" rel="noreferrer" aria-label={openOn(pr.url)} title={openOn(pr.url)} data-testid="pull-request-github">
                     <Icon name="external" size="sm" />
                   </a>
                 </Button>
@@ -425,7 +426,7 @@ function Files({ projectId, number, headSha }: { readonly projectId: string; rea
           </li>
         );
       })}
-      {got.truncated ? <li className="text-ui-sm text-s3-muted">There is more than can be shown here. Open it on GitHub to see every file.</li> : null}
+      {got.truncated ? <li className="text-ui-sm text-s3-muted">There is more than can be shown here. Open it in the browser to see every file.</li> : null}
     </ul>
   );
 }

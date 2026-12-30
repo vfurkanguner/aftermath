@@ -6,12 +6,12 @@ import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 
 const FAILED: Readonly<Record<CloneFailed["reason"], string>> = {
-  invalid: "Type a GitHub repository: owner/repo, or its URL.",
+  invalid: "Type a repository's address, or owner/repo for GitHub.",
   exists: "A folder of that name is already in your code folder. Open that folder instead.",
-  failed: "Could not clone it. Check the name, and that git can reach GitHub with your account.",
+  failed: "Could not clone it. Check the name, and that git can reach it with your account.",
 };
 
-/** Clone from GitHub: a repository name or URL, cloned into the code folder and added as a project. */
+/** Clone a repository: its address, or a name on GitHub, cloned into the code folder and added as a project. */
 export function CloneForm({ onDone, testId, className }: { readonly onDone: (projectId: string) => void; readonly testId: string; readonly className?: string }) {
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,10 +35,10 @@ export function CloneForm({ onDone, testId, className }: { readonly onDone: (pro
       <div className="flex items-center gap-2">
         <Input
           data-testid={`${testId}-input`}
-          aria-label="Clone from GitHub"
+          aria-label="Clone a repository"
           autoFocus
           className={cn("rounded-lg", className)}
-          placeholder="owner/repo, or its GitHub URL"
+          placeholder="owner/repo, or any repository's URL"
           value={repo}
           onChange={(e) => {
             setRepo(e.target.value);

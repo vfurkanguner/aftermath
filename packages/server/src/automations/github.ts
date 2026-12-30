@@ -1,11 +1,13 @@
-import type { EventSource, EventWho } from "@aftermath/contracts";
+import type { EventSource, EventSources, EventWho, PullRequestWhen } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { type GhResult, parsePrList, runGh, unavailable } from "../git/gh.js";
+import { asking, forgeOfFolder, loginChanges, NotConnected } from "../git/forge/index.js";
+import type { Forge, ForgeError, ForgeNews } from "../git/forge/types.js";
 import type { NewArrival } from "./arrivals.js";
 
 /*
- * New issues and pull requests, read with the owner's GitHub CLI (as the Git page does): the newest
- * of the repository's open ones, once a minute. Reads only.
+ * New issues and pull requests, read with the owner's GitHub CLI (as the Git page does), or where
+ * the repository lives besides GitHub: the newest of its open ones, once a minute. Reads only.
  */
 
 export type Gh = (cwd: string, args: readonly string[]) => Effect.Effect<GhResult>;
@@ -15,11 +17,12 @@ type PullRequestSource = Extract<EventSource, { kind: "pull-request" }>;
 /** One found, with whose it is; `counts`: only things newer than the newest seen are new. */
 export interface Found {
   readonly arrival: NewArrival;
+  /** Who opened it, by a name nobody else can take. */
   readonly author: string;
   /** GitHub's word for what the author is to the repository. */
   readonly role: string;
 }
-export type Look = { readonly ok: true; readonly found: ReadonlyArray<Found> } | { readonly ok: false; readonly problem: "access" | "github" | null };
+export type Look = { readonly ok: true; readonly found: ReadonlyArray<Found> } | { readonly ok: false; readonly problem: "access" | "github" | "place" | null };
 
 const PAGE = 50;
 const BODY_MAX = 8_000;
@@ -66,6 +69,16 @@ export const lookForIssues = (gh: Gh, cwd: string, source: IssueSource): Effect.
 
 const PR_FIELDS = "number,url,title,body,author,isDraft,headRefOid,headRefName,baseRefName,reviewDecision,statusCheckRollup,createdAt,updatedAt";
 
+/** What a pull request tells an automation, each time once: under a key of its commit but for the first. */
+const pullRequestNews = (when: PullRequestWhen, p: { readonly number: number; readonly sha: string; readonly branch: string; readonly body: string; readonly at: string; readonly updatedAt: string }) => {
+  const what = when === "opened" ? "" : when === "check-fails" ? "A check failed. " : "Changes were requested. ";
+  return {
+    dedupe: when === "opened" ? `opened:${p.number}` : `${when}:${p.number}:${p.sha}`,
+    body: `${what}Branch ${p.branch}.${when === "opened" && p.body !== "" ? `\n\n${p.body}` : ""}`,
+    at: Date.parse(when === "opened" ? p.at : p.updatedAt) || 0,
+  };
+};
+
 /** The open pull requests that are as the automation waits for: each under a key of its commit. */
 export const lookForPullRequests = (gh: Gh, cwd: string, source: PullRequestSource): Effect.Effect<Look> =>
   gh(cwd, ["pr", "list", "-R", source.repo, "--state", "open", "--limit", String(PAGE), "--json", PR_FIELDS, "--jq", `map(.body |= ((. // "")[0:${BODY_MAX}]))`]).pipe(
@@ -76,23 +89,19 @@ export const lookForPullRequests = (gh: Gh, cwd: string, source: PullRequestSour
       const found: Found[] = [];
       for (const [n, pr] of facts.entries()) {
         const row = rows[n]!;
-        const [sha, branch] = [str(row.headRefOid), pr.head];
         const is = source.when === "opened" || (source.when === "check-fails" ? pr.checks === "failing" : pr.reviewDecision === "CHANGES_REQUESTED");
         if (!is || (source.skipDrafts && pr.isDraft)) continue;
-        const what = source.when === "opened" ? "" : source.when === "check-fails" ? "A check failed. " : "Changes were requested. ";
         found.push({
           author: pr.author ?? "",
           role: "",
           arrival: {
-            dedupe: source.when === "opened" ? `opened:${pr.number}` : `${source.when}:${pr.number}:${sha}`,
+            ...pullRequestNews(source.when, { number: pr.number, sha: str(row.headRefOid), branch: pr.head, body: str(row.body), at: str(row.createdAt), updatedAt: str(row.updatedAt) }),
             kind: "pull-request",
             who: pr.author ?? "",
             title: pr.title,
-            body: `${what}Branch ${branch}.${source.when === "opened" && str(row.body) !== "" ? `\n\n${str(row.body)}` : ""}`,
             place: placeOf(source.repo),
             number: pr.number,
             url: pr.url,
-            at: Date.parse(str(source.when === "opened" ? row.createdAt : row.updatedAt)) || 0,
           },
         });
       }
@@ -125,3 +134,71 @@ export const readRepository = (gh: Gh, cwd: string): Effect.Effect<{ readonly re
   });
 
 export const gh: Gh = (cwd, args) => runGh(cwd, args);
+
+/** Where a project's issues and pull requests are read, and who is who there. */
+export interface Reader {
+  /** Whose answers `whoAmI` are: one per place. */
+  readonly at: string;
+  readonly look: (source: IssueSource | PullRequestSource) => Effect.Effect<Look>;
+  readonly whoAmI: Effect.Effect<string>;
+  readonly mayStart: (repo: string, who: EventWho, found: Found, me: string) => Effect.Effect<boolean>;
+  readonly repository: Effect.Effect<Pick<EventSources, "repo" | "repoProblem" | "labels" | "place">>;
+}
+
+const byGithub = (run: Gh, cwd: string): Reader => ({
+  at: "github",
+  look: (source) => (source.kind === "issue" ? lookForIssues(run, cwd, source) : lookForPullRequests(run, cwd, source)),
+  whoAmI: whoAmI(run, cwd),
+  mayStart: (repo, who, found, me) => mayStart(run, cwd, repo, who, found, me),
+  repository: readRepository(run, cwd).pipe(Effect.map(({ repo, problem, labels }) => ({ repo, repoProblem: problem, labels }))),
+});
+
+/** Why a place could not be read, when that stays so (as `problemOf`). */
+const problemAt = (e: ForgeError): "access" | "place" | null => (e.why === "account" ? "place" : e.why === "access" ? "access" : null);
+const newsOf = (n: ForgeNews, repo: string): Omit<NewArrival, "dedupe" | "kind" | "body" | "at"> => ({
+  who: n.author,
+  title: n.title,
+  place: repo.split("/").at(-1) ?? repo,
+  number: n.number,
+  url: n.url,
+});
+
+const byForge = (forge: Forge): Reader => {
+  const place = { kind: forge.kind, host: forge.host, name: forge.name };
+  return {
+    at: `${forge.host}#${loginChanges()}`,
+    look: (source) => {
+      // The project's repository is another one by now.
+      if (source.repo.toLowerCase() !== forge.path) return Effect.succeed({ ok: false, problem: "access" });
+      const read =
+        source.kind === "issue"
+          ? asking(() => forge.newIssues(source.label)).pipe(
+              Effect.map((rows) =>
+                rows.map((n): Found => ({ author: n.authorId, role: "", arrival: { ...newsOf(n, source.repo), dedupe: `issue:${n.number}`, kind: "issue", body: n.body, at: Date.parse(n.at) || 0 } })),
+              ),
+            )
+          : asking(() => forge.newPulls(source.when !== "opened")).pipe(
+              Effect.map((rows) =>
+                rows
+                  .filter((p) => (source.when === "opened" || (source.when === "check-fails" ? p.failing : p.changesRequested)) && !(source.skipDrafts && p.isDraft))
+                  .map((p): Found => ({ author: p.authorId, role: "", arrival: { ...newsOf(p, source.repo), kind: "pull-request", ...pullRequestNews(source.when, p) } })),
+              ),
+            );
+      return read.pipe(
+        Effect.map((found): Look => ({ ok: true, found })),
+        Effect.catch((e) => Effect.succeed<Look>({ ok: false, problem: problemAt(e) })),
+      );
+    },
+    whoAmI: asking(forge.me).pipe(Effect.map((m) => m.id), Effect.orElseSucceed(() => "")),
+    mayStart: (_repo, who, found, me) =>
+      (me !== "" && found.author === me) || who === "everyone" ? Effect.succeed(true) : who === "me" ? Effect.succeed(false) : asking(() => forge.isMember(found.author)).pipe(Effect.orElseSucceed(() => false)),
+    repository: asking(forge.labels).pipe(
+      Effect.map((labels) => ({ repo: forge.path, repoProblem: null, labels: [...labels], place })),
+      Effect.catch((e) =>
+        Effect.succeed({ repo: e.why === "account" || e.why === "access" ? null : forge.path, repoProblem: problemAt(e), labels: [], place: e instanceof NotConnected ? e.place : place }),
+      ),
+    ),
+  };
+};
+
+export const readerOf = (run: Gh, cwd: string): Effect.Effect<Reader> => forgeOfFolder(cwd).pipe(Effect.map((forge) => (forge === null ? byGithub(run, cwd) : byForge(forge))));

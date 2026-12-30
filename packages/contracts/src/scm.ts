@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { NonNegativeInt, WORKTREE_ORIGINS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
+import { ForgePlace } from "./forges.js";
 import { DiffFile } from "./review.js";
 
 /*
@@ -214,6 +215,9 @@ export type ScmIssueFilter = typeof ScmIssueFilter.Type;
 /** At most this many pull requests per project and state. */
 export const SCM_PR_LIST_LIMIT = 50;
 
+/** A project whose pull requests or issues could not be read, with why; `connect`: its place needs an account first. */
+const ScmUnavailable = Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String, connect: Schema.optionalKey(ForgePlace) });
+
 /** One pull request of the owner's, from `gh pr list` in its project's checkout. */
 export const ScmPrListItem = Schema.Struct({
   projectId: Schema.String,
@@ -260,7 +264,7 @@ export type ScmPrListItem = typeof ScmPrListItem.Type;
 export const ScmPrList = Schema.Struct({
   items: Schema.Array(ScmPrListItem),
   /** Projects whose pull requests could not be read (no `gh`, signed out, not on GitHub), with why. */
-  unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
+  unavailable: Schema.Array(ScmUnavailable),
 });
 export type ScmPrList = typeof ScmPrList.Type;
 
@@ -275,7 +279,7 @@ export const ScmPrCheck = Schema.Struct({
   seconds: Schema.optionalKey(NonNegativeInt),
   /** Its page ("" when there is none). */
   url: Schema.String,
-  /** The GitHub Actions run and job, digits only; absent for checks of other services (no log, no rerun). */
+  /** The run and job (a pipeline and its job), digits only; absent for checks of other services (no log, no rerun). */
   runId: Schema.optionalKey(Schema.String),
   jobId: Schema.optionalKey(Schema.String),
 });
@@ -345,8 +349,11 @@ export const ScmPrStart = Schema.Struct({
   people: Schema.optionalKey(Schema.Array(Schema.Struct(ScmPerson))),
   /** An open pull request of this branch, when there is one already. */
   existing: Schema.optionalKey(NonNegativeInt),
-  /** Why gh cannot open one now. */
+  /** Why one cannot be opened now; `connect`: the place needs an account first. */
   hint: Schema.optionalKey(Schema.String),
+  connect: Schema.optionalKey(ForgePlace),
+  /** Where it opens, when that is not GitHub. */
+  place: Schema.optionalKey(Schema.String),
 });
 export type ScmPrStart = typeof ScmPrStart.Type;
 
@@ -389,7 +396,7 @@ export type ScmIssueListItem = typeof ScmIssueListItem.Type;
 export const ScmIssueList = Schema.Struct({
   items: Schema.Array(ScmIssueListItem),
   /** Projects whose issues could not be read (no `gh`, signed out, not on GitHub), with why. */
-  unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
+  unavailable: Schema.Array(ScmUnavailable),
 });
 export type ScmIssueList = typeof ScmIssueList.Type;
 

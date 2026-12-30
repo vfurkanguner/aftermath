@@ -25,6 +25,7 @@ import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
 import { SetupSection } from "./setup-section";
 import { SETTINGS_TABS, type SettingsTabId, selectSettingsTab } from "./settings-store";
+import { GitAccountsSection } from "./git-accounts-section";
 import { SignInSection } from "./sign-in-section";
 import { ChatSection } from "./chat-section";
 import { OrganizationSection } from "./organization-section";
@@ -136,6 +137,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         {/* UI 13: who owns this Mac first, then the agents' own logins. */}
         <SignInSection />
         <AccountsSection accounts={accounts} />
+        {remote ? null : <GitAccountsSection />}
         {/* This Mac's own tools: set on the host itself. */}
         {remote || settings === null ? null : <AgentCliSection prefs={settings.agentCli} status={settings.agentCliStatus} />}
       </>

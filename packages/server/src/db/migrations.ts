@@ -30,6 +30,7 @@ import { threadPullsMigration } from "./thread-pulls-schema.js";
 import { designStickiesMigration } from "./design-stickies-schema.js";
 import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
+import { forgeAccountsMigration } from "./forge-accounts.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
@@ -1897,4 +1898,5 @@ export const migrations = {
   "0111_thread_pulls": threadPullsMigration,
   "0112_push_live": pushLiveMigration,
   "0113_more_agents": moreAgentsMigration,
+  "0114_forge_accounts": forgeAccountsMigration,
 };

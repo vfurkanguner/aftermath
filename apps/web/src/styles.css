@@ -383,6 +383,9 @@
   --workspace-tile-inner: rgb(255 255 255 / 0.12);
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
+  /* GitLab's and Gitea's logos (Bitbucket's is Atlassian's blue, as Jira's). */
+  --brand-gitlab: #fc6d26;
+  --brand-gitea: #609926;
   --brand-linear: #5e6ad2;
   /* The shared logo set's colour marks (components/brand-logo.tsx), the same on every theme. */
   --brand-gemini-1: #1c7dff;
@@ -829,6 +832,8 @@
   --color-workspace-tile-to: var(--workspace-tile-to);
   --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
+  --color-brand-gitlab: var(--brand-gitlab);
+  --color-brand-gitea: var(--brand-gitea);
   --color-brand-linear: var(--brand-linear);
   --color-brand-figma-red: var(--brand-figma-red);
   --color-brand-figma-coral: var(--brand-figma-coral);

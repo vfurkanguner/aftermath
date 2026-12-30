@@ -56,7 +56,7 @@ function OpenPullsDialog({ threadId, onClose }: { threadId: string; onClose: () 
               ? `Only ${repos[0]!.name} changed.`
               : together
                 ? `They merge together once ${n === 2 ? "both" : "all"} pass.`
-                : "Each one merges by itself, on GitHub."
+                : "Each one merges by itself."
       }
       confirmLabel={busy ? "Opening" : n > 1 ? (n === 2 ? "Open both" : `Open all ${n}`) : "Open"}
       busy={!ready}

@@ -101,7 +101,7 @@ export const runStatusTone = (run: ScheduledRun): StatusTone => {
 export interface ProblemWords {
   readonly text: string;
   readonly tone: "danger" | "warning";
-  readonly fix: { readonly label: string; readonly does: "slack" | "github" | "account" | "turn-on" } | null;
+  readonly fix: { readonly label: string; readonly does: "slack" | "github" | "account" | "git-account" | "turn-on" } | null;
 }
 export const problemWords = (task: ScheduledTask): ProblemWords | null => {
   const { event, problem } = task;
@@ -113,6 +113,8 @@ export const problemWords = (task: ScheduledTask): ProblemWords | null => {
       return { text: `Aftermath can’t see ${"repo" in event ? event.repo : "the repository"} any more`, tone: "danger", fix: { label: "Give access", does: "github" } };
     case "github":
       return { text: "Sign in to GitHub: run gh auth login in a terminal", tone: "danger", fix: null };
+    case "place":
+      return { text: "Connect the account its repository lives on", tone: "danger", fix: { label: "Connect", does: "git-account" } };
     case "account":
       return { text: "Sign in to Aftermath to go on", tone: "danger", fix: { label: "Sign in", does: "account" } };
     case "paused":
