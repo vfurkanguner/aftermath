@@ -8,8 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -57,7 +56,7 @@ class TcpStream private constructor(private val socket: Socket) : ByteStream {
         out.trySend(data)
     }
 
-    override suspend fun receive(): ByteArray = withContext(Dispatchers.IO) {
+    override suspend fun receive(): ByteArray = closing(socket) {
         val n = socket.getInputStream().read(buffer)
         if (n <= 0) ByteArray(0) else buffer.copyOf(n)
     }
@@ -69,10 +68,16 @@ class TcpStream private constructor(private val socket: Socket) : ByteStream {
     }
 
     companion object {
+        /** Socket calls do not hear a cancellation: they end with their socket, and nobody waits for them. */
+        private suspend fun <T> closing(socket: Socket, run: () -> T): T = suspendCancellableCoroutine { c ->
+            c.invokeOnCancellation { io.launch { runCatching { socket.close() } } }
+            io.launch { c.resumeWith(runCatching(run)) }
+        }
+
         suspend fun connect(host: String, port: Int, timeoutMs: Long): TcpStream {
             val socket = Socket()
             try {
-                runInterruptible(Dispatchers.IO) {
+                closing(socket) {
                     socket.tcpNoDelay = true
                     socket.connect(InetSocketAddress(host, port), timeoutMs.toInt())
                 }
@@ -245,7 +250,8 @@ class RelayStream private constructor(private val socket: WebSocket, private val
     companion object {
         private const val MAX_BATCH = 64 * 1024
         private const val BATCH_MS = 40L
-        private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+        /** `RpcClient` asks whether the other side is there, as often as the app needs. */
+        private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.SECONDS).build()
 
         suspend fun connect(hostId: String, ticket: RelayTicket, timeoutMs: Long): RelayStream {
             val base = ticket.url.toHttpUrlOrNull() ?: throw StreamClosed("bad relay address")

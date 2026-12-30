@@ -73,7 +73,7 @@ export const linuxLogDir = (): string | undefined => (place === undefined ? unde
 
 /** A folder picked in Windows, by its Linux path; null (and a word about it) when Linux cannot see it. */
 export const pickedInLinux = async (win: BrowserWindow, picked: string): Promise<string | null> => {
-  const found = place === undefined ? null : await linuxPath(place.distro, picked);
+  const found = place === undefined ? null : await linuxPath(place, picked);
   if (found === null) await dialog.showMessageBox(win, { type: "info", message: "Linux cannot open that folder", detail: "Pick one on this PC's own drives, or in Linux." });
   return found;
 };

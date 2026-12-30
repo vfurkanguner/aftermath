@@ -7,7 +7,8 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { APP_BUNDLE_ID, LEGACY_APP_BUNDLE_ID, type ReleaseUpdateView } from "@aftermath/contracts";
 import type { AppLaunch } from "../config.js";
-import { pickRelease, type ReleaseCandidate, RELEASES_URL } from "./releases.js";
+import { hostKind } from "../os-open.js";
+import { installerOf, pickRelease, type ReleaseCandidate, RELEASES_URL } from "./releases.js";
 import { swapScript } from "./swap-script.js";
 import { DEVELOPER_ID_REQUIREMENT, type Run, type RunResult, verifyRelease } from "./verify.js";
 
@@ -179,7 +180,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
       if (candidate !== null && badVersions().has(candidate.version)) candidate = null;
     } else {
       const prevVersion = candidate?.version ?? null;
-      candidate = pickRelease(releases, deps.version, badVersions(), deps.launch.selfUpdate);
+      candidate = pickRelease(releases, deps.version, badVersions(), deps.launch.selfUpdate ? undefined : installerOf(hostKind() === "wsl", process.arch));
       if (candidate !== null && candidate.version !== prevVersion) deps.log(`release update: v${candidate.version} available`);
     }
     if (candidate === null) return set({ state: "idle", checkedAt });

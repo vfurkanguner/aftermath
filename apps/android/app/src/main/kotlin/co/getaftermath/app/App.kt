@@ -17,6 +17,7 @@ import co.getaftermath.core.HostConnection
 import co.getaftermath.core.HostStore
 import co.getaftermath.core.JcaDeviceKey
 import co.getaftermath.core.Link
+import co.getaftermath.core.Pace
 import co.getaftermath.core.RpcFailure
 import co.getaftermath.core.SecretStore
 import co.getaftermath.core.StartOptions
@@ -194,7 +195,7 @@ class AppModel(private val app: Application, secrets: SecretStore = SealedStore(
                 val next = list.map { h ->
                     val c = old[h.hostId]
                     // The same pairing, and the relay as it was: its connection goes on.
-                    c?.takeIf { it.connection.host.deviceId == h.deviceId && it.relayed == signedIn } ?: Computer(HostConnection(h, deviceKey, hosts, if (signedIn) account::ticket else null), signedIn, scope)
+                    c?.takeIf { it.connection.host.deviceId == h.deviceId && it.relayed == signedIn } ?: Computer(HostConnection(h, deviceKey, hosts, if (signedIn) account::ticket else null).also { it.pace(pace()) }, signedIn, scope)
                 }
                 old.values.filter { it !in next }.forEach { it.close() }
                 computers.value = next
@@ -203,6 +204,25 @@ class AppModel(private val app: Application, secrets: SecretStore = SealedStore(
         app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = checkNow()
         })
+    }
+
+    private var visible = false
+    private var leaving: Job? = null
+    private fun pace() = if (visible) Pace.ACTIVE else if (watching.value) Pace.QUIET else Pace.PAUSED
+    private fun repace() = computers.value.forEach { it.connection.pace(pace()) }
+
+    /** Off the screen, connections go quiet, or end when nothing is watched; not for a moment in another app. */
+    fun shown(on: Boolean) {
+        leaving?.cancel()
+        if (on) {
+            visible = true
+            repace()
+            checkNow()
+        } else leaving = scope.launch {
+            delay(LEAVE_MS)
+            visible = false
+            repace()
+        }
     }
 
     fun checkNow() = computers.value.forEach { it.connection.checkNow() }
@@ -217,6 +237,7 @@ class AppModel(private val app: Application, secrets: SecretStore = SealedStore(
     fun watch(on: Boolean) {
         watching.value = on
         prefs.edit { putBoolean(WATCH, on) }
+        repace()
         WatchService.sync(app)
     }
 
@@ -258,5 +279,6 @@ class AppModel(private val app: Application, secrets: SecretStore = SealedStore(
     private companion object {
         const val COMPUTER = "computer"
         const val WATCH = "watch"
+        const val LEAVE_MS = 15_000L
     }
 }

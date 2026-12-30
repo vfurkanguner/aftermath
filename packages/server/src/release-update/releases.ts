@@ -48,8 +48,9 @@ export interface ReleaseCandidate {
   readonly sha256Url: string;
 }
 
-/** What the Linux and Windows builds attach; a Mac-only release is no update there. */
-const INSTALLERS = /\.(?:AppImage|deb|exe)$/;
+/** The file this computer would install (scripts/package-linux.mjs, package-windows.mjs); a release without it is no update here. */
+export const installerOf = (windows: boolean, arch: string): RegExp =>
+  new RegExp(`-(?:${arch === "arm64" ? "arm64|aarch64" : "x64|x86_64|amd64"})\\.(?:${windows ? "exe" : "AppImage|deb"})$`);
 
 export const zipNameOf = (version: string): string => `Aftermath-${version}-arm64.zip`;
 
@@ -75,8 +76,8 @@ export const pickRelease = (
   releases: unknown,
   current: string,
   skip: ReadonlySet<string> = new Set(),
-  /** Off a Mac: any release with an installer counts, as the owner downloads it. */
-  selfUpdate = true,
+  /** Off a Mac: a release with such a file counts, as the owner downloads it. */
+  installer?: RegExp,
 ): ReleaseCandidate | null => {
   if (!Array.isArray(releases)) return null;
   let best: ReleaseCandidate | null = null;
@@ -88,8 +89,8 @@ export const pickRelease = (
     const version = parsed.join(".");
     if (skip.has(version) || compareVersions(version, current) <= 0) continue;
     if (best !== null && compareVersions(version, best.version) <= 0) continue;
-    if (!selfUpdate) {
-      const has = Array.isArray(r.assets) && (r.assets as ReadonlyArray<{ readonly name?: unknown }>).some((a) => typeof a?.name === "string" && INSTALLERS.test(a.name));
+    if (installer !== undefined) {
+      const has = Array.isArray(r.assets) && (r.assets as ReadonlyArray<{ readonly name?: unknown }>).some((a) => typeof a?.name === "string" && installer.test(a.name));
       if (has) best = { version, zipName: "", zipUrl: "", sha256Url: "" };
       continue;
     }

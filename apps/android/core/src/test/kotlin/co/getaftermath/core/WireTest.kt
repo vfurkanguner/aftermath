@@ -2,8 +2,13 @@ package co.getaftermath.core
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import java.io.File
 import java.math.BigInteger
@@ -173,5 +178,41 @@ class StoreTest {
     @Test fun `one static, however many ask at once`() = runBlocking {
         val hosts = HostStore(MemoryStore())
         assertEquals(1, (1..50).map { async(kotlinx.coroutines.Dispatchers.Default) { B64.encode(hosts.noiseStatic("a").pub) } }.awaitAll().toSet().size)
+    }
+}
+
+class ConnectionTest {
+    @Test fun `a cancelled read does not wait for the other side`() = runBlocking {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
+            val stream = TcpStream.connect("127.0.0.1", server.localPort, 2_000)
+            val from = System.nanoTime()
+            assertNull(withTimeoutOrNull(100) { stream.receive() })
+            assertTrue(System.nanoTime() - from < 2_000_000_000)
+            // Its socket went with it.
+            server.accept().use { assertEquals(-1, it.apply { soTimeout = 2_000 }.getInputStream().read()) }
+        }
+    }
+
+    @Test fun `paused, it dials nobody until it is wanted`() = runBlocking {
+        val dials = MutableStateFlow(0)
+        val key = JcaDeviceKey(JcaDeviceKey.generate())
+        val never = Dialer { _, _ ->
+            dials.value++
+            try {
+                awaitCancellation()
+            } finally {
+                dials.value = 0
+            }
+        }
+        val c = HostConnection(PairedHost("id", "k", "Studio", "d", listOf("1.2.3.4:5")), key, HostStore(MemoryStore()), tickets = null, dialer = never)
+        c.pace(Pace.PAUSED)
+        c.start()
+        delay(100)
+        assertEquals(0, dials.value)
+        c.pace(Pace.ACTIVE)
+        withTimeout(2_000) { dials.first { it == 1 } }
+        c.pace(Pace.PAUSED)
+        withTimeout(2_000) { dials.first { it == 0 } }
+        c.stop()
     }
 }

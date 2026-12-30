@@ -59,16 +59,16 @@ export const runProgram = (file: string, args: ReadonlyArray<string>, opts: { re
 
 export const runWsl = (args: ReadonlyArray<string>, timeoutMs?: number): Promise<Ran> => runProgram(WSL_EXE(), args, timeoutMs === undefined ? {} : { timeoutMs });
 
-/** `script` as one group: `bash -s` reads all of it before it runs any of it. */
-const grouped = (script: string): string => `{ ${script.trim().split("\n").map((l) => l.trim()).filter((l) => l !== "").join("\n")}\n}\n`;
+/** `script` as one group: `bash -s` reads all of it before it runs any of it, and never what follows it on stdin. */
+export const grouped = (script: string): string => `{ ${script.trim().split("\n").map((l) => l.trim()).filter((l) => l !== "").join("\n")}\nexit $?\n}\n`;
 /** Text as one word of a script. */
 export const quoted = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
-const inLinux = (distro: string, root: boolean): string[] => ["-d", distro, ...(root ? ["-u", "root"] : []), "--cd", "~", "--exec", "bash", "-s"];
+const inLinux = (distro: string, user: string | undefined): string[] => ["-d", distro, ...(user === undefined ? [] : ["-u", user]), "--cd", "~", "--exec", "bash", "-s"];
 
-/** Runs a bash script in `distro`, as its own user or as root; `file` is the script's stdin. */
-export const runInLinux = (distro: string, script: string, opts: { readonly root?: boolean; readonly file?: string; readonly timeoutMs?: number } = {}): Promise<Ran> =>
-  runProgram(WSL_EXE(), inLinux(distro, opts.root === true), {
+/** Runs a bash script in `distro`, as its own user or as `user`; `file` is the script's stdin. */
+export const runInLinux = (distro: string, script: string, opts: { readonly user?: string | undefined; readonly file?: string; readonly timeoutMs?: number } = {}): Promise<Ran> =>
+  runProgram(WSL_EXE(), inLinux(distro, opts.user), {
     input: grouped(script),
     ...(opts.file === undefined ? {} : { inputFile: opts.file }),
     ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
@@ -87,6 +87,8 @@ export interface ServerChild {
 /** Where the server was unpacked in which Linux (`wsl-setup.ts`). */
 export interface LinuxPlace {
   readonly distro: string;
+  /** Whom it runs as, in a Linux whose own default is root. */
+  readonly user?: string;
   /** The server's folder, absolute in that Linux. */
   readonly dir: string;
 }
@@ -94,7 +96,7 @@ export interface LinuxPlace {
 /** Starts the server in Linux; `packages/server/src/wsl.ts` is the other end. */
 export const startInLinux = (place: LinuxPlace, start: WslStart): ServerChild => {
   const events = new EventEmitter();
-  const child = spawn(WSL_EXE(), inLinux(place.distro, false), { env: wslEnv(), windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(WSL_EXE(), inLinux(place.distro, place.user), { env: wslEnv(), windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
   const post = (message: unknown): void => {
     if (child.stdin.writable) child.stdin.write(`${encodeWire(message)}\n`);
   };
@@ -156,8 +158,8 @@ export const reachable = async (port: number): Promise<boolean> => {
   return false;
 };
 
-/** A folder picked in Windows, as `distro` names it; null when Linux cannot see it. */
-export const linuxPath = async (distro: string, windowsPath: string): Promise<string | null> => {
-  const r = await runInLinux(distro, `p=$(wslpath -u ${quoted(windowsPath)}) && [ -d "$p" ] && printf %s "$p"`, { timeoutMs: 15_000 });
+/** A folder picked in Windows, as that Linux names it; null when it cannot see it. */
+export const linuxPath = async ({ distro, user }: LinuxPlace, windowsPath: string): Promise<string | null> => {
+  const r = await runInLinux(distro, `p=$(wslpath -u ${quoted(windowsPath)}) && [ -d "$p" ] && printf %s "$p"`, { user, timeoutMs: 15_000 });
   return r.code === 0 && r.out.startsWith("/") ? r.out : null;
 };

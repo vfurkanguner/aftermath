@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { compareVersions, parseVersion, pickRelease, RELEASES_REPO, zipNameOf } from "./releases.js";
+import { compareVersions, installerOf, parseVersion, pickRelease, RELEASES_REPO, zipNameOf } from "./releases.js";
 
 const DL = `https://github.com/${RELEASES_REPO}/releases/download`;
 
@@ -42,8 +42,10 @@ describe("pickRelease", () => {
     const assets = [{ name: "Aftermath-0.3.0-x86_64.AppImage", browser_download_url: "https://example.com/a", size: 1 }];
     const only = { ...linux, assets } as typeof linux;
     expect(pickRelease([only], "0.2.0")).toBeNull();
-    expect(pickRelease([only], "0.2.0", new Set(), false)?.version).toBe("0.3.0");
-    expect(pickRelease([{ ...linux, assets: [] } as typeof linux], "0.2.0", new Set(), false)).toBeNull();
+    expect(pickRelease([only], "0.2.0", new Set(), installerOf(false, "x64"))?.version).toBe("0.3.0");
+    expect(pickRelease([only], "0.2.0", new Set(), installerOf(false, "arm64"))).toBeNull();
+    expect(pickRelease([only], "0.2.0", new Set(), installerOf(true, "x64"))).toBeNull();
+    expect(pickRelease([{ ...linux, assets: [] } as typeof linux], "0.2.0", new Set(), installerOf(false, "x64"))).toBeNull();
   });
 
   test("the newest published release newer than the running app", () => {

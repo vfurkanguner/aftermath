@@ -30,6 +30,9 @@ export const pickDistro = (all: ReadonlyArray<Distro>): string | null => {
   return (usable.find((d) => d.isDefault) ?? usable.find((d) => d.name.startsWith(OWN_DISTRO)) ?? usable[0])?.name ?? null;
 };
 
+/** The person's Ubuntu on WSL 1: installing one again would only open it. */
+const oldUbuntu = (all: ReadonlyArray<Distro>): boolean => all.some((d) => d.version === 1 && d.name === OWN_DISTRO);
+
 /** The server this app carries (`resources/linux/server.json`, `scripts/package-windows.mjs`). */
 export interface CarriedServer {
   /** Its version and content, a folder name: another one is another folder. */
@@ -51,7 +54,7 @@ export interface SetupDeps {
   readonly wsl: (args: ReadonlyArray<string>, timeoutMs?: number) => Promise<Ran>;
   /** `wsl.exe` with the person's permission (Windows asks); false when they refused. */
   readonly wslAsAdmin: (args: ReadonlyArray<string>) => Promise<boolean>;
-  readonly bash: (distro: string, script: string, opts?: { readonly root?: boolean; readonly file?: string; readonly timeoutMs?: number }) => Promise<Ran>;
+  readonly bash: (distro: string, script: string, opts?: { readonly user?: string | undefined; readonly file?: string; readonly timeoutMs?: number }) => Promise<Ran>;
   readonly show: (page: SetupPage) => Promise<void>;
   /** The next button pressed on the page. */
   readonly pressed: () => Promise<SetupAction>;
@@ -68,6 +71,7 @@ const LOOK_MS = 60_000;
 const VIRTUALIZATION = /0x80370102|HCS_E_HYPERV_NOT_INSTALLED|virtuali[sz]ation/i;
 export const COPY_REFUSED = "Windows did not get your permission. Try again when you are ready.";
 export const COPY_VIRTUALIZATION = "Virtualization is off on this PC. Turn it on in its BIOS or UEFI settings, then open Aftermath again.";
+export const COPY_WSL_1 = `Your ${OWN_DISTRO} runs on WSL 1, and Aftermath needs WSL 2. In a Windows terminal, run: wsl --set-version ${OWN_DISTRO} 2`;
 const COPY_NO_LINUX = "Linux did not start.";
 const COPY_ANOTHER_CPU = "This download is for another kind of processor. Get the one for this PC from getaftermath.co.";
 
@@ -94,11 +98,25 @@ elif command -v zypper >/dev/null; then zypper -n install $p
 elif command -v apk >/dev/null; then apk add $p
 else echo "Install these in Linux, then try again: $p"; exit 1; fi </dev/null 2>&1`;
 
+/** The first person's own user in that Linux. */
+const PERSON = `awk -F: '$3 >= 1000 && $3 < 60000 && $6 ~ "^/home/" { print $1; exit }' /etc/passwd`;
+const personOf = (lines: ReadonlyArray<string>): string | undefined => lines.map((l) => /^person: ([a-z_][a-z0-9_.-]*)$/i.exec(l)?.[1]).find((n) => n !== undefined);
+/** Makes one. Only the Linux this app installed gets it as its default; a person's own is left as it is. */
+const makePerson = (name: string, makeDefault: boolean): string => `
+for u in ${quoted(name)} aftermath; do useradd -m -s /bin/bash "$u" || adduser -D "$u" && break; done
+u=$(${PERSON}); [ -n "$u" ] || exit 1
+usermod -aG sudo "$u" 2>/dev/null || usermod -aG wheel "$u" 2>/dev/null
+${makeDefault ? `printf '\\n[user]\\ndefault=%s\\n' "$u" >> /etc/wsl.conf` : ""}
+echo "person: $u"`;
+
 /** Until there is a Linux: asks, installs, restarts. */
 const linuxOf = async (d: SetupDeps): Promise<{ readonly distro: string; readonly fresh: boolean }> => {
+  let old = false;
   const look = async (): Promise<string | null> => {
     const r = await d.wsl(["--list", "--verbose"], LOOK_MS);
-    return r.code === 0 ? pickDistro(parseDistros(r.out)) : null;
+    const all = r.code === 0 ? parseDistros(r.out) : [];
+    old = oldUbuntu(all);
+    return pickDistro(all);
   };
   const found = await look();
   if (found !== null && !d.begun.get()) return { distro: found, fresh: false };
@@ -115,7 +133,7 @@ const linuxOf = async (d: SetupDeps): Promise<{ readonly distro: string; readonl
     await d.show({ page: "working", step: "linux" });
     let distro = await look();
     let said = "";
-    if (distro === null) {
+    if (distro === null && !old) {
       const works = (await d.wsl(["--status"], LOOK_MS)).code === 0;
       const install = ["--install", "-d", OWN_DISTRO, "--no-launch"];
       if (works) {
@@ -132,8 +150,13 @@ const linuxOf = async (d: SetupDeps): Promise<{ readonly distro: string; readonl
       }
       distro = await look();
     }
+    if (distro === null && old) {
+      d.begun.set(false);
+      note = COPY_WSL_1;
+      continue;
+    }
     if (distro !== null) {
-      const up = await d.bash(distro, "true", { root: true, timeoutMs: 5 * LOOK_MS });
+      const up = await d.bash(distro, "true", { user: "root", timeoutMs: 5 * LOOK_MS });
       if (up.code === 0) {
         const fresh = d.begun.get() || found === null;
         d.begun.set(false);
@@ -167,7 +190,7 @@ const linuxOf = async (d: SetupDeps): Promise<{ readonly distro: string; readonl
 /** Where the server is in Linux, set up when it is not; throws `SetupLeft` when the person leaves it for later. */
 export const setUpLinux = async (d: SetupDeps): Promise<LinuxPlace> => {
   const { distro, fresh } = await linuxOf(d);
-  const step = async (name: SetupStep, script: string, opts: { readonly root?: boolean; readonly file?: string } = {}): Promise<Ran> => {
+  const step = async (name: SetupStep, script: string, opts: { readonly user?: string | undefined; readonly file?: string } = {}): Promise<Ran> => {
     for (;;) {
       await d.show({ page: "working", step: name });
       const r = await d.bash(distro, script, opts);
@@ -177,35 +200,40 @@ export const setUpLinux = async (d: SetupDeps): Promise<LinuxPlace> => {
     }
   };
 
-  // A Linux installed just now has root alone, and an agent never runs as root.
-  if (fresh) {
-    const name = quoted(linuxUserName(d.userName));
-    const r = await step(
-      "linux",
-      `if [ "$(awk -F: '$3 >= 1000 && $3 < 60000' /etc/passwd | wc -l)" = 0 ]; then
-      useradd -m -s /bin/bash ${name} && { usermod -aG sudo ${name} 2>/dev/null || usermod -aG wheel ${name} 2>/dev/null || true; } &&
-      printf '\\n[user]\\ndefault=%s\\n' ${name} >> /etc/wsl.conf && echo made; fi`,
-      { root: true },
-    );
-    // The new default user holds from that Linux's next start.
-    if (r.out.includes("made")) await d.wsl(["--terminate", distro], LOOK_MS);
-  }
-
   const id = quoted(d.server.id);
-  const seen = await d.bash(distro, `printf '%s\\n' "$HOME" "$(uname -m)"; [ -f "$HOME/${FOLDER}/"${id}/.done ] && echo there; echo "missing: $(${missingTools})"`, { timeoutMs: 5 * LOOK_MS });
-  const [home = "", machine = ""] = seen.out.split(/\r?\n/);
-  if (seen.code !== 0 || !home.startsWith("/")) throw new Error(orElse(last(seen), COPY_NO_LINUX));
-  if (machine !== d.server.machine) throw new Error(COPY_ANOTHER_CPU);
+  let user: string | undefined;
+  const look = async (): Promise<{ readonly home: string; readonly uid: string; readonly lines: ReadonlyArray<string> }> => {
+    const r = await d.bash(
+      distro,
+      `printf '%s\\n' "$HOME" "$(uname -m)" "$(id -u)"; [ -f "$HOME/${FOLDER}/"${id}/.done ] && echo there
+      echo "missing: $(${missingTools})"; echo "person: $(${PERSON})"`,
+      { user, timeoutMs: 5 * LOOK_MS },
+    );
+    const lines = r.out.split(/\r?\n/);
+    const [home = "", machine = "", uid = ""] = lines;
+    if (r.code !== 0 || !home.startsWith("/")) throw new Error(orElse(last(r), COPY_NO_LINUX));
+    if (machine !== d.server.machine) throw new Error(COPY_ANOTHER_CPU);
+    return { home, uid, lines };
+  };
+  let seen = await look();
+  // An agent never runs as root: not in a Linux installed just now, nor in one whose own default it is.
+  if (seen.uid === "0") {
+    user = personOf(seen.lines) ?? personOf((await step("linux", makePerson(linuxUserName(d.userName), fresh), { user: "root" })).out.split(/\r?\n/));
+    if (user === undefined) throw new Error(COPY_NO_LINUX);
+    seen = await look();
+    if (seen.uid === "0") throw new Error(COPY_NO_LINUX);
+  }
+  const { home, lines } = seen;
   const dir = `${home}/${FOLDER}/${d.server.id}`;
-  if (!seen.out.split(/\r?\n/).includes("there")) {
+  if (!lines.includes("there")) {
     // Beside the last one until it is whole; the older ones go once it is.
     await step(
       "server",
       `cd && mkdir -p ${FOLDER} && cd ${FOLDER} && rm -rf ${id}.part && mkdir ${id}.part && tar -xzf - -C ${id}.part && touch ${id}.part/.done &&
       rm -rf ${id} && mv ${id}.part ${id} && for old in *; do [ "$old" = ${id} ] || rm -rf -- "$old"; done`,
-      { file: d.server.archive },
+      { user, file: d.server.archive },
     );
   }
-  if (/^missing: \S/m.test(seen.out)) await step("tools", installTools, { root: true });
-  return { distro, dir };
+  if (lines.some((l) => /^missing: \S/.test(l))) await step("tools", installTools, { user: "root" });
+  return { distro, dir, ...(user === undefined ? {} : { user }) };
 };

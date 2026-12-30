@@ -74,7 +74,8 @@ data class ThreadNode(val thread: ThreadSummary, val project: Project, val child
     fun matches(query: String) = thread.title.contains(query, ignoreCase = true) || project.label.contains(query, ignoreCase = true)
 }
 
-data class ThreadSection(val title: String, val nodes: List<ThreadNode>, val pinned: Boolean = false)
+/** `id` is its own: two projects may have one name. */
+data class ThreadSection(val title: String, val nodes: List<ThreadNode>, val pinned: Boolean = false, val id: String = title)
 
 /** `WatchWorkspace`'s snapshot. */
 class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>) {
@@ -93,7 +94,7 @@ class Workspace(val nodes: List<ThreadNode>, val projects: List<Project>) {
     fun sections(query: String = "", byProject: Boolean = false): List<ThreadSection> {
         val q = query.trim()
         if (q.isNotEmpty()) return listOf(ThreadSection("Threads", threads.filter { it.matches(q) }.sortedByDescending { it.latest })).filter { it.nodes.isNotEmpty() }
-        if (byProject) return nodes.groupBy { it.project }.map { (p, n) -> ThreadSection(p.label, n) }
+        if (byProject) return nodes.groupBy { it.project }.map { (p, n) -> ThreadSection(p.label, n, id = p.id) }
         val (pinned, rest) = nodes.partition { it.thread.pinned }
         return listOf(ThreadSection("Pinned", pinned.sortedBy { it.thread.position }, pinned = true), ThreadSection("Threads", rest)).filter { it.nodes.isNotEmpty() }
     }

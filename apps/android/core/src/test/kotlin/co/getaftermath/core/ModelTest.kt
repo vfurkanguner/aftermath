@@ -83,6 +83,11 @@ class ThreadsTest {
         assertNull(w.find("h"))
     }
 
+    @Test fun `two projects of one name are two sections`() {
+        val two = Workspace.of(json("""{"projects":[{"project":{"id":"p","name":"api"},"threads":[${thread("a", 1)}]},{"project":{"id":"q","name":"api"},"threads":[${thread("b", 2).replace("\"p\"", "\"q\"")}]}]}""")!!)
+        assertEquals(setOf("p", "q"), two.sections(byProject = true).map { it.id }.toSet())
+    }
+
     @Test fun `search reaches the threads under others`() {
         assertEquals(listOf("c"), w.sections("t C").single().nodes.map { it.thread.id })
         assertTrue(w.sections("nothing").isEmpty())

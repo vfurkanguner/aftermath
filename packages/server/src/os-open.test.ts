@@ -23,12 +23,13 @@ describe("openOnHost", () => {
     expect((await calls("linux", ["-R", "/home/a/b.pdf"], { ok: false, out: "" }))[1]).toEqual(["xdg-open", "/home/a"]);
   });
 
-  test("inside Windows: Explorer, by the path's Windows name; a script is only shown", async () => {
+  test("inside Windows: Explorer, by the path's Windows name; what may run is only shown", async () => {
     const says = { ok: true, out: "\\\\wsl.localhost\\Aftermath\\home\\a\\x\n" };
     const name = "\\\\wsl.localhost\\Aftermath\\home\\a\\x";
     expect((await calls("wsl", ["/home/a/x"], says))[1]).toEqual(["explorer.exe", name]);
     expect((await calls("wsl", ["-R", "/home/a/x"], says))[1]).toEqual(["explorer.exe", `/select,${name}`]);
-    expect((await calls("wsl", ["/home/a/x.js"], says))[1]).toEqual(["explorer.exe", `/select,${name}`]);
+    for (const n of ["x.js", "x.PIF", "x.appinstaller", "x.exe.", "x.exe ", ".exe", "x.docm"]) expect((await calls("wsl", [`/home/a/${n}`], says))[1]).toEqual(["explorer.exe", `/select,${name}`]);
+    expect((await calls("wsl", ["/home/a/x.PDF"], says))[1]).toEqual(["explorer.exe", name]);
     await expect(calls("wsl", ["/home/a/x"], { ok: false, out: "" })).rejects.toThrow("no Windows name");
   });
 

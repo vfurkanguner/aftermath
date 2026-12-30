@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, extname } from "node:path";
+import { basename, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /*
@@ -12,8 +12,16 @@ import { pathToFileURL } from "node:url";
 
 const MAC_OPEN = "/usr/bin/open";
 const DBUS_MS = 3_000;
-/** What only Windows runs when it is opened (Windows Script Host); elsewhere these open as text. */
-const RUNS_ON_WINDOWS = new Set([".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ps1"]);
+/** What Windows only shows or plays. Everything else is shown in its folder: too many kinds run there when opened. */
+const DOCUMENTS = new Set(
+  ("txt text md markdown log pdf rtf csv tsv json jsonl yaml yml toml doc docx xls xlsx ppt pptx odt ods odp epub " +
+    "png jpg jpeg gif webp avif bmp tif tiff heic ico psd mp4 m4v mov mkv webm avi mp3 m4a wav flac ogg opus zip gz tar 7z " +
+    "ts tsx jsx css scss less go rs c h cc cpp hpp cs java kt swift sql diff patch ipynb").split(" "),
+);
+const isDocument = (path: string): boolean => {
+  const name = basename(path);
+  return !name.includes(".") || DOCUMENTS.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+};
 
 export type HostKind = "mac" | "linux" | "wsl";
 
@@ -62,7 +70,7 @@ export const openOnHost = async (args: ReadonlyArray<string>, deps: OpenDeps = r
   if (deps.kind === "wsl") {
     const windows = (await deps.run("wslpath", ["-w", path])).out.trim();
     if (windows === "") throw new Error("the path has no Windows name");
-    const show = asked || RUNS_ON_WINDOWS.has(extname(path).toLowerCase());
+    const show = asked || !isDocument(path);
     // Explorer splits its one argument at commas itself; a Windows path holds no quote.
     return deps.start("explorer.exe", [show ? `/select,${windows}` : windows]);
   }

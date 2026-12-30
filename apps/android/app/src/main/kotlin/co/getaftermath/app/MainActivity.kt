@@ -55,13 +55,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        model.checkNow()
+        model.shown(true)
         WatchService.sync(this)
     }
 
     override fun onStop() {
         super.onStop()
         model.reading = null
+        model.shown(false)
     }
 
     private fun take(intent: Intent) {

@@ -17,9 +17,9 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import co.getaftermath.core.Notice
 import co.getaftermath.core.Part
 import co.getaftermath.core.Steer
+import co.getaftermath.core.ThreadSummary
 import co.getaftermath.core.WorkState
 import co.getaftermath.core.Workspace
 import co.getaftermath.core.about
@@ -32,9 +32,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,35 +70,47 @@ class WatchService : Service() {
         return START_STICKY
     }
 
-    private suspend fun watch(computer: Computer) {
+    private suspend fun watch(computer: Computer): Unit = coroutineScope {
         var before: Workspace? = null
+        val waiting = HashMap<String, Job>()
         computer.workspace.filterNotNull().collect { now ->
-            for (n in notices(before, now)) scope.launch { tell(computer, n) }
+            waiting.keys.filter { now.find(it)?.thread?.state != WorkState.NEEDS_YOU }.forEach { waiting.remove(it)?.cancel() }
+            for (n in notices(before, now)) {
+                if (n.state == WorkState.NEEDS_YOU) waiting[n.thread.id] = launch { asks(computer, n.thread) }
+                else tell(computer, n.thread, if (n.state == WorkState.FAILED) "Stopped with an error." else "Finished.")
+            }
             // Answered elsewhere, or going on: what was said is old.
-            for (n in now.threads) if (before?.find(n.thread.id)?.thread?.state == WorkState.NEEDS_YOU && n.thread.state == WorkState.WORKING) cancel(this, n.thread.id)
+            for (n in now.threads) if (before?.find(n.thread.id)?.thread?.state == WorkState.NEEDS_YOU && n.thread.state == WorkState.WORKING) cancel(this@WatchService, n.thread.id)
             before = now
         }
     }
 
-    private suspend fun tell(computer: Computer, notice: Notice) {
-        val id = notice.thread.id
-        if (model.reading == id) return
-        val b = NotificationCompat.Builder(this, ALERTS).setSmallIcon(R.drawable.mark).setContentTitle(notice.thread.title.ifEmpty { "Aftermath" }).setAutoCancel(true).setContentIntent(open(this, AppModel.Target.Thread(computer.id, id)))
-        val text = when (notice.state) {
-            WorkState.NEEDS_YOU -> {
-                val ask = withTimeoutOrNull(8_000) { runCatching { computer.thread(id).mapNotNull { v -> v.turns.lastOrNull()?.pending?.firstOrNull() }.first() }.getOrNull() }
-                // Answered while this looked.
-                if (computer.workspace.value?.find(id)?.thread?.state != WorkState.NEEDS_YOU) return
-                if (ask != null && !ask.isQuestion && !ask.isPlan) {
-                    b.addAction(0, "Allow", answer(computer, id, ask, "approve"))
-                    b.addAction(0, "Don't allow", answer(computer, id, ask, "deny"))
-                }
-                ask?.summary() ?: "Needs your answer."
-            }
-            WorkState.FAILED -> "Stopped with an error."
-            else -> "Finished."
+    /** Every request of a thread while it waits: one answered may leave another, and the thread waits on. */
+    private suspend fun asks(computer: Computer, thread: ThreadSummary) = coroutineScope {
+        val unread = launch {
+            delay(8_000)
+            tell(computer, thread, "Needs your answer.")
         }
-        notify(this, id, b.setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).build())
+        quietly {
+            computer.thread(thread.id).map { it.turns.lastOrNull()?.pending?.firstOrNull() }.distinctUntilChangedBy { it?.requestId }.collectLatest { ask ->
+                if (ask == null) return@collectLatest
+                // The thread's past comes first, with requests answered since.
+                delay(300)
+                unread.cancel()
+                tell(computer, thread, ask.summary(), ask.takeIf { !it.isQuestion && !it.isPlan })
+            }
+        }
+    }
+
+    private fun tell(computer: Computer, thread: ThreadSummary, text: String, ask: Part.Approval? = null) {
+        if (model.reading == thread.id) return
+        val b = NotificationCompat.Builder(this, ALERTS).setSmallIcon(R.drawable.mark).setContentTitle(thread.title.ifEmpty { "Aftermath" }).setAutoCancel(true).setContentIntent(open(this, AppModel.Target.Thread(computer.id, thread.id)))
+        if (ask != null) {
+            // Whoever holds a locked phone may refuse, never allow. An older Android cannot ask for the unlock: the thread opens instead.
+            if (Build.VERSION.SDK_INT >= 31) b.addAction(NotificationCompat.Action.Builder(0, "Allow", answer(computer, thread.id, ask, "approve")).setAuthenticationRequired(true).build())
+            b.addAction(0, "Don't allow", answer(computer, thread.id, ask, "deny"))
+        }
+        notify(this, thread.id, b.setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).build())
     }
 
     private fun answer(computer: Computer, threadId: String, ask: Part.Approval, decision: String): PendingIntent {

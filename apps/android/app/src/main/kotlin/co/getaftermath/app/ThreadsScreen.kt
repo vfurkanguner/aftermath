@@ -115,7 +115,7 @@ fun ThreadsScreen(model: AppModel, computer: Computer, computers: List<Computer>
         if (w != null && sections.isEmpty()) Text(if (query.isBlank()) "No threads yet." else "Nothing found.", Modifier.fillMaxWidth().padding(24.dp), style = Type.label, color = c.text3)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 120.dp)) {
             for (s in sections) {
-                item(key = "section ${s.title} ${s.pinned}") {
+                item(key = "section ${s.id}") {
                     Row(Modifier.padding(start = 24.dp, end = 20.dp, top = 14.dp, bottom = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                         Glyph(if (s.pinned) Icons.PushPin else if (byProject) Icons.Folder else Icons.ChatCircle, 18.dp, c.muted)
                         Text(s.title, style = Type.label, color = c.text3)
@@ -123,7 +123,7 @@ fun ThreadsScreen(model: AppModel, computer: Computer, computers: List<Computer>
                 }
                 for (n in s.nodes) rows(n, 0, closed) { node, depth, open ->
                     // A thread the search found is a row of its own, with none under it.
-                    if (query.isBlank() || depth == 0) item(key = "${s.title} ${node.thread.id}") {
+                    if (query.isBlank() || depth == 0) item(key = "${s.id} ${node.thread.id}") {
                         ThreadRow(node, depth, open && query.isBlank(), query.isBlank(), now, onToggle = { closed = if (open) closed + node.thread.id else closed - node.thread.id }) { onOpen(node.thread.id) }
                     }
                 }

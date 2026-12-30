@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -206,6 +208,9 @@ sealed interface Link {
     data object Stopped : Link
 }
 
+/** How much a connection may cost: on screen, watched in the background, or wanted by nobody. */
+enum class Pace { ACTIVE, QUIET, PAUSED }
+
 /**
  * One computer's connection: dials its addresses a moment apart, the relay last, keeps the first that
  * answers and proves itself, and dials again when it ends. The first connection registers this phone's Noise
@@ -227,10 +232,18 @@ class HostConnection(
     private val current = MutableStateFlow<RpcClient?>(null)
     private val nudge = Channel<Unit>(Channel.CONFLATED)
     private var running: Job? = null
+    private val pace = MutableStateFlow(Pace.ACTIVE)
+
+    /** Paused, it ends its connection and dials no more until it is wanted again. */
+    fun pace(next: Pace) {
+        pace.value = next
+    }
 
     @Synchronized
     fun start() {
-        if (running == null) running = scope.launch { run() }
+        if (running == null) running = scope.launch {
+            pace.map { it == Pace.PAUSED }.distinctUntilChanged().collectLatest { paused -> if (paused) links.value = Link.Connecting else run() }
+        }
     }
 
     fun stop() {
@@ -277,7 +290,7 @@ class HostConnection(
         }
     }
 
-    private fun backoff(failures: Int) = (minOf(10_000.0, 500.0 * (1 shl minOf(failures, 10))) * Random.nextDouble(0.8, 1.2)).toLong()
+    private fun backoff(failures: Int) = (minOf(if (pace.value == Pace.QUIET) 600_000.0 else 10_000.0, 500.0 * (1 shl minOf(failures, 11))) * Random.nextDouble(0.8, 1.2)).toLong()
     private suspend fun wait(ms: Long) = withTimeoutOrNull(ms) { nudge.receive() }
 
     private fun keep(change: PairedHost.() -> PairedHost) {
@@ -374,7 +387,7 @@ class HostConnection(
         } catch (e: SocketRefused) {
             throw if (e.refusal == Wire.REFUSAL_UNPAIRED) HostError.Unpaired() else HostError.Unreachable("$route answered ${e.status}.")
         }
-        val client = RpcClient(socket)
+        val client = RpcClient(socket) { pace.value == Pace.QUIET }
         client.start()
         try {
             val info = withTimeoutOrNull(8_000) { client.call("GetHostInfo") }.obj() ?: throw HostError.Unreachable("$route didn't answer.")

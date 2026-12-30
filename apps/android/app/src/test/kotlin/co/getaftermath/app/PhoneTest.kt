@@ -148,6 +148,7 @@ class PhoneTest {
         // Without a look at the screen nothing runs the main thread: `waitForIdle` does.
         rule.waitUntil(15_000) { rule.waitForIdle(); waiting() != null }
         assertEquals(listOf("Allow", "Don't allow"), waiting()!!.actions.map { it.title.toString() })
+        assertEquals(listOf(true, false), waiting()!!.actions.map { it.isAuthenticationRequired })
         waiting()!!.actions[0].actionIntent.send()
         rule.waitUntil(15_000) { rule.waitForIdle(); told.allNotifications.any { it.extras.getString(Notification.EXTRA_TITLE) == "Asks by notification" && it.extras.getString(Notification.EXTRA_TEXT) == "Finished." } }
         service.destroy()

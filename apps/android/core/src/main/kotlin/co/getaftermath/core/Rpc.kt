@@ -61,7 +61,14 @@ class RpcFailure(val tag: String, message: String) : Exception(message) {
  * An Effect RPC client over one socket: unary calls answer once; a stream's chunks are acknowledged one by
  * one, as the server waits for that. When the socket ends every open call fails with `Disconnected`.
  */
-class RpcClient(private val socket: StreamSocket, private val pingMs: Long = 5_000) {
+class RpcClient(private val socket: StreamSocket, private val quiet: () -> Boolean = { false }) {
+    private companion object {
+        const val PING_MS = 5_000L
+        /** In the background: often enough for a network to keep the connection, seldom enough for the battery. */
+        const val QUIET_PING_MS = 4 * 60_000L
+        const val ANSWER_MS = 20_000L
+    }
+
     private sealed interface Pending
     private class Unary(val answer: CompletableDeferred<JsonElement?>) : Pending
     private class Stream(val chunks: Channel<JsonArray>) : Pending
@@ -88,11 +95,17 @@ class RpcClient(private val socket: StreamSocket, private val pingMs: Long = 5_0
         scope.launch {
             while (true) {
                 val slept = System.nanoTime()
+                val pingMs = if (quiet()) QUIET_PING_MS else PING_MS
                 delay(pingMs)
                 // Android held the app: that time was not the host's silence.
                 val held = System.nanoTime() - slept > pingMs * 2_000_000
                 if (!held && System.nanoTime() - socket.lastBytes > pingMs * 5_000_000) return@launch close()
+                val asked = System.nanoTime()
                 socket.send("""{"_tag":"Ping"}""")
+                if (pingMs == PING_MS) continue
+                // So seldom, each ping waits for its answer.
+                delay(ANSWER_MS)
+                if (System.nanoTime() - asked < ANSWER_MS * 2_000_000 && socket.lastBytes - asked < 0) return@launch close()
             }
         }
     }
