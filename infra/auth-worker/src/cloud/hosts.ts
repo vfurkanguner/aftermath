@@ -9,6 +9,7 @@ import { decodePermissions, type Permission } from "../../../../packages/contrac
 import { dayOf } from "./periods.js";
 import { signedPolicyOf } from "./policy.js";
 import { backupsOn, deleteBackups } from "./backups.js";
+import { coversDue, coversFor } from "./cover.js";
 import { countAllHours, countHours } from "./hours.js";
 import { notify } from "./notices.js";
 import { heldBack, heldResponse, packageOf, type PackageRow, packagesOn, termsOf } from "./packages.js";
@@ -672,6 +673,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     // owner, every project). The host fills its own access table (`remote_grants`) from these.
     members: await withProjects(db, owner, row, members),
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
+    // Bots of the owner's Macs that go on here while those are off (a personal host only).
+    ...(owner.kind === "account" ? { covers: await coversFor(db, row.id, ctx.nowS) } : {}),
     // Cloud 4d: a team's host gets the team's policy, signed (null: the team set none; absent on a
     // personal host). The host checks the signature before acting on it.
     ...(owner.kind === "team" ? { policy: await signedPolicyOf(ctx, owner.id) } : {}),
@@ -868,7 +871,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .prepare("SELECT * FROM cloud_hosts WHERE state = 'asleep' AND wake_at IS NOT NULL AND wake_at > state_at AND wake_at <= ?")
     .bind(nowS)
     .all<HostRow>();
-  for (const row of due) {
+  const covered = await coversDue(env, nowS).catch((error: unknown) => (console.error("cloud: bots that are due were not looked for", error), []));
+  for (const row of [...due, ...covered.filter((c) => !due.some((d) => d.id === c.id))]) {
     const why = await heldBack(env, row.id, nowS).catch(() => undefined);
     if (why === "hours") {
       const p = await packageOf(env, row.id);

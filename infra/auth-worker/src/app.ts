@@ -2,6 +2,7 @@ import { backupDone, backupKeys, restoreFailed } from "./cloud/backups.js";
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
 import { addHours, billing, BILLING_DONE_PATH, buy, cancel, change, newCard, setAuto } from "./cloud/payments.js";
 import { billingDonePage, stripeWebhook } from "./cloud/stripe.js";
+import { coverRoute, forgetCovers, hostCoverRoute, hostHooksRoute } from "./cloud/cover.js";
 import type { CloudProvider } from "./cloud/provider.js";
 import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
@@ -98,6 +99,9 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/host/backup/failed" && method === "POST") return restoreFailed(ctx);
     if (pathname === "/cloud/host/boot" && method === "POST") return bootHost(ctx);
     if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
+    if (pathname === "/cloud/cover" || pathname.startsWith("/cloud/cover/")) return coverRoute(ctx);
+    if (pathname.startsWith("/cloud/host/cover/")) return hostCoverRoute(ctx);
+    if (pathname.startsWith("/cloud/host/hooks/")) return hostHooksRoute(ctx);
     if (pathname === "/cloud/usage" && get) return usage(ctx);
     if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);
     if (pathname === "/cloud/teams" && get) return listTeams(ctx);
@@ -178,4 +182,5 @@ export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<voi
     env.DB.prepare("DELETE FROM hook_calls WHERE at <= ?").bind(nowS - CALL_KEPT_S),
     env.DB.prepare("DELETE FROM share_emails WHERE sent_at <= ?").bind(nowS - SHARE_EMAIL_WINDOW_S),
   ]);
+  await forgetCovers(env, nowS);
 };

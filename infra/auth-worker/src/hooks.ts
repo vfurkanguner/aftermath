@@ -160,10 +160,10 @@ const change = async (ctx: Ctx, hook: HookRow): Promise<Response> => {
 const strings = (v: unknown, max: number): string[] | null => (Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && HOOK_ID.test(x)) ? (v as string[]) : null);
 const marks = (n: number): string => Array.from({ length: n }, () => "?").join(", ");
 
-/** The Mac's hooks and the calls it has now; the answer: what waits, and which hooks are paused or gone. */
-const pull = async (ctx: Ctx, account: string): Promise<Response> => {
+/** The Mac's hooks and the calls it has now; the answer: what waits, and which hooks are paused or gone. `only`: those a cloud host may ask for (`cloud/cover.ts`). */
+export const pullHooks = async (ctx: Ctx, account: string, only?: ReadonlySet<string>): Promise<Response> => {
   const body = await bodyOf(ctx.request);
-  const asked = strings(body?.hooks, HOOKS_PER_ACCOUNT);
+  const asked = strings(body?.hooks, HOOKS_PER_ACCOUNT)?.filter((id) => only === undefined || only.has(id)) ?? null;
   const done = body?.done;
   if (asked === null || !Array.isArray(done) || done.length > PULL_MAX || !done.every(Number.isSafeInteger)) return refused(400, "invalid_request", "hooks or done is malformed");
   if (asked.length === 0) return json(200, { calls: [], paused: [], gone: [], slack: true });
@@ -177,6 +177,22 @@ const pull = async (ctx: Ctx, account: string): Promise<Response> => {
   return json(200, { calls, paused: own.filter((h) => h.paused === 1).map((h) => h.id), gone, slack: connected });
 };
 
+/** Whether one of `hooks` has a call that came after `sinceS`. */
+export const hookCallsWaiting = async (env: Env, hooks: readonly string[], sinceS: number): Promise<boolean> =>
+  hooks.length > 0 && (await env.DB.prepare(`SELECT 1 AS n FROM hook_calls WHERE hook_id IN (${marks(hooks.length)}) AND at > ? LIMIT 1`).bind(...hooks, sinceS).first()) !== null;
+
+const hookOf = async (ctx: Ctx, account: string, id: string): Promise<HookRow | null> =>
+  ctx.env.DB.prepare("SELECT id, account_id, kind, slack_channel FROM hooks WHERE id = ? AND account_id = ?").bind(id, account).first<HookRow>();
+
+/** The answer to a Slack message, in its thread. */
+export const replyToHook = async (ctx: Ctx, account: string, id: string): Promise<Response> => {
+  const hook = await hookOf(ctx, account, id);
+  if (ctx.request.method !== "POST" || hook === null || hook.slack_channel === null) return notFound();
+  const body = await bodyOf(ctx.request);
+  if (typeof body?.thread !== "string" || !/^\d+\.\d+$/.test(body.thread) || typeof body.text !== "string" || body.text.trim() === "") return refused(400, "invalid_request", "thread or text is malformed");
+  return (await replyInSlack(ctx, account, hook.slack_channel, body.thread, body.text)) ? json(200, { ok: true }) : refused(502, "not_sent", "Slack did not take it");
+};
+
 export const hooksRoute = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null || who.clientId !== DESKTOP_CLIENT) return unauthorized();
@@ -185,7 +201,7 @@ export const hooksRoute = async (ctx: Ctx): Promise<Response> => {
   const limiter = ctx.env.HOOK_LIMITER;
   if (limiter !== undefined && !(await limiter.limit({ key: `hooks:${who.sub}` })).success) return refused(429, "temporarily_unavailable", "too many requests");
   if (pathname === "/hooks" && method === "POST") return create(ctx, who.sub);
-  if (pathname === "/hooks/pull" && method === "POST") return pull(ctx, who.sub);
+  if (pathname === "/hooks/pull" && method === "POST") return pullHooks(ctx, who.sub);
   if (pathname === "/hooks/slack/connect" && method === "POST") return connectSlack(ctx, who.sub);
   if (pathname === "/hooks/slack" && method === "GET") {
     const listed = await slackChannels(ctx, who.sub);
@@ -193,14 +209,9 @@ export const hooksRoute = async (ctx: Ctx): Promise<Response> => {
   }
   const id = /^\/hooks\/([^/]+)(\/reply)?$/.exec(pathname);
   if (id === null || !HOOK_ID.test(id[1]!)) return notFound();
-  const hook = await ctx.env.DB.prepare("SELECT id, account_id, kind, slack_channel FROM hooks WHERE id = ?").bind(id[1]!).first<HookRow>();
-  if (hook === null || hook.account_id !== who.sub) return notFound();
-  if (id[2] !== undefined) {
-    if (method !== "POST" || hook.slack_channel === null) return notFound();
-    const body = await bodyOf(ctx.request);
-    if (typeof body?.thread !== "string" || !/^\d+\.\d+$/.test(body.thread) || typeof body.text !== "string" || body.text.trim() === "") return refused(400, "invalid_request", "thread or text is malformed");
-    return (await replyInSlack(ctx, who.sub, hook.slack_channel, body.thread, body.text)) ? json(200, { ok: true }) : refused(502, "not_sent", "Slack did not take it");
-  }
+  if (id[2] !== undefined) return replyToHook(ctx, who.sub, id[1]!);
+  const hook = await hookOf(ctx, who.sub, id[1]!);
+  if (hook === null) return notFound();
   if (method === "PATCH") return change(ctx, hook);
   if (method !== "DELETE") return notFound();
   await ctx.env.DB.batch([ctx.env.DB.prepare("DELETE FROM hook_calls WHERE hook_id = ?").bind(hook.id), ctx.env.DB.prepare("DELETE FROM hooks WHERE id = ?").bind(hook.id)]);
