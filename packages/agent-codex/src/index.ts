@@ -14,6 +14,7 @@
  * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's sandbox policy, as a
  * per-thread permission profile (write roots, read denies).
  */
+import { type DefaultModel, defaultModelNotice, readDefaultModel } from "./default-model.js";
 import { assertHostFilterOn, assertHostsNotWidened } from "./host-limit.js";
 import { codexBuiltinRequest, codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
 import { spawn } from "node:child_process";
@@ -117,6 +118,8 @@ export interface SpawnRequest {
 }
 
 export interface CodexAdapterOptions {
+  /** How long a turn waits for the read behind "Default" (tests shorten it). */
+  readonly catalogWaitMs?: number;
   /** Starts an app-server; the default runs `codex app-server`. Tests pass a fake. */
   readonly spawnServer?: (req: SpawnRequest) => CodexChild;
   /** The account's sealed OpenAI API key, or null for a CLI-login account. Never logged. */
@@ -291,6 +294,12 @@ interface Session {
   readonly restricted: boolean;
   /** An owner session's note that the account's own Codex MCP servers run unasked; null once shown. */
   ownServersNotice: string | null;
+  /** What "Default" runs instead of config.toml's model (null: nothing); undefined until read. */
+  defaultModel: DefaultModel | null | undefined;
+  /** That read while it goes on: a late answer still counts for the next turn. */
+  defaultModelRead: Promise<void> | null;
+  /** The owner is told of the replacement once, by the first turn that runs on it. */
+  defaultModelTold: boolean;
 }
 
 interface ActiveTurn {
@@ -524,6 +533,29 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     clearTimeout(timer);
     return effortFor(catalog.find((m) => m.id === ctx.model), ctx.effort);
   };
+  /**
+   * Fills `s.defaultModel`, never in a turn's way: one that is late leaves this turn on Codex's own
+   * choice (later turns do not wait for it again), one that fails is read again by the next turn.
+   */
+  const settleDefaultModel = async (s: Session, cwd: string): Promise<void> => {
+    if (s.defaultModel !== undefined || s.defaultModelRead !== null) return;
+    const read = readDefaultModel(s.client, cwd)
+      .then(
+        (found) => {
+          s.defaultModel = found;
+        },
+        () => {},
+      )
+      .finally(() => {
+        s.defaultModelRead = null;
+      });
+    s.defaultModelRead = read;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, opts.catalogWaitMs ?? CATALOG_WAIT_MS);
+    });
+    await Promise.race([read, late]).finally(() => clearTimeout(timer));
+  };
   /** Counts the CLI's replacements: part of each session's key, so an older child is not reused. */
   let cliGeneration = 0;
   /** Checks without a turn (plan usage, the model list) running now. */
@@ -734,6 +766,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           disabledServers,
           restricted,
           ownServersNotice,
+          defaultModel: undefined,
+          defaultModelRead: null,
+          defaultModelTold: false,
         };
         holder = session;
         sessions.set(ctx.threadId, session);
@@ -769,7 +804,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         }
       }
       const bridged = s.bridge === null ? {} : s.bridge.config([...s.bridgedNames]);
-      const params = threadParams(ctx, bridged, key !== null, s.disabledServers);
+      // An API key brings its own provider and models: Codex's choice stands there.
+      const onDefault = ctx.model === DEFAULT_MODEL_ID && key === null;
+      if (onDefault) await settleDefaultModel(s, ctx.cwd);
+      const replaced = onDefault ? (s.defaultModel ?? null) : null;
+      const model = replaced?.model ?? ctx.model;
+      const params = threadParams({ ...ctx, model }, bridged, key !== null, s.disabledServers);
       if (s.codexThreadId === null) {
         if (ctx.resumeSessionId !== null) {
           try {
@@ -803,8 +843,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         feed.push({ type: "notice", text: s.ownServersNotice });
         s.ownServersNotice = null;
       }
-      const effort = await effortOf(s.client, ctx);
-      const mapper = new TurnMapper(codexThreadId, ctx.model, limitsHosts);
+      if (replaced !== null && !s.defaultModelTold) {
+        feed.push({ type: "notice", text: defaultModelNotice(replaced) });
+        s.defaultModelTold = true;
+      }
+      const effort = await effortOf(s.client, { ...ctx, model });
+      const mapper = new TurnMapper(codexThreadId, model, limitsHosts);
       /** The agent's reply, for the suggested next message (AFT-530). */
       let reply = "";
       const turn: ActiveTurn = {
@@ -883,7 +927,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         cwd: ctx.cwd,
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
-        ...(ctx.model === "default" ? {} : { model: ctx.model }),
+        ...(model === DEFAULT_MODEL_ID ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
       };
       // AFT-587: Codex's own built-ins run as the app-server's requests for them, never as text.

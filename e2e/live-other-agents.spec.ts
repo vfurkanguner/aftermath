@@ -20,8 +20,6 @@ const TURN_MS = 180_000;
 const LINKS = [".codex", ".gemini", "Library/Keychains"] as const;
 /** ChatGPT.app's own Codex CLI, for a Mac with no `codex` on its PATH. */
 const CHATGPT_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
-/** Codex runs its own cheapest model: the owner's `config.toml` may name one the account no longer has. */
-const MODEL = { codex: "gpt-5.6-luna", antigravity: "default" } as const;
 /**
  * Antigravity runs open only: its sandbox opens `~/.gemini` by path, and refuses to follow this
  * temp HOME's link to it (the same sandboxed turn works on a real HOME).
@@ -81,11 +79,9 @@ const replyOf = (dataDir: string, threadId: string, turnId: string): string =>
     .map((e) => String(e.body.text ?? ""))
     .join("");
 
-/** A new Ask-mode thread. Codex reads its account's models on its first connection, so a first turn on "default" fetches them. */
-async function newThread(l: Launched, projectId: string, agent: keyof typeof MODEL, title: string): Promise<string> {
-  const create = (model: string) => rpcValue<{ id: string }>(l.page, "CreateThread", { projectId, agent, model, permissionMode: "ask", title });
-  if (agent === "codex") await turn(l, (await create("default")).id, "Reply with exactly: ready");
-  const { id } = await create(MODEL[agent]);
+/** A new Ask-mode thread on "Default": what a first chat runs, also when Codex's config.toml names a model the account lacks. */
+async function newThread(l: Launched, projectId: string, agent: "codex" | "antigravity", title: string): Promise<string> {
+  const { id } = await rpcValue<{ id: string }>(l.page, "CreateThread", { projectId, agent, model: "default", permissionMode: "ask", title });
   await open(l, id);
   return id;
 }
