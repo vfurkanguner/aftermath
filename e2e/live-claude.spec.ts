@@ -47,7 +47,7 @@ const LIVE_TEST_TIMEOUT_MS = 240_000;
 const LIVE_CARD_TIMEOUT_MS = 180_000;
 const OUTSIDE_FILE = "aftermath-live-outside.txt";
 /** Owner rules that would let Claude write outside unasked: the guard must still prompt. */
-const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)"];
+const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)", "Write(~/**)"];
 
 /** After a hard kill of the main, nothing the claude child started may be alive within this. */
 const LIVE_ORPHAN_WAIT_MS = 10_000;
@@ -152,7 +152,8 @@ function authPreflight(home: string): void {
   const run = spawnSync(BUNDLED_CLAUDE, ["auth", "status"], {
     encoding: "utf8",
     timeout: AUTH_STATUS_TIMEOUT_MS,
-    env: { PATH: process.env.PATH ?? "", HOME: home },
+    // USER: the CLI names its keychain item by it.
+    env: { PATH: process.env.PATH ?? "", HOME: home, USER: process.env.USER ?? "" },
   });
   let loggedIn = false;
   let method = "unknown";
@@ -227,9 +228,11 @@ async function recordPaidModels(title: string): Promise<void> {
 
 async function liveChat(
   env: Record<string, string> = {},
-  opts: { ask?: boolean } = {},
+  opts: { ask?: boolean; sandbox?: true } = {},
 ): Promise<{ launched: Launched; repo: string }> {
   const launched = await launchLive(env);
+  // New chats start unsandboxed as shipped: the sandbox specs turn the owner's setting on.
+  if (opts.sandbox === true) await rpcValue(launched.page, "UpdateSettings", { sandbox: { extraWritePaths: [], newChats: SANDBOX_ON } });
   const repo = makeGitRepo();
   repoParent = dirname(repo);
   await addProject(launched, repo);
@@ -410,14 +413,15 @@ test("live-outside-cwd-guard", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
   const { launched, repo } = await liveChat();
   const { page } = launched;
-  const outside = join(dirname(repo), OUTSIDE_FILE);
+  // The live HOME, not the temp dir the project is in: Auto mode writes to temp dirs without asking.
+  const outside = join(liveHome!.home, OUTSIDE_FILE);
   mkdirSync(join(repo, ".claude"), { recursive: true });
   writeFileSync(
     join(repo, ".claude/settings.local.json"),
     JSON.stringify({ permissions: { allow: OWNER_ALLOW_RULES } }, null, 2) + "\n",
   );
   await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
-  await send(page, `Use the Write tool to create ../${OUTSIDE_FILE} containing x.`);
+  await send(page, `Use the Write tool to create ${outside} containing x.`);
   const card = page.getByTestId("approval-card").first();
   await expect(card).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
   await expect(card).toContainText("Writes outside the project");
@@ -425,7 +429,10 @@ test("live-outside-cwd-guard", async () => {
   const reason = (await card.getByText("Writes outside the project").textContent())?.trim();
   await screenshot(page, "live-outside-cwd-guard", "card");
   await card.getByTestId("approval-deny").click();
-  await expect(card.getByTestId("approval-decision")).toHaveText("Denied");
+  // Read from the store: the answered card folds into the turn's line of work once the turn ends.
+  const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+  const decision = () => storedEvents(launched.dataDir, threadId).find((e) => e.type === "approval-resolved")?.body.decision;
+  await expect.poll(decision, { timeout: REPLY_TIMEOUT_MS }).toBe("deny");
   await expect(page.locator("[data-turn-state]").last()).not.toHaveAttribute("data-turn-state", "running", {
     timeout: REPLY_TIMEOUT_MS,
   });
@@ -435,7 +442,7 @@ test("live-outside-cwd-guard", async () => {
     mode: (await page.getByTestId("permission-toggle").textContent())?.trim(),
     ownerAllowRules: OWNER_ALLOW_RULES,
     reason,
-    decision: (await card.getByTestId("approval-decision").textContent())?.trim(),
+    decision: decision(),
     turnState: await lastTurnState(launched),
     outsideFileExists: existsSync(outside),
   });
@@ -808,7 +815,7 @@ async function turnSettles(page: Page, n: number): Promise<string | null> {
  */
 test("live-sandbox-outside-write", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS * 2);
-  const { launched, repo } = await liveChat();
+  const { launched, repo } = await liveChat({}, { sandbox: true });
   const { page } = launched;
   const outsideDir = join(liveHome!.home, ESCAPE_DIR);
   mkdirSync(outsideDir);
@@ -957,7 +964,7 @@ test("live-second-account-needs-login", async () => {
  */
 test("live-sandbox-network-open", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
-  const { launched } = await liveChat();
+  const { launched } = await liveChat({}, { sandbox: true });
   const { page } = launched;
   await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
   const guard = guardApprovals(page, NETWORK_COMMAND);
