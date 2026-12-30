@@ -1,0 +1,25 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "label_issue",
+      "input": {
+        "number": "491",
+        "labels": "bug"
+      }
+    },
+    {
+      "type": "text",
+      "text": "This one is real. A second click pays again."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "say_done",
+      "input": {
+        "words": "Sorted #491 as a bug"
+      }
+    }
+  ]
+}

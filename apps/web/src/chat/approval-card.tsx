@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from "react";
+import { botAskIcon } from "@/bots/bot-words";
 import { actorLine, ADD_REPO_TOOL, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond, useThreadMeta } from "@/data/store";
@@ -62,7 +63,7 @@ const TOOL_ICON: Readonly<Record<string, IconName>> = {
 const toolIcon = (part: ApprovalPart): IconName =>
   part.reason === "device-install"
     ? "phone"
-    : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? "mcp" : "tool"));
+    : (TOOL_ICON[part.toolName] ?? botAskIcon(part.toolName) ?? (part.toolName.startsWith("mcp__") ? "mcp" : "tool"));
 
 /**
  * One permission request. Pending, it is a card above the composer (`PendingApprovals`). Decided, it shrinks to a single quiet line in its turn. Tests read the

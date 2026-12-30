@@ -1,4 +1,5 @@
 import { AGENT_CONSULT_TOOL, CONSULT_SERVER_NAME, PEER_ASK_TOOL, approvalAccess } from "@aftermath/contracts";
+import { botAsk } from "@/bots/bot-words";
 import { baseName, isCheckCommand, mcpWords, pathsOf, stringField } from "./steps";
 
 /**
@@ -102,6 +103,8 @@ export const askWords = (part: { readonly toolName: string; readonly input: unkn
     const q = stringField(call, "question");
     return { title: question("Ask another thread"), line: q === undefined ? null : clip(q, 280), note: "Its agent can read this project. It cannot change anything.", details: "details", open: false };
   }
+  const own = botAsk(part.toolName, part.input);
+  if (own !== null) return { title: own.title, line: own.line, details: "details", open: false };
   // A tool this app has no words for: its own name, and what it is given.
   return { title: question(`Use ${part.toolName.startsWith("mcp__") ? mcpWords(part.toolName) : part.toolName}`), line: null, details: "details", open: true };
 };

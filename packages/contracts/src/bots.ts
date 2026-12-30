@@ -291,7 +291,7 @@ export const BotRpcs = RpcGroup.make(
   Rpc.make("RemoveBotMemory", { payload: { ...one, memoryId: Schema.String }, success: Bot, ...failed }),
   /** The owner's yes or no to what it would like to remember. */
   Rpc.make("AnswerBotMemory", { payload: { ...one, memoryId: Schema.String, keep: Schema.Boolean }, success: Bot, ...failed }),
-  /** The last 30 days, oldest first, every day there. */
+  /** The last 31 days, oldest first, every day there. */
   Rpc.make("ReadBotUsage", { payload: { ...one, timezone: Schema.String }, success: Schema.Array(BotUsageDay), ...failed }),
   /** The bot, its conversation and what starts it. */
   Rpc.make("DeleteBot", { payload: one, success: Schema.Void, ...failed }),

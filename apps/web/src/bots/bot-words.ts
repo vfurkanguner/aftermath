@@ -1,0 +1,167 @@
+import { type Bot, BOT_TOOLS, type BotCause, type BotItemKind, type BotStart, botTool, type EventSource, type Thread } from "@aftermath/contracts";
+import type { IconName } from "@/components/ui/icon-names";
+import type { TurnView } from "@/data/thread-view";
+import { type StepState, stringField, type ToolPart } from "@/chat/steps";
+
+/* What a bot's rows, lines and cards say. Pure. */
+
+export const NEW_BOT = "New bot";
+export const botName = (bot: Pick<Bot, "name">): string => (bot.name === "" ? NEW_BOT : bot.name);
+/** Its set-up is over: it is shared, edited, switched off. */
+export const isSetUp = (bot: Pick<Bot, "setup">): boolean => bot.setup.step === "hello" || bot.setup.step === "done";
+/** Grey: it has no name yet, or is off. */
+export const isGrey = (bot: Pick<Bot, "name" | "on" | "setup">): boolean => bot.name === "" || (isSetUp(bot) && !bot.on);
+
+const WAITS: Readonly<Record<EventSource["kind"], string>> = { issue: "Waiting for new issues", "pull-request": "Waiting for pull requests", slack: "Waiting for a message", webhook: "Waiting for a call" };
+export const waitsWords = (starts: ReadonlyArray<BotStart>): string => {
+  const event = starts.find((s) => s.event !== null)?.event;
+  return event != null ? WAITS[event.kind] : starts[0] === undefined ? "Nothing starts it" : starts[0].words;
+};
+
+export interface BotLine {
+  readonly text: string;
+  readonly state: "idle" | "working" | "needs-you";
+}
+/** Its second line in the list: what it needs, what it does, or what it did last. */
+export const botLine = (bot: Bot, status: Thread["status"] | undefined): BotLine => {
+  const needs = (text: string): BotLine => ({ text, state: "needs-you" });
+  const { step, problem } = bot.setup;
+  if (status === "awaiting-approval") return needs("Needs your answer");
+  if (step === "connect") return needs("Needs GitHub");
+  if (problem !== null && !isSetUp(bot)) return needs("Could not go on");
+  switch (step) {
+    case "reading":
+      return { text: "Reading its job", state: "working" };
+    case "trying":
+      return { text: "Trying it out", state: "working" };
+    case "name":
+      return { text: "Needs a name", state: "idle" };
+    case "look":
+      return { text: "Choosing a look", state: "idle" };
+    case "tried":
+      return { text: "Waiting for your yes", state: "idle" };
+    default:
+      break;
+  }
+  if (status === "running") return { text: "Working", state: "working" };
+  if (!bot.on) return { text: "Off", state: "idle" };
+  if (bot.starts.some((s) => s.problem !== null)) return needs("Cannot see what starts it");
+  if (bot.memory.some((m) => m.proposed)) return needs("Wants to remember something");
+  return { text: bot.last === "" ? waitsWords(bot.starts) : bot.last, state: "idle" };
+};
+
+export const START_ICON = (event: EventSource | null): IconName =>
+  event === null ? "clock" : event.kind === "issue" ? "github" : event.kind === "pull-request" ? "pullRequest" : event.kind === "slack" ? "slack" : "webhook";
+export const CAUSE_ICON: Readonly<Record<BotCause["kind"], IconName>> = {
+  issue: "github",
+  "pull-request": "pullRequest",
+  slack: "slack",
+  webhook: "webhook",
+  time: "clock",
+  try: "test",
+  backlog: "inbox",
+  work: "check",
+  bot: "agent",
+};
+/** Its starts in a row of the panel: "New issues, Mondays at 09:00". */
+const SHORT: Readonly<Record<EventSource["kind"], string>> = { issue: "New issues", "pull-request": "Pull requests", slack: "Slack", webhook: "Another app" };
+export const startsWords = (starts: ReadonlyArray<BotStart>): string => (starts.length === 0 ? "Nothing yet" : starts.map((s) => (s.event === null ? s.words : SHORT[s.event.kind])).join(", "));
+
+export const ITEM_ICON: Readonly<Record<BotItemKind, IconName>> = {
+  bug: "bug",
+  idea: "tip",
+  repeat: "copy",
+  question: "ask",
+  change: "edit",
+  ok: "check",
+  problem: "warning",
+  other: "note",
+};
+
+/** A turn that worked out the job: its first, and any that made a new plan. */
+export const isPlanTurn = (turn: Pick<TurnView, "parts" | "cause">, index: number): boolean =>
+  turn.cause === undefined && (index === 0 || turn.parts.some((p) => p.kind === "tool" && p.name === botTool(BOT_TOOLS.plan)));
+
+/**
+ * Where a turn stands in the bot's set-up, for what follows it: the plan the owner answers, the
+ * try, or the end of the conversation. A bot whose first turns are gone has none.
+ */
+export interface SetupPlace {
+  readonly plan: boolean;
+  /** The last plan before the first try: its name and look follow it. */
+  readonly met: boolean;
+  readonly firstTry: boolean;
+  readonly lastTry: boolean;
+  readonly last: boolean;
+}
+export const setupPlaceOf = (turns: ReadonlyArray<Pick<TurnView, "turnId" | "parts" | "cause">>, turnId: string): SetupPlace => {
+  const at = turns.findIndex((t) => t.turnId === turnId);
+  const firstTry = turns.findIndex((t) => t.cause?.kind === "try");
+  const plans = turns.flatMap((t, i) => (isPlanTurn(t, i) && (firstTry === -1 || i < firstTry) ? [i] : []));
+  return {
+    plan: at !== -1 && isPlanTurn(turns[at]!, at),
+    met: at !== -1 && plans.at(-1) === at,
+    firstTry: at !== -1 && at === firstTry,
+    lastTry: at !== -1 && turns.findLastIndex((t) => t.cause?.kind === "try") === at,
+    last: at === turns.length - 1,
+  };
+};
+
+const issue = (part: ToolPart): string => {
+  const number = (part.input as { readonly number?: unknown } | null)?.number;
+  return number === undefined ? "an issue" : `#${String(number)}`;
+};
+const PREFIX = botTool("");
+/** A call of one of its own tools as a step; null for any other. */
+export const botStep = (part: ToolPart, state: StepState): { readonly icon: IconName; readonly label: string; readonly detail?: string | undefined } | null => {
+  if (!part.name.startsWith(PREFIX)) return null;
+  const pick = (running: string, done: string, failed: string): string => (state === "running" ? running : state === "done" ? done : failed);
+  switch (part.name.slice(PREFIX.length)) {
+    case BOT_TOOLS.plan:
+      return { icon: "plan", label: pick("Working out the job", "Worked out the job", "Could not work out the job") };
+    case BOT_TOOLS.show:
+      return { icon: "tasks", label: pick("Making a list", "Made a list", "Could not make a list") };
+    case BOT_TOOLS.remember:
+      return { icon: "bookmark", label: pick("Asking to remember", "Asked to remember", "Could not ask to remember"), detail: stringField(part, "text") };
+    case BOT_TOOLS.done:
+      return { icon: "check", label: pick("Finishing", "Finished", "Finished") };
+    case BOT_TOOLS.listIssues:
+      return { icon: "issue", label: pick("Reading the open issues", "Read the open issues", "Could not read the issues") };
+    case BOT_TOOLS.readIssue:
+      return { icon: "issue", label: pick("Reading", "Read", "Could not read"), detail: issue(part) };
+    case BOT_TOOLS.label:
+      return { icon: "tag", label: pick("Labelling", "Labelled", "Did not label"), detail: [issue(part), stringField(part, "labels")].filter(Boolean).join(" ") };
+    case BOT_TOOLS.close:
+      return { icon: "done", label: pick("Closing", "Closed", "Did not close"), detail: issue(part) };
+    case BOT_TOOLS.comment:
+      return { icon: "chat", label: pick("Writing on", "Wrote on", "Did not write on"), detail: issue(part) };
+    case BOT_TOOLS.work:
+      return { icon: "branch", label: pick("Opening a thread", "Opened a thread", "Did not open a thread"), detail: stringField(part, "title") };
+    case BOT_TOOLS.handOver:
+      return { icon: "agent", label: pick("Handing over", "Handed over", "Could not hand over"), detail: stringField(part, "title") };
+    default:
+      return null;
+  }
+};
+
+/** What it asks before one of its own tools runs; null for any other tool. */
+export const botAsk = (toolName: string, input: unknown): { readonly title: string; readonly line: string | null } | null => {
+  if (!toolName.startsWith(PREFIX)) return null;
+  const part: ToolPart = { kind: "tool", toolCallId: "", name: toolName, input, output: null, isError: false };
+  switch (toolName.slice(PREFIX.length)) {
+    case BOT_TOOLS.label:
+      return { title: `Label ${issue(part)}?`, line: stringField(part, "labels") ?? null };
+    case BOT_TOOLS.close: {
+      const of = (input as { readonly repeat_of?: unknown } | null)?.repeat_of;
+      return { title: `Close ${issue(part)}?`, line: of === undefined ? null : `Repeat of #${String(of)}` };
+    }
+    case BOT_TOOLS.comment:
+      return { title: `Write on ${issue(part)}?`, line: stringField(part, "text") ?? null };
+    case BOT_TOOLS.work:
+      return { title: `Start on “${stringField(part, "title") ?? "this"}”?`, line: "In its own copy of the project. You merge it." };
+    default:
+      return null;
+  }
+};
+export const botAskIcon = (toolName: string): IconName | undefined =>
+  toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName.startsWith(PREFIX) ? "github" : undefined;

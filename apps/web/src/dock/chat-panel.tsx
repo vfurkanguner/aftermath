@@ -176,6 +176,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
       >
         <ChatArea
           key={threadId ?? panelId}
+          panelId={panelId}
           params={params}
           onThreadStarted={onThreadStarted}
           onThreadCreated={onThreadCreated}

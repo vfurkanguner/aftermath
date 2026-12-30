@@ -1,4 +1,5 @@
 import { ADD_REPO_TOOL, addRepoAsk } from "@aftermath/contracts";
+import { botStep } from "@/bots/bot-words";
 import type { IconName } from "@/components/ui/icon-names";
 import type { PartView } from "@/data/thread-view";
 import { isConsultTool } from "./consult";
@@ -109,6 +110,8 @@ const names = (paths: readonly string[]): string => [...new Set(paths)].map(base
 
 /** One call's row. */
 export const stepLine = (part: ToolPart, state: StepState = stepState(part)): StepWords => {
+  const own = botStep(part, state);
+  if (own !== null) return own;
   const icon = stepIcon(part.name);
   const path = stringField(part, "file_path") ?? stringField(part, "notebook_path") ?? stringField(part, "path");
   const file = path === undefined ? undefined : baseName(path);
@@ -175,6 +178,8 @@ export const plainLine = (part: ToolPart, state: StepState = stepState(part)): O
 };
 
 const plainLabel = (part: ToolPart, state: StepState): string => {
+  const its = botStep(part, state);
+  if (its !== null) return its.detail === undefined || /^#\d+$/.test(its.detail) ? [its.label, its.detail].filter(Boolean).join(" ") : its.label;
   if (part.name === "Grep" || part.name === "Glob") return pick(state, "Searching the files", "Searched the files", "Could not search the files");
   if (part.name === UNKNOWN_TOOL) return stepLine(part, state).label;
   const [, server = "", tool = ""] = part.name.startsWith("mcp__") ? part.name.split("__") : [];

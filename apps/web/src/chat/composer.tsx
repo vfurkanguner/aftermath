@@ -306,6 +306,12 @@ export const insertIntoComposer = (panelId: string, text: string, spaced = false
   pendingInsert = { panelId, texts: [...queued, { text, spaced, submit }] };
 };
 
+/** Another field that takes handed-over text for its panel (a new bot's job); returns its removal. */
+export const registerInserter = (panelId: string, insert: (text: string, spaced: boolean, submit: boolean) => void): (() => void) => {
+  inserters.set(panelId, insert);
+  return () => void (inserters.get(panelId) === insert && inserters.delete(panelId));
+};
+
 // Dictation's finished text lands at the caret like a Spotlight hand-over, spaced from the word
 // before; a dictation that is to be sent (Enter, a send phrase, a silence) is then sent as Enter does.
 setDictationSink((panelId, text, submit) => insertIntoComposer(panelId, text, true, submit));
@@ -343,7 +349,13 @@ export function Composer({
   className,
   blockedHint,
   suggestion = null,
+  placeholder,
+  onWords,
 }: {
+  /** In place of "Message Claude". */
+  placeholder?: string | undefined;
+  /** Takes the words in place of the thread (a bot being set up); false puts them back. */
+  onWords?: ((words: string) => Promise<boolean>) | undefined;
   /**
    * AFT-530: the suggested next message, shown as ghost text while the input is empty (`id`: its
    * turn, so a dismissed one stays dismissed). Tab or → fills it in; Esc dismisses; never sent.
@@ -976,6 +988,11 @@ export function Composer({
       return;
     }
     const body = book.expand(text).trim();
+    if (onWords !== undefined && body !== "") {
+      setText("");
+      if (!(await onWords(body))) restore(body);
+      return;
+    }
     // A running turn no longer blocks: the message is queued instead (below).
     if ((body === "" && tray.readyIds.length === 0 && along === 0) || tray.blocking || noProject) return;
     // A text file that will be inlined and looks like it holds a secret: the first send only warns,
@@ -1576,7 +1593,7 @@ export function Composer({
               // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
               className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11", live !== null && "text-transparent caret-transparent")}
               style={{ anchorName: inputAnchor } as CSSProperties}
-              placeholder={ghost !== null ? "" : picks.length > 0 ? "What should change?" : lineComments.length > 0 ? "Add a message, or just send" : `Message ${answers?.label ?? "Claude"}`}
+              placeholder={ghost !== null ? "" : picks.length > 0 ? "What should change?" : lineComments.length > 0 ? "Add a message, or just send" : (placeholder ?? `Message ${answers?.label ?? "Claude"}`)}
               // AFT-530: the ghost text is a description, never the field's value or name.
               aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
               value={shown}

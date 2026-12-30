@@ -10,7 +10,7 @@ import { taskWords } from "../scheduled/scheduler.js";
 /** How many lines of what it did are kept. */
 const LOG_MAX = 200;
 const DAY_MS = 86_400_000;
-export const USAGE_DAYS = 30;
+export const USAGE_DAYS = 31;
 
 export const NEW_SETUP: BotSetup = { step: "reading", wishes: [], tried: null, backlog: 0, problem: null };
 const setupOf = Schema.decodeUnknownOption(BotSetup);
@@ -188,7 +188,7 @@ export const whole = ({ timezone: _timezone, ...row }: BotRow) =>
     return { ...row, starts: starts.map(toStart), memory: remembered, last: last?.line ?? "", lastAt: last?.at ?? row.createdAt } satisfies Bot;
   });
 
-/** Its turns of the last 30 days, a day at a time in the owner's time zone, days without any too. */
+/** Its turns of the last 31 days, a day at a time in the owner's time zone, days without any too. */
 export const usage = (threadId: string, timezone: string, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

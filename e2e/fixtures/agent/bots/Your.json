@@ -1,0 +1,32 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "README.md"
+      },
+      "output": "# fixture"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "show_items",
+      "input": {
+        "items": "[{\"title\": \"Crash on an empty cart\", \"kind\": \"bug\", \"number\": 482, \"level\": \"High\", \"note\": \"Bug\"}, {\"title\": \"Dark mode on the receipt\", \"kind\": \"idea\", \"number\": 483, \"note\": \"Idea\"}, {\"title\": \"Cart crashes when empty\", \"kind\": \"repeat\", \"number\": 484, \"note\": \"Repeat of #482\"}]"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Two are real and one is a repeat."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "say_done",
+      "input": {
+        "words": "Sorted 3 issues"
+      }
+    }
+  ]
+}

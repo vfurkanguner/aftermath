@@ -65,6 +65,9 @@ import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
 import { LastTurnPulls } from "@/repos/thread-pulls";
+import { BotAfterTurn, BotPlanTurn } from "@/bots/bot-setup";
+import { BotCauseLine, BotShown, useSetupPlace } from "@/bots/bot-turn";
+import { useBotOf } from "@/bots/bots-store";
 import { MessageActions, TurnFoot, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
 import { useAfterEdit, useEdit } from "./turn-editing";
@@ -580,6 +583,8 @@ interface TurnProps {
 function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false, knownCommands }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
+  const bot = useBotOf(threadId);
+  const place = useSetupPlace(bot, threadId, turn.turnId);
   const agent = useTurnAgent(threadId, turn);
   const edit = useEdit(threadId, turn.turnId);
   const afterEdit = useAfterEdit(threadId, turn.turnId);
@@ -801,11 +806,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   );
   /** What a running turn did, outside its tasks: behind its live line. Filled as the body is drawn. */
   const liveSteps: PartSegment[] = [];
-  const body = renderBody();
+  const body = bot !== undefined && place.plan ? null : renderBody();
+  const planning = bot !== undefined && place.plan;
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
       {turn.switched === undefined ? null : <AgentSwitchedLine threadId={threadId} switched={turn.switched} />}
-      <div className="group/user flex flex-col items-end gap-1">
+      {turn.cause === undefined ? null : turn.cause.kind !== "try" ? <BotCauseLine cause={turn.cause} at={turn.startedAt} /> : null}
+      <div className={cn("group/user flex flex-col items-end gap-1", turn.cause !== undefined && "hidden")}>
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {edit === null ? null : <MessageEditor threadId={threadId} edit={edit} attachments={turn.userAttachments.length} />}
       {note === null || edit !== null ? null : (
@@ -878,7 +885,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             <TurnAgentContext.Provider value={agent}>
               <ArrivalsContext.Provider value={arrived}>{body}</ArrivalsContext.Provider>
             </TurnAgentContext.Provider>
-            {running && !onTask ? (
+            {planning ? <BotPlanTurn bot={bot} turn={turn} last={place.last} /> : null}
+            {bot === undefined || planning ? null : <BotShown bot={bot} turn={turn} last={place.last} />}
+            {running && !onTask && !planning ? (
               <TurnRunning
                 turnId={turn.turnId}
                 agent={agent}
@@ -900,7 +909,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       </ReaderJumpContext.Provider>
       </SourceNumbersContext.Provider>
       {/* A turn cut short ends in its card, with the ways on; its actions show only where they carry its usage. */}
-      {running || (turn.usage === null && (copyText === "" || (marker !== null && marker.kind !== "stopped"))) ? null : (
+      {bot === undefined ? null : <BotAfterTurn bot={bot} turn={turn} place={place} />}
+      {running || bot !== undefined || (turn.usage === null && (copyText === "" || (marker !== null && marker.kind !== "stopped"))) ? null : (
         <MessageActions threadId={threadId} turn={turn} copyText={copyText}>
           <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
         </MessageActions>

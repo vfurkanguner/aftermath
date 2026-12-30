@@ -1,0 +1,59 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "read_issue",
+      "input": {
+        "number": "491"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "label_issue",
+      "input": {
+        "number": "491",
+        "labels": "bug"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "show_items",
+      "input": {
+        "items": "[{\"title\": \"Paid twice for one order\", \"kind\": \"bug\", \"number\": 491, \"level\": \"High\", \"note\": \"Bug\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "remember",
+      "input": {
+        "text": "Payment bugs come first."
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "hand_over",
+      "input": {
+        "to": "Sherlock",
+        "title": "Paid twice, for the notes",
+        "task": "Mention #491 in the notes."
+      }
+    },
+    {
+      "type": "text",
+      "text": "This one is real. A second click pays again."
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "say_done",
+      "input": {
+        "words": "Sorted #491 as a bug"
+      }
+    }
+  ]
+}

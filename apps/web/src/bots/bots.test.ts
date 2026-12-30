@@ -1,0 +1,73 @@
+import type { Bot, BotUsageDay } from "@aftermath/contracts";
+import { BOT_ASKS_DEFAULT, BOT_HUES, BOT_SHAPES, BOT_TOOLS, botTool } from "@aftermath/contracts";
+import { describe, expect, it } from "vite-plus/test";
+import type { PartView } from "@/data/thread-view";
+import { BOT_FIGURES, HUE_NAMES } from "./bot-figures";
+import { anotherLook } from "./bot-look";
+import { botAsk, botLine, isGrey, setupPlaceOf } from "./bot-words";
+import { calendarOf, levelOf } from "./usage-calendar";
+
+const bot = (over: Partial<Bot> = {}, step: Bot["setup"]["step"] = "done"): Bot => ({
+  id: "b", projectId: "p", threadId: "t", name: "Otto", role: "Bug triage", look: { shape: "bowls", hue: 162 }, job: "", personality: "", asks: BOT_ASKS_DEFAULT, on: true,
+  setup: { step, wishes: [], tried: null, backlog: 0, problem: null }, starts: [], memory: [], last: "Sorted 3 issues", lastAt: 0, createdAt: 0, ...over,
+});
+
+describe("its line in the list", () => {
+  it("says what it needs before what it did, and off before what it would remember", () => {
+    const memory = [{ id: "m", text: "x", who: "Otto", at: 0, proposed: true, replaces: [] }];
+    expect(botLine(bot(), "idle")).toEqual({ text: "Sorted 3 issues", state: "idle" });
+    expect(botLine(bot(), "running").state).toBe("working");
+    expect(botLine(bot({ memory }), "awaiting-approval").text).toBe("Needs your answer");
+    expect(botLine(bot({ memory }), "idle").state).toBe("needs-you");
+    expect(botLine(bot({ memory, on: false }), "idle").text).toBe("Off");
+    expect(botLine(bot({}, "connect"), "idle").text).toBe("Needs GitHub");
+  });
+  it("is grey without a name or when off, but not while it is set up", () => {
+    expect([isGrey(bot({ name: "" })), isGrey(bot({ on: false })), isGrey(bot({ on: false }, "look"))]).toEqual([true, true, false]);
+  });
+});
+
+describe("where a turn stands in the set-up", () => {
+  const plan: PartView = { kind: "tool", toolCallId: "c", name: botTool(BOT_TOOLS.plan), input: {}, output: "", isError: false };
+  const turns = [
+    { turnId: "a", parts: [plan] },
+    { turnId: "b", parts: [plan] },
+    { turnId: "c", parts: [], cause: { kind: "try", title: "" } as const },
+    { turnId: "d", parts: [plan] },
+    { turnId: "e", parts: [], cause: { kind: "try", title: "" } as const },
+    { turnId: "f", parts: [] },
+  ];
+  it("asks the name after the last plan before the first try, and the start after the last try", () => {
+    const at = (id: string) => setupPlaceOf(turns, id);
+    expect(turns.filter((t) => at(t.turnId).met).map((t) => t.turnId)).toEqual(["b"]);
+    expect(turns.filter((t) => at(t.turnId).lastTry).map((t) => t.turnId)).toEqual(["e"]);
+    expect(turns.filter((t) => at(t.turnId).plan).map((t) => t.turnId)).toEqual(["a", "b", "d"]);
+    expect(at("gone")).toEqual({ plan: false, met: false, firstTry: false, lastTry: false, last: false });
+  });
+});
+
+describe("the month", () => {
+  const days = (last: string, n: number): BotUsageDay[] => Array.from({ length: n }, (_, i) => ({ day: new Date(Date.parse(`${last}T12:00:00Z`) - (n - 1 - i) * 86_400_000).toISOString().slice(0, 10), runs: 1, tokens: 10, costUsd: null }));
+  it("counts only this month, all of it on its last day", () => {
+    const m = calendarOf(days("2026-12-31", 31));
+    expect([m.runs, m.tokens, m.cells.length, m.before]).toEqual([31, 310, 31, 1]);
+    const f = calendarOf(days("2027-02-03", 31));
+    expect([f.runs, f.cells.length, f.before, f.cells[3]!.later, f.cells[2]!.later]).toEqual([3, 28, 0, true, false]);
+  });
+  it("shades from none to the busiest", () => {
+    expect([levelOf(0, 0), levelOf(0, 9), levelOf(1, 100), levelOf(100, 100)]).toEqual([0, 0, 1, 4]);
+  });
+});
+
+it("draws every figure, names every colour, and another look differs in both", () => {
+  for (const s of BOT_SHAPES) expect(BOT_FIGURES[s].length).toBeGreaterThan(0);
+  for (const h of BOT_HUES) expect(HUE_NAMES[h]).toBeTruthy();
+  const next = anotherLook({ shape: "bowls", hue: 162 });
+  expect(next.shape).not.toBe("bowls");
+  expect(next.hue).not.toBe(162);
+});
+
+it("asks in words only for its own tools", () => {
+  expect(botAsk(botTool(BOT_TOOLS.close), { number: 483, repeat_of: 482 })).toEqual({ title: "Close #483?", line: "Repeat of #482" });
+  expect(botAsk("Bash", {})).toBeNull();
+});

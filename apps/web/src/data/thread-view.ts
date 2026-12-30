@@ -1,5 +1,5 @@
 import { UNPROMPTED_TURN_NOTICE } from "@aftermath/contracts";
-import type { Actor, AgentId, ApprovalRequest, EndedJob, InterruptReason, PeerAsked, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, AgentId, ApprovalRequest, BotCause, EndedJob, InterruptReason, PeerAsked, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -78,6 +78,8 @@ export interface TurnView {
   userActor: Actor | null;
   /** Attachments of the user message; `mime` is the stored (sniffed) type as a plain string. */
   userAttachments: StoredAttachmentRef[];
+  /** What started a bot's turn, in place of a message; absent when somebody wrote. */
+  cause?: BotCause;
   state: TurnState;
   error: string | null;
   /** Phase 9: why the turn failed, when the server said (account and sandbox failures). */
@@ -359,6 +361,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         turn.userText = body.text;
         turn.userActor = e.actor ?? null;
         turn.userAttachments = [...(body.attachments ?? [])];
+        if (body.cause !== undefined) turn.cause = body.cause;
         break;
       case "turn-started":
         setStart(turn, e);

@@ -15,6 +15,13 @@ import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
 import { focusComposerIn } from "@/dock/dock-store";
 import { HomeScreen } from "@/shell/home-screen";
+import { BotHeader } from "@/bots/bot-header";
+import { BotRemember } from "@/bots/bot-remember";
+import { botComposer } from "@/bots/bot-setup";
+import { isSetUp } from "@/bots/bot-words";
+import { useBotOf } from "@/bots/bots-store";
+import { NewBot } from "@/bots/new-bot";
+import { setDraftProject } from "@/dock/dock-store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
@@ -30,9 +37,11 @@ const FIND_SCOPE = '[data-testid="chat-panel"], [data-testid="side-thread"]';
 
 const SIDE_INPUT = '[data-testid="side-thread-input"]';
 
+const EditBot = lazyComponent(() => import("@/bots/edit-bot").then((m) => m.EditBot));
 const ChatDetails = lazyComponent(() => import("./chat-details").then((m) => m.ChatDetails));
 
 export function ChatArea({
+  panelId,
   params,
   onThreadStarted,
   onThreadCreated,
@@ -41,6 +50,7 @@ export function ChatArea({
   composerHidden = false,
   onComposerHidden,
 }: {
+  panelId: string;
   /** A chat panel's params: a draft or a thread. */
   params: Extract<DockPanelParams, { kind: "draft" | "thread" }>;
   onThreadStarted: (threadId: string) => void;
@@ -100,6 +110,9 @@ export function ChatArea({
   };
 
   const cancelStart = useCancelStart(thread);
+  const bot = useBotOf(threadId);
+  const [editing, setEditing] = useState(false);
+  const edits = editing && bot !== undefined && isSetUp(bot);
 
   /** Esc stops the running turn (or a start still on its way), unless something in the panel (a menu, a field's own Esc) took the key. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -113,20 +126,24 @@ export function ChatArea({
     else void (there ? stopThere(threadId) : interrupt(threadId));
   };
 
+  if (params.kind === "draft" && params.bot === true) {
+    return <NewBot panelId={panelId} projectId={general ? null : projectId} onProject={(id) => setDraftProject(panelId, id)} onCreated={onThreadCreated} />;
+  }
   return (
     // Focusable by click only, so Esc reaches the thread the owner last touched.
     <div tabIndex={-1} onKeyDown={onKeyDown} className="relative flex min-h-0 flex-1 flex-col items-center outline-none">
-      <div className="w-full">
-        <ChatHeader
+      <div className={cn("w-full", edits && "@3xl/panel:pr-85")}>
+        {bot !== undefined ? <BotHeader bot={bot} editing={edits} onEdit={() => setEditing((on) => !on)} /> : <ChatHeader
           projectId={general ? null : projectId}
           threadId={threadId}
           running={running}
           projectName={general ? "" : (project?.name ?? "")}
           review={general ? null : review}
           details={threadId === null ? null : details}
-        />
+        />}
       </div>
-      {threadId !== null && detailsOpen ? <ChatDetails threadId={threadId} onClose={closeDetails} /> : null}
+      {edits ? <EditBot key={bot.id} bot={bot} onClose={() => setEditing(false)} /> : null}
+      {threadId !== null && bot === undefined && detailsOpen ? <ChatDetails threadId={threadId} onClose={closeDetails} /> : null}
       {threadId === null ? (
         // A new chat, before its first message: Home's screen, its composer preset to this project
         // (the chip and the Worktree toggle write the panel's params). The first send turns the panel
@@ -149,7 +166,7 @@ export function ChatArea({
         // The details panel sits over the right edge: the conversation and its composer make room
         // for it when the panel is wide enough, instead of running under it (its send button stays
         // in reach); a narrow panel keeps the overlay.
-        <div className={cn("flex min-h-0 w-full flex-1 flex-col items-center", detailsOpen && "@3xl/panel:pr-80")}>
+        <div className={cn("flex min-h-0 w-full flex-1 flex-col items-center", edits ? "@3xl/panel:pr-85" : detailsOpen && bot === undefined && "@3xl/panel:pr-80")}>
           <ThreadConversation
             threadId={threadId}
             visible={visible}
@@ -163,14 +180,16 @@ export function ChatArea({
             composer={(there) => (
               <ThreadComposer
                 threadId={threadId}
-                suggestNext={suggestNext && there === null}
+                suggestNext={suggestNext && there === null && bot === undefined}
+                {...(bot === undefined ? {} : botComposer(bot))}
                 agents={agents}
                 fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
                 above={
                   there !== null ? undefined : (
                     <>
                       <ThreadReturn threadId={threadId} />
-                      <PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />
+                      <PendingApprovals threadId={threadId} agentLabel={bot !== undefined && bot.name !== "" ? bot.name : (agents.find((a) => a.id === agentId)?.label ?? "The agent")} />
+                      {bot === undefined ? null : <BotRemember key={bot.memory.find((m) => m.proposed)?.id ?? ""} bot={bot} />}
                     </>
                   )
                 }

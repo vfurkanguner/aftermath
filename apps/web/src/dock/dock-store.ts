@@ -665,6 +665,7 @@ export const openDraft = (
     if (
       active !== undefined &&
       p?.kind === "draft" &&
+      p.bot !== true &&
       p.projectId === projectId &&
       (p.worktree === true) === worktree
     ) {
@@ -707,6 +708,18 @@ export const openDraft = (
   );
   if (opts?.focusComposer) requestFocus(id);
   return id;
+};
+
+/** A new bot's screen: the one there is, or a tab of its own. */
+export const openNewBot = (projectId: string | null): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const open = api.panels.find((p) => {
+    const params = panelParams(p);
+    return params?.kind === "draft" && params.bot === true;
+  });
+  if (open !== undefined) open.api.setActive();
+  else addChatPanel(api, { kind: "draft", projectId, bot: true });
 };
 
 /**
@@ -834,7 +847,7 @@ export const convertDraft = (panelId: string, threadId: string, createdProjectId
   const next: DockPanelParams = { kind: "thread", projectId: resolvedProjectId, threadId };
   moveDraftChat(panelId, threadId);
   // dockview merges params: a draft's `worktree` key is dropped explicitly (`undefined` deletes).
-  panel.api.updateParameters({ ...next, worktree: undefined });
+  panel.api.updateParameters({ ...next, worktree: undefined, bot: undefined });
   refresh();
 };
 

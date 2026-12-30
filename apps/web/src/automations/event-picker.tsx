@@ -130,7 +130,7 @@ const SignIn = ({ icon }: { readonly icon: IconName }) => (
   </First>
 );
 
-function SlackRows({ draft, sources, saved, connecting, onConnecting, onChange }: Rows & { readonly connecting: boolean; readonly onConnecting: () => void }) {
+function SlackRows({ draft, sources, saved, bot, connecting, onConnecting, onChange }: Rows & { readonly connecting: boolean; readonly onConnecting: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const channels = channelsOf(sources, saved);
   const connect = async () => {
@@ -182,7 +182,7 @@ function SlackRows({ draft, sources, saved, connecting, onConnecting, onChange }
       </Line>
       <Choice label="When" testId="event-slack-when" value={draft.every ? "every" : "mention"} options={[["mention", "Someone mentions @Aftermath"], ["every", "Any new message"]]} onChange={(v) => onChange({ every: v === "every" })} />
       <Choice label="Who can start it" testId="event-who" value={draft.who.slack} options={[["everyone", name === undefined ? "Everyone there" : `Everyone in #${name}`], ["me", "Only me"]]} onChange={(slack) => onChange({ who: { ...draft.who, slack } })} />
-      {draft.who.slack === "me" ? null : <AskFirst draft={draft} onChange={onChange} />}
+      {bot === true || draft.who.slack === "me" ? null : <AskFirst draft={draft} onChange={onChange} />}
     </SectionGroup>
   );
 }
@@ -192,6 +192,8 @@ interface Rows {
   readonly sources: EventSources | null;
   readonly saved: EventSource | undefined;
   readonly onChange: (change: Partial<EventDraft>) => void;
+  /** A bot's start: it only looks and tells, so nothing is asked before it starts. */
+  readonly bot?: boolean | undefined;
 }
 
 const AskFirst = ({ draft, onChange }: Pick<Rows, "draft" | "onChange">) => (
@@ -203,7 +205,7 @@ const PULL_REQUEST_WHO: ReadonlyArray<readonly [EventWho, string]> = [["me", "My
 const WHEN: ReadonlyArray<readonly [PullRequestWhen, string]> = [["check-fails", "A check fails"], ["opened", "It opens"], ["changes-requested", "Changes are requested"]];
 const ANY_LABEL = "__any";
 
-function RepoRows({ kind, draft, sources, saved, onChange }: Rows & { readonly kind: "issue" | "pull-request" }) {
+function RepoRows({ kind, draft, sources, saved, bot, onChange }: Rows & { readonly kind: "issue" | "pull-request" }) {
   const repo = repoOf(sources, saved);
   if (repo === null) {
     if (sources === null) return <Loading />;
@@ -265,7 +267,7 @@ function RepoRows({ kind, draft, sources, saved, onChange }: Rows & { readonly k
         onChange={(v) => onChange({ who: { ...draft.who, [kind]: v } })}
       />
       {kind === "issue" ? null : <Toggle label="Skip drafts" testId="event-skip-drafts" on={draft.skipDrafts} onChange={(skipDrafts) => onChange({ skipDrafts })} />}
-      {who === "me" ? null : <AskFirst draft={draft} onChange={onChange} />}
+      {bot === true || who === "me" ? null : <AskFirst draft={draft} onChange={onChange} />}
     </SectionGroup>
   );
 }
@@ -371,7 +373,7 @@ function WebhookRows({ draft, sources, saved, error, onChange }: Rows & { readon
 
 const PLACE: Readonly<Record<EventKind, string>> = { slack: "Slack", issue: "New issue", "pull-request": "Pull request", webhook: "Webhook" };
 
-export function EventPicker({ draft, sources, saved, connecting, onConnecting, onChange }: Rows & { readonly connecting: boolean; readonly onConnecting: () => void }) {
+export function EventPicker({ draft, sources, saved, bot, connecting, onConnecting, onChange }: Rows & { readonly connecting: boolean; readonly onConnecting: () => void }) {
   // A saved one says what it is in one line until the owner changes it.
   const [changing, setChanging] = useState(saved === undefined);
   const [error, setError] = useState<string | null>(null);
@@ -390,10 +392,14 @@ export function EventPicker({ draft, sources, saved, connecting, onConnecting, o
     onChange({ kind });
     if (kind === "webhook" && draft.webhook === null) void makeWebhook();
   };
-  const rows = { draft, sources, saved, onChange };
+  const rows = { draft, sources, saved, bot, onChange };
+  // A bot's kind was chosen in its panel's list.
+  useEffect(() => {
+    if (bot === true && draft.kind === "webhook" && draft.webhook === null) void makeWebhook();
+  }, [bot, draft.kind, draft.webhook, makeWebhook]);
   return (
     <div className="flex flex-col gap-2">
-      {changing ? (
+      {bot === true ? null : changing ? (
         <div role="radiogroup" aria-label="What starts it" className="grid grid-cols-4 gap-2">
           {TILES.map((t) => {
             const on = draft.kind === t.kind;

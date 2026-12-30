@@ -1,0 +1,10 @@
+@keyframes bot-turn {
+  0%, 10% { transform: rotate(0deg); }
+  40%, 60% { transform: rotate(90deg); }
+  90%, 100% { transform: rotate(180deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bot-turn { animation: bot-turn 3.6s cubic-bezier(0.65, 0, 0.2, 1) infinite; }
+}
+.bot-needs { color: #ffcb3d; }
+:root[data-theme="daylight"] .bot-needs { color: var(--status-waiting-fg); }

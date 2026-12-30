@@ -23,6 +23,7 @@ import { openScm } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { addLocalProject } from "./add-local-project";
 import { accordionOpen, setProjectAccordion, useProjectAccordions } from "./project-accordions";
+import { HEAD_BUTTON, ListSwitch } from "./list-switch";
 import { ProjectContextMenu } from "./project-git-line";
 import { sidebarGitView } from "./project-git-words";
 import { activityLamp, activityOf, activityText, agentName } from "./sidebar-details";
@@ -68,11 +69,6 @@ interface TreeContext {
   readonly activeThreadId: string | null | undefined;
   readonly openThreadIds: ReadonlySet<string>;
 }
-
-const HEAD_BUTTON = cn(
-  "relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-s3-fill hover:text-text data-[state=open]:bg-s3-fill data-[state=open]:text-text",
-  ROW_FOCUS,
-);
 
 /** A menu row that opens a list of choices to tick: Status, Project, Agent. */
 function FilterSub<T extends string>({
@@ -460,12 +456,7 @@ export function ThreadsSection({
       className={cn("flex shrink-0 grow flex-col gap-0.5 rounded-lg", over && DROP_OVER)}
     >
       <div data-testid="sidebar-threads-header" data-move="threads-header" className="flex h-7 shrink-0 items-center gap-0.5 pr-0.5 pl-2.5">
-        <h2 className="flex min-w-0 flex-1 items-center gap-2.5 text-ui-sm font-normal text-s3-muted">
-          <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center">
-            <Icon name="chatCircle" size="sm" />
-          </span>
-          Threads
-        </h2>
+        <ListSwitch />
         <Tooltip>
           <TooltipTrigger asChild>
             <button

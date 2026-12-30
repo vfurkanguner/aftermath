@@ -55,6 +55,8 @@ import { addLocalProject } from "./add-local-project";
 import { useMoveMotion } from "./sidebar-move-motion";
 import { useThreadDrag } from "./sidebar-pin-drag";
 
+import { BotsSection } from "@/bots/bot-list";
+import { useSidebarList } from "./list-switch";
 import { ThreadsSection } from "./sidebar-threads";
 import { DROP_OVER, moveAcrossRows, ROW_FOCUS, ThreadTree, usePinDrop } from "./sidebar-rows";
 import { clearFilters, setThreadsView, useThreadsView } from "./sidebar-view";
@@ -287,7 +289,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const runningCount = runningChats(chatSources).length;
   // Pinned threads (with their card threads) get their own list above Threads.
   const { pinned, recent } = useMemo(() => {
-    const split = splitPinned(recentChats(chatSources));
+    // A bot's conversation is in the other list.
+    const split = splitPinned(recentChats(chatSources).filter((t) => t.bot === undefined));
     return { pinned: buildSidebarTree(split.pinned), recent: buildSidebarTree(split.recent, showArchived) };
   }, [chatSources, showArchived]);
   const sourceProjects = useMemo(() => chatSources.map(({ project }) => project), [chatSources]);
@@ -317,6 +320,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   };
   const hasAnyChats = pinned.length > 0 || recent.length > 0;
   const dragging = useThreadDrag();
+  const shownList = useSidebarList();
+  const botProjects = useMemo(() => new Set(projects.map(({ project }) => project.id)), [projects]);
   const lists = useRef<HTMLDivElement>(null);
   useMoveMotion(lists);
   return (
@@ -464,6 +469,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             ) : (
               <PinnedSection nodes={pinned} projectNames={projectNames} activeThreadId={dock.activeThreadId} openThreadIds={dock.openThreadIds} />
             )}
+            {shownList === "bots" ? (
+              <BotsSection projectIds={botProjects} projectId={current?.project.id ?? null} activeThreadId={dock.activeThreadId} />
+            ) : (
             <ThreadsSection
               nodes={recent}
               pinned={pinned}
@@ -474,6 +482,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               activeThreadId={dock.activeThreadId}
               openThreadIds={dock.openThreadIds}
             />
+            )}
           </>
         )}
       </div>

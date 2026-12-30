@@ -13,6 +13,7 @@ export type IconWeightName = (typeof ICON_WEIGHTS)[number];
 export const FILL_GLYPHS: ReadonlySet<string> = new Set([
   "AppleLogo",
   "BookmarkSimple",
+  "Bug",
   "CheckCircle",
   "Circle",
   "Folder",

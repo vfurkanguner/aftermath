@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "plan_job",
+      "input": {
+        "role": "Release notes",
+        "personality": "Writes for users.",
+        "at_time": "Fridays at 16:00"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Got it. This is how I will work."
+    }
+  ]
+}

@@ -39,6 +39,8 @@ export const DockPanelParams = Schema.Union([
     kind: Schema.Literal("draft"),
     projectId: Schema.NullOr(Schema.String),
     worktree: Schema.optionalKey(Schema.Boolean),
+    /** A new bot before it has its job. */
+    bot: Schema.optionalKey(Schema.Boolean),
     composerHidden: Schema.optionalKey(Schema.Boolean),
     pinned,
   }),
