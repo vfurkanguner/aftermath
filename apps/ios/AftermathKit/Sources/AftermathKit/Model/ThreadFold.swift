@@ -459,12 +459,13 @@ public extension TurnView {
     /// Whether an approval still waits for an answer here.
     private func waits(_ a: ApprovalPart) -> Bool { a.decision == nil && (state == .running || a.app) }
 
-    /// The turn as it is drawn. While it runs, work folds between the words around it. Once it ended,
-    /// all of it folds into one ("Worked for 1m 12s") over the last words.
+    /// The turn as it is drawn. While it runs, all its work is one line under its words. Once it ended,
+    /// that line ("Worked for 1m 12s") is over the last of them.
     var blocks: [TurnBlock] {
         var out: [TurnBlock] = []
+        var live: [TurnStep] = []
         func add(_ step: TurnStep) {
-            if case let .steps(id, steps)? = out.last { out[out.count - 1] = .steps(id: id, steps + [step]) } else { out.append(.steps(id: step.id, [step])) }
+            if state == .running { live.append(step) } else if case let .steps(id, steps)? = out.last { out[out.count - 1] = .steps(id: id, steps + [step]) } else { out.append(.steps(id: step.id, [step])) }
         }
         for segment in segmentParts(parts) {
             switch segment {
@@ -482,7 +483,7 @@ public extension TurnView {
                 }
             }
         }
-        guard state != .running else { return out }
+        guard state != .running else { return out + [.steps(id: -2, live)] }
         let hasWork = out.contains { if case .steps = $0 { true } else { false } }
         guard hasWork, let last = out.lastIndex(where: { if case .text = $0 { true } else { false } }) else { return out }
         // The answer: the last words, with those right before them.
@@ -499,6 +500,12 @@ public extension TurnView {
         }
         // Notices from before the work stay first.
         return [.steps(id: -1, steps)] + kept
+    }
+
+    /// The block whose words are still being written.
+    var writing: Int? {
+        guard state == .running, case let .part(.text(_, _, _), index)? = segmentParts(parts).last else { return nil }
+        return index
     }
 
     private static func step(_ segment: PartSegment) -> TurnStep? {

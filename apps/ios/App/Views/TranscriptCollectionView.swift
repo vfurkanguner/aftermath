@@ -540,11 +540,11 @@ extension TranscriptCollectionView {
                         )
                     case .rule:
                         return AnyView(Hairline())
-                    case let .workFold(steps, worked, live, turnRunning):
+                    case let .workFold(turn, steps):
                         let binding = foldBinding(id)
                         return AnyView(
-                            WorkFold(steps: steps, worked: worked, live: live, externalOpen: binding)
-                                .environment(\.turnRunning, turnRunning)
+                            WorkFold(turn: turn, steps: steps, externalOpen: binding)
+                                .environment(\.turnRunning, turn.state == .running)
                         )
                     case let .approval(approval, turnRunning):
                         return AnyView(

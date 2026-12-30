@@ -103,6 +103,8 @@ public enum Theme {
         public static let md: CGFloat = 12
         /// An inset grouped list.
         public static let lg: CGFloat = 16
+        /// The box a turn's work opens to.
+        public static let box: CGFloat = 18
         /// A card.
         public static let xl: CGFloat = 26
         public static let all: [CGFloat] = [sm, md, lg, xl]
