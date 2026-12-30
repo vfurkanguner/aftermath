@@ -383,8 +383,8 @@ volume snapshots, so each host backs its disk up itself, with restic, into one R
 
 Set up: make a private R2 bucket and an R2 token with Object Read & Write on that bucket only. Bind the
 bucket in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "<name>" }]`; not
-there yet, since a deploy fails while the bucket does not exist). Vars: `BACKUP_BUCKET`,
-`BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id). Secrets: `BACKUP_SECRET_KEY`
+there yet, since a deploy fails while the bucket does not exist). Var: `BACKUP_BUCKET`.
+Secrets: `BACKUP_ACCOUNT_ID`, `BACKUP_PARENT_KEY_ID` (the R2 token's access key id), `BACKUP_SECRET_KEY`
 (its secret access key) and `BACKUP_PASSWORD_KEY` (`openssl rand -hex 32`; keep a copy: without it no backup
 can be read). Until all are set, hosts run without backups. Tried on a virtual machine against a stand-in
 for S3; not yet against R2 itself.
@@ -491,6 +491,10 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `CLOUD_OWN_DOMAIN` | var | Our own domain for hosts (e.g. `hosts.getaftermath.co`): each host's first name. `CLOUD_HOST_DOMAIN`'s stays its second: Caddy answers on both, the directory lists both, and the apps try them in turn. So a host is still reached when its record could not be made (a free zone holds 200 records, 1,000 when made before September 2024) or its certificate is not to be had yet (Let's Encrypt gives a domain 50 new ones a week: ask for more before many hosts are sold). The record goes before the host's address does. |
 | `CLOUD_DNS_ZONE_ID`, `CLOUD_DNS_TOKEN` | secret | That domain's zone at Cloudflare, and an API token for it: Zone > DNS > Edit, that zone only (`sh scripts/set-staging-dns-token.sh` for the test deployment). Without all three, hosts have only `CLOUD_HOST_DOMAIN`'s name; once hosts have records, keep them set, or removed hosts leave theirs behind. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
+
+**Opening the cloud on the live Worker**: put the vars above, `CLOUD_PACKAGES`, `BACKUP_BUCKET` and the
+`BACKUPS` binding in `wrangler.jsonc`, deploy, then run `sh scripts/set-live-cloud-secrets.sh`. It stops
+while one of them is missing, tries each key, and stores `HETZNER_TOKEN` last, which opens the cloud.
 
 **Tried on the real API** (2026-12-26, `src/cloud/hetzner.ts` in hel1, with a stand-in image): create 48 s,
 sleep 19 s, wake 47 s and update 74 s, with the same address after each, then removal, which left
