@@ -79,6 +79,17 @@ test("claude-chat-switched-to-codex-remembers-an-early-turn", async () => {
 
   const panel = await openThread(e, thread.id);
   const chip = panel.getByTestId("composer-controls").getByTestId("agent-picker");
+  // The agents stay under the pointer: the line on what the next agent gets does not push them up.
+  await chip.click();
+  const codex = e.page.locator('[data-testid="agent-option"][data-agent="codex"]');
+  await expect(e.page.getByTestId("model-handover")).toHaveCount(0);
+  await codex.click({ trial: true }); // Waits until the panel has stopped opening.
+  await e.page.getByTestId("model-search").hover();
+  await expect(e.page.getByTestId("model-handover")).toBeVisible();
+  const shown = await codex.boundingBox();
+  await e.page.locator('[data-testid="agent-option"][data-agent="claude"]').hover();
+  await expect(e.page.getByTestId("model-handover")).toHaveCount(0);
+  expect(await codex.boundingBox()).toEqual(shown);
   await pickFromModelMenu(e.page, chip, "codex", "Default");
   // Pending until the next message: the thread is still Claude's, the chip says what comes.
   await expect(panel.getByTestId("agent-switch-pending")).toContainText("Codex takes over with your next message", { timeout: UI_MS });

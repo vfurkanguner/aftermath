@@ -90,6 +90,9 @@ export function ModelMenu({
   const hits = searchModels(agents, query);
   const searching = query.trim() !== "";
   const shown = agents.find((a) => a.id === shownId);
+  const handsOver = !searching && shown !== undefined && handsOverFrom !== undefined && shownId !== handsOverFrom;
+  // The panel opens upwards: a line that came and went would move the agents under the pointer.
+  const lists = handsOverFrom === undefined || handsOver ? "h-61" : "h-71.5";
   const grouped = groupModels(shown?.models ?? []);
   // A stored id the agent no longer lists (an older thread's) still shows, chosen.
   const stale: AgentModel[] = shown?.id === agent && !shown.models.some((m) => m.id === model) ? [{ id: model, label: model }] : [];
@@ -214,11 +217,11 @@ export function ModelMenu({
           />
         </div>
         {searching ? (
-          <div role="listbox" aria-label="Models" className="flex h-61 min-h-0 flex-col overflow-y-auto [scrollbar-width:none] p-2">
+          <div role="listbox" aria-label="Models" className={cn("flex min-h-0 flex-col overflow-y-auto [scrollbar-width:none] p-2", lists)}>
             {hits.length === 0 ? <p className="flex h-9.5 items-center px-3 text-ui-md text-text-muted">No models match</p> : hits.map((h) => option(h.agent, h.model, "model-search-result", true))}
           </div>
         ) : (
-          <div className="flex h-61 min-h-0">
+          <div className={cn("flex min-h-0", lists)}>
             <div role="tablist" aria-orientation="vertical" aria-label="Agent" className="flex w-47.5 shrink-0 flex-col overflow-y-auto [scrollbar-width:none] border-r border-sidebar-line p-2">
               {agents.map((a) => {
                 const availability = agentAvailability(a, accounts, detected);
@@ -261,7 +264,7 @@ export function ModelMenu({
             </div>
           </div>
         )}
-        {shown === undefined || searching || handsOverFrom === undefined || shownId === handsOverFrom ? null : (
+        {!handsOver ? null : (
           <p data-testid="model-handover" className="flex h-10.5 shrink-0 items-center gap-2.5 border-t border-sidebar-line px-5 text-ui-base text-text-muted">
             <Icon name="move" size="sm" className="shrink-0" />
             <span className="truncate">{`${shown.label} gets a summary of this thread and its last messages`}</span>
