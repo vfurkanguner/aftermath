@@ -264,7 +264,7 @@ at once.
 
 ### Packages (Stripe)
 
-A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 150 hours the
+A host is sold as a month: `standard` $20 (4 agents at once), `large` $35 (8), each with 200 hours the
 host may be up, whatever number of agents work in them. On when both `STRIPE_SECRET_KEY` and
 `CLOUD_PACKAGES` are set; otherwise hosts run free and nothing below applies. `src/cloud/packages.ts` (what
 a package gives and what is left), `src/cloud/payments.ts` (buying, charging, changing),
@@ -331,7 +331,7 @@ is what that key spent, as the host reports it. Aftermath does not resell usage.
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
 `CLOUD_IDLE_MINUTES` (default for new hosts, 30), `CLOUD_PACKAGES`
 (per size: a month in US cents, its hours, agents at once, hours added at once, their cents, the most a month
-costs, `standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
+costs, `standard=2000:200:4:50:500:5500,large=3500:200:8:50:1000:10500`; unset: free; malformed: the routes that need it fail). Without a provider token the cloud routes answer
 503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
 `0002_cloud.sql`).
 

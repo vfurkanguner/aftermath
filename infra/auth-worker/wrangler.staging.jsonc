@@ -46,6 +46,6 @@
     "CLOUD_IMAGE": "ghcr.io/vfurkanguner/aftermath-host:2026.12.13",
     // The snapshot `infra/cloud-host/bake-image.sh` made with that image: bake again and change both together.
     "HETZNER_OS_IMAGE": "475807859",
-    "CLOUD_PACKAGES": "standard=2000:150:4:50:500:5500,large=3500:150:8:50:1000:10500"
+    "CLOUD_PACKAGES": "standard=2000:200:4:50:500:5500,large=3500:200:8:50:1000:10500"
   }
 }
