@@ -94,29 +94,64 @@ const workspaceOf = async (ctx: Ctx, account: string): Promise<{ row: Workspace;
 };
 const forget = (ctx: Ctx, account: string): Promise<unknown> => ctx.env.DB.prepare("DELETE FROM slack_workspaces WHERE account_id = ?").bind(account).run();
 
-/** The channels Aftermath was added to; null: no workspace, or Slack signed it out. */
-export const slackChannels = async (ctx: Ctx, account: string): Promise<{ teamId: string; workspace: string; channels: { id: string; name: string }[] } | null> => {
-  const at = await workspaceOf(ctx, account);
-  if (at === null) return null;
-  const channels: { id: string; name: string }[] = [];
+interface Listed {
+  channels: { id: string; name: string; secret: boolean }[];
+  /** False: Slack did not say all of it. */
+  whole: boolean;
+  signedOut: boolean;
+}
+const conversations = async (ctx: Ctx, token: string, params: Record<string, string>): Promise<Listed> => {
+  const channels: Listed["channels"] = [];
   let cursor = "";
   for (let n = 0; n < CHANNEL_PAGES; n++) {
-    const r = await slack(ctx, "users.conversations", { types: "public_channel,private_channel", exclude_archived: "true", limit: "200", ...(cursor === "" ? {} : { cursor }) }, at.token);
-    if (!r.ok) {
-      if (!ENDED.has(text(r.error))) break;
-      await forget(ctx, account);
-      return null;
-    }
-    for (const c of (r.channels as Record<string, unknown>[] | undefined) ?? []) channels.push({ id: text(c.id), name: text(c.name) });
+    const r = await slack(ctx, "users.conversations", { ...params, exclude_archived: "true", limit: "200", ...(cursor === "" ? {} : { cursor }) }, token);
+    if (!r.ok) return { channels, whole: false, signedOut: ENDED.has(text(r.error)) };
+    for (const c of (r.channels as Record<string, unknown>[] | undefined) ?? []) channels.push({ id: text(c.id), name: text(c.name), secret: c.is_private === true });
     cursor = text((r.response_metadata as Record<string, unknown> | undefined)?.next_cursor);
-    if (cursor === "") break;
+    if (cursor === "") return { channels, whole: true, signedOut: false };
   }
-  return { teamId: at.row.team_id, workspace: at.row.team_name, channels };
+  return { channels, whole: false, signedOut: false };
+};
+
+/**
+ * The channels Aftermath was added to, a private one only while the person who connected is in it:
+ * the app is one for the whole workspace, and somebody else may have added it there. Null: no
+ * workspace, or Slack signed it out.
+ */
+export const slackChannels = async (ctx: Ctx, account: string): Promise<{ teamId: string; workspace: string; channels: { id: string; name: string }[]; whole: boolean } | null> => {
+  const at = await workspaceOf(ctx, account);
+  if (at === null) return null;
+  const all = await conversations(ctx, at.token, { types: "public_channel,private_channel" });
+  if (all.signedOut) {
+    await forget(ctx, account);
+    return null;
+  }
+  const own = !all.channels.some((c) => c.secret) || at.row.user_id === "" ? null : await conversations(ctx, at.token, { types: "private_channel", user: at.row.user_id });
+  const mine = new Set(own?.channels.map((c) => c.id));
+  const channels = all.channels.filter((c) => !c.secret || mine.has(c.id)).map(({ id, name }) => ({ id, name }));
+  return { teamId: at.row.team_id, workspace: at.row.team_name, channels, whole: all.whole && own?.whole !== false };
+};
+
+/** Who may still read what is kept this long, per account and channel. */
+const MAY_READ_S = 5 * 60;
+const mayRead = new Map<string, { yes: boolean; until: number }>();
+/** Whether the channel is still one the account may read; Slack not answering changes nothing. */
+const stillReads = async (ctx: Ctx, account: string, channel: string): Promise<boolean> => {
+  const key = `${account} ${channel}`;
+  const kept = mayRead.get(key);
+  if (kept !== undefined && ctx.nowS < kept.until) return kept.yes;
+  const listed = await slackChannels(ctx, account);
+  if (listed === null) return false;
+  const yes = listed.channels.some((c) => c.id === channel);
+  if (!yes && !listed.whole) return kept?.yes ?? false;
+  if (mayRead.size > 5_000) mayRead.clear();
+  mayRead.set(key, { yes, until: ctx.nowS + MAY_READ_S });
+  return yes;
 };
 
 export const replyInSlack = async (ctx: Ctx, account: string, channel: string, thread: string, words: string): Promise<boolean> => {
   const at = await workspaceOf(ctx, account);
-  if (at === null) return false;
+  if (at === null || !(await stillReads(ctx, account, channel))) return false;
   // Slack reads `<!channel>` and `<@U…>` as calls to people; an agent's words call nobody.
   const safe = words.trim().slice(0, REPLY_MAX).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const r = await slack(ctx, "chat.postMessage", { channel, thread_ts: thread, text: safe, unfurl_links: "false" }, at.token);
@@ -234,19 +269,22 @@ export const slackEvents = async (ctx: Ctx): Promise<Response> => {
   ).results;
   if (hooks.length === 0) return json(200, {});
   const bot = text((told.authorizations as { user_id?: unknown }[] | undefined)?.[0]?.user_id);
-  for (const account of new Set(hooks.map((h) => h.account))) {
-    const at = await workspaceOf(ctx, account);
-    // Slack waits 3 seconds for its answer: without a name in time, the message goes on without one.
-    const who = at === null ? null : await slack(ctx, "users.info", { user }, at.token, NAME_MS);
-    const profile = (who?.user as Record<string, unknown> | undefined)?.profile as Record<string, unknown> | undefined;
-    const call = JSON.stringify({
-      user: text(profile?.display_name) || text(profile?.real_name) || "Someone",
-      mine: at?.row.user_id === user,
-      text: plain(text(event.text), bot),
-      thread: text(event.thread_ts) || ts,
-      url: `https://slack.com/archives/${channel}/p${ts.replace(".", "")}`,
-    });
-    for (const hook of hooks) if (hook.account === account) await takeCall(ctx.env, hook.id, `${channel}:${ts}`, call, ctx.nowS);
-  }
+  // Slack waits 3 seconds for its answer, and tells it again without one.
+  ctx.defer(async () => {
+    for (const account of new Set(hooks.map((h) => h.account))) {
+      if (!(await stillReads(ctx, account, channel))) continue;
+      const at = await workspaceOf(ctx, account);
+      const who = at === null ? null : await slack(ctx, "users.info", { user }, at.token, NAME_MS);
+      const profile = (who?.user as Record<string, unknown> | undefined)?.profile as Record<string, unknown> | undefined;
+      const call = JSON.stringify({
+        user: text(profile?.display_name) || text(profile?.real_name) || "Someone",
+        mine: at?.row.user_id === user,
+        text: plain(text(event.text), bot),
+        thread: text(event.thread_ts) || ts,
+        url: `https://slack.com/archives/${channel}/p${ts.replace(".", "")}`,
+      });
+      for (const hook of hooks) if (hook.account === account) await takeCall(ctx.env, hook.id, `${channel}:${ts}`, call, ctx.nowS);
+    }
+  });
   return json(200, {});
 };

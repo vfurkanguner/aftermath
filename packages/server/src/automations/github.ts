@@ -14,15 +14,20 @@ export type Gh = (cwd: string, args: readonly string[]) => Effect.Effect<GhResul
 type IssueSource = Extract<EventSource, { kind: "issue" }>;
 type PullRequestSource = Extract<EventSource, { kind: "pull-request" }>;
 
-/** One found, with whose it is; `counts`: only things newer than the newest seen are new. */
+/** One found, with whose it is. */
 export interface Found {
   readonly arrival: NewArrival;
   /** Who opened it, by a name nobody else can take. */
   readonly author: string;
   /** GitHub's word for what the author is to the repository. */
   readonly role: string;
+  /** When it last changed (an issue): an old one that did not is no news. */
+  readonly changedAt?: number;
+  /** Still a draft: kept in mind, so it is news once it is ready. */
+  readonly draft?: true;
 }
-export type Look = { readonly ok: true; readonly found: ReadonlyArray<Found> } | { readonly ok: false; readonly problem: "access" | "github" | "place" | null };
+/** `listed`: the numbers of all the pull requests in the answer, fitting or not. */
+export type Look = { readonly ok: true; readonly found: ReadonlyArray<Found>; readonly listed?: ReadonlyArray<number> } | { readonly ok: false; readonly problem: "access" | "github" | "place" | null };
 
 const PAGE = 50;
 const BODY_MAX = 8_000;
@@ -50,7 +55,7 @@ const placeOf = (repo: string): string => repo.split("/")[1] ?? repo;
 /** The newest open issues (GitHub lists pull requests among them: left out). */
 export const lookForIssues = (gh: Gh, cwd: string, source: IssueSource): Effect.Effect<Look> => {
   const label = source.label === null ? "" : `&labels=${encodeURIComponent(source.label)}`;
-  const jq = `map(select(.pull_request == null) | {number, title, url: .html_url, body: ((.body // "")[0:${BODY_MAX}]), login: .user.login, role: .author_association, at: .created_at})`;
+  const jq = `map(select(.pull_request == null) | {number, title, url: .html_url, body: ((.body // "")[0:${BODY_MAX}]), login: .user.login, role: .author_association, at: .created_at, updated: .updated_at})`;
   return gh(cwd, ["api", `repos/${source.repo}/issues?state=open&sort=created&direction=desc&per_page=${PAGE}${label}`, "--jq", jq]).pipe(
     Effect.map((r): Look => {
       const rows = rowsOf(r);
@@ -60,6 +65,7 @@ export const lookForIssues = (gh: Gh, cwd: string, source: IssueSource): Effect.
         found: rows.map((i) => ({
           author: str(i.login),
           role: str(i.role),
+          changedAt: Date.parse(str(i.updated)) || 0,
           arrival: { dedupe: `issue:${Number(i.number)}`, kind: "issue", who: str(i.login), title: str(i.title), body: str(i.body), place: placeOf(source.repo), number: Number(i.number), url: str(i.url), at: Date.parse(str(i.at)) || 0 },
         })),
       };
@@ -79,6 +85,10 @@ const pullRequestNews = (when: PullRequestWhen, p: { readonly number: number; re
   };
 };
 
+const draftKey = (number: number): string => `draft:${number}`;
+/** Whether it was a draft when it was seen. */
+export const wasDraft = (known: ReadonlySet<string>, number: number | undefined): boolean => number !== undefined && known.has(draftKey(number));
+
 /** The open pull requests that are as the automation waits for: each under a key of its commit. */
 export const lookForPullRequests = (gh: Gh, cwd: string, source: PullRequestSource): Effect.Effect<Look> =>
   gh(cwd, ["pr", "list", "-R", source.repo, "--state", "open", "--limit", String(PAGE), "--json", PR_FIELDS, "--jq", `map(.body |= ((. // "")[0:${BODY_MAX}]))`]).pipe(
@@ -90,12 +100,15 @@ export const lookForPullRequests = (gh: Gh, cwd: string, source: PullRequestSour
       for (const [n, pr] of facts.entries()) {
         const row = rows[n]!;
         const is = source.when === "opened" || (source.when === "check-fails" ? pr.checks === "failing" : pr.reviewDecision === "CHANGES_REQUESTED");
-        if (!is || (source.skipDrafts && pr.isDraft)) continue;
+        const draft = source.skipDrafts && pr.isDraft;
+        if (!is || (draft && source.when !== "opened")) continue;
         found.push({
           author: pr.author ?? "",
           role: "",
+          ...(draft ? { draft } : {}),
           arrival: {
             ...pullRequestNews(source.when, { number: pr.number, sha: str(row.headRefOid), branch: pr.head, body: str(row.body), at: str(row.createdAt), updatedAt: str(row.updatedAt) }),
+            ...(draft ? { dedupe: draftKey(pr.number) } : {}),
             kind: "pull-request",
             who: pr.author ?? "",
             title: pr.title,
@@ -105,19 +118,20 @@ export const lookForPullRequests = (gh: Gh, cwd: string, source: PullRequestSour
           },
         });
       }
-      return { ok: true, found };
+      return { ok: true, found, listed: facts.map((p) => p.number) };
     }),
   );
 
-/** People with a role in the repository. A pull request's list does not say it: `isMember` asks. */
+/** People with a role in the repository. A pull request's list does not say it: the pull request itself does. */
 const ROLES = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-export const isMember = (gh: Gh, cwd: string, repo: string, login: string): Effect.Effect<boolean> =>
-  /^[A-Za-z0-9-]+(\[bot\])?$/.test(login) ? gh(cwd, ["api", `repos/${repo}/collaborators/${encodeURIComponent(login)}`, "--silent"]).pipe(Effect.map((r) => r.ok)) : Effect.succeed(false);
+const roleOf = (gh: Gh, cwd: string, repo: string, number: number): Effect.Effect<string | null> =>
+  gh(cwd, ["api", `repos/${repo}/pulls/${number}`, "--jq", ".author_association"]).pipe(Effect.map((r) => (r.ok && r.stdout.trim() !== "" ? r.stdout.trim() : null)));
 
-export const mayStart = (gh: Gh, cwd: string, repo: string, who: EventWho, found: Found, me: string): Effect.Effect<boolean> => {
+/** Null: it could not be asked now. */
+export const mayStart = (gh: Gh, cwd: string, repo: string, who: EventWho, found: Found, me: string): Effect.Effect<boolean | null> => {
   if (found.author === me || who === "everyone") return Effect.succeed(true);
   if (who === "me") return Effect.succeed(false);
-  return found.role === "" ? isMember(gh, cwd, repo, found.author) : Effect.succeed(ROLES.has(found.role));
+  return found.role === "" ? roleOf(gh, cwd, repo, found.arrival.number ?? 0).pipe(Effect.map((role) => (role === null ? null : ROLES.has(role)))) : Effect.succeed(ROLES.has(found.role));
 };
 
 /** Who the GitHub CLI is signed in as; empty when it does not say. */
@@ -141,7 +155,7 @@ export interface Reader {
   readonly at: string;
   readonly look: (source: IssueSource | PullRequestSource) => Effect.Effect<Look>;
   readonly whoAmI: Effect.Effect<string>;
-  readonly mayStart: (repo: string, who: EventWho, found: Found, me: string) => Effect.Effect<boolean>;
+  readonly mayStart: (repo: string, who: EventWho, found: Found, me: string) => Effect.Effect<boolean | null>;
   readonly repository: Effect.Effect<Pick<EventSources, "repo" | "repoProblem" | "labels" | "place">>;
 }
 
@@ -174,24 +188,29 @@ const byForge = (forge: Forge): Reader => {
         source.kind === "issue"
           ? asking(() => forge.newIssues(source.label)).pipe(
               Effect.map((rows) =>
-                rows.map((n): Found => ({ author: n.authorId, role: "", arrival: { ...newsOf(n, source.repo), dedupe: `issue:${n.number}`, kind: "issue", body: n.body, at: Date.parse(n.at) || 0 } })),
+                rows.map((n): Found => ({ author: n.authorId, role: "", changedAt: Date.parse(n.updatedAt) || 0, arrival: { ...newsOf(n, source.repo), dedupe: `issue:${n.number}`, kind: "issue", body: n.body, at: Date.parse(n.at) || 0 } })),
               ),
+              Effect.map((found): Look => ({ ok: true, found })),
             )
           : asking(() => forge.newPulls(source.when !== "opened")).pipe(
-              Effect.map((rows) =>
-                rows
-                  .filter((p) => (source.when === "opened" || (source.when === "check-fails" ? p.failing : p.changesRequested)) && !(source.skipDrafts && p.isDraft))
-                  .map((p): Found => ({ author: p.authorId, role: "", arrival: { ...newsOf(p, source.repo), kind: "pull-request", ...pullRequestNews(source.when, p) } })),
-              ),
+              Effect.map((rows): Look => ({
+                ok: true,
+                listed: rows.map((p) => p.number),
+                found: rows
+                  .filter((p) => (source.when === "opened" ? true : (source.when === "check-fails" ? p.failing : p.changesRequested) && !(source.skipDrafts && p.isDraft)))
+                  .map((p): Found => {
+                    const draft = source.skipDrafts && p.isDraft;
+                    return { author: p.authorId, role: "", ...(draft ? { draft } : {}), arrival: { ...newsOf(p, source.repo), kind: "pull-request", ...pullRequestNews(source.when, p), ...(draft ? { dedupe: draftKey(p.number) } : {}) } };
+                  }),
+              })),
             );
       return read.pipe(
-        Effect.map((found): Look => ({ ok: true, found })),
         Effect.catch((e) => Effect.succeed<Look>({ ok: false, problem: problemAt(e) })),
       );
     },
     whoAmI: asking(forge.me).pipe(Effect.map((m) => m.id), Effect.orElseSucceed(() => "")),
     mayStart: (_repo, who, found, me) =>
-      (me !== "" && found.author === me) || who === "everyone" ? Effect.succeed(true) : who === "me" ? Effect.succeed(false) : asking(() => forge.isMember(found.author)).pipe(Effect.orElseSucceed(() => false)),
+      (me !== "" && found.author === me) || who === "everyone" ? Effect.succeed(true) : who === "me" ? Effect.succeed(false) : asking(() => forge.isMember(found.author)).pipe(Effect.orElseSucceed(() => null)),
     repository: asking(forge.labels).pipe(
       Effect.map((labels) => ({ repo: forge.path, repoProblem: null, labels: [...labels], place })),
       Effect.catch((e) =>

@@ -311,6 +311,7 @@ export const gitlab = (opts: { readonly client: Client; readonly host: string; r
         author: person(i.author).login,
         authorId: authorId(i.author),
         at: str(i.created_at),
+        updatedAt: str(i.updated_at),
       })),
     newPulls: async () =>
       nodes((await ask(NEWS_QUERY, {})).mergeRequests).map((m) => ({

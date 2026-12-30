@@ -15,7 +15,7 @@ import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Arrivals from "./arrivals.js";
-import { type Found, type Gh, gh as ownGh, readerOf } from "./github.js";
+import { type Found, type Gh, gh as ownGh, readerOf, wasDraft } from "./github.js";
 
 /*
  * Automations that start when something happens. This listens: GitHub once a minute, the account
@@ -27,6 +27,8 @@ export const GITHUB_EVERY_MS = 60_000;
 export const HOOKS_EVERY_MS = 15_000;
 /** Nothing was looked at for this long: what came meanwhile came while this Mac slept, and waits. */
 export const ASLEEP_MS = 10 * 60_000;
+/** The clocks here and there may differ by this much. */
+const CLOCKS_MS = 5 * 60_000;
 const TITLE_MAX = 160;
 const BODY_MAX = 20_000;
 const HOOKS_MAX = 100;
@@ -53,6 +55,7 @@ export interface AutomationHooks {
   readonly prepare: (next: EventSource, previous: EventSource | null) => Effect.Effect<EventSource, string>;
   readonly ended: (event: EventSource) => Effect.Effect<void>;
   readonly turnedOn: (event: EventSource) => Effect.Effect<void>;
+  readonly turnedOff: (taskId: string) => Effect.Effect<void>;
   readonly runStarted: (runId: string, threadId: string) => Effect.Effect<void>;
   readonly runDone: (runId: string, threadId: string, turnId: string) => Effect.Effect<void>;
 }
@@ -78,6 +81,8 @@ const hookOf = (e: EventSource): string | undefined => (e.kind === "slack" || e.
 
 interface Call {
   readonly id: number;
+  /** What it is there, however often it was sent (a Slack message's own id). */
+  readonly key?: string;
   readonly hook: string;
   readonly body: string;
   readonly at: number;
@@ -98,6 +103,8 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
     let githubAt = Number.NEGATIVE_INFINITY;
     /** Who the owner is, at each place their repositories live. */
     const owner = new Map<string, string>();
+    /** The pull requests each automation's last look listed. */
+    const listed = new Map<string, ReadonlySet<number>>();
 
     const problem = (task: Arrivals.EventTask, next: EventProblem | null) =>
       task.problem === next ? Effect.void : Arrivals.setProblem(task.id, next).pipe(withDb, Effect.andThen(deps.changed(task.projectId)));
@@ -124,13 +131,22 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
         const late = !first && nowMs - (task.seenAt ?? 0) > ASLEEP_MS;
         const known = new Set((yield* Arrivals.keysOf(task.id).pipe(withDb)).map((k) => k.dedupe));
         const newest = yield* Arrivals.newestNumber(task.id).pipe(withDb);
-        // An old one can come into the list when a newer one closes: only with a label or a commit can an old number be news.
-        const counts = source.kind === "issue" ? source.label === null : source.when === "opened";
+        // An old one can come into the list when a newer one closes. It is news only when it was a draft, when
+        // it changed since the last look (it got the label), or when it was in that look's list too (a check failed).
+        const before = listed.get(task.id);
+        const listedMax = before === undefined ? 0 : Math.max(0, ...before);
+        if (looked.listed !== undefined) listed.set(task.id, new Set(looked.listed));
+        const old = (f: Found): boolean => {
+          const n = f.arrival.number ?? 0;
+          if (source.kind === "pull-request" && source.when !== "opened") return before !== undefined && n <= listedMax && !before.has(n);
+          if (n > newest || wasDraft(known, n)) return false;
+          return source.kind === "pull-request" || source.label === null || (f.changedAt ?? 0) < (task.seenAt ?? 0) - CLOCKS_MS;
+        };
         let any = false;
         const seen = (f: Found) => Arrivals.keep(task.id, f.arrival, "seen", false).pipe(withDb);
         for (const f of looked.found.toSorted((a, b) => (a.arrival.number ?? 0) - (b.arrival.number ?? 0))) {
           if (known.has(f.arrival.dedupe)) continue;
-          if (first || (counts && (f.arrival.number ?? 0) <= newest)) {
+          if (first || f.draft === true || old(f)) {
             yield* seen(f);
             continue;
           }
@@ -145,7 +161,10 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
               continue;
             }
           }
-          if (!(yield* reader.mayStart(source.repo, source.who, f, me))) {
+          const may = yield* reader.mayStart(source.repo, source.who, f, me);
+          // Not known now: the next look asks again.
+          if (may === null) return any;
+          if (!may) {
             yield* seen(f);
             continue;
           }
@@ -156,7 +175,7 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
       });
 
     const callOf = (event: EventSource, call: Call): { readonly arrival: Arrivals.NewArrival; readonly mine: boolean } | null => {
-      const base = { dedupe: `call:${call.id}`, at: call.at * MS };
+      const base = { dedupe: `call:${call.key ?? call.id}`, at: call.at * MS };
       if (event.kind === "webhook") {
         const fields = callFields(call.body);
         const title = fields.find(([k]) => ["title", "message", "subject", "name", "event"].includes(k.toLowerCase()))?.[1] ?? fields[0]?.[1] ?? firstLine(call.body);
@@ -221,7 +240,7 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
           if (task === undefined) continue;
           kept.push(call.id);
           // While it was off, or before it was made (a first test call): nothing starts.
-          if (!task.enabled || call.at * MS <= (task.seenAt ?? 0)) continue;
+          if (!task.enabled || paused.has(call.hook) || call.at * MS <= (task.seenAt ?? 0)) continue;
           const what = callOf(task.event, call);
           if (what !== null) any = (yield* take(task, what.arrival, what.mine, nowMs - call.at * MS > ASLEEP_MS)) || any;
         }
@@ -320,6 +339,7 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
         const id = hookOf(event);
         return id === undefined ? Effect.void : deps.request("PATCH", `/${id}`, { on: true }).pipe(Effect.asVoid);
       },
+      turnedOff: (taskId) => Arrivals.hold(taskId).pipe(withDb, Effect.andThen(told)),
       runStarted: (runId, threadId) => Arrivals.setThread(runId, threadId).pipe(withDb, Effect.andThen(told)),
       runDone: (runId, threadId, turnId) =>
         Effect.gen(function* () {

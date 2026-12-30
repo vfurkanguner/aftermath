@@ -1328,6 +1328,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           yield* Store.listenFrom(taskId, "hookId" in task.event ? nowMs : null).pipe(withDb);
           yield* deps.events?.turnedOn(task.event) ?? Effect.void;
         }
+        if (!enabled && task.event !== null) yield* deps.events?.turnedOff(taskId) ?? Effect.void;
         yield* changed(task.projectId);
         return yield* view((yield* requireTask(taskId)));
       });

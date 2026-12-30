@@ -306,6 +306,7 @@ export const gitea = (opts: { readonly client: Client; readonly host: string; re
         author: person(i.user).login,
         authorId: person(i.user).login,
         at: str(i.created_at),
+        updatedAt: str(i.updated_at),
       })),
     newPulls: async (withFacts) =>
       eachOf(list(await get(`${root}/pulls`, { state: "open", limit: PAGE })), async (p) => {

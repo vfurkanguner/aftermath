@@ -172,7 +172,7 @@ const pull = async (ctx: Ctx, account: string): Promise<Response> => {
   const gone = asked.filter((id) => !ids.includes(id));
   if (ids.length === 0) return json(200, { calls: [], paused: [], gone, slack: true });
   if (done.length > 0) await ctx.env.DB.prepare(`DELETE FROM hook_calls WHERE id IN (${marks(done.length)}) AND hook_id IN (${marks(ids.length)})`).bind(...done, ...ids).run();
-  const calls = (await ctx.env.DB.prepare(`SELECT id, hook_id AS hook, body, at FROM hook_calls WHERE hook_id IN (${marks(ids.length)}) ORDER BY id LIMIT ${PULL_MAX}`).bind(...ids).all<{ id: number; hook: string; body: string; at: number }>()).results;
+  const calls = (await ctx.env.DB.prepare(`SELECT id, dedupe AS key, hook_id AS hook, body, at FROM hook_calls WHERE hook_id IN (${marks(ids.length)}) ORDER BY id LIMIT ${PULL_MAX}`).bind(...ids).all<{ id: number; key: string; hook: string; body: string; at: number }>()).results;
   const connected = !own.some((h) => h.kind === "slack") || (await ctx.env.DB.prepare("SELECT 1 AS n FROM slack_workspaces WHERE account_id = ?").bind(account).first()) !== null;
   return json(200, { calls, paused: own.filter((h) => h.paused === 1).map((h) => h.id), gone, slack: connected });
 };

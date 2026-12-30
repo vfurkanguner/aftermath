@@ -39,6 +39,7 @@ export interface ForgeNews {
   readonly author: string;
   readonly authorId: string;
   readonly at: string;
+  readonly updatedAt: string;
 }
 export interface ForgePullNews extends ForgeNews {
   readonly sha: string;
@@ -46,7 +47,6 @@ export interface ForgePullNews extends ForgeNews {
   readonly isDraft: boolean;
   readonly failing: boolean;
   readonly changesRequested: boolean;
-  readonly updatedAt: string;
 }
 
 export interface NewPull {

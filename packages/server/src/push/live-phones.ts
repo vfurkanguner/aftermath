@@ -102,7 +102,8 @@ export const makeLivePhones = (deps: LivePhonesDeps) => {
       // Someone reading it in the app needs no card about it.
       if (!worth || glance.threads.some((t) => deps.isWatching(target.deviceId, t.id))) return;
       had.add(target.deviceId);
-      yield* deps.send(target, target.startToken, message("start", true));
+      // Not delivered: the next beat tries again.
+      if ((yield* deps.send(target, target.startToken, message("start", true))) === "failed") had.delete(target.deviceId);
     });
 
   const tellAll = Effect.gen(function* () {

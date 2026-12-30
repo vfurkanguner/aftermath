@@ -202,4 +202,12 @@ export const turnOff = (taskId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE id = ${taskId}`;
+    yield* hold(taskId);
+  }).pipe(Effect.orDie);
+
+/** Turned off: what was still to start waits for the owner. */
+export const hold = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE automation_arrivals SET state = 'waiting' WHERE task_id = ${taskId} AND state = 'queued'`;
   }).pipe(Effect.orDie);

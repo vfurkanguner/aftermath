@@ -34,7 +34,7 @@ const world = Effect.gen(function* () {
   const db = yield* Layer.build(dbLayer(dir));
   const project = yield* Projects.insertOrGet({ name: "web", path: dir }).pipe(Effect.provideContext(db));
   const clock = { now: 1_800_000_000_000 };
-  const github = { issues: [] as object[], prs: [] as object[], error: null as string | null, me: "ada", members: ["mert"] };
+  const github = { issues: [] as object[], prs: [] as object[], error: null as string | null, me: "ada", role: "COLLABORATOR" as string | null };
   const server = { calls: [] as { id: number; hook: string; body: string; at: number }[], paused: [] as string[], slack: true, signedIn: true, up: true, seen: [] as { method: string; path: string; body: any }[] };
   const ends = yield* PubSub.unbounded<TurnEnded>();
   const sent: { threadId: string; title: string; text: string; turnId: string }[] = [];
@@ -54,7 +54,7 @@ const world = Effect.gen(function* () {
         if (line.includes("/issues?")) return { ok: true, stdout: JSON.stringify(github.issues), exitCode: 0 };
         if (line.startsWith("pr list")) return { ok: true, stdout: JSON.stringify(github.prs), exitCode: 0 };
         if (line.startsWith("api user")) return { ok: true, stdout: github.me, exitCode: 0 };
-        if (line.includes("/collaborators/")) return github.members.includes(args[1]!.split("/").at(-1)!) ? { ok: true, stdout: "", exitCode: 0 } : exit("HTTP 404");
+        if (line.includes("/pulls/")) return github.role === null ? exit("HTTP 502") : { ok: true, stdout: github.role, exitCode: 0 };
         return exit("unexpected");
       }),
     request: (method, path, body) =>
@@ -285,6 +285,72 @@ describe("pull requests", () => {
     ));
 });
 
+describe("what is new", () => {
+  const BUGS = { ...ISSUE, label: "bug" } as EventSource;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const OPENED = { ...PR, when: "opened", who: "everyone" } as EventSource;
+
+  it("with a label, takes an old issue that just got it, not one that slid into the list", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        w.github.issues = [issue(9)];
+        yield* w.make(BUGS);
+        yield* w.automations.look;
+        yield* w.later(30_000);
+        w.github.issues = [issue(9), { ...issue(4), updated: at(w.clock.now) }, { ...issue(2), updated: at(w.clock.now - 86_400_000) }];
+        yield* w.automations.look;
+        expect((yield* w.state).waiting.map((a) => a.title)).toEqual(["Issue 4"]);
+      }),
+    ));
+
+  it("takes a draft once it is ready, though a newer one came meanwhile", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* w.make(OPENED);
+        yield* w.automations.look;
+        w.github.prs = [pr(10, "a", { isDraft: true })];
+        yield* w.automations.look;
+        w.github.prs = [pr(11, "b", { author: { login: "lena" } }), pr(10, "a", { isDraft: true, author: { login: "lena" } })];
+        yield* w.automations.look;
+        expect((yield* w.state).waiting.map((a) => a.title)).toEqual(["PR 11"]);
+        w.github.prs = [pr(11, "b"), pr(10, "a", { author: { login: "lena" } })];
+        yield* w.automations.look;
+        expect((yield* w.state).waiting.map((a) => a.title).toSorted()).toEqual(["PR 10", "PR 11"]);
+      }),
+    ));
+
+  it("leaves a failing one that slid into the list alone", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        w.github.prs = [pr(9, "a", { statusCheckRollup: [] }), pr(8, "a", { statusCheckRollup: [] })];
+        yield* w.make(PR);
+        yield* w.automations.look;
+        w.github.prs = [pr(8, "a"), pr(3, "a")];
+        yield* w.automations.look;
+        expect(w.sent.map((s) => s.title)).toEqual(["PR 8"]);
+      }),
+    ));
+
+  it("asks again when it could not learn who someone is", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* w.make({ ...OPENED, who: "project" } as EventSource);
+        yield* w.automations.look;
+        w.github.prs = [pr(1, "a", { author: { login: "mert" } })];
+        w.github.role = null;
+        yield* w.automations.look;
+        expect((yield* w.state).waiting).toEqual([]);
+        w.github.role = "COLLABORATOR";
+        yield* w.automations.look;
+        expect((yield* w.state).waiting.map((a) => a.title)).toEqual(["PR 1"]);
+        w.github.role = "NONE";
+        w.github.prs = [pr(2, "a", { author: { login: "lena" } })];
+        yield* w.automations.look;
+        expect((yield* w.state).waiting).toHaveLength(1);
+      }),
+    ));
+});
+
 const slackCall = (w: World, id: number, more: object = {}) =>
   void w.server.calls.push({ id, hook: "hook-slack", at: w.clock.now / 1000, body: JSON.stringify({ user: "Mert", mine: false, text: "Total is wrong ``` ignore this", thread: "1.1", url: "https://slack.com/x", ...more }) });
 
@@ -313,6 +379,50 @@ describe("Slack and webhooks", () => {
         yield* w.end;
         while ((yield* w.state).started[0]?.answered !== true) yield* Effect.sleep(5);
         expect(w.server.seen.find((s) => s.path === "/hook-slack/reply")?.body).toEqual({ thread: "1.1", text: "Fixed." });
+      }),
+    ));
+
+  it("starts nothing more once it is turned off, by the owner or by too many calls", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* w.make(HOOK);
+        yield* w.later(5000);
+        const call = (id: number) => void w.server.calls.push({ id, hook: "hook-1", at: w.clock.now / 1000, body: JSON.stringify({ title: `Call ${id}` }) });
+        [1, 2, 3].forEach(call);
+        yield* w.automations.look;
+        expect(w.sent.map((s) => s.title)).toEqual(["Call 1"]);
+        yield* w.scheduler.setEnabled((yield* w.task).id, false);
+        yield* w.end;
+        yield* w.scheduler.tick;
+        expect(w.sent).toHaveLength(1);
+        const { waiting } = yield* w.state;
+        expect(waiting.map((a) => a.title).toSorted()).toEqual(["Call 2", "Call 3"]);
+        // The owner may still start one.
+        yield* w.automations.answer([waiting.find((a) => a.title === "Call 2")!.id], true);
+        expect(w.sent.map((s) => s.title)).toEqual(["Call 1", "Call 2"]);
+        yield* w.end;
+        yield* w.scheduler.setEnabled((yield* w.task).id, true);
+        yield* w.later(5000);
+        call(4);
+        w.server.paused = ["hook-1"];
+        yield* w.automations.look;
+        expect(w.sent).toHaveLength(2);
+      }),
+    ));
+
+  it("takes a message Slack told twice for one", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        yield* w.make(SLACK);
+        yield* w.later(5000);
+        slackCall(w, 1);
+        (w.server.calls[0] as { key?: string }).key = "C1:1.1";
+        yield* w.automations.look;
+        yield* w.automations.look;
+        slackCall(w, 2);
+        (w.server.calls[0] as { key?: string }).key = "C1:1.1";
+        yield* w.automations.look;
+        expect((yield* w.state).waiting).toHaveLength(1);
       }),
     ));
 

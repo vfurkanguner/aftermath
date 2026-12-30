@@ -97,14 +97,17 @@ const SIGNING = "slack-signing";
 const slackWorld = async () => {
   const w = await setup({ SLACK_CLIENT_ID: "1.2", SLACK_CLIENT_SECRET: "slack-secret", SLACK_SIGNING_SECRET: SIGNING });
   const seen: { method: string; params: URLSearchParams; token: string | null }[] = [];
-  const state = { signedOut: false };
+  const state = { signedOut: false, inSecret: true };
   w.fakes.slack = async (url, init) => {
     const method = url.split("/").at(-1)!;
     const params = new URLSearchParams(String(init.body));
     seen.push({ method, params, token: new Headers(init.headers).get("authorization") });
     if (method === "oauth.v2.access") return Response.json(params.get("code") === "good" ? { ok: true, access_token: "xoxb-1", team: { id: "T1", name: "Acme" }, authed_user: { id: "UADA" } } : { ok: false, error: "invalid_code" });
     if (state.signedOut) return Response.json({ ok: false, error: "token_revoked" });
-    if (method === "users.conversations") return Response.json({ ok: true, channels: [{ id: "C1", name: "bugs" }] });
+    if (method === "users.conversations") {
+      const secret = { id: "G1", name: "salaries", is_private: true };
+      return Response.json({ ok: true, channels: params.get("user") === null ? [{ id: "C1", name: "bugs" }, secret] : state.inSecret ? [secret] : [] });
+    }
     if (method === "users.info") return Response.json({ ok: true, user: { profile: { display_name: params.get("user") === "UADA" ? "Ada" : "Mert" } } });
     return Response.json({ ok: true });
   };
@@ -136,7 +139,7 @@ describe("Slack", () => {
     expect(page).toContain("ada@example.com");
     expect((await api(w, "GET", "/hooks/slack", token)).body.connected).toBe(false);
     expect((await yes()).headers.get("location")).toBe("/slack/done");
-    expect((await api(w, "GET", "/hooks/slack", token)).body).toEqual({ connected: true, workspace: "Acme", channels: [{ id: "C1", name: "bugs" }] });
+    expect((await api(w, "GET", "/hooks/slack", token)).body).toEqual({ connected: true, workspace: "Acme", channels: [{ id: "C1", name: "bugs" }, { id: "G1", name: "salaries" }] });
     expect(JSON.stringify(w.sqlite.prepare("SELECT * FROM slack_workspaces").all())).not.toContain("xoxb");
   });
 
@@ -176,6 +179,21 @@ describe("Slack", () => {
     await message({ ts: "2.3", thread_ts: "2.0" });
     const { calls } = await pull(w, token, [id]);
     expect(calls.map((c: { body: string }) => JSON.parse(c.body))).toMatchObject([{ user: "Ada", mine: true, text: "mine" }]);
+  });
+
+  it("shows a private channel only while the person who connected is in it", async () => {
+    const { w, token, event, connect, state } = await slackWorld();
+    await (await connect()).yes();
+    const { id } = (await api(w, "POST", "/hooks", token, { kind: "slack", channel: "G1" })).body as { id: string };
+    await event(mention({ channel: "G1" }));
+    expect((await pull(w, token, [id])).calls).toHaveLength(1);
+    state.inSecret = false;
+    w.advance(10 * 60);
+    expect((await api(w, "GET", "/hooks/slack", token)).body.channels).toEqual([{ id: "C1", name: "bugs" }]);
+    expect((await api(w, "POST", "/hooks", token, { kind: "slack", channel: "G1" })).status).toBe(409);
+    await event(mention({ channel: "G1", ts: "1700000009.000100" }));
+    expect((await pull(w, token, [id])).calls).toHaveLength(1);
+    expect((await api(w, "POST", `/hooks/${id}/reply`, token, { thread: "1700000000.000100", text: "Hi" })).status).toBe(502);
   });
 
   it("believes only what Slack signed, lately", async () => {
