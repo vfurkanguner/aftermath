@@ -154,6 +154,7 @@ export const ICON_NAMES = [
   "diff",
   "tag",
   "cloud",
+  "cloudMoon",
   "cloudOff",
   "preview",
   "bookmark",

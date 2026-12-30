@@ -13,9 +13,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useProject } from "@/data/store";
 import { closeThreadPanels } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { formatTokens } from "@/usage/format";
 import { BotAsksRows } from "./bot-asks";
 import { BotAvatar } from "./bot-avatar";
+import { MacOff } from "./bot-mac-off";
 import { shadeOfUse } from "./bot-figures";
 import { CanUse } from "./bot-can-use";
 import { LookPicker } from "./bot-look";
@@ -26,8 +28,8 @@ import { calendarOf, levelOf } from "./usage-calendar";
 
 /* What its owner changes of a bot, in the column beside its conversation. Each change is kept at once. */
 
-type Page = "edit" | "look" | "personality" | "starts" | "asks" | "use" | "memory" | "usage";
-const TITLES: Readonly<Record<Page, string>> = { edit: "Edit bot", look: "Look", personality: "Personality", starts: "Starts", asks: "Asks first", use: "Can use", memory: "Remembers", usage: "Used this month" };
+type Page = "edit" | "look" | "personality" | "starts" | "asks" | "use" | "memory" | "off" | "usage";
+const TITLES: Readonly<Record<Page, string>> = { edit: "Edit bot", look: "Look", personality: "Personality", starts: "Starts", asks: "Asks first", use: "Can use", memory: "Remembers", off: "When this Mac is off", usage: "Used this month" };
 
 const Why = ({ children }: { readonly children: string | null }) =>
   children === null ? null : (
@@ -129,6 +131,7 @@ function Main({ bot, runs, go }: { readonly bot: Bot; readonly runs: number | nu
         <NavRow icon="ask" label="Asks first" value={botAsksWords(bot.asks, bot.keys.length > 0)} onOpen={() => go("asks")} />
         <NavRow icon="plugins" label="Can use" value={usesWords(bot)} onOpen={() => go("use")} />
         <NavRow icon="bookmark" label="Remembers" value={kept === 0 ? "Nothing yet" : kept === 1 ? "1 thing" : `${kept} things`} onOpen={() => go("memory")} />
+        {isRemoteWindow() ? null : <NavRow icon="cloudMoon" label="Mac is off" value={bot.macOff.works ? "Keeps working" : "Waits"} onOpen={() => go("off")} />}
         <NavRow icon="usage" label="Used this month" value={runs === null ? "" : runs === 1 ? "1 run" : `${runs} runs`} onOpen={() => go("usage")} />
       </SectionGroup>
     </>
@@ -374,6 +377,7 @@ export function EditBot({ bot, onClose }: { readonly bot: Bot; readonly onClose:
     asks: () => <BotAsksRows bot={bot} />,
     use: () => <CanUse bot={bot} />,
     memory: () => <Memory bot={bot} />,
+    off: () => <MacOff bot={bot} />,
     usage: () => <Usage bot={bot} days={days} />,
   };
   const onKeyDown = (e: KeyboardEvent): void => {

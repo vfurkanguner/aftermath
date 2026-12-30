@@ -159,6 +159,7 @@ import { MinusIcon } from "@phosphor-icons/react/Minus";
 import { MinusCircleIcon } from "@phosphor-icons/react/MinusCircle";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
 import { HardDrivesIcon } from "@phosphor-icons/react/HardDrives";
+import { CloudMoonIcon } from "@phosphor-icons/react/CloudMoon";
 import { MoonIcon } from "@phosphor-icons/react/Moon";
 import { MoonStarsIcon } from "@phosphor-icons/react/MoonStars";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
@@ -342,6 +343,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   diff: GitDiffIcon,
   tag: TagIcon,
   cloud: CloudIcon,
+  cloudMoon: CloudMoonIcon,
   cloudOff: CloudSlashIcon,
   preview: EyeIcon,
   // What an agent made to look at (the Artifacts tab, the chat's artifact card).

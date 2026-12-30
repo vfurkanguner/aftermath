@@ -145,6 +145,8 @@ export type FakeIssuer = {
   controlToken(hostId: string, endpoint: string): string;
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
+  /** The bots Macs left for the cloud: what lies there, and who has them. */
+  leftBots(): { bundle: string | null; off: boolean; taken: boolean }[];
   /** Sells the cloud packages (off until called: cloud hosts are free); each host then runs `agentsAtOnce` (4). */
   sellCloud(agentsAtOnce?: number): void;
   /** Pays the last package the app asked a payment page for, as Stripe says it: its host starts. */
@@ -388,8 +390,46 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       policy: null,
       subscriptionSignIn: true,
       agentsAtOnce,
+      covers: covers(from.hostId),
     });
   };
+
+  /** Bots left for the cloud, as `infra/auth-worker/src/cloud/cover.ts` keeps them (`off` only when the Mac says so). */
+  const left = new Map<string, { macId: string; pub: string; hostId: string; bundle: string | null; version: number; off: boolean; seenAt: number; taken: boolean }>();
+  const coverResults: { id: number; macId: string; key: string; body: string }[] = [];
+  const covers = (hostId: string) =>
+    [...left.values()]
+      .filter((c) => c.hostId === hostId && c.bundle !== null)
+      .map((c) => {
+        if (c.off) c.taken = true;
+        return { macId: c.macId, pub: c.pub, version: c.version, off: c.off, seenAt: c.seenAt };
+      });
+  const macCover = async (req: IncomingMessage, res: ServerResponse, sub: string, macId: string | undefined): Promise<void> => {
+    if (macId !== undefined) {
+      left.delete(macId);
+      return json(res, 200, { ok: true });
+    }
+    const body = JSON.parse(await bodyOf(req)) as { macId: string; pub: string; off: boolean; done: number[]; bundle?: string };
+    const host = [...booted.values()].find((b) => b.noisePub !== undefined && cloud.get(b.hostId)?.sub === sub);
+    if (host === undefined) return json(res, 404, { error: "no_host" });
+    const was = left.get(body.macId);
+    for (const id of body.done) coverResults.splice(coverResults.findIndex((r) => r.id === id) >>> 0, 1);
+    const now = { macId: body.macId, pub: body.pub, hostId: host.hostId, off: body.off, seenAt: Math.floor(Date.now() / 1000), taken: was?.taken ?? false, bundle: body.bundle ?? was?.bundle ?? null, version: (was?.version ?? 0) + (body.bundle === undefined ? 0 : 1) };
+    left.set(body.macId, now);
+    const results = coverResults.filter((r) => r.macId === body.macId);
+    json(res, 200, { hostId: host.hostId, hostPub: host.noisePub, has: now.bundle !== null, taken: now.taken, results: results.slice(0, 4).map(({ id, body: b }) => ({ id, body: b })), more: results.length > 4 });
+  };
+  const hostCover = async (req: IncomingMessage, res: ServerResponse, macId: string): Promise<void> => {
+    const from = booted.get(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
+    const c = left.get(macId);
+    if (from === undefined || c?.hostId !== from.hostId) return json(res, 404, { error: "not_found" });
+    if (req.method === "GET") return json(res, 200, { version: c.version, bundle: c.bundle });
+    const body = JSON.parse(await bodyOf(req)) as { key?: string; body?: string; release?: boolean };
+    if (body.key !== undefined && !coverResults.some((r) => r.macId === macId && r.key === body.key)) coverResults.push({ id: (coverIds += 1), macId, key: body.key, body: body.body! });
+    if (body.release === true && !c.off) c.taken = false;
+    json(res, 200, { ok: true });
+  };
+  let coverIds = 0;
   const cloudRows = (): FakeMac[] =>
     [...booted.values()].flatMap((b) => {
       const host = cloud.get(b.hostId);
@@ -449,6 +489,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       cloud.set(host.hostId, host);
       return json(res, 202, { host: view(host) });
     }
+    if (path === "/cloud/cover" || path.startsWith("/cloud/cover/")) return macCover(req, res, sub, path.split("/")[3]);
     if (req.method === "GET" && path === "/cloud/usage") {
       return json(res, 200, {
         from: "2026-12-01",
@@ -580,6 +621,13 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
       return;
     }
+    if (path.startsWith("/cloud/host/cover/")) {
+      hostCover(req, res, path.split("/")[4]!).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
     if (path.startsWith(CLOUD_PREFIX)) {
       controlPlane(req, res, path).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
@@ -678,6 +726,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       return token;
     },
     cloudWakes: () => [...wakes],
+    leftBots: () => [...left.values()].map(({ bundle, off, taken }) => ({ bundle, off, taken })),
     sellCloud: (agents = 4) => {
       agentsAtOnce = agents;
       sold = true;

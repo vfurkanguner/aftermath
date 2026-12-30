@@ -8,3 +8,32 @@
 }
 .bot-needs { color: #ffcb3d; }
 :root[data-theme="daylight"] .bot-needs { color: var(--status-waiting-fg); }
+
+/* "When this Mac is off", with nothing bought: a night, this Mac asleep behind the cloud at work. */
+.bot-night { position: relative; height: 268px; overflow: hidden; background: #a9dfcb; color: #1d1c1a; }
+.bot-night-window { position: absolute; bottom: -8px; border-radius: 13px; box-shadow: 0 0 0 .5px rgb(0 0 0 / 10%), 0 13px 34px rgb(12 58 44 / 22%); }
+.bot-night-mac { top: 21px; left: 16px; width: 168px; background: #1e2a4a; color: #b9c4e6; }
+.bot-night-cloud { top: 82px; right: 16px; left: 56px; background: #fff; }
+.bot-night-bar { position: relative; display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 13px; font-size: 11.5px; font-weight: 500; }
+.bot-night-bar i { width: 7px; height: 7px; border-radius: 50%; background: currentcolor; opacity: .4; }
+.bot-night-bar span { position: absolute; inset: 0; line-height: 30px; text-align: center; }
+.bot-night-cloud .bot-night-bar { color: #8b867f; }
+.bot-night-asleep { display: flex; align-items: center; gap: 7px; margin: 8px 13px; font-size: 12.5px; font-weight: 500; }
+.bot-night-line { display: block; height: 34px; margin: 0 13px; border-top: 1px solid rgb(255 255 255 / 12%); font-size: 12.5px; line-height: 34px; white-space: nowrap; opacity: .42; }
+.bot-night-who { display: flex; align-items: center; gap: 10px; padding: 3px 13px 10px; font-size: 13.5px; font-weight: 600; line-height: 18px; }
+.bot-night-who > span { display: flex; min-width: 0; flex-direction: column; }
+.bot-night-who small { color: #6f6b65; font-size: 12px; font-weight: 400; line-height: 16px; }
+.bot-night-row { display: flex; align-items: center; gap: 9px; height: 36px; margin: 0 13px; border-top: 1px solid rgb(0 0 0 / 7%); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.bot-night-row time { width: 34px; color: #6f6b65; font-size: 11.5px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.bot-night-row em { display: flex; gap: 6px; margin-left: auto; color: #12806e; font: 600 11.5px/16px var(--font-mono, monospace); }
+.bot-night-row em u { color: #c4453a; text-decoration: none; }
+.bot-night-tag { color: #12806e; }
+.bot-night-copy { color: #2f6fdb; }
+.bot-night-bug { color: #c4453a; }
+@media (prefers-reduced-motion: no-preference) {
+  .bot-night-row { animation: 420ms ease-out backwards bot-night-in; }
+  .bot-night-row:nth-child(3) { animation-delay: 300ms; }
+  .bot-night-row:nth-child(4) { animation-delay: 1100ms; }
+  .bot-night-row:nth-child(5) { animation-delay: 1900ms; }
+}
+@keyframes bot-night-in { from { opacity: 0; transform: translateY(5px); } }

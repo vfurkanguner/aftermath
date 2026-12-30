@@ -255,3 +255,7 @@ export const issueTitleIn = (turns: ReadonlyArray<Pick<TurnView, "parts" | "caus
 };
 export const botAskIcon = (toolName: string): IconName | undefined =>
   toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName === botTool(BOT_TOOLS.useKey) ? "key" : toolName.startsWith(PREFIX) ? "github" : undefined;
+
+/** Which keys a bot takes to the cloud; null: none. */
+export const keysAlong = (names: ReadonlyArray<string>): string | null =>
+  names.length === 0 ? null : names.length === 1 ? `Its ${names[0]} key goes along, locked. The rest stay here.` : `Its ${names.length} keys go along, locked. The rest stay here.`;

@@ -59,10 +59,11 @@ export interface CloudBox {
   readonly stop: () => Promise<void>;
 }
 
-export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: string, /** What its scripted agent does. */ fixtures = FIXTURES_DIR): Promise<CloudBox> => {
+export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: string, /** What its scripted agent does. */ fixtures = FIXTURES_DIR, /** More of its environment, and what lies in its home. */ more: { readonly env?: Record<string, string>; readonly gitconfig?: string } = {}): Promise<CloudBox> => {
   const root = mkdtempSync(join(tmpdir(), "aftermath-cloud-box-"));
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
+  if (more.gitconfig !== undefined) writeFileSync(join(home, ".gitconfig"), more.gitconfig);
   const port = await freePort();
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("AFTERMATH_")) env[key] = value;
@@ -82,6 +83,7 @@ export const startCloudBox = async (issuer: FakeIssuer, hostId: string, gh?: str
     AFTERMATH_DIRECT_HOST: "127.0.0.1",
     AFTERMATH_TEST_SCRIPTED_AGENT: fixtures,
     AFTERMATH_TEST_ACCOUNT_CLI: LOGIN,
+    ...more.env,
   });
   const child: ChildProcess = spawn(process.execPath, [SERVER], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
