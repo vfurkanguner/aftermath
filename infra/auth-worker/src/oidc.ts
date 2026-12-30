@@ -1,5 +1,6 @@
 import { accountById, mayStay, type Account, type Provider } from "./accounts.js";
-import { isClient, redirectAllowed, IOS_CLIENT, SHARE_CLIENT } from "./clients.js";
+import { DESKTOP_CLIENT, isClient, redirectAllowed, IOS_CLIENT, SHARE_CLIENT } from "./clients.js";
+import { forgetSignedOut } from "./cloud/cover.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered, providers, type WebProvider } from "./env.js";
 import { appleButton, googleButton } from "./brand.js";
@@ -362,10 +363,13 @@ export const revoke = async (ctx: Ctx): Promise<Response> => {
   if (clientId === "conflict" || !isClient(clientId)) return oauthError(401, "invalid_client", "unknown client");
   const value = form.get("token") ?? "";
   if (value !== "" && value.length <= 256) {
-    const row = await ctx.env.DB.prepare("SELECT family_id, client_id FROM refresh_tokens WHERE token_hash = ?")
+    const row = await ctx.env.DB.prepare("SELECT family_id, client_id, account_id FROM refresh_tokens WHERE token_hash = ?")
       .bind(await hashRefresh(value))
-      .first<{ family_id: string; client_id: string }>();
-    if (row !== null && row.client_id === clientId) await revokeFamily(ctx, row.family_id);
+      .first<{ family_id: string; client_id: string; account_id: string }>();
+    if (row !== null && row.client_id === clientId) {
+      await revokeFamily(ctx, row.family_id);
+      if (clientId === DESKTOP_CLIENT) await forgetSignedOut(ctx.env.DB, row.account_id, ctx.nowS);
+    }
   }
   return new Response(null, { status: 200, headers: headers() });
 };

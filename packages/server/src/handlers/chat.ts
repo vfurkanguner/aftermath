@@ -4,6 +4,8 @@ import {
   type Actor,
   type AgentInfo,
   accountLabel,
+  BOT_TOOLS,
+  botTool,
   ChatRpcs,
   DbError,
   DEFAULT_MODEL_ID,
@@ -23,6 +25,7 @@ import { SettingsService } from "../settings/settings-service.js";
 import { Effect, Option, Stream } from "effect";
 import { ThreadWatchers } from "../push/watchers.js";
 import { SqlClient } from "effect/sql";
+import { callsOfTool } from "../db/events.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
@@ -107,9 +110,32 @@ export const getNewChatOptions = <E, R>(
     return newChatOptions(agents, live, nonOwner, ownerMode);
   });
 
-/** A thread's events, stored and live, as `caller` may read them: a guest's are without the owner's own notes. */
-export const threadEventsFor = <E, R>(caller: RemoteCaller | undefined, events: Stream.Stream<ThreadEvent, E, R>): Stream.Stream<ThreadEvent, E, R> =>
-  caller === undefined || caller.isOwner === true ? events : Stream.filter(events, (e) => !isOwnerOnlyEvent(e.body));
+const USE_KEY = botTool(BOT_TOOLS.useKey);
+/** Which key it was, and nothing of what was asked. */
+const keyAlone = (input: unknown): { readonly key?: string } => {
+  const key = (input as { readonly key?: unknown } | null)?.key;
+  return typeof key === "string" ? { key } : {};
+};
+/**
+ * A thread's events, stored and live, as `caller` may read them: a guest's are without the owner's own
+ * notes, and without what the owner's keys asked and answered. `keyCalls`: such calls before `events` begin.
+ */
+export const threadEventsFor = <E, R>(caller: RemoteCaller | undefined, events: Stream.Stream<ThreadEvent, E, R>, keyCalls: ReadonlyArray<string> = []): Stream.Stream<ThreadEvent, E, R> => {
+  if (caller === undefined || caller.isOwner === true) return events;
+  const calls = new Set(keyCalls);
+  return events.pipe(
+    Stream.filter((e) => !isOwnerOnlyEvent(e.body)),
+    Stream.map((e): ThreadEvent => {
+      const { body } = e;
+      if (body.type === "tool-call" && body.name === USE_KEY) {
+        calls.add(body.toolCallId);
+        return { ...e, body: { ...body, input: keyAlone(body.input) } };
+      }
+      if (body.type === "approval-request" && body.toolName === USE_KEY) return { ...e, body: { ...body, input: keyAlone(body.input) } };
+      return body.type === "tool-result" && calls.has(body.toolCallId) ? { ...e, body: { ...body, output: "" } } : e;
+    }),
+  );
+};
 
 /** The queue's view of the caller: this Mac and the owner's remote Mac are the owner. */
 const queueCaller: Effect.Effect<QueueCaller> = Effect.map(currentRemote, (remote) =>
@@ -127,7 +153,14 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     const settings = yield* Effect.serviceOption(SettingsService);
     // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
     // `remote_activity` line (the thread as it is after the change).
-    const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
+    const db = yield* Effect.context<SqlClient.SqlClient>();
+    const remote = attributed(db);
+    /** In a bot's conversation a person takes back what they asked themselves; the rest is its owner's. */
+    const mayStop = (threadId: string) =>
+      Effect.gen(function* () {
+        const caller = yield* currentRemote;
+        return caller === undefined || caller.isOwner === true || chat.askerOf(threadId) === caller.accountId || (yield* chat.threadNow(threadId)).bot === undefined;
+      });
     /** Passes unless `allowed` is false and the caller is a remote non-owner (owner ruling 2026-12-01). */
     const ownerOnlyUnless = (threadId: string, allowed: boolean): Effect.Effect<void, OwnerOnlySetting> =>
       allowed ? Effect.void : Effect.flatMap(isRemoteNonOwner, (nonOwner) => (nonOwner ? Effect.fail(new OwnerOnlySetting({ threadId })) : Effect.void));
@@ -277,16 +310,14 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       TakeQueuedMessage: ({ threadId, id }) =>
         Effect.flatMap(queueCaller, (caller) => chat.takeQueued(threadId, id, caller)).pipe(dbBoundary("TakeQueuedMessage")),
       SendQueuedNow: ({ threadId, stopTurn }) =>
-        Effect.all([queueCaller, currentActor]).pipe(Effect.flatMap(([caller, actor]) => chat.sendQueuedNow(threadId, caller, stopTurn === true, actor))).pipe(dbBoundary("SendQueuedNow")),
+        Effect.gen(function* () {
+          const stops = stopTurn === true && (yield* mayStop(threadId));
+          return yield* chat.sendQueuedNow(threadId, yield* queueCaller, stops, yield* currentActor);
+        }).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
-        Effect.all([currentActor, currentRemote]).pipe(
-          Effect.flatMap(([actor, remote]) =>
-            Effect.gen(function* () {
-              // In a bot's conversation a person takes back what they asked themselves; the rest is its owner's.
-              if (remote !== undefined && !remote.isOwner && chat.askerOf(threadId) !== remote.accountId && (yield* chat.threadNow(threadId)).bot !== undefined) return;
-              yield* board.interruptTurn(threadId, actor);
-            }),
-          ),
+        Effect.gen(function* () {
+          if (yield* mayStop(threadId)) yield* board.interruptTurn(threadId, yield* currentActor);
+        }).pipe(
           Effect.catchTag("NotFound", () => Effect.void),
           dbBoundary("InterruptTurn"),
         ),
@@ -310,7 +341,12 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SubscribeThread: ({ threadId, afterSeq }) =>
         Stream.unwrap(
           Effect.map(currentRemote, (caller) => {
-            const stream = threadEventsFor(caller, Stream.unwrap(chat.subscribeThread(threadId, afterSeq)));
+            const guest = caller !== undefined && caller.isOwner !== true;
+            const stream = Stream.unwrap(
+              (guest ? callsOfTool(threadId, USE_KEY).pipe(Effect.provideContext(db)) : Effect.succeed([])).pipe(
+                Effect.map((calls) => threadEventsFor(caller, Stream.unwrap(chat.subscribeThread(threadId, afterSeq)), calls)),
+              ),
+            );
             return caller === undefined || Option.isNone(watchers) ? stream : watchers.value.track(caller.deviceId, threadId, stream);
           }),
         ).pipe(dbBoundaryStream("SubscribeThread")),

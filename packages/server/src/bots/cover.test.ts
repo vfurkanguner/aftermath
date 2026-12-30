@@ -1,5 +1,6 @@
 import { BOT_TOOLS, botTool } from "@aftermath/contracts";
 import { Effect, type Scope } from "effect";
+import { SqlClient } from "effect/sql";
 import { describe, expect, it } from "vite-plus/test";
 import { makeSealer } from "../auth/sealed.js";
 import * as Events from "../db/events.js";
@@ -339,7 +340,6 @@ describe("what is missing", () => {
         yield* t.mac.bots.addKey({ name: "Stripe", host: "api.stripe.com", secret: "sk_live_abcdef123456", botId: bot.id });
         yield* keep(t, bot.id);
         const keys = () => Effect.gen(function* () {
-          const { SqlClient } = yield* Effect.promise(() => import("effect/sql"));
           const sql = yield* Effect.provideContext(Effect.service(SqlClient.SqlClient), t.host.db);
           return (yield* sql`SELECT id FROM vault_keys`).length + (yield* sql`SELECT id FROM bots`).length + (yield* sql`SELECT id FROM scheduled_tasks WHERE bot_id IS NOT NULL`).length;
         });
@@ -361,6 +361,86 @@ describe("what is missing", () => {
         expect(yield* t.here.held(luna.id)).toBe(true);
         t.mac.clock.now += 16 * 60_000;
         expect(yield* t.here.held(luna.id)).toBe(false);
+      }),
+    ));
+
+  it("holds a bot as long as the host is at work on it, also one that is to wait from now on", () =>
+    two((t) =>
+      Effect.gen(function* () {
+        const bot = yield* t.mac.ready("Luna", NIGHT);
+        yield* keep(t, bot.id);
+        yield* off(t, 86_400_000);
+        const { threadId } = t.host.sent.at(-1)!;
+        yield* t.here.round;
+        yield* t.mac.bots.update(bot.id, { worksWhenMacOff: false });
+        for (let i = 0; i < 4; i++) {
+          yield* t.here.round;
+          expect(yield* t.here.held(bot.id)).toBe(true);
+          t.mac.clock.now += 10 * 60_000;
+        }
+        yield* t.beat;
+        yield* t.host.end(threadId, "All green.");
+        yield* Effect.sleep(700);
+        yield* t.beat;
+        yield* t.here.round;
+        // What it did is here, and only now the host forgets it.
+        expect((yield* t.mac.read(bot.id)).last).toBe("All green");
+        expect(yield* t.here.held(bot.id)).toBe(false);
+        expect(t.wire.at.cover).toBeNull();
+      }),
+    ));
+
+  it("a change just before the Mac goes to sleep holds there too", () =>
+    two((t) =>
+      Effect.gen(function* () {
+        const [luna, otto] = [yield* t.mac.ready("Luna", NIGHT), yield* t.mac.ready("Otto", NIGHT)];
+        yield* keep(t, luna.id);
+        yield* keep(t, otto.id);
+        yield* t.mac.bots.update(luna.id, { on: false });
+        yield* off(t, 86_400_000);
+        expect(t.host.sent.length).toBe(1);
+        yield* t.host.end(t.host.sent[0]!.threadId, "Done.");
+        yield* Effect.sleep(700);
+        yield* t.here.round;
+        yield* t.beat;
+        yield* t.here.round;
+        // The last one: nothing is left there at all.
+        for (const b of [luna, otto]) yield* t.mac.bots.update(b.id, { worksWhenMacOff: false });
+        yield* t.here.leave;
+        expect(t.wire.at.cover).toBeNull();
+      }),
+    ));
+
+  it("a host that starts anew forgets nothing before it heard whose bots it has", () =>
+    two((t) =>
+      Effect.gen(function* () {
+        const bot = yield* t.mac.ready("Luna", NIGHT);
+        yield* keep(t, bot.id);
+        const fresh = yield* makeCoverHost({ db: t.host.db, now: () => t.host.clock.now, sealer, me: () => ({ hostId: HOST, noise: t.wire.noise }), hostId: HOST, request: t.wire.host, bots: t.host.bots, chat: {} as never, scheduler: t.host.scheduler, project: () => Effect.succeed(null), account: () => Effect.succeed(null), github: () => Effect.succeed(true), refresh: () => Effect.void, log: () => Effect.void });
+        const sql = yield* Effect.provideContext(SqlClient.SqlClient, t.host.db);
+        yield* fresh.late({} as never);
+        yield* Effect.sleep(40);
+        expect((yield* sql`SELECT id FROM bots`).length).toBe(1);
+        yield* fresh.see([]);
+        expect((yield* sql`SELECT id FROM bots`).length).toBe(0);
+      }),
+    ));
+
+  it("a time the host could not take is the Mac's to do", () =>
+    two((t) =>
+      Effect.gen(function* () {
+        const bot = yield* t.mac.ready("Luna", NIGHT);
+        yield* keep(t, bot.id);
+        const before = t.mac.sent.length;
+        t.host.limit.on = true;
+        yield* off(t, 86_400_000);
+        expect(t.host.sent).toEqual([]);
+        yield* t.here.round;
+        yield* t.beat;
+        yield* t.here.round;
+        yield* t.mac.scheduler.tick;
+        yield* t.mac.waitFor(() => t.mac.sent.length === before + 1);
+        expect(t.mac.sent.at(-1)).toMatchObject({ threadId: bot.threadId, cause: { kind: "time" } });
       }),
     ));
 });

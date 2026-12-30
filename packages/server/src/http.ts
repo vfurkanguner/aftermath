@@ -1566,6 +1566,7 @@ export const startServer = (
       db,
       now: remoteWallClock(opts.testSchedulerClockFile),
       everyMs: opts.testSchedulerTickMs,
+      onHost: controlToken() !== undefined,
       // A cloud host has no account of its own: it asks for the calls of the bots it has just now.
       request: (method, path, body) =>
         Context.get(auth, AuthService)
@@ -1670,6 +1671,7 @@ export const startServer = (
       }),
     );
     // Bots: their turns run in their own threads, started by the scheduler.
+    const engineOf = Context.get(kanban, KanbanEngine);
     const bots = yield* makeBots({
       db,
       now: remoteWallClock(opts.testSchedulerClockFile),
@@ -1678,6 +1680,8 @@ export const startServer = (
       scheduler,
       sources: automations.sources,
       resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
+      blocked: (accountId) => engineOf.accountBlockOf(accountId) !== null,
+      limited: (accountId, a) => engineOf.classifyRunFailure(accountId, a.message ?? null, a.reason ?? null).pipe(Effect.map((c) => c === "rate-limit")),
       log: (line) => Effect.logInfo(line),
       sealer: opts.secrets?.sealer,
       keyOrigin: opts.testKeyOrigin,

@@ -1093,6 +1093,13 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           waitingThreads.delete(a.threadId);
           if (run !== null) {
             const completed = a.outcome === "completed";
+            // What came in stays with the run: it goes on once the account may.
+            if (a.outcome === "failed" && run.retries < SCHEDULE_RATE_LIMIT_RESUMES && (yield* deps.engine.classifyFailure(entry.accountId, a.message ?? null, a.reason ?? null)) === "rate-limit") {
+              yield* Store.patchRun(run.id, { status: "waiting", waitingFor: "rate-limit", retries: run.retries + 1 }).pipe(withDb);
+              yield* changed(entry.projectId);
+              yield* pump;
+              return;
+            }
             yield* finish(run.id, entry.projectId, { status: completed ? "done" : "failed", error: completed ? null : a.outcome === "interrupted" ? STOPPED_COPY : (a.message ?? "The run failed.") });
             if (completed && deps.events !== undefined) yield* Effect.forkDetach(deps.events.runDone(run.id, a.threadId, a.turnId));
           }

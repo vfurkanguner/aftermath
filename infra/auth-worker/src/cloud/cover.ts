@@ -2,7 +2,7 @@ import { DESKTOP_CLIENT } from "../clients.js";
 import type { Ctx } from "../context.js";
 import { NOISE_PUB } from "../directory.js";
 import type { D1Database, Env } from "../env.js";
-import { hookCallsWaiting, pullHooks, readText, replyToHook } from "../hooks.js";
+import { hookCallsWaiting, ownHooks, pullHooks, readText, replyToHook } from "../hooks.js";
 import { json, notFound } from "../http.js";
 import { sha256b64url } from "../jose.js";
 import { bearer, unauthorized } from "../oidc.js";
@@ -100,23 +100,25 @@ const put = async (ctx: Ctx, account: string): Promise<Response> => {
   const moved = had !== null && (had.host_id !== host.id || had.mac_pub !== pub);
   // Sealed to the key the Mac was told: another host, or one with a new key, cannot open it.
   const fresh = bundle !== undefined && bundleFor === host.noise_pub ? (bundle as string) : null;
-  const working = !moved && had?.taken_at != null && host.state === "running" && (host.last_seen_at ?? 0) > ctx.nowS - HOST_QUIET_S;
-  await db
+  // Whether the host has them is read as this is written: its heartbeat may take them meanwhile.
+  const working = !moved && host.state === "running" && (host.last_seen_at ?? 0) > ctx.nowS - HOST_QUIET_S;
+  const now = await db
     .prepare(
       `INSERT INTO bot_covers (account_id, mac_id, host_id, mac_pub, bundle, version, seen_at, off, due_at, watches, hooks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
        ON CONFLICT (account_id, mac_id) DO UPDATE SET host_id = ?3, mac_pub = ?4, bundle = CASE WHEN ?5 IS NOT NULL THEN ?5 WHEN ?12 THEN NULL ELSE bundle END,
          version = CASE WHEN ?5 IS NOT NULL THEN version + 1 ELSE version END, seen_at = ?7, off = ?8, due_at = ?9, watches = ?10, hooks = ?11,
-         taken_at = CASE WHEN ?13 THEN taken_at ELSE NULL END`,
+         taken_at = CASE WHEN ?13 THEN taken_at ELSE NULL END
+       RETURNING taken_at`,
     )
-    .bind(account, macId, host.id, pub, fresh, fresh === null ? 0 : 1, ctx.nowS, off ? 1 : 0, dueAt, watches ? 1 : 0, JSON.stringify(hooks), moved ? 1 : 0, working ? 1 : 0)
-    .run();
-  if (done.length > 0) await db.prepare(`DELETE FROM bot_cover_results WHERE account_id = ? AND mac_id = ? AND id IN (${done.map(() => "?").join(", ")})`).bind(account, macId, ...done).run();
+    .bind(account, macId, host.id, pub, fresh, fresh === null ? 0 : 1, ctx.nowS, off ? 1 : 0, dueAt, watches ? 1 : 0, JSON.stringify(await ownHooks(db, account, hooks as string[])), moved ? 1 : 0, working ? 1 : 0)
+    .first<{ taken_at: number | null }>();
+  if (done.length > 0) await db.prepare(`DELETE FROM bot_cover_results WHERE account_id = ? AND mac_id = ? AND id IN (SELECT value FROM json_each(?))`).bind(account, macId, JSON.stringify(done)).run();
   const { results } = await db.prepare(`SELECT id, body FROM bot_cover_results WHERE account_id = ? AND mac_id = ? ORDER BY id LIMIT ${RESULTS_AT_ONCE + 1}`).bind(account, macId).all<{ id: number; body: string }>();
   return json(200, {
     hostId: host.id,
     hostPub: host.noise_pub,
     has: fresh !== null || (!moved && had?.bundle != null),
-    taken: working,
+    taken: now?.taken_at != null,
     results: results.slice(0, RESULTS_AT_ONCE),
     more: results.length > RESULTS_AT_ONCE,
   });
@@ -145,15 +147,16 @@ const ofHost = async (db: D1Database, hostId: string) => (await db.prepare("SELE
 
 /** For a host's heartbeat: whose bots it has. From this answer on, those of a Mac that is off are its own. */
 export const coversFor = async (db: D1Database, hostId: string, nowS: number) => {
-  const covers = await ofHost(db, hostId);
+  let covers = await ofHost(db, hostId);
   if (covers.some((c) => c.taken_at === null && isOff(c, nowS))) {
     // The Mac may be back since this was read: only one still off is taken.
     await db
       .prepare("UPDATE bot_covers SET taken_at = ? WHERE host_id = ? AND bundle IS NOT NULL AND taken_at IS NULL AND (off = 1 OR seen_at <= ?) AND seen_at > ?")
       .bind(nowS, hostId, nowS - COVER_OFF_S, nowS - COVER_ENDS_S)
       .run();
+    covers = await ofHost(db, hostId);
   }
-  return covers.map((c) => ({ macId: c.mac_id, pub: c.mac_pub, version: c.version, off: isOff(c, nowS), seenAt: c.seen_at }));
+  return covers.map((c) => ({ macId: c.mac_id, pub: c.mac_pub, version: c.version, off: c.taken_at !== null && isOff(c, nowS), seenAt: c.seen_at }));
 };
 
 const hostOf = async (ctx: Ctx): Promise<{ readonly id: string } | null> => {
@@ -216,7 +219,8 @@ export const coversDue = async (env: Env, nowS: number): Promise<HostRow[]> => {
     const untouched = c.taken_at === null;
     const timed = c.due_at !== null && c.due_at <= nowS && (untouched || c.due_at > c.asleep_at);
     const look = c.watches === 1 && Math.max(c.seen_at, untouched ? 0 : c.asleep_at) <= nowS - COVER_LOOK_S;
-    if (timed || look || (await hookCallsWaiting(env, hooksOf(c), untouched ? 0 : c.asleep_at))) due.push(c.host_id);
+    const called = await hookCallsWaiting(env, hooksOf(c), untouched ? 0 : c.asleep_at).catch((error: unknown) => (console.error("cloud: a bot's calls were not looked for", error), false));
+    if (timed || look || called) due.push(c.host_id);
   }
   const hosts: HostRow[] = [];
   for (const id of due) {
@@ -224,6 +228,13 @@ export const coversDue = async (env: Env, nowS: number): Promise<HostRow[]> => {
     if (row !== null) hosts.push(row);
   }
   return hosts;
+};
+
+/** The account's last Mac signed out: no host goes on with bots nobody can call back. */
+export const forgetSignedOut = async (db: D1Database, account: string, nowS: number): Promise<void> => {
+  const left = await db.prepare("SELECT 1 AS n FROM refresh_tokens WHERE account_id = ? AND client_id = ? AND revoked_at IS NULL AND used_at IS NULL AND expires_at > ? LIMIT 1").bind(account, DESKTOP_CLIENT, nowS).first();
+  if (left !== null) return;
+  await db.batch([db.prepare("DELETE FROM bot_covers WHERE account_id = ?").bind(account), db.prepare("DELETE FROM bot_cover_results WHERE account_id = ?").bind(account)]);
 };
 
 /** Covers whose host is gone, or whose Mac never came back. */

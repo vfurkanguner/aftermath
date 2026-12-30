@@ -25,6 +25,17 @@ export const pendingAppRequests = () =>
       ORDER BY r.thread_id, r.seq`;
   }).pipe(Effect.orDie);
 
+/** The calls of a tool in a thread, by id; `session`: only those since that agent session began. */
+export const callsOfTool = (threadId: string, name: string, session?: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string }>`
+      SELECT json_extract(body, '$.toolCallId') AS id FROM messages
+      WHERE thread_id = ${threadId} AND type = 'tool-call' AND json_extract(body, '$.name') = ${name}
+        AND seq >= COALESCE((SELECT MIN(seq) FROM messages WHERE thread_id = ${threadId} AND type = 'session' AND json_extract(body, '$.sessionId') = ${session ?? null}), 0)`;
+    return rows.map((r) => r.id);
+  }).pipe(Effect.orDie);
+
 /**
  * Replay reads one row per event, and a long thread is mostly deltas (a 500-turn thread is about
  * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text, parentToolCallId?}`,

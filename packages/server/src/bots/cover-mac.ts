@@ -9,8 +9,8 @@ import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
 import * as Moves from "../db/thread-moves.js";
 import * as Tasks from "../scheduled/store.js";
-import { type X25519KeyPair, x25519FromPrivate } from "../remote/noise.js";
-import { type Bundle, type BundleBot, bundleAbout, knownOf, mergeStart, type Repo, type Result, resultAbout, type TurnResult } from "./cover-data.js";
+import { x25519FromPrivate } from "../remote/noise.js";
+import { type Bundle, type BundleBot, bundleAbout, COVER_KEY, type CoverKept as Kept, knownOf, mergeStart, type Repo, type Result, resultAbout, type TurnResult } from "./cover-data.js";
 import { keyOfText, openSealed, sealTo } from "./envelope.js";
 import * as Keys from "./keys.js";
 import type { BotsShape } from "./service.js";
@@ -33,19 +33,9 @@ const CLEAR_MS = 4.5 * 60_000;
 const HOLD_MAX_MS = 15 * 60_000;
 const LEAVE_WAIT = "4 seconds";
 const LOG_LINES = 15;
-const KEY = "bot_cover";
 const PULLS_KEY = "bot_cover_pulls";
-const PULL_TRIES = 10;
+const PULL_TRIES = 40;
 
-interface Kept {
-  readonly macId: string;
-  /** This Mac's own key for it, sealed. */
-  readonly key: string;
-  /** The hosts it met, by id: a key that changes is not trusted. */
-  readonly hosts: Readonly<Record<string, string>>;
-  /** The server has a cover of this Mac. */
-  readonly on: boolean;
-}
 interface Pull {
   readonly hostId: string;
   readonly threadId: string;
@@ -107,11 +97,13 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
     let heldFrom: number | null = null;
     /** Something may wait to begin here: it was held, or came from the cloud. */
     let waits = false;
+    /** Results that are in already, should the server not have heard that. */
+    const merged = new Set<number>();
     let sent: { readonly hash: string; readonly hostId: string } | null = null;
     let woken: { readonly hostId: string; readonly bots: ReadonlySet<string>; readonly at: number } | null = null;
 
-    const read = Settings.get(KEY).pipe(withDb, Effect.map((raw) => parsed<Kept | null>(raw, null)));
-    const write = (kept: Kept) => Settings.set(KEY, JSON.stringify(kept)).pipe(withDb);
+    const read = Settings.get(COVER_KEY).pipe(withDb, Effect.map((raw) => parsed<Kept | null>(raw, null)));
+    const write = (kept: Kept) => Settings.set(COVER_KEY, JSON.stringify(kept)).pipe(withDb);
     const mine = (sealer: Sealer) =>
       Effect.gen(function* () {
         const was = yield* read;
@@ -173,6 +165,7 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
         const sql = yield* SqlClient.SqlClient;
         return (yield* sql`SELECT 1 AS n FROM messages WHERE thread_id = ${threadId} AND turn_id = ${turnId} LIMIT 1`).length > 0;
       }).pipe(Effect.orDie, withDb);
+    const pulling = Semaphore.makeUnsafe(1);
     const pulls = Settings.get(PULLS_KEY).pipe(withDb, Effect.map((raw) => parsed<ReadonlyArray<Pull>>(raw, [])));
     const setPulls = (all: ReadonlyArray<Pull>) => Settings.set(PULLS_KEY, JSON.stringify(all)).pipe(withDb);
     const bringLater = (hostId: string, bot: Store.BotRow, threads: ReadonlyArray<string>) =>
@@ -180,7 +173,10 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
         const had = yield* pulls;
         const fresh = threads.filter((t) => !had.some((p) => p.threadId === t));
         if (fresh.length > 0) yield* setPulls([...had, ...fresh.map((threadId) => ({ hostId, threadId, botThreadId: bot.threadId, moveId: null, tries: 0 }))]);
-      });
+      }).pipe(pulling.withPermits(1));
+    /** One of them as it is now; null: it is done with. */
+    const setPull = (threadId: string, next: Pull | null) =>
+      pulls.pipe(Effect.flatMap((all) => setPulls(all.flatMap((p) => (p.threadId !== threadId ? [p] : next === null ? [] : [next])))), pulling.withPermits(1));
 
     /** False: its conversation is busy, so this comes once more. All of it is in once its turn is there. */
     const mergeTurn = (hostId: string, r: TurnResult) =>
@@ -199,7 +195,7 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
     const merge = (hostId: string, r: Result) =>
       Effect.gen(function* () {
         if (r.type === "turn") return yield* mergeTurn(hostId, r);
-        for (const s of r.starts) yield* mergeStart(s, deps.now()).pipe(withDb);
+        for (const s of r.starts) yield* mergeStart(s, deps.now(), true).pipe(withDb);
         for (const w of r.waiting) {
           const bot = yield* Store.get(w.bot).pipe(withDb);
           if (bot === null) continue;
@@ -215,38 +211,44 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
 
     /** The threads its bots opened there come over; then what names them names them here. */
     const bring = Effect.gen(function* () {
-      const all = yield* pulls;
-      if (all.length === 0) return;
-      const left: Pull[] = [];
-      for (const p of all) {
+      for (const p of yield* pulls) {
         if (p.moveId === null) {
           const moveId = yield* deps.bring(p.hostId, p.threadId);
-          if (p.tries + 1 < PULL_TRIES || moveId !== null) left.push({ ...p, moveId, tries: p.tries + 1 });
+          const over = moveId === null && p.tries + 1 >= PULL_TRIES;
+          yield* setPull(p.threadId, over ? null : { ...p, moveId, tries: p.tries + 1 });
+          const bot = over ? yield* Store.ofThread(p.botThreadId).pipe(withDb) : null;
+          if (bot === null) continue;
+          yield* Store.addLog(bot.id, { at: deps.now(), about: "work in the cloud", line: "A thread stayed on the cloud machine", said: "It could not be brought over. It is still there, under Machines." }).pipe(withDb);
+          yield* deps.bots.told;
           continue;
         }
         const move = yield* Moves.get(p.moveId, "in").pipe(withDb);
-        if (move === null || ["aborted", "failed"].includes(move.state)) continue;
-        if (move.threadId === null || move.state === "imported") {
-          left.push(p);
-          continue;
-        }
+        if (move !== null && !["aborted", "failed"].includes(move.state) && (move.threadId === null || move.state === "imported")) continue;
+        yield* setPull(p.threadId, null);
+        if (move === null || move.threadId === null || ["aborted", "failed"].includes(move.state)) continue;
         const sql = yield* Effect.provideContext(Effect.service(SqlClient.SqlClient), deps.db);
         yield* sql`UPDATE messages SET body = replace(body, ${p.threadId}, ${move.threadId}) WHERE thread_id = ${p.botThreadId} AND type = 'user-message' AND instr(body, ${p.threadId}) > 0`.pipe(Effect.orDie);
         yield* sql`UPDATE bot_inbox SET cause = replace(cause, ${p.threadId}, ${move.threadId}) WHERE instr(cause, ${p.threadId}) > 0`.pipe(Effect.orDie);
         yield* deps.bots.told;
       }
-      yield* setPulls(left);
     }).pipe(Effect.catchCause(() => deps.log("[bots] a thread from the cloud could not be brought over")));
+    /** Beside the rounds: a host may take minutes to wake, and the server is to hear of this Mac meanwhile. */
+    let bringing = false;
+    const bringNow = Effect.suspend(() => {
+      if (bringing) return Effect.void;
+      bringing = true;
+      return Effect.forkDetach(bring.pipe(Effect.ensuring(Effect.sync(() => void (bringing = false))))).pipe(Effect.asVoid);
+    });
 
     // ── A round ───────────────────────────────────────────────────────────────────────────
 
-    const clear = (all: ReadonlyArray<Store.BotRow>) =>
+    const clear =
       Effect.gen(function* () {
         clearAt = deps.now();
         heldFrom = null;
         if (!waits) return;
         waits = false;
-        for (const b of all) yield* Effect.forkDetach(deps.bots.flush(b.id));
+        for (const b of yield* Store.list().pipe(withDb)) if (b.cover === null) yield* Effect.forkDetach(deps.bots.flush(b.id));
         yield* Effect.forkDetach(deps.tick);
       });
 
@@ -256,18 +258,21 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
         const soon = Math.min(every, SOON_MS);
         const all = (yield* Store.list().pipe(withDb)).filter(covers);
         const was = yield* read;
-        if (all.length === 0) {
-          if (was?.on === true && !off) {
-            const gone = yield* deps.request("DELETE", `/${was.macId}`);
-            if (gone?.status === 200) yield* write({ ...was, on: false });
-          }
-          yield* clear(all);
+        if (all.length === 0 && was?.on !== true) {
+          yield* clear;
           return every;
         }
+        /** No bot goes on there any more, and the host let them go: it forgets them. */
+        const forget = (kept: Kept) =>
+          deps.request("DELETE", `/${kept.macId}`).pipe(
+            Effect.flatMap((gone) => (gone?.status === 200 ? write({ ...kept, on: false, bots: [] }) : Effect.void)),
+            Effect.andThen(clear),
+            Effect.as(every),
+          );
         const { sealer } = deps;
         if (sealer === undefined) {
           yield* needs(all, "cloud");
-          yield* clear(all);
+          yield* clear;
           return every;
         }
         const { kept, pair } = yield* mine(sealer);
@@ -276,7 +281,12 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
         const put = (more: Record<string, unknown>) =>
           deps.request("PUT", "", { macId: kept.macId, pub: pair.publicKey.toString("base64url"), off, dueAt: bundle.dueAt, watches: bundle.watches, hooks: bundle.hooks, done: [], ...more });
         if (off) {
-          yield* put({});
+          // Changed since it was left: the host is not to begin with the bots as they were.
+          const hostId = sent?.hostId ?? Object.keys(kept.hosts).at(-1);
+          const pin = hostId === undefined ? undefined : kept.hosts[hostId];
+          if (all.length === 0) yield* deps.request("DELETE", `/${kept.macId}`);
+          else if (sent?.hash === hash || hostId === undefined || pin === undefined) yield* put({});
+          else yield* put({ bundle: sealTo(pair, keyOfText(pin), bundleAbout(kept.macId, hostId), bundle.text), bundleFor: pin });
           return every;
         }
         let known = kept;
@@ -288,25 +298,31 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
           if (said === undefined || said.status === 401 || said.status === 404) {
             yield* needs(all, "cloud");
             sent = null;
-            if (known.on) yield* write({ ...known, on: false });
-            yield* clear(all);
+            // Signed out without the server having heard it: its host may have the bots yet.
+            if (known.on && said?.status !== 404) return soon;
+            if (known.on) yield* write({ ...known, on: false, bots: [] });
+            yield* clear;
             return every;
           }
           const { hostId, hostPub, has, taken, results } = said.body;
           if (said.status !== 200 || typeof hostId !== "string" || !Array.isArray(results)) return soon;
           // Not up yet for the first time: it says its key with its first report.
           if (typeof hostPub !== "string") {
+            if (all.length === 0) return yield* forget(known);
             yield* wakeFor(hostId, all);
-            yield* clear(all);
+            yield* clear;
             return soon;
           }
           const pin = known.hosts[hostId] ?? hostPub;
           if (pin !== hostPub) {
             yield* deps.log("[bots] the cloud host's key changed: nothing is left there");
+            if (all.length === 0) return yield* forget(known);
             yield* needs(all, "cloud");
-            yield* clear(all);
+            yield* clear;
             return every;
           }
+          // It answers: the wait is counted from its last word.
+          heldFrom = null;
           if (!known.on || known.hosts[hostId] === undefined) {
             known = { ...known, on: true, hosts: { ...known.hosts, [hostId]: hostPub } };
             yield* write(known);
@@ -317,11 +333,12 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
             const text = openSealed(pair, from, resultAbout(known.macId, hostId), body);
             // One that does not open never will.
             if (text === null) yield* deps.log("[bots] what came from the cloud is not from its host, or not for this Mac");
-            const took = text === null ? true : yield* Effect.suspend(() => merge(hostId, JSON.parse(text) as Result)).pipe(Effect.catchCause((c) => deps.log(`[bots] what a bot did in the cloud could not be read: ${String(c)}`).pipe(Effect.as(true))));
+            const took = text === null || merged.has(id) ? true : yield* Effect.suspend(() => merge(hostId, JSON.parse(text) as Result)).pipe(Effect.catchCause((c) => deps.log(`[bots] what a bot did in the cloud could not be read: ${String(c)}`).pipe(Effect.as(true))));
             if (!took) {
               busy = true;
               break;
             }
+            merged.add(id);
             done.push(id);
           }
           if (done.length > 0) {
@@ -330,7 +347,8 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
             continue;
           }
           if (taken === true || busy) return soon;
-          yield* clear(all);
+          if (all.length === 0) return yield* forget(known);
+          yield* clear;
           // Left only now: one from before the results would have the host do things again.
           if (has !== true || sent === null || sent.hash !== hash || sent.hostId !== hostId) {
             const fresh = yield* bundleOf(sealer, all);
@@ -340,6 +358,8 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
               return soon;
             }
             sent = { hash: sha256Hex(fresh.text), hostId };
+            known = { ...known, bots: all.filter(works).map((b) => b.id) };
+            yield* write(known);
           }
           const now = (yield* Store.list().pipe(withDb)).filter(works);
           if (now.some((b) => b.macOff.needs === "cloud")) yield* needs(now.filter((b) => b.macOff.needs === "cloud"), "start");
@@ -359,7 +379,7 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
 
     const round = one.withPermits(1)(
       talk(false).pipe(
-        Effect.tap(() => bring),
+        Effect.tap(() => bringNow),
         Effect.catchCause((cause) => deps.log(`[bots] the round with the cloud failed: ${String(cause)}`).pipe(Effect.as(SOON_MS))),
       ),
     );
@@ -367,9 +387,10 @@ export const makeCoverMac = (deps: CoverMacDeps): Effect.Effect<CoverMac> =>
       held: (botId) =>
         Effect.gen(function* () {
           const bot = yield* Store.get(botId).pipe(withDb);
-          if (bot === null || !covers(bot)) return false;
+          if (bot === null || bot.cover !== null) return false;
           const now = deps.now();
-          if (now - clearAt < CLEAR_MS || (yield* read)?.on !== true) return false;
+          const kept = yield* read;
+          if (now - clearAt < CLEAR_MS || kept?.on !== true || !(covers(bot) || kept.bots?.includes(botId) === true)) return false;
           heldFrom ??= now;
           waits = true;
           if (now - heldFrom > HOLD_MAX_MS) return false;

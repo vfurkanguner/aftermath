@@ -239,6 +239,29 @@ export const dropWaiting = (id: string) =>
     yield* sql`DELETE FROM bot_inbox WHERE id = ${id}`;
   }).pipe(Effect.orDie);
 
+/** A thread that does a bot's work. */
+export interface Work {
+  readonly threadId: string;
+  readonly botId: string;
+  readonly title: string;
+  readonly chain: ReadonlyArray<string>;
+}
+export const addWork = (w: Work) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO bot_work (thread_id, bot_id, title, chain) VALUES (${w.threadId}, ${w.botId}, ${w.title}, ${JSON.stringify(w.chain)}) ON CONFLICT DO NOTHING`;
+  }).pipe(Effect.orDie);
+export const allWork = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly threadId: string; readonly botId: string; readonly title: string; readonly chain: string }>`SELECT thread_id AS "threadId", bot_id AS "botId", title, chain FROM bot_work`;
+  return rows.map((r): Work => ({ ...r, chain: json(r.chain) as ReadonlyArray<string> }));
+}).pipe(Effect.orDie);
+export const dropWork = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM bot_work WHERE thread_id = ${threadId}`;
+  }).pipe(Effect.orDie);
+
 // ── The whole bot ─────────────────────────────────────────────────────────────────────────
 
 const toStart = (t: TaskRow): BotStart => ({

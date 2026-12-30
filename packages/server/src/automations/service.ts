@@ -41,6 +41,8 @@ export interface AutomationsDeps {
   readonly now: () => number;
   readonly everyMs?: number | undefined;
   readonly request: AuthServiceShape["hookRequest"];
+  /** A cloud host: the calls it does not take now stay for the Mac. */
+  readonly onHost?: boolean;
   readonly gh?: Gh;
   /** The scheduler looks at what is queued. */
   readonly run: Effect.Effect<void>;
@@ -213,7 +215,7 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
           for (const id of left) if (!(yield* endHook(id))) still.push(id);
           if (still.length < left.length) yield* Settings.set(ENDED_KEY, JSON.stringify(still)).pipe(withDb);
         }
-        const of = new Map(tasks.flatMap((t) => (hookOf(t.event) === undefined ? [] : [[hookOf(t.event)!, t] as const])));
+        const of = new Map(tasks.flatMap((t) => (hookOf(t.event) === undefined || (deps.onHost === true && !t.enabled) ? [] : [[hookOf(t.event)!, t] as const])));
         if (of.size === 0) return false;
         const told = done;
         const r = yield* deps.request("POST", "/pull", { hooks: [...of.keys()].slice(0, HOOKS_MAX), done: told });

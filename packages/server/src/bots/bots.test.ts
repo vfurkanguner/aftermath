@@ -1,10 +1,11 @@
 import { BOT_MEMORY_MAX, BOT_TOOLS, botItemsOf, botNameIdeas, botTool } from "@aftermath/contracts";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { describe, expect, it } from "vite-plus/test";
 import { BOT_WRITE_DENY, decide } from "../chat/approval-gate.js";
 import * as Threads from "../db/threads.js";
 import { wishesFrom } from "./prompt.js";
+import { makeBots } from "./service.js";
 import { LOOK, row, run, type World } from "./test-world.js";
 
 const reasonOf = <A>(e: Effect.Effect<A, { readonly reason: string }>) => e.pipe(Effect.flip, Effect.map((f) => f.reason));
@@ -184,6 +185,53 @@ describe("handing over", () => {
       }),
     ));
 
+  it("keeps where it came from through the thread that does the work", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const [otto, iris] = [yield* w.ready("Otto"), yield* w.ready("Iris", TIME)];
+        yield* w.call(otto.threadId, BOT_TOOLS.handOver, { to: "Iris", title: "A fix", task: "Issue 5." });
+        yield* w.waitFor(() => w.sent.at(-1)!.cause?.kind === "bot");
+        yield* w.call(iris.threadId, BOT_TOOLS.work, { title: "Write it", task: "Do." });
+        const work = w.opened.at(-1)!.id;
+        yield* w.end(iris.threadId, "It is on its way.");
+        yield* w.end(work, "Written.");
+        yield* w.waitFor(() => w.sent.at(-1)!.cause?.kind === "work");
+        expect(yield* w.call(iris.threadId, BOT_TOOLS.handOver, { to: "Otto", title: "Back", task: "You do it." })).toMatchObject({ isError: true });
+      }),
+    ));
+
+  it("waits until its turn is over: neither a restart nor the account's limit loses it", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const [otto, iris] = [yield* w.ready("Otto"), yield* w.ready("Iris", TIME)];
+        const handed = () => w.sent.filter((s) => s.cause?.kind === "bot").length;
+        yield* w.call(otto.threadId, BOT_TOOLS.handOver, { to: "Iris", title: "A fix", task: "Issue 5." });
+        yield* w.waitFor(() => handed() === 1);
+        w.limit.hit = true;
+        w.limit.on = true;
+        yield* w.end(iris.threadId, "", "failed");
+        yield* Effect.sleep(40);
+        yield* w.bots.flush(iris.id);
+        expect(handed()).toBe(1);
+        w.limit.on = false;
+        w.limit.hit = false;
+        yield* w.bots.flush(iris.id);
+        expect(handed()).toBe(2);
+        // The app ends with that turn running, and with a thread at work.
+        yield* w.call(iris.threadId, BOT_TOOLS.work, { title: "Write it", task: "Do." });
+        w.busy.clear();
+        const next = yield* makeBots(w.deps);
+        yield* next.listen;
+        yield* w.waitFor(() => handed() === 3);
+        yield* w.end(iris.threadId, "Done.");
+        yield* w.waitFor(() => w.sent.at(-1)!.cause?.kind === "work");
+        expect(w.sent.at(-1)!.prompt).toContain("stopped before it was finished");
+        yield* w.end(iris.threadId, "I told you.");
+        yield* Effect.sleep(40);
+        expect(handed()).toBe(3);
+      }),
+    ));
+
   it("is not offered when no other bot is on", () =>
     run((w) =>
       Effect.gen(function* () {
@@ -203,6 +251,64 @@ it("goes with its conversation and what starts it", () =>
       expect(Option.isNone(yield* Threads.get(bot.threadId).pipe(Effect.provideContext(w.db)))).toBe(true);
       const sql = yield* SqlClient.SqlClient.pipe(Effect.provideContext(w.db));
       expect(yield* sql`SELECT id FROM scheduled_tasks`).toEqual([]);
+    }),
+  ));
+
+it("what came in waits while the account's limit is reached, and starts again after it", () =>
+  run((w) =>
+    Effect.gen(function* () {
+      const bot = yield* w.ready("Otto");
+      w.github.issues = [row(4)];
+      yield* w.look;
+      w.github.issues = [row(5), row(4)];
+      yield* w.look;
+      yield* w.waitFor(() => w.sent.at(-1)!.cause?.number === 5);
+      const n = w.sent.length;
+      w.limit.hit = true;
+      w.limit.on = true;
+      yield* w.end(bot.threadId, "", "failed");
+      yield* Effect.sleep(40);
+      yield* w.scheduler.tick;
+      expect(w.sent.length).toBe(n);
+      w.limit.hit = false;
+      w.limit.on = false;
+      yield* w.scheduler.tick;
+      yield* w.waitFor(() => w.sent.length === n + 1);
+      expect(w.sent.at(-1)!.cause?.number).toBe(5);
+    }),
+  ));
+
+it("a turn's end is its own: that of the one before changes nothing", () =>
+  run((w) =>
+    Effect.gen(function* () {
+      const bot = yield* w.ready("Iris", { role: "Notes", personality: "Calm.", at_time: "every day at 9:00" });
+      w.clock.now = bot.starts[0]!.nextRunAt! + 1000;
+      yield* w.scheduler.tick;
+      yield* w.waitFor(() => w.sent.at(-1)!.cause?.kind === "time");
+      yield* PubSub.publish(w.activity, { type: "turn-ended", threadId: bot.threadId, turnId: "the-one-before", outcome: "interrupted", origin: "owner", at: 0 });
+      yield* Effect.sleep(30);
+      expect(w.bots.working(bot.threadId)).toBe(true);
+      yield* w.end(bot.threadId, "Nothing new.");
+      expect((yield* w.until(bot.id, (b) => b.last === "Nothing new")).last).toBe("Nothing new");
+    }),
+  ));
+
+it("a set-up step that could not begin stays where it was", () =>
+  run((w) =>
+    Effect.gen(function* () {
+      const bot = yield* w.create();
+      yield* w.bots.name(bot.id, "Otto");
+      w.busy.add(bot.threadId);
+      expect(yield* reasonOf(w.bots.setLook(bot.id, LOOK, true))).toBe("busy");
+      expect((yield* w.read(bot.id)).setup.step).toBe("look");
+      w.busy.delete(bot.threadId);
+      yield* w.bots.setLook(bot.id, LOOK, true);
+      yield* w.end(bot.threadId, "Like this.");
+      yield* w.until(bot.id, (b) => b.setup.step === "tried");
+      const { job } = yield* w.read(bot.id);
+      w.busy.add(bot.threadId);
+      expect(yield* reasonOf(w.bots.tell(bot.id, "Be shorter"))).toBe("busy");
+      expect(yield* w.read(bot.id)).toMatchObject({ job, setup: { step: "tried" } });
     }),
   ));
 
@@ -314,6 +420,18 @@ describe("keys", () => {
       }),
     ));
 
+  it("one asked for by a name that is taken gets its address for a name", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.ready("Otto");
+        yield* w.bots.addKey(STRIPE);
+        yield* w.call(bot.threadId, BOT_TOOLS.needKey, { ...wants, host: "https://files.stripe.com/" });
+        yield* w.bots.addKey({ ...STRIPE, host: "files.stripe.com", botId: bot.id });
+        expect((yield* w.read(bot.id)).keyWish).toBeNull();
+        expect(yield* w.bots.addKey(STRIPE).pipe(Effect.flip, Effect.map((e) => e.reason))).toBe("invalid");
+      }),
+    ));
+
   it("goes to its own address only, and never comes back", () =>
     run((w) =>
       Effect.gen(function* () {
@@ -360,6 +478,9 @@ describe("keys", () => {
         const tool = botTool(BOT_TOOLS.useKey);
         const own = (yield* w.bots.rules(bot.threadId, null))!;
         expect([own.asks(tool, { method: "GET" }), own.asks(tool, { method: "POST" }), own.asks(tool, { method: "get" }), own.asks(tool, {})]).toEqual([false, true, true, true]);
+        // With a key, nothing it does reaches the internet by another way unasked.
+        const at = (toolName: string, more: object = {}) => decide({ bot: { ...own, ...more }, mode: "auto", toolName, input: { command: "ls" }, cwd: "/p", excluded: [], alwaysAllowed: [], sandboxed: true });
+        expect([at("WebFetch").kind, at("WebSearch").kind, at("Bash").kind, at("Bash", { asksCommands: true }).kind, at("WebFetch", { closed: false }).kind]).toEqual(["ask", "ask", "allow", "ask", "allow"]);
         const free = yield* w.bots.update(bot.id, { asks: { ...bot.asks, keys: false }, github: false });
         expect(free.github).toBe(false);
         expect((yield* w.bots.rules(bot.threadId, null))!.asks(tool, { method: "POST" })).toBe(false);

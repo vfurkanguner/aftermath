@@ -13,7 +13,7 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { GhResult } from "../git/gh.js";
 import { makeScheduler, type SchedulerShape } from "../scheduled/scheduler.js";
-import { makeBots } from "./service.js";
+import { type BotsDeps, makeBots } from "./service.js";
 
 /* What the bots' tests run in. */
 
@@ -57,6 +57,8 @@ export const world = Effect.gen(function* () {
   const activity = yield* PubSub.unbounded<ThreadActivity>();
   const sent: Sent[] = [];
   const busy = new Set<string>();
+  /** The account's limit: `hit`: a failed turn reached it; `on`: it is not over yet. */
+  const limit = { hit: false, on: false };
   const opened: { title: string; bot?: { readonly threadId: string } | undefined; id: string }[] = [];
   let n = 0;
   const at = ++worlds;
@@ -88,7 +90,7 @@ export const world = Effect.gen(function* () {
     board: {},
     mainE2e: {},
     report: {},
-    engine: { acquireSlot: () => Effect.succeed(true), releaseSlot: () => Effect.void, dispatchHeld: () => false, testRunsQueued: () => 0, accountBlockOf: () => null, classifyFailure: () => Effect.succeed("other"), changes: Stream.empty },
+    engine: { acquireSlot: () => Effect.succeed(true), releaseSlot: () => Effect.void, dispatchHeld: () => false, testRunsQueued: () => 0, accountBlockOf: () => (limit.on ? { kind: "rate-limit", untilMs: 0 } : null), classifyFailure: () => Effect.sync(() => (limit.hit ? "rate-limit" : "other")), changes: Stream.empty },
     loop: { busy: (id: string) => busy.has(id), send: () => Effect.die("a loop"), chatLine: () => Effect.void, notify: () => Effect.void },
     resolveAccount: () => Effect.succeed("claude-default"),
     log: () => Effect.void,
@@ -96,13 +98,15 @@ export const world = Effect.gen(function* () {
   } as never);
   const asked: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
   const answer = { next: (): Response => Response.json({ ok: true }) };
-  const bots = yield* makeBots({
+  const deps: BotsDeps = {
     db,
     now: () => clock.now,
     gh,
     scheduler,
     sources: (id) => automations.sources(id).pipe(Effect.map((s) => (github.connected ? { ...s, repo: "acme/web", repoProblem: null } : { ...s, repo: null, repoProblem: "github" as const }))),
     resolveAccount: () => Effect.succeed("claude-default"),
+    blocked: () => limit.on,
+    limited: () => Effect.sync(() => limit.hit),
     log: () => Effect.void,
     sealer: makeSealer(Buffer.alloc(32, 7)),
     fetch: ((url: URL, init: RequestInit) => {
@@ -120,7 +124,8 @@ export const world = Effect.gen(function* () {
       interruptTurn: () => Effect.succeed(true),
       activity: Stream.fromPubSub(activity),
     } as never,
-  });
+  };
+  const bots = yield* makeBots(deps);
   yield* scheduler.start;
   yield* bots.listen;
   yield* Effect.sleep(20);
@@ -179,7 +184,7 @@ export const world = Effect.gen(function* () {
       return on.setup.step === "hello" ? yield* bots.backlog(bot.id, false) : on;
     });
   const look = Effect.sync(() => void (clock.now += 1000)).pipe(Effect.andThen(automations.look));
-  return { insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, create, ready, look };
+  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, create, ready, look };
 });
 export type World = Effect.Success<typeof world>;
 export const run = (test: (w: World) => Effect.Effect<void, unknown, Scope.Scope>) => Effect.runPromise(Effect.scoped(world.pipe(Effect.flatMap(test))) as Effect.Effect<void>);

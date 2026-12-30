@@ -101,6 +101,29 @@ test("in a running turn the note stays out of the reply; a chat with no turn, or
 
 const remote = (isOwner?: boolean) => ({ accountId: "acc", deviceId: "dev", name: "Ada", ...(isOwner === undefined ? {} : { isOwner }) }) as unknown as RemoteCaller;
 
+test("a guest sees which key was used, and nothing of what it asked or answered", async () => {
+  const use = (id: string): EventBody[] => [
+    { type: "tool-call", toolCallId: id, name: "mcp__aftermath-bot__use_key", input: { key: "Stripe", path: "/v1/customers/cus_9" } },
+    { type: "tool-result", toolCallId: id, output: "200 ada@example.com", isError: false },
+  ];
+  const [all, late, owner] = await boot((hub) =>
+    Effect.gen(function* () {
+      yield* hub.appendAll("target", "u1", [user("Go"), { type: "turn-started", agent: "codex", model: "default", permissionMode: "auto" } as EventBody, use("k1")[0]!]);
+      const seq = (yield* stored("target")).at(-1)!.seq;
+      yield* hub.appendAll("target", "u1", [use("k1")[1]!, { type: "tool-call", toolCallId: "r", name: "Read", input: { file_path: "a.ts" } }, { type: "tool-result", toolCallId: "r", output: "code", isError: false }, { type: "notice", text: "end" }]);
+      const calls = yield* Events.callsOfTool("target", "mcp__aftermath-bot__use_key");
+      const read = (caller: RemoteCaller | undefined, after: number) => threadEventsFor(caller, hub.subscribe("target", after), calls).pipe(Stream.takeUntil((e) => e.body.type === "notice"), Stream.runCollect, Effect.map((e) => JSON.stringify([...e])));
+      return [yield* read(remote(false), 0), yield* read(remote(false), seq), yield* read(remote(true), 0)] as const;
+    }),
+  );
+  for (const guest of [all, late]) {
+    expect(guest).not.toMatch(/cus_9|ada@example/);
+    expect(guest).toContain("code");
+  }
+  expect(all).toContain("Stripe");
+  expect(owner).toMatch(/cus_9.*ada@example/);
+});
+
 test("a guest gets the note neither in the history nor live; the owner's windows get both", async () => {
   const seen = await boot((hub) =>
     Effect.gen(function* () {

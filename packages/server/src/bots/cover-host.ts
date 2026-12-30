@@ -10,7 +10,7 @@ import * as Threads from "../db/threads.js";
 import type { X25519KeyPair } from "../remote/noise.js";
 import type { SchedulerShape } from "../scheduled/scheduler.js";
 import * as Tasks from "../scheduled/store.js";
-import { type Bundle, type BundleBot, bundleAbout, cameIn, dropRuns, type Left, type Repo, type Result, resultAbout, setKnown, type StartState, resume, type StateResult, whenOf } from "./cover-data.js";
+import { type Bundle, type BundleBot, bundleAbout, cameIn, dropRuns, type Left, type Repo, type Result, resultAbout, setKnown, type StartState, resume, type StateResult, waitsSince, whenOf } from "./cover-data.js";
 import { keyOfText, openSealed, sealTo } from "./envelope.js";
 import * as Keys from "./keys.js";
 import { askedPrompt } from "./prompt.js";
@@ -93,7 +93,8 @@ export const makeCoverHost = (deps: CoverHostDeps): Effect.Effect<CoverHost> =>
     const withDb = Effect.provideContext(deps.db);
     const one = Semaphore.makeUnsafe(1);
     let working = 0;
-    let covers: ReadonlyArray<Cover> = [];
+    /** Null until the first answer: whose bots are here still, nobody knows. */
+    let covers: ReadonlyArray<Cover> | null = null;
     /** By Mac: its bots work here now. */
     const active = new Set<string>();
 
@@ -145,7 +146,7 @@ export const makeCoverHost = (deps: CoverHostDeps): Effect.Effect<CoverHost> =>
           const id = bot.cover.starts[t.id];
           if (id === undefined) continue;
           const came = t.event === null ? [] : yield* cameIn(t.id, last);
-          states.push({ bot: bot.cover.botId, id, when: whenOf(t), nextRunAt: t.nextRunAt, cameIn: came });
+          states.push({ bot: bot.cover.botId, id, when: whenOf(t), nextRunAt: t.event === null ? ((yield* waitsSince(t.id)) ?? t.nextRunAt) : t.nextRunAt, cameIn: came });
         }
         return states;
       }).pipe(withDb);
@@ -376,6 +377,7 @@ export const makeCoverHost = (deps: CoverHostDeps): Effect.Effect<CoverHost> =>
         }
       });
     const round = Effect.gen(function* () {
+      if (covers === null) return;
       const ids = new Set(covers.map((c) => c.macId));
       for (const b of yield* Store.list().pipe(withDb)) {
         if (b.cover === null || ids.has(b.cover.macId) || deps.bots.working(b.threadId)) continue;

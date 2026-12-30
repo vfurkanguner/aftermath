@@ -13,6 +13,8 @@ import {
 } from "@aftermath/agent-claude";
 
 import {
+  BOT_TOOLS,
+  botTool,
   type AccountContext,
   type DraftTextRequest,
   type BackgroundJob,
@@ -109,7 +111,7 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
-import { after as eventsAfter, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
+import { after as eventsAfter, callsOfTool, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
 import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, readOnlySandboxOf, runEphemeralConsult } from "./peer-consult.js";
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
@@ -1944,6 +1946,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             sandbox = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
             // A bot reads the project; what it changes, it changes in a thread of its own.
             if (botRules !== null) sandbox = readOnlySandboxOf(sandbox);
+            // With a key it reaches the internet through its own tool alone.
+            if (botRules?.closed === true && registry.get(thread.agent).limitsHosts === true) sandbox = { ...sandbox, allowedHosts: [] };
           }
           const ready: { readonly ok: true; readonly account: AccountContext; readonly sandbox: SandboxPolicy | null } = {
             ok: true,
@@ -2107,6 +2111,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         turnMaxTurns = unattendedChat ? scheduled.maxTurns : null;
         cardTurn = cardThread || unattendedChat;
         botRules = botRulesOf === null ? null : yield* botRulesOf(threadId, nonOwnerTurn ? (turn.accountId ?? "") : null);
+        if (botRules?.closed === true && registry.get(thread.agent).limitsHosts !== true) botRules = { ...botRules, asksCommands: true };
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
         // outside write goes to the gate, which reads the table on every ask and refills it).
@@ -2328,6 +2333,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Round 4 (R3-3): a non-owner's turn asks for every non-read-only tool in the adapter
               // too, past any allow rule in the account's settings (the gate alone is skipped then).
               forceAsk: nonOwnerTurn,
+              // Past the account's own allow rules too: a bot runs while nobody looks.
+              ...(botRules === null ? {} : { gateAll: true }),
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
@@ -2788,6 +2795,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const handoff = unprompted || internalPrompt || bot !== undefined ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
+          // What the owner's keys answered is not for someone else to ask the bot about.
+          const afresh =
+            bot !== undefined ||
+            (turn.caller === "remote-non-owner" && thread.agentSessionId !== null && (yield* callsOfTool(threadId, botTool(BOT_TOOLS.useKey), thread.agentSessionId).pipe(withDb)).length > 0);
           // One transaction: a user message never exists without its turn. An unprompted turn has
           // none: a notice says why the agent speaks. An internal harness turn (job report) has no
           // user message either (the job's notice line was already posted in the chat).
@@ -2821,7 +2832,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             fibers,
             Effect.interruptible(
               runTurn(
-                rewind === undefined && bot === undefined ? thread : { ...thread, agentSessionId: null },
+                rewind === undefined && !afresh ? thread : { ...thread, agentSessionId: null },
                 project.value,
                 // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote

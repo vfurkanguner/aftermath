@@ -101,6 +101,17 @@ export const botCoversMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "cover")) yield* sql.unsafe("ALTER TABLE bots ADD COLUMN cover TEXT");
 });
 
+/** Migration `0120_bot_work`: the threads that do a bot's work, until their first turn ends (`bots/service.ts`). */
+export const botWorkMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS bot_work (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    chain TEXT NOT NULL
+  )`);
+});
+
 /** Migration `0116_bots`. Idempotent. */
 export const botsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

@@ -28,6 +28,7 @@ import {
   type SharedBoard,
   type SignInOptions,
 } from "@aftermath/contracts";
+import { COVER_KEY, type CoverKept } from "../bots/cover-data.js";
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
@@ -577,6 +578,14 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         daily.unref();
         yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(daily)));
       }
+      /** The cloud host lets go of the bots that go on there: without the account this Mac could not call them back. */
+      const leaveNoBots = async (): Promise<void> => {
+        const raw = (db.prepare(`SELECT value FROM settings WHERE key = ?`).get(COVER_KEY) as { value: string } | undefined)?.value;
+        const kept = raw === undefined ? undefined : (JSON.parse(raw) as CoverKept);
+        if (worker === undefined || kept?.on !== true) return;
+        if ((await worker.coverRequest("DELETE", `/${kept.macId}`)).status !== 200) return log("[account] the bots in the cloud were not called back");
+        db.prepare(`UPDATE settings SET value = ? WHERE key = ?`).run(JSON.stringify({ ...kept, on: false, bots: [] }), COVER_KEY);
+      };
       /** Sign-out's account part: the directory row goes (with the token still valid), then the token is revoked and forgotten. */
       const disconnectAccount = async (): Promise<void> => {
         await syncing;
@@ -588,6 +597,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           const hostId =
             rowOf()?.hostId ?? (db.prepare(`SELECT value FROM auth_meta WHERE key = ?`).get(DIRECTORY_HOST_KEY) as { value: string } | undefined)?.value;
           if (hostId !== undefined && !(await worker.deleteMac(hostId))) log("[account] this Mac's directory row was not deleted");
+          await leaveNoBots().catch(() => log("[account] the bots in the cloud were not called back"));
         }
         await worker.revoke();
         written = undefined;

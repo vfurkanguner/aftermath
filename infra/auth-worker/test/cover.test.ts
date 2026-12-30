@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { cleanup } from "../src/app.js";
-import { COVER_ENDS_S, COVER_LOOK_S, COVER_OFF_S } from "../src/cloud/cover.js";
+import { COVER_ENDS_S, COVER_LOOK_S, COVER_OFF_S, coversFor, forgetSignedOut } from "../src/cloud/cover.js";
 import { cloudTick } from "../src/cloud/hosts.js";
 import { fakeCloud } from "./fake-cloud.js";
 import { claims, setup } from "./harness.js";
@@ -151,5 +151,46 @@ describe("bots of a Mac that is off", () => {
     expect((await t.api("PUT", "/cloud/cover", {}, t.control)).status).toBe(401);
     await t.api("DELETE", `/cloud/cover/${MAC}`);
     expect((await t.beat()).covers).toEqual([]);
+  });
+
+  it("keeps the account's own calls only, however many", async () => {
+    const t = await world();
+    const mine = (await t.api("POST", "/hooks", { kind: "webhook" })).body;
+    const other = (await t.api("POST", "/hooks", { kind: "webhook" }, await t.signIn("g-bob"))).body;
+    const made = Array.from({ length: 98 }, (_, i) => `${String(i).padStart(3, "0")}${"x".repeat(19)}`);
+    await t.put({ ...BUNDLE, off: true, hooks: [mine.id, other.id, ...made] });
+    expect(JSON.parse((await t.w.env.DB.prepare("SELECT hooks FROM bot_covers").first<{ hooks: string }>())!.hooks)).toEqual([mine.id]);
+  });
+
+  it("tells the host and the Mac the same when they cross", async () => {
+    const t = await world();
+    await t.put(BUNDLE);
+    t.w.advance(COVER_OFF_S + 1);
+    // The Mac is back between the host's two looks.
+    const db = t.w.env.DB;
+    const real = db.prepare.bind(db);
+    let crossed = false;
+    const at = { ...db, prepare: (sql: string) => {
+      if (!crossed && sql.startsWith("UPDATE bot_covers SET taken_at = ?")) {
+        crossed = true;
+        real("UPDATE bot_covers SET seen_at = ?").bind(t.w.nowS()).run();
+      }
+      return real(sql);
+    } } as typeof db;
+    expect((await coversFor(at, t.hostId, t.w.nowS()))[0]!.off).toBe(false);
+    expect(crossed).toBe(true);
+    expect((await t.put()).body.taken).toBe(false);
+  });
+
+  it("forgets them once the account's last Mac signed out", async () => {
+    const t = await world();
+    await t.put(BUNDLE);
+    const left = async () => (await t.w.env.DB.prepare("SELECT COUNT(*) AS n FROM bot_covers").first<{ n: number }>())!.n;
+    const { sub } = await t.w.env.DB.prepare("SELECT account_id AS sub FROM bot_covers").first<{ sub: string }>().then((r) => r!);
+    await forgetSignedOut(t.w.env.DB, sub, t.w.nowS());
+    expect(await left()).toBe(1);
+    await t.w.env.DB.prepare("UPDATE refresh_tokens SET revoked_at = ? WHERE account_id = ?").bind(t.w.nowS(), sub).run();
+    await forgetSignedOut(t.w.env.DB, sub, t.w.nowS());
+    expect(await left()).toBe(0);
   });
 });

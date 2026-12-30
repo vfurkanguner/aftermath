@@ -34,12 +34,13 @@ import {
   keySecretProblem,
   parseSchedule,
   SCHEDULE_DAILY_CAP_MAX,
+  SCHEDULE_RATE_LIMIT_RESUMES,
   type ScheduledTaskInput,
   type Thread,
   TITLE_MAX,
   type VaultKey,
 } from "@aftermath/contracts";
-import { Context, Effect, Option, PubSub, type Scope, Semaphore, Stream } from "effect";
+import { Context, Deferred, Effect, Exit, Option, PubSub, Schedule, type Scope, Semaphore, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import { type Gh, gh as ownGh } from "../automations/github.js";
 import type { BotRules } from "../chat/approval-gate.js";
@@ -71,6 +72,7 @@ const PROPOSED_MAX = 10;
 const NEW_TITLE = "New bot";
 /** The bot has no `gh` and no push: issues are its tools', code is another thread's. */
 const NOT_ITS = ["Bash(gh:*)", "Bash(git push:*)"];
+const WAITING_EVERY = "1 minute";
 const STOPPED = "It was stopped before it was done.";
 
 export interface CreateBot {
@@ -163,6 +165,10 @@ export interface BotsDeps {
   readonly sources: (projectId: string) => Effect.Effect<EventSources, unknown>;
   readonly resolveAccount: (agent: AgentId, accountId?: string) => Effect.Effect<string, unknown>;
   readonly log: (line: string) => Effect.Effect<void>;
+  /** The account can do nothing now: its limit is reached, or it is signed out. */
+  readonly blocked?: (accountId: string) => boolean;
+  /** Whether a failed turn hit the account's limit. */
+  readonly limited?: (accountId: string, a: Extract<ThreadActivity, { type: "turn-ended" }>) => Effect.Effect<boolean>;
   /** Seals the owner's keys; without one none can be kept. */
   readonly sealer?: Sealer | undefined;
   readonly fetch?: typeof fetch;
@@ -180,6 +186,10 @@ interface Turn {
   readonly chain: ReadonlyArray<string>;
   readonly cause: BotCause | null;
   readonly asked: Prompt.Asked[];
+  /** What waited (`bot_inbox`) and is done with this turn. */
+  readonly inbox: string | null;
+  /** Its id in the conversation, once it began; null: it did not. */
+  readonly id: Deferred.Deferred<string | null>;
   plan?: Plan;
   items: ReadonlyArray<BotItem>;
   done?: string;
@@ -215,7 +225,9 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const one = Semaphore.makeUnsafe(1);
     const turns = new Map<string, Turn>();
     /** Threads that do a bot's work, until their first turn ends. */
-    const working = new Map<string, { readonly botId: string; readonly title: string }>();
+    const working = new Map<string, Store.Work>();
+    /** What waits, by how often the account's limit stopped it. */
+    const limits = new Map<string, number>();
 
     let cover: CoverHooks | null = null;
 
@@ -233,15 +245,17 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     // ── Its turns ─────────────────────────────────────────────────────────────────────────
 
-    const send = (bot: Store.BotRow, turn: Pick<Turn, "kind" | "about"> & { readonly chain?: ReadonlyArray<string> }, text: string, prompt: string, cause: BotCause | null) =>
+    const send = (bot: Store.BotRow, turn: Pick<Turn, "kind" | "about"> & { readonly chain?: ReadonlyArray<string>; readonly inbox?: string }, text: string, prompt: string, cause: BotCause | null) =>
       Effect.suspend(() => {
         // Before the send: the turn asks for its tools and its prompt while it starts.
         const before = turns.get(bot.threadId);
-        const mine: Turn = { kind: turn.kind, about: turn.about, botId: bot.id, startedAt: deps.now(), chain: turn.chain ?? [bot.id], cause, asked: [], items: [] };
+        const mine: Turn = { kind: turn.kind, about: turn.about, botId: bot.id, startedAt: deps.now(), chain: turn.chain ?? [bot.id], cause, asked: [], inbox: turn.inbox ?? null, id: Deferred.makeUnsafe<string | null>(), items: [] };
         turns.set(bot.threadId, mine);
         return deps.chat.sendBot(bot.threadId, text, { prompt, cause }).pipe(
-          Effect.tapError(() =>
+          Effect.onExit((exit) =>
             Effect.sync(() => {
+              Deferred.doneUnsafe(mine.id, Effect.succeed(Exit.isSuccess(exit) ? exit.value.turnId : null));
+              if (Exit.isSuccess(exit)) return;
               if (turns.get(bot.threadId) !== mine) return;
               if (before === undefined) turns.delete(bot.threadId);
               else turns.set(bot.threadId, before);
@@ -251,8 +265,10 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       });
     const sent = <A>(e: Effect.Effect<A, { readonly _tag: string }>): Effect.Effect<A, BotFailed> => e.pipe(Effect.mapError((err) => failed(err._tag === "ThreadBusy" ? "busy" : "not-found")));
 
+    /** A turn that could not start leaves the set-up where it was: its step has the way on. */
+    const orAsItWas = (bot: Store.BotRow) => <A, E>(e: Effect.Effect<A, E>) => e.pipe(Effect.tapError(() => patch(bot.id, { setup: bot.setup })));
     const readJob = (bot: Store.BotRow, said: string) =>
-      setup(bot, { step: "reading", tried: null }).pipe(Effect.andThen(sent(send(bot, { kind: "plan", about: "set-up" }, said, bot.job, null))));
+      setup(bot, { step: "reading", tried: null }).pipe(Effect.andThen(sent(send(bot, { kind: "plan", about: "set-up" }, said, bot.job, null))), orAsItWas(bot));
 
     const issuesOf = (bot: Store.BotRow) => folder(bot.projectId).pipe(Effect.flatMap((cwd) => Issues.openIssues(gh, cwd)));
 
@@ -271,7 +287,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         yield* setup(bot, { step: "trying", tried: null });
         const title = issues.length === 0 ? "A try" : `A try on ${issues.length === 1 ? "the last issue" : `the last ${issues.length} issues`}`;
         yield* sent(send(bot, { kind: "try", about: "a try" }, title, Prompt.tryPrompt(issues), { kind: "try", title }));
-      });
+      }).pipe(orAsItWas(bot));
 
     /** What waits starts when its conversation is free. */
     const flush = (botId: string) =>
@@ -282,10 +298,12 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         if (next === null) return;
         if (!bot.on) return yield* bot.cover === null ? Effect.void : (cover?.late(bot) ?? Effect.void);
         if (yield* cover?.held(botId) ?? Effect.succeed(false)) return;
+        if (deps.blocked?.((yield* threadOf(bot.threadId)).accountId) === true) return;
         const log = yield* Store.log(botId, LOG_LINES).pipe(withDb);
-        const got = yield* send(bot, { kind: "run", about: next.cause.title, chain: next.chain }, next.cause.title, Prompt.logText(log) + next.prompt, next.cause).pipe(Effect.result);
+        // It waits until the turn is over: a restart meanwhile starts it once more.
+        const got = yield* send(bot, { kind: "run", about: next.cause.title, chain: next.chain, inbox: next.id }, next.cause.title, Prompt.logText(log) + next.prompt, next.cause).pipe(Effect.result);
         // Busy with the owner: it goes when that turn ends.
-        if (got._tag === "Success" || got.failure._tag !== "ThreadBusy") yield* Store.dropWaiting(next.id).pipe(withDb);
+        if (got._tag === "Failure" && got.failure._tag !== "ThreadBusy") yield* Store.dropWaiting(next.id).pipe(withDb);
       }).pipe(Effect.catch(() => Effect.void));
 
     const causeOf = (task: Tasks.TaskRow, first: { readonly kind: string; readonly title: string; readonly number?: number | null | undefined; readonly url?: string | null | undefined } | undefined, count: number): BotCause =>
@@ -335,20 +353,41 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         if (bot.name !== "") yield* Effect.forkDetach(one.withPermits(1)(goOn(next)).pipe(Effect.catch((e) => setup(next, { step: "trying", problem: e.message || STOPPED }))));
       });
 
+    const workOver = (work: Store.Work, said: string, ok: boolean) =>
+      Effect.gen(function* () {
+        working.delete(work.threadId);
+        if ((yield* Store.get(work.botId)) !== null) {
+          yield* Store.addWaiting(work.botId, { cause: { kind: "work", title: work.title, threadId: work.threadId }, prompt: Prompt.workDonePrompt(work.title, said, ok), chain: work.chain }, deps.now());
+        }
+        yield* Store.dropWork(work.threadId);
+      }).pipe(withDb);
+    /** What waited is done with its turn; one that the account's limit stopped waits on. */
+    const settle = (a: Extract<ThreadActivity, { type: "turn-ended" }>, id: string) =>
+      Effect.gen(function* () {
+        const tries = limits.get(id) ?? 0;
+        if (a.outcome === "failed" && tries < SCHEDULE_RATE_LIMIT_RESUMES && deps.limited !== undefined) {
+          const thread = yield* threadOf(a.threadId);
+          if (yield* deps.limited(thread.accountId, a)) return void limits.set(id, tries + 1);
+        }
+        limits.delete(id);
+        yield* Store.dropWaiting(id).pipe(withDb);
+      }).pipe(Effect.catch(() => Effect.void));
     const ended = (a: Extract<ThreadActivity, { type: "turn-ended" }>) =>
       Effect.gen(function* () {
         const work = working.get(a.threadId);
         if (work !== undefined) {
-          working.delete(a.threadId);
           const said = (yield* Events.lastReplyOfTurn(a.threadId, a.turnId).pipe(withDb)) ?? "";
-          const bot = yield* Store.get(work.botId).pipe(withDb);
-          if (bot === null) return;
-          yield* Store.addWaiting(bot.id, { cause: { kind: "work", title: work.title, threadId: a.threadId }, prompt: Prompt.workDonePrompt(work.title, said, a.outcome === "completed"), chain: [bot.id] }, deps.now()).pipe(withDb);
-          return yield* flush(bot.id);
+          yield* workOver(work, said, a.outcome === "completed");
+          return yield* Effect.forkDetach(flush(work.botId));
         }
-        const turn = turns.get(a.threadId);
+        const now = turns.get(a.threadId);
+        // The end of the one before comes when the next has begun: only its own is a turn's.
+        const turn = now !== undefined && [null, a.turnId].includes(yield* Deferred.await(now.id)) ? now : undefined;
         // Free only once what it did is kept: the next start reads it.
-        yield* kept(a, turn).pipe(Effect.ensuring(Effect.sync(() => void (turns.get(a.threadId) === turn && turns.delete(a.threadId)))));
+        yield* kept(a, turn).pipe(
+          Effect.andThen(turn === undefined || turn.inbox === null ? Effect.void : settle(a, turn.inbox)),
+          Effect.ensuring(Effect.sync(() => void (turn !== undefined && turns.get(a.threadId) === turn && turns.delete(a.threadId)))),
+        );
       });
     const kept = (a: Extract<ThreadActivity, { type: "turn-ended" }>, turn: Turn | undefined) =>
       Effect.gen(function* () {
@@ -367,15 +406,17 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         yield* told;
       });
 
-    const openWork = (bot: Store.BotRow, title: string, task: string) =>
+    const openWork = (bot: Store.BotRow, title: string, task: string, chain: ReadonlyArray<string> = [bot.id]) =>
       Effect.gen(function* () {
         const thread = yield* threadOf(bot.threadId);
         const opened = yield* deps
           .openWork({ projectId: bot.projectId, agent: thread.agent, model: thread.model, effort: thread.effort, permissionMode: "auto", title: flat(title).slice(0, TITLE_MAX), accountId: thread.accountId, bot: { threadId: bot.threadId } })
           .pipe(Effect.mapError(() => failed("invalid", "Its own copy of the project could not be made.")));
-        working.set(opened.id, { botId: bot.id, title: flat(title) });
+        const work: Store.Work = { threadId: opened.id, botId: bot.id, title: flat(title), chain };
+        yield* Store.addWork(work).pipe(withDb);
+        working.set(opened.id, work);
         yield* deps.chat.sendScheduled(opened.id, Prompt.workPrompt(task)).pipe(
-          Effect.tapError(() => Effect.sync(() => working.delete(opened.id))),
+          Effect.tapError(() => Store.dropWork(opened.id).pipe(withDb, Effect.andThen(Effect.sync(() => working.delete(opened.id))))),
           Effect.mapError(() => failed("busy")),
         );
         return opened.id;
@@ -467,7 +508,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           close: (n, repeatOf) => inRepo((cwd) => Issues.close(gh, cwd, n, repeatOf)),
           comment: (n, text) => inRepo((cwd) => Issues.comment(gh, cwd, n, text)),
           work: (title, task) =>
-            openWork(bot, title, task).pipe(
+            openWork(bot, title, task, turn?.chain).pipe(
               Effect.map(() => ok("The thread is open and works on it. Its result comes to you.")),
               Effect.catch((e) => Effect.succeed(refused(e.message || "The thread could not be opened."))),
             ),
@@ -515,19 +556,23 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
                         return Prompt.AWAY_DENY;
                       },
                     }),
+                closed: known.get(threadId)?.keys.length !== 0,
                 asks: (tool, input) => {
+                  const turn = turns.get(threadId);
+                  // What it says goes to the channel: a key's answer is not for everyone there.
+                  if (tool === botTool(BOT_TOOLS.useKey) && turn?.cause?.kind === "slack") return true;
                   // A key of the owner's: someone else reads with it only by their yes.
                   if (asking === null && tool === botTool(BOT_TOOLS.useKey) && keyOnlyReads(input)) return false;
                   // For someone else, whatever changes something waits for the owner.
                   if (asking !== null) return CHANGES.has(tool);
                   const ask = ASKS_OF.get(tool);
                   // A try's tools change nothing: nobody is asked.
-                  return ask !== undefined && turns.get(threadId)?.kind !== "try" && bot.asks[ask];
+                  return ask !== undefined && turn?.kind !== "try" && bot.asks[ask];
                 },
               },
         ),
         // Fail closed: a bot's thread whose rules cannot be read asks for everything of its own.
-        Effect.catchCause(() => Effect.succeed<BotRules>({ ...(asking === null ? {} : { guest: { name: "Someone" } }), own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), asks: () => true })),
+        Effect.catchCause(() => Effect.succeed<BotRules>({ ...(asking === null ? {} : { guest: { name: "Someone" } }), own: (tool) => tool.startsWith(`mcp__${BOT_SERVER}__`), closed: true, asks: () => true })),
       );
 
     // ── What starts it ────────────────────────────────────────────────────────────────────
@@ -629,7 +674,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             const more = yield* said(text, BOT_JOB_MAX);
             const job = yield* said(`${bot.job}\n\n${more}`, BOT_JOB_MAX);
             yield* patch(id, { job });
-            yield* readJob({ ...bot, job }, more);
+            yield* readJob({ ...bot, job }, more).pipe(Effect.tapError(() => patch(id, { job: bot.job })));
           }),
         ),
       start: (id) =>
@@ -730,15 +775,17 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       addKey: (k) =>
         one.withPermits(1)(
           Effect.gen(function* () {
-            const name = yield* said(flat(k.name), KEY_NAME_MAX);
+            const called = yield* said(flat(k.name), KEY_NAME_MAX);
             const host = keyHostOf(k.host);
             if (host === null) return yield* failed("invalid", "Write the address alone, such as api.stripe.com.");
             const { secret, sealer } = yield* secretOk(k.secret);
             const all = yield* Keys.listKeys().pipe(withDb);
             if (all.length >= KEYS_MAX) return yield* failed("full", `There is room for ${KEYS_MAX} keys. Remove one first.`);
-            // A bot names a key: two of one name could not be told apart.
-            if (all.some((x) => x.name.toLowerCase() === name.toLowerCase())) return yield* failed("invalid", `You have a key called ${name} already.`);
             const bot = k.botId === undefined ? null : yield* need(k.botId);
+            // A bot names a key: two of one name could not be told apart. The one it asked for has nobody to name it anew.
+            const there = (n: string) => all.some((x) => x.name.toLowerCase() === n.toLowerCase());
+            const name = there(called) && bot?.keyWish?.host === host ? host.slice(0, KEY_NAME_MAX) : called;
+            if (there(name)) return yield* failed("invalid", `You have a key called ${name} already.`);
             const id = yield* Keys.insertKey(sealer, { name, host, secret }, deps.now()).pipe(withDb);
             if (bot !== null) yield* giveKey(bot, { id, host, name });
             yield* told;
@@ -793,19 +840,23 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         for (const bot of yield* Store.list().pipe(withDb)) {
           if (bot.setup.step === "reading" || bot.setup.step === "trying") yield* setup(bot, { problem: "Aftermath closed before this was done." });
         }
+        // So is a thread that worked for a bot: its bot hears that it stopped.
+        for (const work of yield* Store.allWork.pipe(withDb)) yield* workOver(work, "", false);
         for (const id of yield* Store.strays().pipe(withDb)) yield* deps.scheduler.remove(id).pipe(Effect.ignore);
         yield* deps.chat.activity.pipe(
           Stream.runForEach((a) =>
             (a.type === "turn-ended"
               ? ended(a)
               : a.type === "thread-idle"
-                ? Store.ofThread(a.threadId).pipe(withDb, Effect.flatMap((bot) => (bot === null ? Effect.void : flush(bot.id).pipe(Effect.andThen(deps.scheduler.tick)))))
+                ? Store.ofThread(a.threadId).pipe(withDb, Effect.flatMap((bot) => (bot === null ? Effect.void : Effect.forkDetach(flush(bot.id).pipe(Effect.andThen(deps.scheduler.tick))))))
                 : Effect.void
             ).pipe(Effect.catchCause(() => deps.log("[bots] a turn's end could not be kept"))),
           ),
           Effect.forkScoped,
         );
-        for (const bot of yield* Store.list().pipe(withDb)) yield* Effect.forkScoped(flush(bot.id));
+        const all = Store.list().pipe(withDb, Effect.flatMap(Effect.forEach((bot) => flush(bot.id), { discard: true })));
+        // Again and again: what an account's limit stopped has nothing else to start it.
+        yield* all.pipe(Effect.repeat(Schedule.spaced(WAITING_EVERY)), Effect.forkScoped);
       }),
     };
   });

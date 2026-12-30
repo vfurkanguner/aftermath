@@ -214,6 +214,11 @@ export interface TurnContext {
    */
   readonly forceAsk?: boolean;
   /**
+   * A bot's turn: as with `forceAsk`, every tool not in `READ_ONLY_TOOLS` reaches `approve`, past any
+   * allow rule in the settings. The gate decides alone: nothing is refused before it.
+   */
+  readonly gateAll?: boolean;
+  /**
    * Device final wave I4: on a `forceAsk` turn, true when the gate's deny rules refuse this call
    * outright (project config, outside the turn's roots, a linked file, `.aftermath/`). The Claude
    * adapter's force-ask hook answers `deny` for it itself, so no other hook's `allow` can skip the

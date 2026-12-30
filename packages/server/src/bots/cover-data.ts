@@ -1,4 +1,4 @@
-import type { AgentId, BotAsks, BotCause, BotLook, EffortLevel, EventBody, EventSource } from "@aftermath/contracts";
+import type { AgentId, BotAsks, BotLook, EffortLevel, EventBody, EventSource } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Arrivals from "../automations/arrivals.js";
@@ -11,6 +11,20 @@ import type { LogLine, StoredWish, Waiting } from "./store.js";
  * answers with a `Result` for each turn, and one when it lets them go (`cover-host.ts`). Both are
  * sealed (`envelope.ts`) and lie at the account's server until they are read.
  */
+
+/** What the Mac keeps about it (a setting). */
+export const COVER_KEY = "bot_cover";
+export interface CoverKept {
+  readonly macId: string;
+  /** This Mac's own key for it, sealed. */
+  readonly key: string;
+  /** The hosts it met, by id: a key that changes is not trusted. */
+  readonly hosts: Readonly<Record<string, string>>;
+  /** The server has a cover of this Mac. */
+  readonly on: boolean;
+  /** The bots of the last bundle: until the host let them go they are held, whatever is chosen since. */
+  readonly bots?: ReadonlyArray<string>;
+}
 
 export interface Repo {
   readonly rootCommits: ReadonlyArray<string>;
@@ -104,6 +118,13 @@ const KNOWN_MAX = 500;
 
 export const whenOf = (t: Pick<Tasks.TaskRow, "cron" | "runAt" | "event" | "timezone">): string => JSON.stringify([t.cron, t.runAt, t.timezone, t.event === null ? null : { ...t.event, hookId: undefined }]);
 
+/** When a run that has not begun was due; null: none waits. */
+export const waitsSince = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<{ readonly at: number | null }>`SELECT MIN(scheduled_for) AS at FROM scheduled_task_runs WHERE task_id = ${taskId} AND status IN ('claimed', 'waiting')`)[0]?.at ?? null;
+  }).pipe(Effect.orDie);
+
 /** What a start has seen; what is `0` old came with a bundle. */
 export const knownOf = (taskId: string) =>
   Effect.gen(function* () {
@@ -175,8 +196,8 @@ export const resume = (taskId: string) =>
     yield* sql`UPDATE automation_arrivals SET state = 'queued' WHERE task_id = ${taskId} AND state = 'waiting'`;
   }).pipe(Effect.orDie);
 
-/** On the Mac: what the host did with a start holds here too, also for what waits to begin. */
-export const mergeStart = (s: StartState, nowMs: number) =>
+/** On the Mac: what the host did with a start holds here too, also for what waits to begin. `last`: the host's last word, which may say that a time is still to do. */
+export const mergeStart = (s: StartState, nowMs: number, last = false) =>
   Effect.gen(function* () {
     const task = yield* Tasks.getTask(s.id);
     if (task === null || whenOf(task) !== s.when) return;
@@ -184,6 +205,7 @@ export const mergeStart = (s: StartState, nowMs: number) =>
     if (task.event === null) {
       const until = s.nextRunAt ?? Number.MAX_SAFE_INTEGER;
       yield* dropRuns(task.id, until);
+      if (last && s.nextRunAt !== null && (task.nextRunAt === null || task.nextRunAt > s.nextRunAt)) return yield* Tasks.setEnabled(task.id, task.enabled || task.runAt !== null, s.nextRunAt, nowMs);
       if (task.nextRunAt !== null && task.nextRunAt < until) yield* Tasks.setEnabled(task.id, task.enabled && s.nextRunAt !== null, s.nextRunAt, nowMs);
       return;
     }

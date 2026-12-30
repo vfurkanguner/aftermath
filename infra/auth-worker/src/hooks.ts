@@ -1,6 +1,6 @@
 import { DESKTOP_CLIENT } from "./clients.js";
 import type { Ctx } from "./context.js";
-import type { Env } from "./env.js";
+import type { D1Database, Env } from "./env.js";
 import { json, notFound } from "./http.js";
 import { randomToken, sameString, sha256Hex } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
@@ -158,7 +158,8 @@ const change = async (ctx: Ctx, hook: HookRow): Promise<Response> => {
 };
 
 const strings = (v: unknown, max: number): string[] | null => (Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && HOOK_ID.test(x)) ? (v as string[]) : null);
-const marks = (n: number): string => Array.from({ length: n }, () => "?").join(", ");
+/** One bound JSON array: D1 takes at most 100 values in a query. */
+const LISTED = "(SELECT value FROM json_each(?))";
 
 /** The Mac's hooks and the calls it has now; the answer: what waits, and which hooks are paused or gone. `only`: those a cloud host may ask for (`cloud/cover.ts`). */
 export const pullHooks = async (ctx: Ctx, account: string, only?: ReadonlySet<string>): Promise<Response> => {
@@ -167,19 +168,23 @@ export const pullHooks = async (ctx: Ctx, account: string, only?: ReadonlySet<st
   const done = body?.done;
   if (asked === null || !Array.isArray(done) || done.length > PULL_MAX || !done.every(Number.isSafeInteger)) return refused(400, "invalid_request", "hooks or done is malformed");
   if (asked.length === 0) return json(200, { calls: [], paused: [], gone: [], slack: true });
-  const own = (await ctx.env.DB.prepare(`SELECT id, kind, paused FROM hooks WHERE account_id = ? AND id IN (${marks(asked.length)})`).bind(account, ...asked).all<{ id: string; kind: string; paused: number }>()).results;
+  const own = (await ctx.env.DB.prepare(`SELECT id, kind, paused FROM hooks WHERE account_id = ? AND id IN ${LISTED}`).bind(account, JSON.stringify(asked)).all<{ id: string; kind: string; paused: number }>()).results;
   const ids = own.map((h) => h.id);
   const gone = asked.filter((id) => !ids.includes(id));
   if (ids.length === 0) return json(200, { calls: [], paused: [], gone, slack: true });
-  if (done.length > 0) await ctx.env.DB.prepare(`DELETE FROM hook_calls WHERE id IN (${marks(done.length)}) AND hook_id IN (${marks(ids.length)})`).bind(...done, ...ids).run();
-  const calls = (await ctx.env.DB.prepare(`SELECT id, dedupe AS key, hook_id AS hook, body, at FROM hook_calls WHERE hook_id IN (${marks(ids.length)}) ORDER BY id LIMIT ${PULL_MAX}`).bind(...ids).all<{ id: number; key: string; hook: string; body: string; at: number }>()).results;
+  if (done.length > 0) await ctx.env.DB.prepare(`DELETE FROM hook_calls WHERE id IN ${LISTED} AND hook_id IN ${LISTED}`).bind(JSON.stringify(done), JSON.stringify(ids)).run();
+  const calls = (await ctx.env.DB.prepare(`SELECT id, dedupe AS key, hook_id AS hook, body, at FROM hook_calls WHERE hook_id IN ${LISTED} ORDER BY id LIMIT ${PULL_MAX}`).bind(JSON.stringify(ids)).all<{ id: number; key: string; hook: string; body: string; at: number }>()).results;
   const connected = !own.some((h) => h.kind === "slack") || (await ctx.env.DB.prepare("SELECT 1 AS n FROM slack_workspaces WHERE account_id = ?").bind(account).first()) !== null;
   return json(200, { calls, paused: own.filter((h) => h.paused === 1).map((h) => h.id), gone, slack: connected });
 };
 
 /** Whether one of `hooks` has a call that came after `sinceS`. */
 export const hookCallsWaiting = async (env: Env, hooks: readonly string[], sinceS: number): Promise<boolean> =>
-  hooks.length > 0 && (await env.DB.prepare(`SELECT 1 AS n FROM hook_calls WHERE hook_id IN (${marks(hooks.length)}) AND at > ? LIMIT 1`).bind(...hooks, sinceS).first()) !== null;
+  hooks.length > 0 && (await env.DB.prepare(`SELECT 1 AS n FROM hook_calls WHERE hook_id IN ${LISTED} AND at > ? LIMIT 1`).bind(JSON.stringify(hooks), sinceS).first()) !== null;
+
+/** Those of `hooks` that are the account's. */
+export const ownHooks = async (db: D1Database, account: string, hooks: readonly string[]): Promise<string[]> =>
+  hooks.length === 0 ? [] : (await db.prepare(`SELECT id FROM hooks WHERE account_id = ? AND id IN ${LISTED}`).bind(account, JSON.stringify(hooks)).all<{ id: string }>()).results.map((h) => h.id);
 
 const hookOf = async (ctx: Ctx, account: string, id: string): Promise<HookRow | null> =>
   ctx.env.DB.prepare("SELECT id, account_id, kind, slack_channel FROM hooks WHERE id = ? AND account_id = ?").bind(id, account).first<HookRow>();

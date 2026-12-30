@@ -431,6 +431,10 @@ const makeForceAskHook =
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
+/** A bot's turn (`ctx.gateAll`): every tool that is not read-only goes to the gate, whatever the settings allow. */
+export const gateAllHook: HookCallback = async (input) =>
+  input.hook_event_name !== "PreToolUse" || READ_ONLY_TOOLS.includes(input.tool_name) ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
+
 /**
  * Card agents: a board run's turn (`ctx.timeLimit`) is told how long it has run of its limit, as
  * context added after a tool call (`time-signal.ts` says when). A turn with no limit: nothing.
@@ -1128,6 +1132,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       sandbox: ctx.sandbox,
       env: env ?? null,
       forceAsk: ctx.forceAsk === true,
+      ...(ctx.gateAll === true ? { gateAll: true } : {}),
       mcp: plainMcp ?? null,
       turnTools: turnToolsShape(ctx.turnToolServers),
       maxTurns: ctx.maxTurns ?? null,
@@ -1571,7 +1576,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // C0 §2 "Reads": a sandboxed thread's file tools cannot read credential locations.
           ...(ctx.sandbox === null ? [] : [{ matcher: READ_DENY_MATCHER, hooks: [makeReadDenyHook(latest)] }]),
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
-          ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : []),
+          ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : ctx.gateAll === true ? [{ hooks: [gateAllHook] }] : []),
         ],
         // Card agents: a board run's time used of its limit (every tool; a turn with no limit: nothing).
         PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],

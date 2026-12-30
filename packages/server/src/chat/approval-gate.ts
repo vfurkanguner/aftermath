@@ -92,9 +92,14 @@ export interface BotRules {
   readonly own: (toolName: string) => boolean;
   /** Someone the bot is shared with wrote: beside its own tools the agent only reads the project. */
   readonly guest?: { readonly name: string };
+  /** It has keys: what they answered must not leave by another way, so nothing here reaches the internet unasked. */
+  readonly closed: boolean;
+  /** `closed`, and the agent's commands cannot be held to that. */
+  readonly asksCommands?: boolean;
   /** Its owner cannot be asked (the bot works in the cloud, their Mac is off): what the agent reads instead of an answer. */
   readonly away?: (toolName: string, input: unknown) => string;
 }
+const WEB_TOOLS: ReadonlyArray<string> = ["WebFetch", "WebSearch"];
 export const BOT_GUEST_DENY = "This was asked by someone who is not your owner: only reading the project (Read, Grep, Glob) and your own tools work now. Answer with what you can read.";
 export const BOT_WRITE_DENY = "Files are not changed in this conversation. Use start_work: it opens a thread with its own copy of the project.";
 
@@ -784,7 +789,8 @@ export const decide = (d: DecideInput): Decision => {
       return d.blockedPath === undefined && !botGuestDenies(d.cwd, d.toolName, d.input, d.excluded) ? { kind: "allow" } : { kind: "deny", message: BOT_GUEST_DENY };
     }
     // Without its sandbox a command could change anything.
-    if (d.toolName === "Bash" && d.sandboxed !== true) return { kind: "ask", reason: "ask-mode", allowAlways: false };
+    if (d.toolName === "Bash" && (d.sandboxed !== true || d.bot.asksCommands === true)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
+    if (d.bot.closed && WEB_TOOLS.includes(d.toolName)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
     // The app's other tools act outside its sandbox (a card, a device, a job): each time a yes.
     if (d.toolName.startsWith("mcp__") && !READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   }
