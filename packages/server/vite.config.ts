@@ -136,7 +136,7 @@ export default defineConfig({
     emptyOutDir: true,
     minify: true,
     lib: {
-      entry: { main: "src/main.ts", standalone: "src/standalone.ts", headless: "src/headless.ts", cli: "src/cli/entry.ts" },
+      entry: { main: "src/main.ts", wsl: "src/wsl.ts", standalone: "src/standalone.ts", headless: "src/headless.ts", cli: "src/cli/entry.ts" },
       formats: ["es"],
     },
     rollupOptions: { output: { entryFileNames: "[name].js" } },

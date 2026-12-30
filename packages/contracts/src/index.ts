@@ -89,4 +89,5 @@ export * from "./environments.js";
 export * from "./agent-credentials.js";
 export * from "./editor.js";
 export * from "./app-identity.js";
+export * from "./wsl-wire.js";
 export * from "./workflow.js";

@@ -11,10 +11,15 @@ import {
   type SHELL_TO_SERVER,
 } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
-import { app, utilityProcess, type UtilityProcess } from "electron";
+import { app, utilityProcess } from "electron";
 import { serverKeepAwake } from "./keep-awake.js";
+import { IS_WINDOWS } from "./os.js";
+import { freeWindowsPort, type LinuxPlace, reachable, type ServerChild, startInLinux } from "./wsl.js";
 
 const READY_TIMEOUT_MS = 10_000;
+/** Windows may have to start its Linux first. */
+const LINUX_READY_TIMEOUT_MS = 40_000;
+const UNREACHABLE = "Windows does not get through to Linux on this PC. Check that localhostForwarding is not off in .wslconfig, then restart.";
 const TOKEN_BYTES = 32;
 /** At most this many respawns inside `RESPAWN_WINDOW_MS`; one more exit stops the server for good. */
 export const MAX_RESPAWNS = 3;
@@ -43,7 +48,7 @@ export interface ServerEndpoint {
 }
 
 export interface RunningServer extends ServerEndpoint {
-  readonly child: UtilityProcess;
+  readonly child: ServerChild;
 }
 
 export const newToken = (): string => randomBytes(TOKEN_BYTES).toString("hex");
@@ -57,6 +62,8 @@ export interface ServerLaunch {
    * them as they are now). Throwing fails that start.
    */
   readonly secrets?: () => Pick<SERVER_CONFIG, "dataKey" | "accountToken" | "mcpSecrets">;
+  /** Windows: where in its Linux the server runs (`windows-linux.ts`). */
+  readonly linux?: LinuxPlace | undefined;
   /** Account sign-in: the auth Worker's URL (`auth-url.ts`); absent: no account sign-in. */
   readonly authUrl?: string | undefined;
 }
@@ -104,6 +111,8 @@ const childEnv = (version: string): Record<string, string> => {
  */
 const appLaunchEnv = (): Record<string, string> => {
   if (!app.isPackaged) return {};
+  // A path only to say "packaged": the server is in Linux and replaces nothing here.
+  if (IS_WINDOWS) return { AFTERMATH_APP_BUNDLE: "/Aftermath", AFTERMATH_APP_PID: String(process.pid) };
   if (process.platform !== "darwin") return { AFTERMATH_APP_BUNDLE: process.env.APPIMAGE || process.execPath, AFTERMATH_APP_PID: String(process.pid) };
   // …/Aftermath.app/Contents/MacOS/Aftermath → …/Aftermath.app
   const bundle = path.resolve(process.execPath, "../../..");
@@ -114,21 +123,44 @@ const appLaunchEnv = (): Record<string, string> => {
  * Forks the server and hands it `token`, the data dir and the profile (and `port`, when
  * given) in its first parentPort message. Resolves once it reports ready.
  */
-export const startServerProcess = (
+export const startServerProcess = async (
   version: string,
   launch: ServerLaunch,
   token: string,
-  port?: number,
+  givenPort?: number,
+  onShellMessage?: (m: SERVER_TO_SHELL) => void,
+): Promise<RunningServer> => {
+  const { linux } = launch;
+  const port = givenPort ?? (linux === undefined ? undefined : await freeWindowsPort());
+  const started = await startChild(version, launch, token, port, onShellMessage);
+  if (linux === undefined || (await reachable(started.port))) return started;
+  started.child.kill();
+  throw new Error(UNREACHABLE);
+};
+
+/** Only our own variables cross into Linux: a PATH or a HOME of Windows' means nothing there. */
+const linuxEnv = (version: string): Record<string, string> =>
+  Object.fromEntries(Object.entries(childEnv(version)).filter(([name]) => name.startsWith(APP_ENV_PREFIX)));
+
+const startChild = (
+  version: string,
+  launch: ServerLaunch,
+  token: string,
+  port: number | undefined,
   onShellMessage?: (m: SERVER_TO_SHELL) => void,
 ): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     // Before the fork: a Keychain failure rejects with no child left waiting for its config.
     const secrets = launch.secrets?.() ?? {};
-    const child = utilityProcess.fork(serverMainPath(), [], {
-      env: childEnv(version),
-      stdio: "inherit",
-      ...(diagnosticsEnabled() ? { execArgv: [EXPOSE_GC_FLAG] } : {}),
-    });
+    const child: ServerChild =
+      launch.linux === undefined
+        ? utilityProcess.fork(serverMainPath(), [], {
+            env: childEnv(version),
+            stdio: "inherit",
+            ...(diagnosticsEnabled() ? { execArgv: [EXPOSE_GC_FLAG] } : {}),
+          })
+        : startInLinux(launch.linux, { env: linuxEnv(version), dataFolder: path.basename(launch.dataDir) });
+    const readyMs = launch.linux === undefined ? READY_TIMEOUT_MS : LINUX_READY_TIMEOUT_MS;
     const config: SERVER_CONFIG = {
       type: "config",
       token,
@@ -152,8 +184,8 @@ export const startServerProcess = (
         reject(new Error(message));
       });
     const timer = setTimeout(
-      () => fail(`Server did not report ready within ${READY_TIMEOUT_MS / 1000}s`),
-      READY_TIMEOUT_MS,
+      () => fail(`Server did not report ready within ${readyMs / 1000}s`),
+      readyMs,
     );
     child.on("message", (raw: unknown) => {
       const msg = decodeReady(raw);

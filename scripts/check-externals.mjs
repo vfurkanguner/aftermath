@@ -196,10 +196,10 @@ export const importsOf = (file) => {
  * `distDir`, `/`-separated and sorted. Throws when a relative import does not resolve to a file
  * inside `distDir`, so a new lazy chunk can never be left out of the app silently.
  */
-export const serverRuntimeChunks = (distDir) => {
+export const serverRuntimeChunks = (distDir, entries = [SERVER_ENTRY]) => {
   const root = resolve(distDir);
   const seen = new Set();
-  const queue = [SERVER_ENTRY];
+  const queue = [...entries];
   while (queue.length > 0) {
     const file = queue.shift();
     if (seen.has(file)) continue;

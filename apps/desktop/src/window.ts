@@ -18,6 +18,8 @@ import {
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
 import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
+import { setupPageHtml } from "./setup-page.js";
+import type { SetupPage } from "./wsl-setup.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -105,6 +107,8 @@ export const ENGINE_NOT_STARTED_TITLE = "Aftermath’s engine didn’t start";
 /** Where the engine page's two buttons lead: never loaded, the navigation guard takes them as commands. */
 const ENGINE_ACTION_URL = "https://engine.aftermath.invalid/";
 export type EngineAction = "restart" | "log";
+/** The buttons of Windows' setup pages (`setup-page.ts`), taken the same way. */
+const SETUP_ACTIONS: ReadonlySet<string> = new Set(["setup", "restart-pc", "later", "retry"]);
 
 /**
  * The page a window shows while its server is down for good (it stopped, or never started). A plain
@@ -135,6 +139,27 @@ export const installEngineActions = (run: (action: EngineAction) => void): void 
   onEngineAction = run;
 };
 
+/** Windows, first start: what is being set up, in place of the app. */
+export const showSetupPage = async (win: BrowserWindow, page: SetupPage): Promise<void> => {
+  const background = savedBackground();
+  const html = setupPageHtml(page, { background, text: isLight(background) ? "#1a1a1a" : "#f2f2f2" }, ENGINE_ACTION_URL);
+  await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+};
+let onSetupAction: ((action: string) => void) | undefined;
+/** The next button pressed on a setup page; null when the window is closed instead. */
+export const nextPageAction = (win: BrowserWindow): Promise<string | null> =>
+  new Promise((resolve) => {
+    const closed = (): void => done(null);
+    const done = (action: string | null): void => {
+      onSetupAction = undefined;
+      if (!win.isDestroyed()) win.off("closed", closed);
+      resolve(action);
+    };
+    if (win.isDestroyed()) return done(null);
+    win.once("closed", closed);
+    onSetupAction = done;
+  });
+
 /** Replaces whatever the window shows with the "engine stopped" page; the reason goes to the log only. */
 export const showEngineStopped = async (win: BrowserWindow, reason: string) => {
   console.error(`[desktop] showing the engine page: ${reason}`);
@@ -146,6 +171,16 @@ export const showEngineNotStarted = async (win: BrowserWindow, reason: string) =
   await win.loadURL(enginePage({ bootFailure: reason }));
 };
 export const showEngineRestarting = (win: BrowserWindow): Promise<void> => win.loadURL(enginePage({ restarting: true }));
+
+/** Windows: the server names folders as Linux does, not as the picker returns them. */
+interface FolderPicker {
+  readonly start: () => string | undefined;
+  readonly picked: (win: BrowserWindow, path: string) => Promise<string | null>;
+}
+let folderPicker: FolderPicker | undefined;
+export const installFolderPicker = (picker: FolderPicker): void => {
+  folderPicker = picker;
+};
 
 /** Each window's own `load`, so a window that showed the engine page can load the app again. */
 const loaders = new WeakMap<BrowserWindow, ShellWindowHandle["load"]>();
@@ -275,8 +310,11 @@ export const createShellWindow = (
     if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return null;
     const result = await dialog.showOpenDialog(win, {
       properties: ["openDirectory", "createDirectory"],
+      ...(folderPicker?.start() === undefined ? {} : { defaultPath: folderPicker.start() as string }),
     });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+    const picked = result.canceled ? undefined : result.filePaths[0];
+    if (picked === undefined) return null;
+    return folderPicker === undefined ? picked : folderPicker.picked(win, picked);
   });
   // Computer use (decision 2026-12-12): Aftermath never asks for Screen Recording or Accessibility
   // (everything it starts would inherit them); "Aftermath Computer Use" asks for itself. This only
@@ -293,6 +331,7 @@ export const createShellWindow = (
     if (!url.startsWith(ENGINE_ACTION_URL) || !win.webContents.getURL().startsWith("data:text/html")) return;
     const action = url.slice(ENGINE_ACTION_URL.length);
     if (action === "restart" || action === "log") onEngineAction?.(action);
+    else if (SETUP_ACTIONS.has(action)) onSetupAction?.(action);
   };
   // No app window ever opens. A web link (Streamdown's link dialog calls window.open) goes
   // to the OS browser, so the app itself makes no network call; every other scheme is dropped.
