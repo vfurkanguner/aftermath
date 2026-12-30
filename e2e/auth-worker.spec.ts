@@ -1,6 +1,6 @@
 // Sign-in 1: the auth Worker (infra/auth-worker, spec 2026-12-11 "The Worker"), end to end over
 // real HTTP. The Worker's own code (`handle`) serves a loopback server on an in-memory SQLite
-// database with the real migration (behind D1's API); a second loopback server stands in for the
+// database with the real migrations (behind D1's API); a second loopback server stands in for the
 // desktop app's redirect listener (`aftermath-desktop`, RFC 8252). The sign-in pages are driven in
 // the capture browser (headless Chromium); the token, directory and provider exchanges go over
 // HTTP as the apps send them. Google's and Apple's endpoints are faked behind the Worker's fetch.
@@ -18,7 +18,7 @@
 // - a Mac row can be overwritten or deleted by another account, or the list shows other accounts'.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { handle } from "../infra/auth-worker/src/app";
@@ -31,7 +31,7 @@ import { captureBrowserExecutable } from "./helpers/auth-browser";
 
 const UI_MS = 10_000;
 const APP_PATH = "/api/auth/oauth2/callback/aftermath";
-const MIGRATION = new URL("../infra/auth-worker/migrations/0001_init.sql", import.meta.url);
+const MIGRATIONS = new URL("../infra/auth-worker/migrations/", import.meta.url);
 const enc = new TextEncoder();
 
 const listen = async (server: Server): Promise<number> => {
@@ -65,7 +65,7 @@ interface Landing {
 /** The Worker on a loopback port, the desktop app's redirect listener, fake Google/Apple, a mailbox. */
 async function startWorld(overrides: Partial<Env> = {}) {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(readFileSync(MIGRATION, "utf8"));
+  for (const file of readdirSync(MIGRATIONS).toSorted()) sqlite.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
   const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const providerKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const appleRsa = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
