@@ -113,7 +113,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, callsOfTool, lastTurnOf, undoneSinceLastMessage } from "../db/events.js";
 import { buildHandoff, handoffTurnsFromEvents, isSlashCommand, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
-import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, readOnlySandboxOf, runEphemeralConsult } from "./peer-consult.js";
+import { makePeerConsultTools, PEER_CONSULT_GUIDANCE, runEphemeralConsult } from "./peer-consult.js";
 import { latestPeerEvents, listPeerThreads, notePeerAsked } from "./peer-threads.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
@@ -1914,6 +1914,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }
             const policy = sandboxPolicyFor({
               cwd: realCwd,
+              // A bot reads the project; what it changes, it changes in a thread of its own.
+              readOnly: botRules !== null,
               // AFT-615: sockets in the cwd only for a worktree turn (its row says so), never a root chat's.
               cwdSockets: commonDir !== null,
               worktreeGitCommonDir: commonDir,
@@ -1944,8 +1946,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 ? yield* turnAllowedHosts(project.id, project.path).pipe(withDb)
                 : undefined;
             sandbox = hosts === undefined ? policy.policy : { ...policy.policy, allowedHosts: hosts };
-            // A bot reads the project; what it changes, it changes in a thread of its own.
-            if (botRules !== null) sandbox = readOnlySandboxOf(sandbox);
             // With a key it reaches the internet through its own tool alone.
             if (botRules?.closed === true && registry.get(thread.agent).limitsHosts === true) sandbox = { ...sandbox, allowedHosts: [] };
           }

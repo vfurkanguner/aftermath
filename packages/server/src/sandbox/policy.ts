@@ -588,6 +588,8 @@ export const validateExtraWritePath = (
 };
 
 export interface SandboxPolicyInput {
+  /** Nothing may be written, so no folder has to be a sound write root (a bot in a project whose own `node_modules/.bin` is on the PATH). */
+  readonly readOnly?: boolean;
   /** The thread's cwd as `realpathCached` returns it (the worktree for a card thread). */
   readonly cwd: string;
   /**
@@ -678,7 +680,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const pnpmParent = join(input.home, PNPM_HOME_DIR);
   const pnpmStore =
     caches.includes(pnpmParent) ? null : realpathOrSelf(join(input.home, PNPM_STORE_EXCEPTION));
-  const allowWrite = dedupe([
+  const allowWrite = input.readOnly === true ? [] : dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
     ...(input.folders ?? []).flatMap((f) => [f.path, f.gitDir]),
