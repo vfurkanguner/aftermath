@@ -64,7 +64,7 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
 
     /// What only a bot's conversation has: what set a turn off, who wrote it, how it will work, the keys
     /// it used, the list it shows, and what it still asks before it is on.
-    public enum BotRow: String, Equatable, Sendable { case cause, who, plan, keys, shown, after }
+    public enum BotRow: String, Equatable, Sendable { case cause, who, thinks, keys, shown, after }
 
     public let id: String
     public let turnId: String
@@ -133,7 +133,7 @@ public struct TranscriptItem: Equatable, Sendable, Identifiable {
             switch row {
             case .shown: return 60.0 * Double(max(1, turn.botItems.count))
             case .after: return 240.0
-            case .cause, .plan: return 44.0
+            case .cause, .thinks: return 44.0
             case .who, .keys: return 24.0
             }
         }
@@ -193,7 +193,7 @@ public final class TranscriptBuilder {
     /// Builds the flattened virtual list of rows for `turns`, reusing cached rows for unchanged turns.
     /// `bot`: whose conversation it is.
     public func build(turns: [TurnView], queueStopped: Bool, agentName: String, bot: Bot? = nil) -> [TranscriptItem] {
-        let places = bot == nil ? [] : turns.botPlaces
+        let places = bot.map { turns.botPlaces(setUp: $0.isSetUp) } ?? []
         var all: [TranscriptItem] = []
         all.reserveCapacity(turns.count * 4)
         let lastId = turns.last?.id
@@ -246,8 +246,9 @@ public final class TranscriptBuilder {
     private func buildTurn(_ turn: TurnView, isFirst: Bool, last: Bool, queueStopped: Bool, agentName: String, bot: Bot?, place: BotPlace?) -> [TranscriptItem] {
         var rows: [TranscriptItem] = []
         let running = turn.state == .running
-        let planning = bot != nil && place?.plan == true
-        let blocks = planning ? [] : turn.blocks
+        let planning = bot != nil && place?.talk == true
+        // While they talk its job over: only what it says; how it came to that is of no use here.
+        let blocks = !planning ? turn.blocks : running ? [] : turn.blocks.filter { if case .text = $0 { true } else { false } }
         var wroteFirstRow = false
 
         func spacing(_ inside: TranscriptRowSpacing) -> TranscriptRowSpacing {
@@ -276,7 +277,7 @@ public final class TranscriptBuilder {
             ))
         }
 
-        if planning, running || turn.state == .completed { add(.plan) }
+        if planning, running { add(.thinks) }
 
         let writing = turn.writing
         for block in blocks {

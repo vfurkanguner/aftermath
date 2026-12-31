@@ -34,7 +34,7 @@ final class BotsTests: XCTestCase {
         XCTAssertEqual(bot().line(thread(.running)), BotLine("Working", .working))
         XCTAssertEqual(bot().line(thread(.awaitingApproval, ThreadWaiting(text: "Wants to close #4", by: "Mina Koc"))), BotLine("Mina wants to close #4", .needsYou))
         XCTAssertEqual(bot(#","owner":{"name":"Deniz Ak"}"#).line(thread(.awaitingApproval)), BotLine("Waiting for Deniz"))
-        XCTAssertEqual(bot(step: "name").under, "Needs a name")
+        XCTAssertEqual(["name", "job"].map { bot(step: $0).under }, ["Needs a name", "Needs a job"])
         XCTAssertEqual(bot(people: #"[{"accountId":"1","name":"Mina K","can":"ask"},{"accountId":"2","name":"Tom R","can":"work"}]"#).under, "You, Mina and Tom")
         XCTAssertEqual([bot().asks.short(hasKeys: false), bot().uses, bot().startsShort], ["Code, People", "GitHub", "New issues"])
         XCTAssertNil(Bot(json(#"{"id":"b"}"#)))
@@ -70,7 +70,12 @@ final class BotsTests: XCTestCase {
         XCTAssertEqual(view.turns[0].cause?.words(from: nil), "#4 Crash and 2 more")
 
         let all = [first, turn("2", cause: "try")]
-        XCTAssertEqual(all.botPlaces, [BotPlace(plan: true, met: true, lastTry: false, last: false), BotPlace(plan: false, met: false, lastTry: true, last: true)])
+        let places = [turn("0"), turn("1", [call("plan_job", "{}")]), turn("2", cause: "try"), turn("3")].botPlaces(setUp: true)
+        XCTAssertEqual(places, [
+            BotPlace(talk: true, settled: false, ready: false, last: false), BotPlace(talk: true, settled: true, ready: false, last: false),
+            BotPlace(talk: false, settled: false, ready: true, last: false), BotPlace(talk: false, settled: false, ready: false, last: true),
+        ])
+        XCTAssertEqual([first].botPlaces(setUp: false), [BotPlace(talk: true, settled: false, ready: false, last: true)])
         XCTAssertEqual(all.issueTitle(4), "Crash")
         XCTAssertEqual([turn("3", [call("list_issues", "{}", output: "#5 Slow page (bug, by ada)\n#6 Other")])].issueTitle(5), "Slow page")
     }
@@ -78,13 +83,17 @@ final class BotsTests: XCTestCase {
     func testTheRowsOfItsConversation() {
         func ids(_ bot: Bot?, _ turns: [TurnView]) -> [String] { TranscriptBuilder().build(turns: turns, queueStopped: false, agentName: "Otto", bot: bot).map(\.id) }
         let plan = turn("1", [call("plan_job", "{}"), .text(partId: "x", text: "Got it.", parent: nil)], said: "Sort new issues")
-        XCTAssertEqual(ids(bot(step: "name"), [plan]), ["u:1", "b:1:plan", "b:1:after"])
+        let talk = turn("0", [.text(partId: "x", text: "Which issues?", parent: nil)], said: "Help")
+        XCTAssertEqual(ids(bot(step: "job"), [talk]), ["u:0", "m:0:0:0"])
+        XCTAssertEqual(ids(bot(step: "reading"), [turn("0", [], .running, said: "Help")]), ["u:0", "b:0:thinks"])
+        XCTAssertEqual(ids(bot(step: "tried"), [plan]).suffix(1), ["b:1:after"])
+        XCTAssertFalse(ids(bot(step: "tried"), [plan]).contains { $0.hasPrefix("w:") })
         let tried = turn("2", [.text(partId: "x", text: "One bug.", parent: nil)], said: "Try", cause: "try")
-        XCTAssertEqual(ids(bot(step: "tried"), [plan, tried]), ["u:1", "b:1:plan", "b:1:after", "m:2:0:0", "e:2", "b:2:after"])
+        XCTAssertEqual(ids(bot(step: "tried"), [plan, tried]), ["u:1", "m:1:1:0", "b:1:after", "m:2:0:0", "e:2", "b:2:after"])
         let asks = turn("3", [.approval(ask("close_issue", #"{"number":4}"#))], .running, said: "Close it", cause: "issue")
         XCTAssertEqual(ids(bot(), [plan, tried, asks]).suffix(2), ["b:3:cause", "w:3:-2"])
         let shared = bot(#","owner":{"name":"Deniz"}"#)
-        XCTAssertEqual(ids(shared, [plan, turn("4", said: "Hi")]), ["b:1:who", "u:1", "b:1:plan", "b:4:who", "u:4"])
+        XCTAssertEqual(ids(shared, [plan, turn("4", said: "Hi")]), ["b:1:who", "u:1", "m:1:1:0", "b:4:who", "u:4"])
         XCTAssertEqual(ids(nil, [turn("4", said: "Hi")]), ["u:4"])
     }
 

@@ -50,6 +50,7 @@ import co.getaftermath.core.BotFigures
 import co.getaftermath.core.BotKey
 import co.getaftermath.core.BotLook
 import co.getaftermath.core.BotPerson
+import co.getaftermath.core.BotStep
 import co.getaftermath.core.BotUsage
 import co.getaftermath.core.StartOptions
 import co.getaftermath.core.firstName
@@ -270,42 +271,36 @@ private fun Usage(bot: Bot, u: BotUsage) {
     }
 }
 
-private val HERO = listOf(BotLook("arcs", 52) to 48, BotLook("bowls", 162) to 76, BotLook("blades", 256) to 48)
-
-/** A new bot, before it has a job: the rest is worked out in the conversation this turns into. */
+/** A new bot on its way: this turns into its conversation, where it says hello and asks for the rest. */
 @Composable
 fun NewBot(model: AppModel, computer: Computer, onClose: () -> Unit, onMade: (String) -> Unit) {
     val c = colors
     val projects = computer.workspace.collectAsState().value?.projects.orEmpty().filter { !it.general }
-    var job by rememberSaveable { mutableStateOf("") }
-    var project by rememberSaveable { mutableStateOf<String?>(null) }
+    val bots = computer.bots.collectAsState().value.orEmpty()
     var options by remember { mutableStateOf<StartOptions?>(null) }
-    var choosing by remember { mutableStateOf(false) }
     val (busy, ask) = rememberAsk(model, computer)
     LaunchedEffect(computer) { runCatching { computer.startOptions() }.onSuccess { options = it }.onFailure { model.message.value = it.message } }
-    val chosen = projects.firstOrNull { it.id == project } ?: projects.firstOrNull()
     val agent: Agent? = options?.let { o -> o.agents.firstOrNull { it.id == o.agent } }
-    BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { RoundButton(Icons.X, "Close", onClick = onClose) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.padding(top = 36.dp), Arrangement.spacedBy(12.dp), Alignment.Bottom) { for ((look, size) in HERO) BotAvatar(look, size.dp) }
-            Text("Give a bot one job", Modifier.padding(top = 28.dp), style = Type.head.copy(fontWeight = FontWeight.Bold), color = c.text)
-            Text("It does it on its own and tells you here", Modifier.padding(top = 4.dp), style = Type.label, color = c.text3)
-            Column(Modifier.fillMaxWidth().padding(top = 24.dp).background(c.card, RoundedCornerShape(26.dp)).padding(start = 18.dp, end = 18.dp, top = 18.dp)) {
-                Field(job, { job = it.take(4_000) }, "What should it do?", Modifier.fillMaxWidth().defaultMinSize(minHeight = 84.dp), lines = 10)
-                Box {
-                    Row(Modifier.clip(CircleShape).clickable(enabled = projects.size > 1, role = Role.DropdownList) { choosing = true }.defaultMinSize(minHeight = 48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Glyph(Icons.Folder, 18.dp, c.text3)
-                        Text(chosen?.label ?: "Add a project on ${computer.name} first", style = Type.label, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    DropdownMenu(choosing, { choosing = false }, containerColor = c.active) { for (p in projects) DropdownMenuItem(text = { Text(p.label, style = Type.label) }, onClick = { choosing = false; project = p.id }) }
-                }
-            }
+    val can = agent?.needsLogin == false
+    val make = { projectId: String ->
+        ask {
+            // One that has no name yet is still the new one.
+            val waits = bots.firstOrNull { it.owner == null && it.step == BotStep.NAME && it.projectId == projectId }
+            onMade(waits?.threadId ?: BotCalls.create(computer.connection, projectId, agent!!, options!!.model))
         }
-        agent?.takeIf { it.needsLogin }?.let { Text("Sign in to ${it.label} on ${computer.name} first.", Modifier.padding(horizontal = 20.dp), style = Type.small, color = c.danger) }
-        BigButton(if (busy) "Sending…" else "Send", Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), enabled = !busy && job.isNotBlank() && chosen != null && agent?.needsLogin == false) {
-            ask { onMade(BotCalls.create(computer.connection, job, chosen!!.id, agent!!, options!!.model)) }
+    }
+    val only = projects.singleOrNull()?.id
+    LaunchedEffect(only, can) { if (only != null && can) make(only) }
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { RoundButton(Icons.X, "Close", onClick = onClose) }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(14.dp)) {
+            BotAvatar(BotLook("bowls", 162), 48.dp, true)
+            Text(if (projects.size > 1) "Hi! I am your new bot. Which project will I work in?" else "Hi! I am your new bot.", style = Type.body, color = c.text)
+            if (projects.isEmpty()) Text("Add a project on ${computer.name} first.", style = Type.label, color = c.text3)
+            if (projects.size > 1) for (p in projects) CardRow(p.label, icon = Icons.Folder, onClick = if (busy || !can) null else ({ make(p.id) }))
+            else if (only != null && can && !busy) Chip("Try again", Icons.ArrowsClockwise) { make(only) }
+            agent?.takeIf { it.needsLogin }?.let { Text("Sign in to ${it.label} on ${computer.name} first.", style = Type.small, color = c.danger) }
         }
     }
 }

@@ -106,9 +106,9 @@ public struct BotAsks: Equatable, Sendable {
     var json: JSONValue { .object(["code": .bool(code), "issues": .bool(issues), "people": .bool(people), "keys": .bool(keys)]) }
 }
 
-/// What it still asks before it is on. `reading` works out the job; `done`: nothing.
+/// What it still asks before it is on. `job`: what to do; `reading`: it answers that; `done`: nothing.
 public enum BotStep: String, CaseIterable, Equatable, Sendable, Comparable {
-    case reading, name, look, connect, trying, tried, hello, done
+    case name, look, job, reading, connect, trying, tried, hello, done
 
     public static func < (a: BotStep, b: BotStep) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
 }
@@ -181,10 +181,11 @@ public struct Bot: Equatable, Sendable, Identifiable {
         if step == .connect { return BotLine("Needs GitHub", .needsYou) }
         if problem != nil, !isSetUp { return BotLine("Could not go on", .needsYou) }
         switch step {
-        case .reading: return BotLine("Reading its job", .working)
+        case .reading: return BotLine("Thinking", .working)
         case .trying: return BotLine("Trying it out", .working)
         case .name: return BotLine("Needs a name")
         case .look: return BotLine("Choosing a look")
+        case .job: return BotLine("Needs a job")
         case .tried: return BotLine("Waiting for your yes")
         case .connect, .hello, .done: break
         }
@@ -195,7 +196,7 @@ public struct Bot: Equatable, Sendable, Identifiable {
         if proposed != nil { return BotLine("Wants to remember something", .needsYou) }
         if !last.isEmpty { return BotLine(last) }
         if owner != nil { return BotLine(role) }
-        return BotLine(starts.lazy.compactMap(\.event).first.flatMap { Self.waits[$0] } ?? starts.first?.words ?? "Nothing starts it")
+        return BotLine(starts.lazy.compactMap(\.event).first.flatMap { Self.waits[$0] } ?? starts.first?.words ?? "Waiting for you")
     }
 
     private static let short = ["issue": "New issues", "pull-request": "Pull requests", "slack": "Slack", "webhook": "Another app"]
@@ -376,10 +377,12 @@ extension ToolPart {
 
 /// Where a turn stands in the bot's set-up, for what follows it.
 public struct BotPlace: Equatable, Sendable {
-    public let plan: Bool
-    /// The last plan before the first try: its name and look follow it.
-    public let met: Bool
-    public let lastTry: Bool
+    /// The owner and the bot talk its job over.
+    public let talk: Bool
+    /// The job was settled here, last.
+    public let settled: Bool
+    /// The last thing before the owner's yes: the job settled, or tried out.
+    public let ready: Bool
     public let last: Bool
 }
 
@@ -387,11 +390,10 @@ public extension Bot {
     /// Whether something stands under a turn while it is set up, or stays of it afterwards.
     func follows(_ turn: TurnView, _ place: BotPlace) -> Bool {
         guard owner == nil, turn.state != .running else { return false }
-        let done = turn.state == .completed
-        if place.met, done, step != .reading { return true }
-        if place.lastTry, done, step == .tried || isSetUp { return true }
+        if place.settled, turn.state == .completed { return true }
+        if place.ready, isSetUp { return true }
         guard place.last else { return false }
-        return step == .connect || problem != nil && (step == .reading || step == .trying) || step == .trying && turn.cause?.kind != "try"
+        return step == .connect || step == .tried || problem != nil && (step == .reading || step == .trying) || step == .trying && turn.cause?.kind != "try"
     }
 }
 
@@ -417,28 +419,15 @@ public extension TurnView {
     var keysUsed: [String] { unique(did("use_key").compactMap { $0.input.said("key") }) }
     var handed: [BotGift] { did("hand_over").map { BotGift(to: $0.input.said("to") ?? "another bot", title: $0.input.said("title") ?? "") } }
 
-    /// It worked out the job: its first turn, and any that made a new plan.
-    fileprivate func plans(at index: Int) -> Bool { cause == nil && (index == 0 || parts.contains { $0.tool.map { botTool($0.name) == "plan_job" } ?? false }) }
-
-    /// The plan's own last sentence, in the owner's language; a long one gives way to ours.
-    var planWords: String {
-        for case let .text(_, text, _) in parts.reversed() {
-            let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !words.isEmpty else { continue }
-            if words.count <= 200, !words.contains("\n") { return words }
-            break
-        }
-        return "Got it. This is how I will work."
-    }
+    /// The job was settled in it.
+    fileprivate var settles: Bool { !did("plan_job").isEmpty }
 }
 
 public extension [TurnView] {
-    var botPlaces: [BotPlace] {
-        let firstTry = firstIndex { $0.cause?.kind == "try" } ?? count
-        let lastTry = lastIndex { $0.cause?.kind == "try" }
-        let plans = indices.filter { self[$0].plans(at: $0) }
-        let met = plans.last { $0 < firstTry }
-        return indices.map { BotPlace(plan: plans.contains($0), met: $0 == met, lastTry: $0 == lastTry, last: $0 == count - 1) }
+    func botPlaces(setUp: Bool) -> [BotPlace] {
+        let plan = lastIndex(where: \.settles) ?? -1
+        let ready = plan < 0 ? -1 : Swift.max(plan, lastIndex { $0.cause?.kind == "try" } ?? -1)
+        return indices.map { BotPlace(talk: self[$0].cause == nil && ($0 <= plan || !setUp), settled: $0 == plan, ready: $0 == ready, last: $0 == count - 1) }
     }
 
     /// An issue's title, from what the conversation has shown or read of it.
@@ -552,6 +541,8 @@ public enum BotCall: Equatable, Sendable {
     case checkGithub
     /// Empty: it only tries again.
     case tell(String)
+    /// It shows what it would do, and changes nothing.
+    case tryOut
     case start
     case backlog(sort: Bool)
     case fix(Int)
@@ -582,6 +573,7 @@ public enum BotCall: Equatable, Sendable {
         case let .look(look, keep): return ask("SetBotLook", ["look": .object(["shape": .string(look.shape), "hue": .number(Double(look.hue))]), "keep": .bool(keep)])
         case .checkGithub: return ask("CheckBotGithub")
         case let .tell(words): return ask("TellBot", ["text": text(words)])
+        case .tryOut: return ask("TryBot")
         case .start: return ask("StartBot")
         case let .backlog(sort): return ask("AnswerBotBacklog", ["sort": .bool(sort)])
         case let .fix(number): return ask("StartBotWork", ["number": .number(Double(number))])
@@ -616,10 +608,9 @@ public extension RpcClient {
     func botUsage(_ id: String) async throws -> BotUsage { BotUsage(try await bot(id, .usage)) }
 
     /// Makes one from its job; its conversation, where the rest is worked out.
-    func createBot(job: String, projectId: String, choice: ChatChoice) async throws -> String {
+    func createBot(projectId: String, choice: ChatChoice) async throws -> String {
         var o: [String: JSONValue] = [
-            "projectId": .string(projectId), "job": .string(job.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "agent": .string(choice.agent), "model": .string(choice.model), "timezone": .string(TimeZone.current.identifier),
+            "projectId": .string(projectId), "agent": .string(choice.agent), "model": .string(choice.model), "timezone": .string(TimeZone.current.identifier),
         ]
         if let account = choice.accountId { o["accountId"] = .string(account) }
         do {

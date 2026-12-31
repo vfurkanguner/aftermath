@@ -158,12 +158,7 @@ struct BotTranscriptRow: View {
         switch row {
         case .cause: if let cause = turn.cause { causeLine(cause) }
         case .who: who
-        case .plan:
-            if turn.state == .running || place.last && bot.step == .reading && bot.problem == nil {
-                Busy(bot: bot, text: "Working out the job")
-            } else {
-                Told(turn.planWords)
-            }
+        case .thinks: Busy(bot: bot, text: "Thinking")
         case .keys:
             HStack(spacing: Theme.Space.s1_5) {
                 Icon(.key, size: .sm)
@@ -332,6 +327,70 @@ private struct Busy: View {
     }
 }
 
+/// How its conversation begins, over the first message. `quiet`: nothing was said yet.
+struct BotBeginning: View {
+    let bot: Bot
+    let quiet: Bool
+    @Environment(HostModel.self) private var host
+    @Environment(ThreadModel.self) private var model
+
+    private static let examples = [
+        ("Bug triage", "Sort new issues. Label them, close the ones we already have, and tell me what matters."),
+        ("Release notes", "Every Friday at 16:00, write what changed this week in words our users understand."),
+        ("Dependencies", "Every Monday at 9:00, look for outdated packages. Update the safe ones, run the tests, and tell me about the rest."),
+        ("Night checks", "Every day at 3:00, run all the tests. Tell me only when something fails, and why."),
+    ]
+
+    private var asker: BotAsker { model.bot }
+    private func ask(_ what: BotCall) { asker.ask(bot, what, on: host) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            BotAvatar(look: bot.look, side: Theme.Size.touch, grey: bot.name.isEmpty)
+            Told("Hi! I am your new bot. What will you call me?")
+            if bot.step == .name {
+                Wrapped {
+                    ForEach(botNames(taken: (host.bots ?? []).map(\.name)), id: \.self) { name in
+                        BotAnswer(name) { ask(.name(name)) }.accessibilityIdentifier("bot-name-\(name)")
+                    }
+                    BotAnswer("Custom", icon: .edit) { asker.typeName() }
+                }
+            } else {
+                Said(bot.name)
+                Told(bot.step == .look ? "\(bot.name) it is. This is how I look. Want to change it?" : "\(bot.name) it is.")
+                if bot.step == .look { look } else { job }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(asker.busy)
+        .accessibilityIdentifier("bot-beginning")
+    }
+
+    @ViewBuilder private var look: some View {
+        let look = asker.look ?? bot.look
+        VStack(spacing: Theme.Space.s5) {
+            BotAvatar(look: look, side: Theme.Size.botLook)
+            LookPicker(look: look) { asker.look = $0 }
+        }
+        .padding(Theme.Space.s4)
+        .frame(maxWidth: .infinity)
+        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+        BotAnswer("Looks good") { ask(.look(look, keep: true)) }
+    }
+
+    @ViewBuilder private var job: some View {
+        Said("Looks good")
+        Told("What should I do for you? Tell me in your own words, and we work out the rest together.")
+        if bot.step == .job, quiet {
+            Wrapped {
+                ForEach(Self.examples, id: \.0) { role, words in
+                    BotAnswer(role) { ask(.tell(words)) }
+                }
+            }
+        }
+    }
+}
+
 /// What follows a turn while the bot is set up, and stays of it afterwards.
 private struct BotAfter: View {
     let bot: Bot
@@ -345,51 +404,35 @@ private struct BotAfter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s4) {
-            if place.met, turn.state == .completed, bot.step != .reading { meeting }
-            if place.last { trouble }
-            if place.lastTry, turn.state == .completed { tried }
+            if place.settled, turn.state == .completed { plan }
+            if place.last { next }
+            if place.ready, bot.isSetUp { started }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(asker.busy)
     }
 
-    @ViewBuilder private var meeting: some View {
-        let open = bot.step == .name || bot.step == .look
-        RowGroup {
-            BotValueRow(icon: startIcon(bot.wishes.first?.kind), label: "Starts", value: bot.wishes.map(\.short).joined(separator: ", "), open: open ? { asker.sheet = .starts } : nil)
+    private var plan: some View {
+        let open = bot.step == .connect || bot.step == .tried
+        return RowGroup {
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                Text("Job").messageFont(.meta).foregroundStyle(Theme.textTertiary)
+                Text(bot.job).messageFont(.sub).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, Theme.Layout.rowHorizontal)
+            .padding(.vertical, Theme.Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Hairline()
+            BotValueRow(icon: startIcon(bot.wishes.first?.kind), label: "Starts", value: bot.wishes.isEmpty ? "When you write" : bot.wishes.map(\.short).joined(separator: ", "), open: open ? { asker.sheet = .starts } : nil)
             Hairline()
             BotValueRow(icon: .folder, label: "Works in", value: host.project(for: bot.projectId)?.label ?? "")
             Hairline()
             BotValueRow(icon: .palm, label: "Asks first", value: bot.asks.short(hasKeys: false), open: open ? { asker.sheet = .asks } : nil)
         }
-        if bot.step == .name {
-            Asked("What will you call me?")
-            Wrapped {
-                ForEach(botNames(taken: (host.bots ?? []).map(\.name)), id: \.self) { name in
-                    BotAnswer(name) { ask(.name(name)) }.accessibilityIdentifier("bot-name-\(name)")
-                }
-                BotAnswer("Custom", icon: .edit) { asker.typeName() }
-            }
-        } else if !bot.name.isEmpty {
-            Said(bot.name)
-            Told(bot.step == .look ? "\(bot.name) it is. This is how I look. Want to change it?" : "\(bot.name) it is.")
-            if bot.step == .look {
-                let look = asker.look ?? bot.look
-                VStack(spacing: Theme.Space.s5) {
-                    BotAvatar(look: look, side: Theme.Size.botLook)
-                    LookPicker(look: look) { asker.look = $0 }
-                }
-                .padding(Theme.Space.s4)
-                .frame(maxWidth: .infinity)
-                .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
-                BotAnswer("Looks good") { ask(.look(look, keep: true)) }
-            } else {
-                Said("Looks good")
-            }
-        }
     }
 
-    @ViewBuilder private var trouble: some View {
+    @ViewBuilder private var next: some View {
         if bot.step == .connect {
             Told("One thing before I start. I cannot see what I need until \(host.name) is signed in to GitHub.")
             Text("Open this bot there to connect it.").messageFont(.sub).foregroundStyle(Theme.textTertiary)
@@ -400,18 +443,18 @@ private struct BotAfter: View {
             BotAnswer("Try again", icon: .refresh) { ask(.tell("")) }
         } else if bot.step == .trying, turn.cause?.kind != "try" {
             Busy(bot: bot, text: "Trying it out")
+        } else if bot.step == .tried {
+            Asked("Is this right?")
+            Wrapped {
+                BotAnswer("Start working", icon: .play, solid: true) { ask(.start) }
+                if turn.cause?.kind != "try", !bot.wishes.isEmpty { BotAnswer("Try it first", icon: .test) { ask(.tryOut) } }
+            }
         }
     }
 
-    @ViewBuilder private var tried: some View {
-        if bot.step == .tried {
-            Asked("Is this right?")
-            BotAnswer("Start working", icon: .play, solid: true) { ask(.start) }
-        }
-        if bot.isSetUp {
-            Said("Start working")
-            Told("I am on. I will tell you here when \(bot.wishes.contains { $0.kind == "issue" } ? "an issue" : "something") matters.")
-        }
+    @ViewBuilder private var started: some View {
+        Said("Start working")
+        Told(bot.wishes.isEmpty ? "I am on. Write to me here whenever you need me." : "I am on. I will tell you here when \(bot.wishes.contains { $0.kind == "issue" } ? "an issue" : "something") matters.")
         if bot.step == .hello {
             let n = bot.backlog
             Told(n == 1 ? "There is 1 open issue already. Should I sort it too?" : "There are \(n) open issues already. Should I sort them too?")

@@ -315,7 +315,8 @@ struct ThreadScreen: View {
             host: host,
             model: model,
             turns: model.view.turns,
-            loaded: model.loaded,
+            // Nothing comes for one without a message.
+            loaded: model.loaded || summary?.lastSeq == 0,
             error: model.error,
             queueStopped: queueStopped,
             agentName: agent,

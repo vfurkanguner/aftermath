@@ -36,6 +36,8 @@ data class ThreadSummary(
     val waiting: Waiting? = null,
     /** Whoever holds this phone answers it. False: a bot of someone else's waits for its owner. */
     val mine: Boolean = true,
+    /** Nothing was said in it yet. */
+    val empty: Boolean = false,
 ) {
     companion object {
         fun of(o: JsonObject): ThreadSummary? {
@@ -59,6 +61,7 @@ data class ThreadSummary(
                 permissionMode = o.str("permissionMode"),
                 bot = o.str("bot"),
                 waiting = o["waiting"].obj()?.let { Waiting(it.str("text").orEmpty(), it.str("by")) },
+                empty = o.int("lastSeq") == 0L,
             )
         }
     }

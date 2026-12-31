@@ -58,8 +58,8 @@ data class BotAsks(val code: Boolean, val issues: Boolean, val people: Boolean, 
 
 private fun List<String>.joined(last: String) = if (size < 2) joinToString("") else "${dropLast(1).joinToString(", ")} $last ${last()}"
 
-/** What it still asks before it is on. `reading` works out the job; `done`: nothing. */
-enum class BotStep { READING, NAME, LOOK, CONNECT, TRYING, TRIED, HELLO, DONE }
+/** What it still asks before it is on. `job`: what to do; `reading`: it answers that; `done`: nothing. */
+enum class BotStep { NAME, LOOK, JOB, READING, CONNECT, TRYING, TRIED, HELLO, DONE }
 
 data class BotLine(val text: String, val state: WorkState)
 
@@ -120,10 +120,11 @@ data class Bot(
             state == WorkState.NEEDS_YOU -> needs(if (waiting?.by == null) "Needs your answer" else "${firstName(waiting.by)} ${waiting.text.replaceFirstChar { if (it == 'W') 'w' else it }}")
             step == BotStep.CONNECT -> needs("Needs GitHub")
             problem != null && !isSetUp -> needs("Could not go on")
-            step == BotStep.READING -> works("Reading its job")
+            step == BotStep.READING -> works("Thinking")
             step == BotStep.TRYING -> works("Trying it out")
             step == BotStep.NAME -> quiet("Needs a name")
             step == BotStep.LOOK -> quiet("Choosing a look")
+            step == BotStep.JOB -> quiet("Needs a job")
             step == BotStep.TRIED -> quiet("Waiting for your yes")
             state == WorkState.WORKING -> works("Working")
             !on -> quiet("Off")
@@ -132,7 +133,7 @@ data class Bot(
             proposed != null -> needs("Wants to remember something")
             last.isNotEmpty() -> quiet(last)
             owner != null -> quiet(role)
-            else -> quiet(starts.firstOrNull { it.event != null }?.event?.let(WAITS::get) ?: starts.firstOrNull()?.words ?: "Nothing starts it")
+            else -> quiet(starts.firstOrNull { it.event != null }?.event?.let(WAITS::get) ?: starts.firstOrNull()?.words ?: "Waiting for you")
         }
     }
 
@@ -231,19 +232,24 @@ fun Turn.keysUsed(): List<String> = did("use_key").mapNotNull { it.input.said("k
 fun Turn.handed(): List<Pair<String, String>> = did("hand_over").map { (it.input.said("to") ?: "another bot") to it.input.said("title").orEmpty() }
 
 /** It worked out the job: its first turn, and any that made a new plan. */
-private fun Turn.plans(index: Int) = cause == null && (index == 0 || parts.any { it is Part.Tool && it.botTool == "plan_job" })
+private fun Turn.settles() = parts.any { it is Part.Tool && it.botTool == "plan_job" && it.output != null && !it.isError }
 
 /** Where a turn stands in the bot's set-up, for what follows it. */
-data class BotPlace(val plan: Boolean, /** The last plan before the first try: its name and look follow it. */ val met: Boolean, val lastTry: Boolean, val last: Boolean)
+data class BotPlace(
+    /** The owner and the bot talk its job over. */
+    val talk: Boolean,
+    /** The job was settled here, last. */
+    val settled: Boolean,
+    /** The last thing before the owner's yes: the job settled, or tried out. */
+    val ready: Boolean,
+    val last: Boolean,
+)
 
-fun List<Turn>.botPlace(at: Int): BotPlace {
-    val firstTry = indexOfFirst { it.cause?.kind == "try" }
-    val met = indices.lastOrNull { this[it].plans(it) && (firstTry < 0 || it < firstTry) }
-    return BotPlace(this[at].plans(at), met == at, indexOfLast { it.cause?.kind == "try" } == at, at == lastIndex)
+fun List<Turn>.botPlace(at: Int, setUp: Boolean): BotPlace {
+    val plan = indexOfLast { it.settles() }
+    val ready = if (plan < 0) -1 else maxOf(plan, indexOfLast { it.cause?.kind == "try" })
+    return BotPlace(this[at].cause == null && (at <= plan || !setUp), at == plan, at == ready, at == lastIndex)
 }
-
-/** The plan's own last sentence, in the owner's language; a long one gives way to ours. */
-fun Turn.planWords(): String = (parts.lastOrNull { it is Part.Text && !it.thought && it.text.isNotBlank() } as Part.Text?)?.text?.trim()?.takeIf { it.length <= 200 && '\n' !in it } ?: "Got it. This is how I will work."
 
 /** What a bot asks before one of its own tools runs. */
 data class BotQuestion(
@@ -354,6 +360,8 @@ class BotCalls(private val host: HostConnection, private val botId: String) {
     suspend fun checkGithub() = ask("CheckBotGithub")
     /** Empty: it only tries again. */
     suspend fun tell(text: String) = ask("TellBot") { put("text", text.trim()) }
+    /** It shows what it would do, and changes nothing. */
+    suspend fun tryOut() = ask("TryBot")
     suspend fun start() = ask("StartBot")
     suspend fun backlog(sort: Boolean) = ask("AnswerBotBacklog") { put("sort", sort) }
     suspend fun fix(number: Long) = ask("StartBotWork") { put("number", number) }
@@ -380,12 +388,11 @@ class BotCalls(private val host: HostConnection, private val botId: String) {
         private fun zone(): String = TimeZone.getDefault().id
         private fun plain(e: RpcFailure) = if (e.tag == "BotFailed" && e.message.orEmpty().startsWith("The computer refused")) RpcFailure(e.tag, "It did not work. Try again.") else e
 
-        /** Makes one from its job; its conversation, where the rest is worked out. */
-        suspend fun create(host: HostConnection, job: String, projectId: String, agent: Agent, model: String): String {
+        /** Makes one; its conversation, where it asks for its name and its job. */
+        suspend fun create(host: HostConnection, projectId: String, agent: Agent, model: String): String {
             val made = try {
                 host.call("CreateBot", buildJsonObject {
                     put("projectId", projectId)
-                    put("job", job.trim())
                     put("agent", agent.id)
                     put("model", model)
                     agent.accountId?.let { put("accountId", it) }

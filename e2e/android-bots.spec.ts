@@ -2,7 +2,7 @@
 // (`apps/android/app/src/test/.../BotPhoneTest.kt`). GitHub is a stand-in `gh`, the agent is scripted.
 //
 // How this can fail (written before the code):
-// - the job, the name or the look does not go on to the next step from the phone;
+// - the name, the look or the talk about the job does not go on to the next step from the phone;
 // - what it asks (a close, a memory, a key) has no card there, or its answer does not reach the computer;
 // - a changed row of its panel is not kept, or its conversation also stands among the threads.
 import { spawn } from "node:child_process";

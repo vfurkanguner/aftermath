@@ -80,7 +80,6 @@ import co.getaftermath.core.botNames
 import co.getaftermath.core.firstName
 import co.getaftermath.core.handed
 import co.getaftermath.core.issueTitle
-import co.getaftermath.core.planWords
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -282,43 +281,59 @@ private fun Busy(bot: Bot, text: String) = Row(horizontalArrangement = Arrangeme
     StateShape(Shape.WORKING, 16.dp)
 }
 
-/** In place of what a turn did that worked out the job. */
+/** In place of a turn in which it still thinks about its job. */
 @Composable
-fun BotPlanTurn(bot: Bot, turn: Turn, last: Boolean) {
-    if (turn.state == TurnState.RUNNING || (last && bot.step == BotStep.READING && bot.problem == null)) Busy(bot, "Working out the job")
-    else if (turn.state == TurnState.COMPLETED) Told(turn.planWords())
+fun BotThinks(bot: Bot) = Busy(bot, "Thinking")
+
+private val EXAMPLES = listOf(
+    "Bug triage" to "Sort new issues. Label them, close the ones we already have, and tell me what matters.",
+    "Release notes" to "Every Friday at 16:00, write what changed this week in words our users understand.",
+    "Dependencies" to "Every Monday at 9:00, look for outdated packages. Update the safe ones, run the tests, and tell me about the rest.",
+    "Night checks" to "Every day at 3:00, run all the tests. Tell me only when something fails, and why.",
+)
+
+/** How its conversation begins, over the first message. `quiet`: nothing was said yet. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BotBeginning(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls, quiet: Boolean, onName: () -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp)) {
+    val step = bot.step
+    val (busy, ask) = rememberAsk(model, bot.id)
+    BotAvatar(bot.look, 48.dp, bot.name.isEmpty())
+    Told("Hi! I am your new bot. What will you call me?")
+    if (step == BotStep.NAME) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (n in remember(bot.id) { botNames(computer.bots.value.orEmpty().map { it.name }) }) Chip(n, enabled = !busy) { ask { calls.name(n) } }
+            Chip("Custom", Icons.PencilSimple, enabled = !busy, onClick = onName)
+        }
+        return@Column
+    }
+    Bubble(bot.name)
+    if (step == BotStep.LOOK) {
+        Told("${bot.name} it is. This is how I look. Want to change it?")
+        var look by remember(bot.id) { mutableStateOf(bot.look) }
+        Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(22.dp)).padding(16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
+            BotAvatar(look, 112.dp)
+            LookPicker(look) { look = it }
+        }
+        Chip("Looks good", enabled = !busy) { ask { calls.look(look, keep = true) } }
+        return@Column
+    }
+    Told("${bot.name} it is.")
+    Bubble("Looks good")
+    Told("What should I do for you? Tell me in your own words, and we work out the rest together.")
+    if (step == BotStep.JOB && quiet) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((role, job) in EXAMPLES) Chip(role, enabled = !busy) { ask { calls.tell(job) } }
+    }
 }
 
 /** What follows a turn while the bot is set up, and stays of it afterwards. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BotAfterTurn(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls, turn: Turn, place: BotPlace, project: String, onName: () -> Unit) {
+fun BotAfterTurn(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls, turn: Turn, place: BotPlace, project: String) {
     val step = bot.step
     val (busy, ask) = rememberAsk(model, bot.id)
     if (turn.state == TurnState.RUNNING) return
-    val named = bot.name.isNotEmpty() && step >= BotStep.LOOK
-    if (place.met && turn.state == TurnState.COMPLETED && step != BotStep.READING) {
-        Plan(model, bot, calls, project, open = step == BotStep.NAME || step == BotStep.LOOK)
-        if (step == BotStep.NAME) {
-            Asked("What will you call me?")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (n in remember(bot.id) { botNames(computer.bots.value.orEmpty().map { it.name }) }) Chip(n, enabled = !busy) { ask { calls.name(n) } }
-                Chip("Custom", Icons.PencilSimple, enabled = !busy, onClick = onName)
-            }
-        }
-        if (named) {
-            Bubble(bot.name)
-            Told(if (step == BotStep.LOOK) "${bot.name} it is. This is how I look. Want to change it?" else "${bot.name} it is.")
-        }
-        if (step == BotStep.LOOK) {
-            var look by remember(bot.id) { mutableStateOf(bot.look) }
-            Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(22.dp)).padding(16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
-                BotAvatar(look, 112.dp)
-                LookPicker(look) { look = it }
-            }
-            Chip("Looks good", enabled = !busy) { ask { calls.look(look, keep = true) } }
-        } else if (named) Bubble("Looks good")
-    }
+    if (place.settled && turn.state == TurnState.COMPLETED) Plan(model, bot, calls, project, open = step == BotStep.CONNECT || step == BotStep.TRIED)
     if (place.last) when {
         step == BotStep.CONNECT -> {
             Told("One thing before I start. I cannot see what I need until ${computer.name} is signed in to GitHub.")
@@ -331,16 +346,17 @@ fun BotAfterTurn(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls,
             Chip("Try again", Icons.ArrowsClockwise, enabled = !busy) { ask { calls.tell("") } }
         }
         step == BotStep.TRYING && turn.cause?.kind != "try" -> Busy(bot, "Trying it out")
-    }
-    if (place.lastTry && turn.state == TurnState.COMPLETED) {
-        if (step == BotStep.TRIED) {
+        step == BotStep.TRIED -> {
             Asked("Is this right?")
-            Chip("Start working", Icons.Play, solid = true, enabled = !busy) { ask { calls.start() } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Start working", Icons.Play, solid = true, enabled = !busy) { ask { calls.start() } }
+                if (turn.cause?.kind != "try" && bot.wishes.isNotEmpty()) Chip("Try it first", Icons.Flask, enabled = !busy) { ask { calls.tryOut() } }
+            }
         }
-        if (bot.isSetUp) {
-            Bubble("Start working")
-            Told("I am on. I will tell you here when ${if (bot.wishes.any { it.kind == "issue" }) "an issue" else "something"} matters.")
-        }
+    }
+    if (place.ready && bot.isSetUp) {
+        Bubble("Start working")
+        Told(if (bot.wishes.isEmpty()) "I am on. Write to me here whenever you need me." else "I am on. I will tell you here when ${if (bot.wishes.any { it.kind == "issue" }) "an issue" else "something"} matters.")
         if (step == BotStep.HELLO) {
             val n = bot.backlog
             Told(if (n == 1L) "There is 1 open issue already. Should I sort it too?" else "There are $n open issues already. Should I sort them too?")
@@ -357,7 +373,13 @@ fun BotAfterTurn(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls,
 private fun Plan(model: AppModel, bot: Bot, calls: BotCalls, project: String, open: Boolean) {
     var changing by remember { mutableStateOf<String?>(null) }
     Rows(
-        { ValueRow(startIcon(bot.wishes.firstOrNull()?.kind), "Starts", bot.wishes.joinToString(", ") { it.short }, if (open) ({ changing = "starts" }) else null) },
+        {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(2.dp)) {
+                Text("Job", style = Type.small, color = colors.text3)
+                Text(bot.job, style = Type.label, color = colors.text)
+            }
+        },
+        { ValueRow(startIcon(bot.wishes.firstOrNull()?.kind), "Starts", bot.wishes.joinToString(", ") { it.short }.ifEmpty { "When you write" }, if (open) ({ changing = "starts" }) else null) },
         { ValueRow(Icons.Folder, "Works in", project, null) },
         { ValueRow(Icons.HandPalm, "Asks first", bot.asks.short(false), if (open) ({ changing = "asks" }) else null) },
     )

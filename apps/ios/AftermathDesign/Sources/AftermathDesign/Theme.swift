@@ -262,8 +262,6 @@ public enum Theme {
         /// screen, where it is changed, and where it is picked.
         public static let botHeader: CGFloat = 34
         public static let botChoice: CGFloat = 34
-        public static let botHeroSide: CGFloat = 48
-        public static let botHero: CGFloat = 76
         public static let botEdit: CGFloat = 96
         public static let botLook: CGFloat = 112
         /// Someone's round over their message, a colour to pick, the line around what is picked.

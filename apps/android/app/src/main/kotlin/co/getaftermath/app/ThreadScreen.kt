@@ -167,9 +167,9 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
         }
         LinkLine(link, computer)
         gone?.let { Text(it, Modifier.padding(20.dp), style = Type.label, color = c.text3) }
-        Conversation(turns, sent, Modifier.weight(1f)) { turn, at ->
+        Conversation(turns, sent, Modifier.weight(1f), if (bot == null || calls == null || bot.owner != null) null else ({ BotBeginning(model, computer, bot, calls, quiet = turns.isEmpty() && node?.thread?.empty == true) { focus.requestFocus() } })) { turn, at ->
             if (bot == null || calls == null) return@Conversation TurnView(turn)
-            val place = remember(turns, at) { turns.botPlace(at) }
+            val place = remember(turns, at, bot.isSetUp) { turns.botPlace(at, bot.isSetUp) }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 // The try stands by itself: nobody asked for it, and nothing outside did.
                 turn.cause?.takeIf { it.kind != "try" }?.let { CauseLine(it, turn.startedAt, bots, onOpen) }
@@ -180,8 +180,8 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
                     Face(name, by?.accountId ?: name, 22.dp)
                 }
                 TurnView(turn, bot, place)
-                if (!place.plan) BotShown(model, bot, calls, turn, place.last, bots, onOpen)
-                if (bot.owner == null) BotAfterTurn(model, computer, bot, calls, turn, place, node?.project?.label.orEmpty()) { focus.requestFocus() }
+                if (!place.talk) BotShown(model, bot, calls, turn, place.last, bots, onOpen)
+                if (bot.owner == null) BotAfterTurn(model, computer, bot, calls, turn, place, node?.project?.label.orEmpty())
             }
         }
         if (gone == null) when {
@@ -210,7 +210,7 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
 }
 
 @Composable
-private fun Conversation(turns: List<Turn>, sent: Int, modifier: Modifier, turn: @Composable (Turn, Int) -> Unit) {
+private fun Conversation(turns: List<Turn>, sent: Int, modifier: Modifier, head: (@Composable () -> Unit)?, turn: @Composable (Turn, Int) -> Unit) {
     val list = rememberLazyListState()
     // At the end, it stays at the end as words come; scrolled up, it is left alone.
     val atEnd by remember { derivedStateOf { !list.canScrollForward } }
@@ -218,7 +218,8 @@ private fun Conversation(turns: List<Turn>, sent: Int, modifier: Modifier, turn:
     LaunchedEffect(list) {
         androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to atEnd }.collect { (moving, end) -> if (moving) follow = end }
     }
-    LaunchedEffect(turns) { if (follow && turns.isNotEmpty()) list.scrollToItem(turns.size) }
+    val end = turns.size + if (head == null) 0 else 1
+    LaunchedEffect(turns) { if (follow && turns.isNotEmpty()) list.scrollToItem(end) }
     // A card opened below it, or its last turn grew without a new word.
     LaunchedEffect(list) {
         androidx.compose.runtime.snapshotFlow { follow && !atEnd && !list.isScrollInProgress }.collect { if (it) list.scrollToItem(list.layoutInfo.totalItemsCount - 1) }
@@ -227,10 +228,11 @@ private fun Conversation(turns: List<Turn>, sent: Int, modifier: Modifier, turn:
     LaunchedEffect(sent) {
         if (sent > 0) {
             follow = true
-            list.scrollToItem(turns.size)
+            list.scrollToItem(end)
         }
     }
     LazyColumn(modifier.fillMaxWidth(), list, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        if (head != null) item(key = "head") { head() }
         itemsIndexed(turns, key = { _, t -> t.id }) { i, t -> turn(t, i) }
         item(key = "end") { Box(Modifier.size(1.dp)) }
     }
@@ -246,8 +248,10 @@ private fun TurnView(turn: Turn, bot: Bot? = null, place: BotPlace? = null) {
                 Text((listOf(turn.said.trim()).filter { it.isNotEmpty() } + turn.attachments).joinToString("\n"), Modifier.padding(start = 48.dp).widthIn(max = 480.dp).background(c.fill, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(horizontal = 16.dp, vertical = 11.dp), style = Type.body, color = c.text)
             }
         }
-        if (bot != null && place?.plan == true) BotPlanTurn(bot, turn, place.last)
-        else for (b in blocks) when (b) {
+        if (bot != null && place?.talk == true) {
+            // Only what it says; how it came to that is of no use here.
+            if (turn.state == TurnState.RUNNING) BotThinks(bot) else for (b in blocks) if (b is Block.Words) Words(b.text)
+        } else for (b in blocks) when (b) {
             is Block.Words -> Words(b.text)
             is Block.Work -> Work(b.steps, turn)
             // The panel below asks it.
@@ -432,11 +436,13 @@ private fun Composer(model: AppModel, computer: Computer, id: String, bot: Bot?,
     val text = drafts[id].orEmpty()
     var sending by remember(id) { mutableStateOf(false) }
     if (bot != null && calls != null && bot.owner == null) bot.keyWish.let { wish -> if (wish != null) BotNeedsKey(model, bot, wish, calls) else BotRemember(model, bot, calls) }
-    // In these steps of a bot's set-up the words are its name, or what it should do differently.
-    val step = bot?.step?.takeIf { bot.owner == null && !running }
+    // While a bot is set up the words are its name, or about its job.
+    val step = bot?.step?.takeIf { bot.owner == null && !bot.isSetUp }
     val hint = when {
         step == BotStep.NAME -> "Or type a name"
-        step == BotStep.TRIED -> "Or tell me what to change"
+        step == BotStep.LOOK || step == BotStep.JOB -> "Tell ${bot.name} what to do"
+        step == BotStep.CONNECT || step == BotStep.TRIED -> "Or tell me what to change"
+        step != null -> "Message ${bot.title}"
         running -> "Send for later"
         else -> bot?.let { "Message ${it.title}" } ?: "Message"
     }
@@ -453,7 +459,7 @@ private fun Composer(model: AppModel, computer: Computer, id: String, bot: Bot?,
                 sending = true
                 model.act {
                     try {
-                        if (step == BotStep.NAME) calls!!.name(text) else if (step == BotStep.TRIED) calls!!.tell(text) else Steer.send(computer.connection, id, text, running)
+                        if (step == BotStep.NAME) calls!!.name(text) else if (step != null) calls!!.tell(text) else Steer.send(computer.connection, id, text, running)
                         onSent()
                         // What was typed while it went stays.
                         if (drafts[id] == text) drafts.remove(id)

@@ -97,6 +97,8 @@ struct TranscriptCollectionView: UIViewRepresentable {
 private enum TranscriptEntry: Equatable {
     case loading
     case empty
+    /// How a bot's conversation begins; `quiet`: nothing was said yet.
+    case beginning(Bot, quiet: Bool)
     case item(TranscriptItem)
     case children([ThreadNode])
     case error(String)
@@ -106,6 +108,7 @@ private enum TranscriptEntry: Equatable {
         switch self {
         case .loading: return "sys:loading"
         case .empty: return "sys:empty"
+        case .beginning: return "sys:beginning"
         case let .item(item): return item.id
         case .children: return "sys:children"
         case .error: return "sys:error"
@@ -120,7 +123,7 @@ private enum TranscriptEntry: Equatable {
 
     var topInset: CGFloat {
         switch self {
-        case .loading, .empty:
+        case .loading, .empty, .beginning:
             return 0
         case let .item(item):
             switch item.topSpacing {
@@ -344,6 +347,8 @@ extension TranscriptCollectionView {
             var out: [TranscriptEntry] = []
             if !parent.loaded {
                 out.append(.loading)
+            } else if let bot = parent.bot, bot.owner == nil {
+                out.append(.beginning(bot, quiet: parent.turns.isEmpty && parent.waiting.isEmpty))
             } else if parent.turns.isEmpty, parent.waiting.isEmpty {
                 out.append(.empty)
             }
@@ -507,6 +512,8 @@ extension TranscriptCollectionView {
                     return AnyView(HStack { Spacer(); Spinner(); Spacer() }.padding(.top, Theme.Space.s10))
                 case .empty:
                     return AnyView(EmptyState(.none, title: "No messages yet").padding(.top, Theme.Space.s16))
+                case let .beginning(bot, quiet):
+                    return AnyView(BotBeginning(bot: bot, quiet: quiet))
                 case let .children(nodes):
                     return AnyView(ChildThreads(nodes: nodes, open: openChild))
                 case let .error(text):
@@ -737,6 +744,8 @@ extension TranscriptCollectionView {
             case .empty:
                 let emptyHeight = Theme.Space.s16 * 3
                 return CGSize(width: width, height: emptyHeight)
+            case .beginning:
+                return CGSize(width: width, height: Theme.Space.s16 * 5)
             case .children:
                 let childrenHeight = Theme.Space.s16 * 2 + topPad
                 return CGSize(width: width, height: childrenHeight)

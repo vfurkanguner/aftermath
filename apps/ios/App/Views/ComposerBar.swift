@@ -44,13 +44,14 @@ struct ComposerBar: View {
         return model.suggestedPrompt
     }
 
-    /// In these steps of a bot's set-up the words are its name, or what it should do differently.
+    /// While a bot is set up the words are its name, or about its job.
     private var step: (hint: String, call: (String) -> BotCall)? {
-        guard let bot, bot.owner == nil, !model.turnRunning else { return nil }
+        guard let bot, bot.owner == nil, !bot.isSetUp, !model.turnRunning else { return nil }
         switch bot.step {
         case .name: return ("Or type a name", { .name($0) })
-        case .tried: return ("Or tell me what to change", { .tell($0) })
-        default: return nil
+        case .look, .job: return ("Tell \(bot.name) what to do", { .tell($0) })
+        case .connect, .tried: return ("Or tell me what to change", { .tell($0) })
+        default: return ("Message \(bot.title)", { .tell($0) })
         }
     }
 
