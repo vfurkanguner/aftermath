@@ -358,7 +358,8 @@ extension ToolPart {
         case "remember": return say("Asking to remember", "Asked to remember", "Could not ask to remember")
         case "say_done": return output == nil ? "Finishing" : "Finished"
         case "list_issues": return say("Reading the open issues", "Read the open issues", "Could not read the issues")
-        case "read_issue": return say("Reading \(issue)", "Read \(issue)", "Could not read \(issue)")
+        case "list_pull_requests": return say("Reading the pull requests", "Read the pull requests", "Could not read the pull requests")
+        case "read_issue", "read_pull_request": return say("Reading \(issue)", "Read \(issue)", "Could not read \(issue)")
         case "label_issue": return say("Labelling \(issue)", "Labelled \(issue)", "Did not label \(issue)")
         case "close_issue": return say("Closing \(issue)", "Closed \(issue)", "Did not close \(issue)")
         case "comment_on_issue": return say("Writing on \(issue)", "Wrote on \(issue)", "Did not write on \(issue)")
@@ -390,7 +391,7 @@ public extension Bot {
     /// Whether something stands under a turn while it is set up, or stays of it afterwards.
     func follows(_ turn: TurnView, _ place: BotPlace) -> Bool {
         guard owner == nil, turn.state != .running else { return false }
-        if place.settled, turn.state == .completed { return true }
+        if place.settled, !job.isEmpty { return true }
         if place.ready, isSetUp { return true }
         guard place.last else { return false }
         return step == .connect || step == .tried || problem != nil && (step == .reading || step == .trying) || step == .trying && turn.cause?.kind != "try"
@@ -424,8 +425,9 @@ public extension TurnView {
 }
 
 public extension [TurnView] {
-    func botPlaces(setUp: Bool) -> [BotPlace] {
-        let plan = lastIndex(where: \.settles) ?? -1
+    func botPlaces(setUp: Bool, stands: Bool = false) -> [BotPlace] {
+        // The message that settled it was taken back: a job that waits for the owner is shown at the end.
+        let plan = lastIndex(where: \.settles) ?? (stands ? count - 1 : -1)
         let ready = plan < 0 ? -1 : Swift.max(plan, lastIndex { $0.cause?.kind == "try" } ?? -1)
         return indices.map { BotPlace(talk: self[$0].cause == nil && ($0 <= plan || !setUp), settled: $0 == plan, ready: $0 == ready, last: $0 == count - 1) }
     }

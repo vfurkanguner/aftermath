@@ -41,6 +41,8 @@ export interface BotToolDeps {
   readonly remember: (text: string, replaces: ReadonlyArray<string>) => Effect.Effect<TurnToolResult>;
   readonly list: Effect.Effect<Answer<string>>;
   readonly read: (number: number) => Effect.Effect<Answer<string>>;
+  readonly pulls: Effect.Effect<Answer<string>>;
+  readonly pull: (number: number) => Effect.Effect<Answer<string>>;
   readonly label: (number: number, labels: ReadonlyArray<string>) => Effect.Effect<Answer<null>>;
   readonly close: (number: number, repeatOf: number | undefined) => Effect.Effect<Answer<null>>;
   readonly comment: (number: number, text: string) => Effect.Effect<Answer<null>>;
@@ -75,7 +77,7 @@ const planTool = (d: BotToolDeps): TurnTool => ({
     },
     { name: "on_new_issue", description: "true when a new issue on GitHub starts you. Only when your owner wants that.", required: false, values: ["true", "false"] },
     { name: "on_pull_request", description: "When a pull request starts you, which moment.", required: false, values: [...PULL_REQUEST_WHEN] },
-    { name: "at_time", description: "When a time starts you: “every weekday at 9:00”, “Mondays at 9:00”, “every day at 3:00”. In English. Only when your owner wants that.", required: false },
+    { name: "at_time", description: "When a time starts you: “every weekday at 9:00”, “Mondays at 9:00”, “every day at 9:00 and 18:00”, “every 5 minutes”; or a cron for what words cannot say: “*/5 8-21 * * *” is every 5 minutes from 8:00 to 22:00. In English. Only when your owner wants that.", required: false },
   ],
   call: (input) =>
     Effect.sync(() => {
@@ -167,20 +169,27 @@ const needKeyTool = (d: BotToolDeps, needKey: NonNullable<BotToolDeps["needKey"]
   });
 
 /** Only with GitHub on. */
-const ISSUES: ReadonlySet<string> = new Set([BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.label, BOT_TOOLS.close, BOT_TOOLS.comment]);
+const ISSUES: ReadonlySet<string> = new Set([BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.listPulls, BOT_TOOLS.readPull, BOT_TOOLS.label, BOT_TOOLS.close, BOT_TOOLS.comment]);
 /** What it has while someone who may only ask it things writes. */
-const ANSWERS: ReadonlySet<string> = new Set([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.remember, BOT_TOOLS.done]);
+const ANSWERS: ReadonlySet<string> = new Set([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.listPulls, BOT_TOOLS.readPull, BOT_TOOLS.remember, BOT_TOOLS.done]);
 
 export const botToolServer = (d: BotToolDeps): TurnToolServer => {
   if (d.mode === "plan") return { name: BOT_SERVER, tools: [planTool(d)] };
   const number = (input: Readonly<Record<string, unknown>>, then: (n: number) => Effect.Effect<TurnToolResult>) => {
     const n = whole(input, "number", 1);
-    return n === undefined ? Effect.succeed(refused("number must be an issue's number.")) : then(n);
+    return n === undefined ? Effect.succeed(refused("number must be a whole number.")) : then(n);
   };
   const tools: ReadonlyArray<TurnTool> = [
       showTool(d),
       { name: BOT_TOOLS.listIssues, description: "The repository's open issues, newest first.", params: [], call: () => d.list.pipe(answered("")) },
       { name: BOT_TOOLS.readIssue, description: "One issue with its labels and comments.", params: [NUMBER], call: (input) => number(input, (n) => d.read(n).pipe(answered(""))) },
+      { name: BOT_TOOLS.listPulls, description: "The repository's open pull requests, newest first, with their checks and reviews.", params: [], call: () => d.pulls.pipe(answered("")) },
+      {
+        name: BOT_TOOLS.readPull,
+        description: "One pull request with its checks, comments, and what it changes.",
+        params: [{ ...NUMBER, description: "The pull request's number." }],
+        call: (input) => number(input, (n) => d.pull(n).pipe(answered(""))),
+      },
       changing(d, {
         name: BOT_TOOLS.label,
         description: "Add labels to an issue. They must exist in the repository.",

@@ -204,6 +204,7 @@ class BotsTest {
         val all = listOf(turn, plan, turn.copy(id = "3", cause = BotCause("try", "", null, null, null, null)), turn.copy(id = "4"))
         assertEquals(listOf(BotPlace(true, false, false, false), BotPlace(true, true, false, false), BotPlace(false, false, true, false), BotPlace(false, false, false, true)), all.indices.map { all.botPlace(it, true) })
         assertEquals(BotPlace(true, false, false, true), listOf(turn).botPlace(0, false))
+        assertEquals(BotPlace(true, true, true, true), listOf(turn).botPlace(0, false, true))
         assertEquals("Crash", all.issueTitle(4))
         assertEquals(listOf(0, 1, 2, 4), listOf(0L, 1, 4, 8).map { levelOf(it, 8) })
     }

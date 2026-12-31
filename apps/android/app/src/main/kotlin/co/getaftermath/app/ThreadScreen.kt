@@ -169,7 +169,7 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
         gone?.let { Text(it, Modifier.padding(20.dp), style = Type.label, color = c.text3) }
         Conversation(turns, sent, Modifier.weight(1f), if (bot == null || calls == null || bot.owner != null) null else ({ BotBeginning(model, computer, bot, calls, quiet = turns.isEmpty() && node?.thread?.empty == true) { focus.requestFocus() } })) { turn, at ->
             if (bot == null || calls == null) return@Conversation TurnView(turn)
-            val place = remember(turns, at, bot.isSetUp) { turns.botPlace(at, bot.isSetUp) }
+            val place = remember(turns, at, bot.step) { turns.botPlace(at, bot.isSetUp, bot.step in setOf(BotStep.CONNECT, BotStep.TRIED, BotStep.HELLO)) }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 // The try stands by itself: nobody asked for it, and nothing outside did.
                 turn.cause?.takeIf { it.kind != "try" }?.let { CauseLine(it, turn.startedAt, bots, onOpen) }

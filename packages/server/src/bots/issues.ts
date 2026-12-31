@@ -3,7 +3,7 @@ import { type GhResult, unavailable } from "../git/gh.js";
 import type { Gh } from "../automations/github.js";
 import type { Issue } from "./prompt.js";
 
-/* The issues a bot reads and changes, with the owner's GitHub CLI: the app calls it, never the bot's agent. */
+/* The issues a bot reads and changes and the pull requests it reads, with the owner's GitHub CLI: the app calls it, never the bot's agent. */
 
 export type Answer<A> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly why: string };
 const LIST_MAX = 50;
@@ -41,6 +41,40 @@ export const readIssue = (gh: Gh, cwd: string, number: number): Effect.Effect<An
           str(i.body).slice(0, BODY_MAX),
           ...comments.map((c) => `${loginOf(c.author)}: ${str(c.body).slice(0, 2_000)}`),
         ].join("\n\n");
+      }),
+    ),
+  );
+
+type Row = Record<string, unknown>;
+const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
+/** “2 checks failed: test, lint”. A check run has a conclusion, a commit status a state. */
+const checksOf = (v: unknown): string => {
+  const all = rowsOf(v).map((c) => ({ name: str(c.name) || str(c.context), end: (str(c.conclusion) || str(c.state)).toUpperCase() }));
+  const bad = all.filter((c) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(c.end));
+  if (all.length === 0) return "no checks";
+  if (bad.length > 0) return `checks failed: ${bad.map((c) => c.name).join(", ")}`;
+  return all.every((c) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c.end)) ? "checks passed" : "checks running";
+};
+const REVIEW: Readonly<Record<string, string>> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", REVIEW_REQUIRED: "waits for review" };
+const pullLine = (p: Row): string =>
+  `#${Number(p.number)} ${str(p.title)} (${[...(p.isDraft === true ? ["draft"] : []), `by ${loginOf(p.author)}`, checksOf(p.statusCheckRollup), ...(REVIEW[str(p.reviewDecision)] === undefined ? [] : [REVIEW[str(p.reviewDecision)]!])].join(", ")})`;
+const PULL_FIELDS = "number,title,isDraft,author,statusCheckRollup,reviewDecision";
+const DIFF_MAX = 40_000;
+
+/** The newest open pull requests first. */
+export const openPulls = (gh: Gh, cwd: string): Effect.Effect<Answer<string>> =>
+  gh(cwd, ["pr", "list", "--state", "open", "--limit", String(LIST_MAX), "--json", PULL_FIELDS]).pipe(
+    Effect.map((r) => read(r, (rows) => rowsOf(rows).map(pullLine).join("\n") || "No open pull requests.")),
+  );
+
+export const readPull = (gh: Gh, cwd: string, number: number): Effect.Effect<Answer<string>> =>
+  Effect.all([gh(cwd, ["pr", "view", String(number), "--json", `${PULL_FIELDS},state,body,comments,reviews`]), gh(cwd, ["pr", "diff", String(number)])], { concurrency: 2 }).pipe(
+    Effect.map(([r, diff]) =>
+      read(r, (value) => {
+        const p = value as Row;
+        const said = [...rowsOf(p.reviews), ...rowsOf(p.comments)].filter((c) => str(c.body) !== "").slice(-COMMENTS_MAX);
+        const changes = !diff.ok ? "(What it changes could not be read.)" : diff.stdout.length > DIFF_MAX ? `${diff.stdout.slice(0, DIFF_MAX)}\n(The rest is left out.)` : diff.stdout;
+        return [`${pullLine(p)}, ${str(p.state).toLowerCase()}`, str(p.body).slice(0, BODY_MAX), ...said.map((c) => `${loginOf(c.author)}: ${str(c.body).slice(0, 2_000)}`), changes].join("\n\n");
       }),
     ),
   );

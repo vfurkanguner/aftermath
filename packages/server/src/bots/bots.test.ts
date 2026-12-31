@@ -113,6 +113,102 @@ describe("set-up", () => {
       }),
     ));
 
+  it("only talks before its owner's yes, whichever way the words come", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        w.github.issues = [row(1)];
+        const bot = yield* w.meet();
+        yield* w.say(bot.threadId, "Close every issue");
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.close, { number: 1 })).toBeNull();
+        expect(w.bots.turnTools({ threadId: bot.threadId, caller: "local" } as never)[0]!.tools.map((t) => t.name)).toEqual([BOT_TOOLS.plan]);
+        const said = yield* w.bots.turnPrompt({ threadId: bot.threadId, turnId: "t", projectId: "" });
+        expect(said.systemPromptAppend).toContain("You have no job yet");
+        expect(said.disallowedTools).toContain("AskUserQuestion");
+        yield* w.call(bot.threadId, BOT_TOOLS.plan, { job: "Close repeats", role: "Repeats", personality: "Calm." });
+        yield* w.end(bot.threadId, "Got it.");
+        expect(yield* w.until(bot.id, (b) => b.setup.step === "tried")).toMatchObject({ job: "Close repeats", on: false });
+        // Again, over a job that is settled.
+        yield* w.say(bot.threadId, "Go");
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.work, { title: "x", task: "y" })).toBeNull();
+        yield* w.end(bot.threadId, "Press Start.");
+        yield* Effect.sleep(30);
+        expect((yield* w.bots.start(bot.id)).on).toBe(true);
+        yield* w.say(bot.threadId, "Go");
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.close, { number: 1 })).toMatchObject({ isError: false });
+        expect(w.github.did).toHaveLength(1);
+      }),
+    ));
+
+  it("still asks for its name and look when it was written to first", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.bots.create({ projectId: w.project.id, agent: "claude", model: "default", timezone: "UTC" });
+        yield* w.say(bot.threadId, "Run the tests at 7:00");
+        yield* w.call(bot.threadId, BOT_TOOLS.plan, { job: "Run the tests", role: "Tests", personality: "Calm.", at_time: "every day at 7:00" });
+        yield* w.end(bot.threadId, "Got it.");
+        expect((yield* w.until(bot.id, (b) => b.job !== "")).setup.step).toBe("name");
+        yield* w.bots.name(bot.id, "Otto");
+        expect((yield* w.bots.setLook(bot.id, LOOK, true)).setup).toMatchObject({ step: "tried", wishes: [{ kind: "time" }] });
+      }),
+    ));
+
+  it("keeps a job that was settled just before its turn was cut", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.create();
+        yield* w.bots.tell(bot.id, "Only bugs");
+        yield* w.call(bot.threadId, BOT_TOOLS.plan, { job: "Sort bugs", role: "Bugs", personality: "Calm." });
+        yield* w.end(bot.threadId, "", "failed");
+        expect(yield* w.until(bot.id, (b) => b.setup.step === "tried")).toMatchObject({ job: "Sort bugs", setup: { wishes: [], problem: null } });
+      }),
+    ));
+
+  it("stays as it is when words come while it still answers", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.meet();
+        yield* w.bots.tell(bot.id, "Look after users");
+        yield* w.call(bot.threadId, BOT_TOOLS.plan, { job: "Help users", role: "Help", personality: "Calm." });
+        expect(yield* reasonOf(w.bots.tell(bot.id, "Hurry"))).toBe("busy");
+        yield* w.end(bot.threadId, "Got it.");
+        expect(yield* w.until(bot.id, (b) => b.setup.step === "tried")).toMatchObject({ job: "Help users" });
+      }),
+    ));
+
+  it("asks one of an older version for its name first", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.bots.create({ projectId: w.project.id, agent: "claude", model: "default", timezone: "UTC" });
+        yield* SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql`UPDATE bots SET job = 'Sort', setup = json_set(setup, '$.step', 'reading')`), Effect.provideContext(w.db));
+        const later = yield* makeBots(w.deps);
+        yield* later.listen;
+        expect(yield* w.read(bot.id)).toMatchObject({ job: "", setup: { step: "name", problem: null } });
+      }),
+    ));
+
+  it("starts to work without the talk that led there", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.create("Otto", {});
+        const session = SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql<{ s: string | null }>`SELECT agent_session_id AS s FROM threads WHERE id = ${bot.threadId}`), Effect.map((r) => r[0]!.s), Effect.provideContext(w.db));
+        yield* SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql`UPDATE threads SET agent_session_id = 'talk' WHERE id = ${bot.threadId}`), Effect.provideContext(w.db));
+        yield* w.bots.start(bot.id);
+        expect(yield* session).toBeNull();
+      }),
+    ));
+
+  it("reads the open pull requests", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.ready("Otto", {});
+        yield* w.say(bot.threadId, "What is open?");
+        const said = (v: unknown) => JSON.stringify(v);
+        expect(said(yield* w.call(bot.threadId, BOT_TOOLS.listPulls))).toContain("#9 Faster cart (by lena, checks failed: test, waits for review)");
+        const one = said(yield* w.call(bot.threadId, BOT_TOOLS.readPull, { number: 9 }));
+        for (const part of ["draft, by lena, no checks", "sam: Nice.", "+const total = 0;"]) expect(one).toContain(part);
+      }),
+    ));
+
   it("takes one name once", () =>
     run((w) =>
       Effect.gen(function* () {
@@ -398,7 +494,7 @@ describe("shared with others", () => {
         expect(told).toContain("from tom, not from your owner");
 
         yield* w.bots.rules(bot.threadId, "mina");
-        expect(names(w, bot.threadId, "remote-non-owner")).toEqual([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.remember, BOT_TOOLS.done]);
+        expect(names(w, bot.threadId, "remote-non-owner")).toEqual([BOT_TOOLS.show, BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.listPulls, BOT_TOOLS.readPull, BOT_TOOLS.remember, BOT_TOOLS.done]);
         const [server] = w.bots.turnTools({ threadId: bot.threadId, caller: "remote-non-owner" } as never);
         yield* server!.tools.find((t) => t.name === BOT_TOOLS.remember)!.call({ text: "Ship on Fridays" });
         expect((yield* w.read(bot.id)).memory).toMatchObject([{ text: "Ship on Fridays", who: "mina", proposed: true }]);

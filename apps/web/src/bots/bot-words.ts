@@ -10,6 +10,8 @@ export const NEW_BOT = "New bot";
 export const botName = (bot: Pick<Bot, "name">): string => (bot.name === "" ? NEW_BOT : bot.name);
 /** Its set-up is over: it is shared, edited, switched off. */
 export const isSetUp = (bot: Pick<Bot, "setup">): boolean => bot.setup.step === "hello" || bot.setup.step === "done";
+/** Its job is settled, and its owner's yes, GitHub, or what to do with the open issues is next. */
+export const jobStands = (bot: Pick<Bot, "setup">): boolean => ["connect", "tried", "hello"].includes(bot.setup.step);
 /** Grey: it has no name yet, or is off. */
 export const isGrey = (bot: Pick<Bot, "name" | "on" | "setup">): boolean => bot.name === "" || (isSetUp(bot) && !bot.on);
 
@@ -103,16 +105,18 @@ const settles = (turn: Pick<TurnView, "parts">): boolean => turn.parts.some((p) 
 export interface SetupPlace {
   /** The owner and the bot talk its job over. */
   readonly talk: boolean;
-  /** The job was settled here, last. */
+  /** The job was settled here, last; it stands here, if there is one. */
   readonly settled: boolean;
   /** The last thing before the owner's yes: the job settled, or tried out. */
   readonly ready: boolean;
   readonly last: boolean;
 }
-export const setupPlaceOf = (turns: ReadonlyArray<Pick<TurnView, "turnId" | "parts" | "cause">>, turnId: string, setUp: boolean): SetupPlace => {
+/** `stands`: its job waits for a word of the owner's. It is shown at the end when the message that settled it was taken back. */
+export const setupPlaceOf = (turns: ReadonlyArray<Pick<TurnView, "turnId" | "parts" | "cause">>, turnId: string, setUp: boolean, stands = false): SetupPlace => {
   const at = turns.findIndex((t) => t.turnId === turnId);
   if (at === -1) return { talk: false, settled: false, ready: false, last: false };
-  const plan = turns.findLastIndex(settles);
+  const settled = turns.findLastIndex(settles);
+  const plan = settled === -1 && stands ? turns.length - 1 : settled;
   return {
     talk: turns[at]!.cause === undefined && (at <= plan || !setUp),
     settled: at === plan,
@@ -141,6 +145,9 @@ export const botStep = (part: ToolPart, state: StepState): { readonly icon: Icon
       return { icon: "check", label: pick("Finishing", "Finished", "Finished") };
     case BOT_TOOLS.listIssues:
       return { icon: "issue", label: pick("Reading the open issues", "Read the open issues", "Could not read the issues") };
+    case BOT_TOOLS.listPulls:
+      return { icon: "pullRequest", label: pick("Reading the pull requests", "Read the pull requests", "Could not read the pull requests") };
+    case BOT_TOOLS.readPull:
     case BOT_TOOLS.readIssue:
       return { icon: "issue", label: pick("Reading", "Read", "Could not read"), detail: issue(part) };
     case BOT_TOOLS.label:

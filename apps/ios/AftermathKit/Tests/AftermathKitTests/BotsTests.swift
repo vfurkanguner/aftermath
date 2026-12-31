@@ -76,6 +76,7 @@ final class BotsTests: XCTestCase {
             BotPlace(talk: false, settled: false, ready: true, last: false), BotPlace(talk: false, settled: false, ready: false, last: true),
         ])
         XCTAssertEqual([first].botPlaces(setUp: false), [BotPlace(talk: true, settled: false, ready: false, last: true)])
+        XCTAssertEqual([first].botPlaces(setUp: false, stands: true), [BotPlace(talk: true, settled: true, ready: true, last: true)])
         XCTAssertEqual(all.issueTitle(4), "Crash")
         XCTAssertEqual([turn("3", [call("list_issues", "{}", output: "#5 Slow page (bug, by ada)\n#6 Other")])].issueTitle(5), "Slow page")
     }

@@ -277,7 +277,8 @@ struct ComposerBar: View {
     }
 
     private func send() {
-        if let bot, let step {
+        // Files go as any message does: the bot talks on with them.
+        if let bot, let step, model.tray.items.isEmpty {
             let text = model.draft
             model.bot.ask(bot, step.call(text), on: host) { if model.draft == text { model.draft = "" } }
         } else if host.isConnected {

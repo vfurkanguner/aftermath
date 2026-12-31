@@ -908,7 +908,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             {running ? null : <AnsweredInSlack source={source} />}
             <LastTurnPulls threadId={threadId} turnId={turn.turnId} startedAt={turn.startedAt} />
             {running ? null : <TurnFoot threadId={threadId} turn={turn} />}
-            {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
+            {/* The bot says itself that it stopped, unless the account is why. */}
+            {marker === null || (planning && bot?.setup.problem != null && marker.kind !== "rate-limited" && turn.failureReason == null) ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>

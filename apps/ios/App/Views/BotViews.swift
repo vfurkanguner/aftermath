@@ -404,7 +404,7 @@ private struct BotAfter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s4) {
-            if place.settled, turn.state == .completed { plan }
+            if place.settled, !bot.job.isEmpty { plan }
             if place.last { next }
             if place.ready, bot.isSetUp { started }
         }

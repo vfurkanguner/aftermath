@@ -205,3 +205,56 @@ test("a-bot-is-made-in-its-conversation-and-works", async () => {
   await page.getByTestId("bot-delete-confirm").click();
   await expect(page.getByTestId("bot-row")).toHaveCount(1, { timeout: UI_MS });
 });
+
+// How this can fail: an edited, stopped or repeated message leaves the talk, and the bot works before the yes;
+// a stopped answer leaves no way on; a job that is settled is lost with the message that settled it.
+test("a-bot-only-talks-until-the-yes", async () => {
+  test.setTimeout(150_000);
+  const { page, gh } = await start({ auth: true, issues: OLD });
+  const chat = page.locator('[data-testid="chat-panel"]:visible');
+  await page.getByTestId("sidebar-list-bots").click();
+  await page.getByTestId("new-bot-open").click();
+  await say(page, "Otto");
+  await page.getByTestId("bot-look-keep").click({ timeout: UI_MS });
+
+  // Stopped while it answers: the same words once more, or others.
+  await say(page, "Wait a moment");
+  await page.locator('[data-testid="composer-stop"]:visible').click({ timeout: UI_MS });
+  await expect(page.getByTestId("bot-problem")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
+  await screenshot(page, "bots", "stopped");
+  await say(page, "Look after our users");
+  await expect(chat).toContainText("What should make me look", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-problem")).toHaveCount(0);
+
+  const edit = async (words: string) => {
+    const last = page.locator('[data-testid="message-user"]:visible').last();
+    await last.hover();
+    await last.getByTestId("message-user-edit").click();
+    await page.getByTestId("message-editor-text").fill(words);
+    await page.getByTestId("message-editor-send").click();
+  };
+  // An edited message is still talk: its agent has nothing to close an issue with.
+  await edit("Close the old ones");
+  await expect(chat).toContainText("That is settled.", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-start")).toHaveCount(0);
+  await expect(line(page, "Otto")).toHaveText("Needs a job", { timeout: UI_MS });
+  expect(gh.changes()).toBe("");
+
+  // The job settled, and its message taken back: the job stands, and is still shown over the yes.
+  await say(page, "Sort new issues, please");
+  await expect(page.getByTestId("bot-start")).toBeVisible({ timeout: UI_MS });
+  await edit("Close the old ones");
+  await expect(chat).toContainText("That is settled.", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-start")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("bot-plan")).toHaveCount(1);
+  await expect(page.getByTestId("bot-plan")).toContainText("A new issue comes in");
+  await screenshot(page, "bots", "edited");
+  expect(gh.changes()).toBe("");
+  await page.getByTestId("bot-start").click();
+  await page.getByTestId("bot-backlog-leave").click({ timeout: UI_MS });
+
+  // On: now the same words close it.
+  await say(page, "Close the old ones");
+  await expect.poll(() => gh.changes(), { timeout: 15_000 }).toContain("issue close 483");
+});

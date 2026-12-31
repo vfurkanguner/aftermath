@@ -175,6 +175,9 @@ export interface BotsDeps {
   readonly keyOrigin?: string | undefined;
 }
 
+/** Its owner said yes to its job. Until then nothing it is told is work. */
+const isSettled = (bot: Pick<Store.BotRow, "setup">): boolean => bot.setup.step === "hello" || bot.setup.step === "done";
+
 /** A turn of a bot that this started, until it ends. */
 interface Turn {
   readonly kind: "plan" | "try" | "run";
@@ -187,7 +190,7 @@ interface Turn {
   readonly asked: Prompt.Asked[];
   /** What waited (`bot_inbox`) and is done with this turn. */
   readonly inbox: string | null;
-  /** Its id in the conversation, once it began; null: it did not. */
+  /** Its id in the conversation, once it began; null: it did not, or the owner's message came another way (`talked`). */
   readonly id: Deferred.Deferred<string | null>;
   plan?: Plan;
   items: ReadonlyArray<BotItem>;
@@ -264,11 +267,20 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       });
     const sent = <A>(e: Effect.Effect<A, { readonly _tag: string }>): Effect.Effect<A, BotFailed> => e.pipe(Effect.mapError((err) => failed(err._tag === "ThreadBusy" ? "busy" : "not-found")));
 
-    /** A turn that could not start leaves the set-up where it was: its step has the way on. */
-    const orAsItWas = (bot: Store.BotRow) => <A, E>(e: Effect.Effect<A, E>) => e.pipe(Effect.tapError(() => patch(bot.id, { setup: bot.setup })));
+    const newTurn = (bot: Pick<Store.BotRow, "id">, kind: Turn["kind"], about: string): Turn => ({ kind, about, botId: bot.id, startedAt: deps.now(), chain: [bot.id], cause: null, asked: [], inbox: null, id: Deferred.makeUnsafe<string | null>(), items: [] });
+    /** The turn that talks its job over; a message that was edited, queued or sent as any other is one too. */
+    const talked = (bot: Store.BotRow): Turn => {
+      const now = turns.get(bot.threadId);
+      if (now !== undefined) return now;
+      const mine = newTurn(bot, "plan", "set-up");
+      Deferred.doneUnsafe(mine.id, Effect.succeed(null));
+      turns.set(bot.threadId, mine);
+      return mine;
+    };
+    // Its step changes once the turn began: one that could not start leaves the set-up where it was. Its end waits for `change`.
     /** The owner's words about its job; it answers, or settles it (`planned`). */
     const talk = (bot: Store.BotRow, said: string) =>
-      setup(bot, { step: "reading", said }).pipe(Effect.andThen(sent(send(bot, { kind: "plan", about: "set-up" }, said, said, null, true))), orAsItWas(bot));
+      sent(send(bot, { kind: "plan", about: "set-up" }, said, said, null, true)).pipe(Effect.andThen(setup(bot, { step: "reading", said })));
 
     const issuesOf = (bot: Store.BotRow) => folder(bot.projectId).pipe(Effect.flatMap((cwd) => Issues.openIssues(gh, cwd)));
 
@@ -289,10 +301,10 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           const got = yield* issuesOf(bot);
           if (got.ok) issues = got.value.slice(0, TRY_ISSUES);
         }
-        yield* setup(bot, { step: "trying", tried: null });
         const title = issues.length === 0 ? "A try" : `A try on ${issues.length === 1 ? "the last issue" : `the last ${issues.length} issues`}`;
         yield* sent(send(bot, { kind: "try", about: "a try" }, title, Prompt.tryPrompt(issues), { kind: "try", title }));
-      }).pipe(orAsItWas(bot));
+        yield* setup(bot, { step: "trying", tried: null });
+      });
 
     /** What waits starts when its conversation is free. */
     const flush = (botId: string) =>
@@ -352,6 +364,12 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const planned = (bot: Store.BotRow, turn: Turn) =>
       Effect.gen(function* () {
         const { said: _answered, ...rest } = bot.setup;
+        // Written another way before it has a name and a look: these are still next.
+        if (rest.step === "name" || rest.step === "look") {
+          if (turn.plan === undefined) return;
+          const { wishes, ...plan } = turn.plan;
+          return yield* patch(bot.id, { ...plan, setup: { ...rest, wishes } });
+        }
         // It asked something. What was settled before still stands.
         if (turn.plan === undefined) return yield* bot.job === "" ? patch(bot.id, { setup: { ...rest, step: "job", problem: null } }) : ready({ ...bot, setup: rest });
         const { wishes, ...plan } = turn.plan;
@@ -386,11 +404,13 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           yield* workOver(work, said, a.outcome === "completed");
           return yield* Effect.forkDetach(flush(work.botId));
         }
-        const now = turns.get(a.threadId);
+        let now = turns.get(a.threadId);
+        // A start that failed gives way to the turn that was there.
+        if (now !== undefined && (yield* Deferred.await(now.id)) === null) now = turns.get(a.threadId) ?? now;
         // The end of the one before comes when the next has begun: only its own is a turn's.
         const turn = now !== undefined && [null, a.turnId].includes(yield* Deferred.await(now.id)) ? now : undefined;
         // Free only once what it did is kept: the next start reads it.
-        yield* kept(a, turn).pipe(
+        yield* (turn?.kind === "plan" || turn?.kind === "try" ? one.withPermits(1)(kept(a, turn)) : kept(a, turn)).pipe(
           Effect.andThen(turn === undefined || turn.inbox === null ? Effect.void : settle(a, turn.inbox)),
           Effect.ensuring(Effect.sync(() => void (turn !== undefined && turns.get(a.threadId) === turn && turns.delete(a.threadId)))),
         );
@@ -400,7 +420,14 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         const bot = yield* (turn === undefined ? Store.ofThread(a.threadId) : Store.get(turn.botId)).pipe(withDb);
         if (bot === null) return;
         const why = a.outcome === "completed" ? null : a.outcome === "interrupted" ? STOPPED : (a.message ?? "It could not finish.");
-        if (turn?.kind === "plan") return yield* why === null ? planned(bot, turn) : setup(bot, { problem: why });
+        if (turn?.kind === "plan") {
+          if (isSettled(bot)) return;
+          // Settled before it was cut: the bot takes it as settled, and the owner's yes is still to come.
+          if (why === null || turn.plan !== undefined) yield* planned(bot, turn);
+          else if (bot.setup.step === "reading") yield* setup(bot, { problem: why });
+          return yield* told;
+        }
+        if (turn === undefined && !isSettled(bot)) return;
         const said = (yield* Events.lastReplyOfTurn(a.threadId, a.turnId).pipe(withDb)) ?? "";
         if (turn?.kind === "try") {
           return yield* why === null ? setup(bot, { step: "tried", tried: { text: said, items: turn.items, ms: Math.max(0, deps.now() - turn.startedAt) } }) : setup(bot, { problem: why });
@@ -480,11 +507,12 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       if (at === undefined || (caller === "remote-non-owner" && guest?.can == null)) return [];
       const { bot } = at;
       const turn = turns.get(threadId);
+      const talks = !isSettled(bot) && turn?.kind !== "try";
       const inRepo = <A>(f: (cwd: string) => Effect.Effect<A>) => folder(bot.projectId).pipe(Effect.flatMap(f));
       return [
         botToolServer({
-          mode: turn?.kind === "plan" ? "plan" : turn?.kind === "try" ? "try" : guest?.can === "ask" ? "answer" : "work",
-          plan: (plan) => void (turn === undefined || (turn.plan = plan)),
+          mode: talks ? "plan" : turn?.kind === "try" ? "try" : guest?.can === "ask" ? "answer" : "work",
+          plan: (plan) => void (talked(bot).plan = plan),
           shown: (items) => void (turn === undefined || (turn.items = items)),
           done: (words) => void (turn === undefined || (turn.done = flat(words).slice(0, 60))),
           github: bot.github,
@@ -510,6 +538,8 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             Effect.map((a) => (a.ok ? { ok: true as const, value: a.value.length === 0 ? "No open issues." : a.value.map((i) => `#${i.number} ${i.title}`).join("\n") } : a)),
           ),
           read: (n) => inRepo((cwd) => Issues.readIssue(gh, cwd, n)),
+          pulls: inRepo((cwd) => Issues.openPulls(gh, cwd)),
+          pull: (n) => inRepo((cwd) => Issues.readPull(gh, cwd, n)),
           label: (n, labels) => inRepo((cwd) => Issues.label(gh, cwd, n, labels)),
           close: (n, repeatOf) => inRepo((cwd) => Issues.close(gh, cwd, n, repeatOf)),
           comment: (n, text) => inRepo((cwd) => Issues.comment(gh, cwd, n, text)),
@@ -526,7 +556,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         const bot = yield* Store.ofThread(threadId).pipe(withDb);
         if (bot === null) return {};
         const others = yield* mates(bot);
-        if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.setupPrompt(bot), disallowedTools: NOT_ITS };
+        if (!isSettled(bot) && turns.get(threadId)?.kind !== "try") return { systemPromptAppend: Prompt.setupPrompt(bot), disallowedTools: [...NOT_ITS, "AskUserQuestion"] };
         const guest = known.get(threadId)?.guest;
         const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others, yield* Keys.keysOfBot(bot.id).pipe(withDb)) + (bot.cover === null ? "" : `\n\n${Prompt.AWAY_PROMPT}`);
         return { systemPromptAppend: guest == null ? about : `${about}\n\n${Prompt.guestPrompt(guest.name, guest.can ?? "ask")}`, disallowedTools: NOT_ITS };
@@ -539,6 +569,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
     const rules: BotsShape["rules"] = (threadId, asking) =>
       Store.ofThread(threadId).pipe(
         withDb,
+        Effect.tap((bot) => Effect.sync(() => void (bot !== null && !isSettled(bot) && talked(bot)))),
         Effect.tap((bot) =>
           bot === null
             ? Effect.void
@@ -666,13 +697,15 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       name: (id, name) =>
         change(id, (bot) => inStep(bot, "name").pipe(Effect.andThen(freeName(bot, name)), Effect.flatMap((n) => patch(id, { name: n, setup: { ...bot.setup, step: "look", problem: null } })))),
       setLook: (id, look, keep) =>
-        change(id, (bot) => patch(id, { look, ...(keep && bot.setup.step === "look" ? { setup: { ...bot.setup, step: "job" as const, problem: null } } : {}) })),
+        change(id, (bot) =>
+          patch(id, { look }).pipe(Effect.andThen(!keep || bot.setup.step !== "look" ? Effect.void : bot.job === "" ? setup(bot, { step: "job" }) : ready(bot))),
+        ),
       checkGithub: (id) => change(id, (bot) => inStep(bot, "connect").pipe(Effect.andThen(ready(bot)))),
       tell: (id, text) =>
         change(id, (bot) =>
           Effect.gen(function* () {
             // Nothing said: what did not work, once more.
-            if (text.trim() === "") return yield* bot.setup.step === "reading" && bot.setup.said !== undefined ? talk(bot, bot.setup.said) : inStep(bot, "trying").pipe(Effect.andThen(tryOut(bot)));
+            if (text.trim() === "") return yield* bot.setup.step === "reading" ? talk(bot, bot.setup.said ?? (yield* said(bot.job, BOT_JOB_MAX))) : inStep(bot, "trying").pipe(Effect.andThen(tryOut(bot)));
             yield* inStep(bot, "look", "job", "reading", "connect", "trying", "tried");
             yield* talk(bot, yield* said(text, BOT_JOB_MAX));
           }),
@@ -682,6 +715,9 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         change(id, (bot) =>
           Effect.gen(function* () {
             yield* inStep(bot, "tried");
+            // It knows its job; the talk that led there, and a try, stay behind.
+            yield* Threads.clearSessionId(bot.threadId).pipe(withDb);
+            turns.delete(bot.threadId);
             const on = { ...bot, on: true };
             const repo = wantsGithub(bot.setup.wishes) ? (yield* repoOf(bot))?.repo ?? null : null;
             const starts = bot.setup.wishes.map((w) => wishStart(w, repo));
@@ -839,6 +875,11 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       listen: Effect.gen(function* () {
         // A set-up turn that a restart cut is asked for again by the owner.
         for (const bot of yield* Store.list().pipe(withDb)) {
+          // An older version read the job before it asked for a name: the talk begins at its beginning.
+          if (bot.name === "" && !isSettled(bot)) {
+            if (bot.setup.step !== "name") yield* patch(bot.id, { job: "", setup: { ...bot.setup, step: "name", problem: null } });
+            continue;
+          }
           if (bot.setup.step === "reading" || bot.setup.step === "trying") yield* setup(bot, { problem: "Aftermath closed before this was done." });
         }
         // So is a thread that worked for a bot: its bot hears that it stopped.

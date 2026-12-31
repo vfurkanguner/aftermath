@@ -49,6 +49,9 @@ export const world = Effect.gen(function* () {
       const line = args.join(" ");
       const ok = (v: unknown): GhResult => ({ ok: true, stdout: typeof v === "string" ? v : JSON.stringify(v), exitCode: 0 });
       if (line.includes("/issues?") || line.startsWith("issue list")) return ok(github.issues);
+      if (line.startsWith("pr list")) return ok([{ number: 9, title: "Faster cart", isDraft: false, author: { login: "lena" }, statusCheckRollup: [{ name: "test", conclusion: "FAILURE" }, { context: "lint", state: "SUCCESS" }], reviewDecision: "REVIEW_REQUIRED" }]);
+      if (line.startsWith("pr diff")) return ok("+const total = 0;");
+      if (line.startsWith("pr view")) return ok({ number: 9, title: "Faster cart", isDraft: true, author: { login: "lena" }, statusCheckRollup: [], reviewDecision: "", state: "OPEN", body: "Why.", comments: [{ author: { login: "sam" }, body: "Nice." }], reviews: [] });
       if (line.startsWith("issue view")) return ok({ number: Number(args[2]), title: `Issue ${args[2]}`, body: "Blank page.", state: "OPEN", author: { login: "lena" }, labels: [], comments: [] });
       if (line.startsWith("issue ")) {
         github.did.push(line);
@@ -127,6 +130,8 @@ export const world = Effect.gen(function* () {
       activity: Stream.fromPubSub(activity),
     } as never,
   };
+  /** An edited, queued or plain message: the bots hear of its turn only as it starts. */
+  const say = (threadId: string, text: string) => send(threadId, text, text, null, true);
   const bots = yield* makeBots(deps);
   yield* scheduler.start;
   yield* bots.listen;
@@ -191,7 +196,7 @@ export const world = Effect.gen(function* () {
       return on.setup.step === "hello" ? yield* bots.backlog(bot.id, false) : on;
     });
   const look = Effect.sync(() => void (clock.now += 1000)).pipe(Effect.andThen(automations.look));
-  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, meet, create, ready, look };
+  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, say, call, meet, create, ready, look };
 });
 export type World = Effect.Success<typeof world>;
 export const run = (test: (w: World) => Effect.Effect<void, unknown, Scope.Scope>) => Effect.runPromise(Effect.scoped(world.pipe(Effect.flatMap(test))) as Effect.Effect<void>);

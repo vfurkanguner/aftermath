@@ -193,7 +193,7 @@ public final class TranscriptBuilder {
     /// Builds the flattened virtual list of rows for `turns`, reusing cached rows for unchanged turns.
     /// `bot`: whose conversation it is.
     public func build(turns: [TurnView], queueStopped: Bool, agentName: String, bot: Bot? = nil) -> [TranscriptItem] {
-        let places = bot.map { turns.botPlaces(setUp: $0.isSetUp) } ?? []
+        let places = bot.map { turns.botPlaces(setUp: $0.isSetUp, stands: [.connect, .tried, .hello].contains($0.step)) } ?? []
         var all: [TranscriptItem] = []
         all.reserveCapacity(turns.count * 4)
         let lastId = turns.last?.id
@@ -248,7 +248,14 @@ public final class TranscriptBuilder {
         let running = turn.state == .running
         let planning = bot != nil && place?.talk == true
         // While they talk its job over: only what it says; how it came to that is of no use here.
-        let blocks = !planning ? turn.blocks : running ? [] : turn.blocks.filter { if case .text = $0 { true } else { false } }
+        // A question or a permission stays: it waits for an answer.
+        let blocks = !planning ? turn.blocks : turn.blocks.filter {
+            switch $0 {
+            case .text: !running
+            case .approval: true
+            default: false
+            }
+        }
         var wroteFirstRow = false
 
         func spacing(_ inside: TranscriptRowSpacing) -> TranscriptRowSpacing {

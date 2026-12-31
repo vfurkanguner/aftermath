@@ -333,7 +333,7 @@ fun BotAfterTurn(model: AppModel, computer: Computer, bot: Bot, calls: BotCalls,
     val step = bot.step
     val (busy, ask) = rememberAsk(model, bot.id)
     if (turn.state == TurnState.RUNNING) return
-    if (place.settled && turn.state == TurnState.COMPLETED) Plan(model, bot, calls, project, open = step == BotStep.CONNECT || step == BotStep.TRIED)
+    if (place.settled && bot.job.isNotEmpty()) Plan(model, bot, calls, project, open = step == BotStep.CONNECT || step == BotStep.TRIED)
     if (place.last) when {
         step == BotStep.CONNECT -> {
             Told("One thing before I start. I cannot see what I need until ${computer.name} is signed in to GitHub.")

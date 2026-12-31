@@ -45,6 +45,9 @@ describe("where a turn stands in the set-up", () => {
     expect([those("settled"), those("ready"), those("last")]).toEqual([["again"], ["again"], ["after"]]);
     expect([those("settled", turns.slice(0, 4)), those("ready", turns.slice(0, 4))]).toEqual([["first"], ["try"]]);
     expect([those("settled", turns.slice(0, 2)), those("ready", turns.slice(0, 2))]).toEqual([[], []]);
+    // The message that settled it was taken back.
+    expect(setupPlaceOf(turns.slice(0, 2), "refused", false, true)).toMatchObject({ settled: true, ready: true });
+    expect(setupPlaceOf(turns, "after", true, true)).toMatchObject({ settled: false, ready: false });
   });
   it("is a talk until the job was settled last, and all along while it is set up", () => {
     expect(those("talk")).toEqual(["asks", "refused", "first", "again", "after"]);

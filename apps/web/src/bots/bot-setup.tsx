@@ -485,7 +485,7 @@ export function BotAfterTurn({ bot, turn, place }: { readonly bot: Bot; readonly
   if (turn.state === "running") return null;
   const out: ReactNode[] = [];
   const asks = step === "connect" || step === "tried";
-  if (place.settled && turn.state === "completed") out.push(<Plan key="plan" bot={bot} open={asks} />);
+  if (place.settled && bot.job !== "") out.push(<Plan key="plan" bot={bot} open={asks} />);
   if (place.last) {
     if (step === "connect") out.push(<Connect key="connect" bot={bot} />);
     else if (problem !== null && (step === "reading" || step === "trying")) out.push(<Problem key="problem" bot={bot} />);

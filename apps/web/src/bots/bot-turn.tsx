@@ -8,7 +8,7 @@ import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
 import { BotAvatar } from "./bot-avatar";
 import { BotItems, FixBugs } from "./bot-items";
-import { botName, CAUSE_ICON, isSetUp, keysUsed, type SetupPlace, setupPlaceOf } from "./bot-words";
+import { botName, CAUSE_ICON, isSetUp, jobStands, keysUsed, type SetupPlace, setupPlaceOf } from "./bot-words";
 import { useBot, useBots } from "./bots-store";
 
 /* A bot's turn, where it differs from a thread's: what started it, the list it shows, who it gave something to. */
@@ -19,7 +19,8 @@ const same = (a: SetupPlace, b: SetupPlace): boolean => a.talk === b.talk && a.s
 export const useSetupPlace = (bot: Bot | undefined, threadId: string, turnId: string): SetupPlace => {
   const is = bot !== undefined;
   const setUp = is && isSetUp(bot);
-  return useThreadSelector(threadId, useCallback((view: ThreadView) => (is ? setupPlaceOf(view.turns, turnId, setUp) : NONE), [is, turnId, setUp]), same);
+  const stands = is && jobStands(bot);
+  return useThreadSelector(threadId, useCallback((view: ThreadView) => (is ? setupPlaceOf(view.turns, turnId, setUp, stands) : NONE), [is, turnId, setUp, stands]), same);
 };
 
 const LINE = "flex min-h-6 max-w-full min-w-0 items-center gap-2 self-start text-ui-base text-text-muted";

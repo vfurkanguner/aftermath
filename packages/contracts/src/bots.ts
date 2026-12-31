@@ -219,6 +219,8 @@ export const BOT_TOOLS = {
   done: "say_done",
   listIssues: "list_issues",
   readIssue: "read_issue",
+  listPulls: "list_pull_requests",
+  readPull: "read_pull_request",
   label: "label_issue",
   close: "close_issue",
   comment: "comment_on_issue",

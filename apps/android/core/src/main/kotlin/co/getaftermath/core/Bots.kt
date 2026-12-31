@@ -245,8 +245,9 @@ data class BotPlace(
     val last: Boolean,
 )
 
-fun List<Turn>.botPlace(at: Int, setUp: Boolean): BotPlace {
-    val plan = indexOfLast { it.settles() }
+fun List<Turn>.botPlace(at: Int, setUp: Boolean, stands: Boolean = false): BotPlace {
+    // The message that settled it was taken back: a job that waits for the owner is shown at the end.
+    val plan = indexOfLast { it.settles() }.let { if (it < 0 && stands) lastIndex else it }
     val ready = if (plan < 0) -1 else maxOf(plan, indexOfLast { it.cause?.kind == "try" })
     return BotPlace(this[at].cause == null && (at <= plan || !setUp), at == plan, at == ready, at == lastIndex)
 }
@@ -318,7 +319,8 @@ internal fun Part.Tool.botWords(): String? {
         "remember" -> say("Asking to remember", "Asked to remember", "Could not ask to remember")
         "say_done" -> if (now) "Finishing" else "Finished"
         "list_issues" -> say("Reading the open issues", "Read the open issues", "Could not read the issues")
-        "read_issue" -> say("Reading $issue", "Read $issue", "Could not read $issue")
+        "list_pull_requests" -> say("Reading the pull requests", "Read the pull requests", "Could not read the pull requests")
+        "read_issue", "read_pull_request" -> say("Reading $issue", "Read $issue", "Could not read $issue")
         "label_issue" -> say("Labelling $issue", "Labelled $issue", "Did not label $issue")
         "close_issue" -> say("Closing $issue", "Closed $issue", "Did not close $issue")
         "comment_on_issue" -> say("Writing on $issue", "Wrote on $issue", "Did not write on $issue")

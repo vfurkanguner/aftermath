@@ -2792,7 +2792,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // owner's words, the agent is told where it is and what to do with it.
           const note = turn.caller === "remote-non-owner" ? null : designNoteOf(text);
           const told = bot !== undefined ? bot.prompt : note === null ? withPickGuidance(withCommentGuidance(text)) : designNotePrompt(note);
-          const handoff = unprompted || internalPrompt || bot !== undefined ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
+          const handoff = unprompted || internalPrompt || (bot !== undefined && bot.goesOn !== true) ? null : yield* pendingHandoff(thread, told, rewind?.fromTurnId);
           const undone = unprompted || internalPrompt || rewind !== undefined ? 0 : yield* undoneSinceLastMessage(threadId).pipe(withDb);
           if (handoff !== null) handoffTurns.add(turn.turnId);
           // What the owner's keys answered is not for someone else to ask the bot about.

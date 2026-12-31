@@ -991,7 +991,8 @@ export function Composer({
       return;
     }
     const body = book.expand(text).trim();
-    if (onWords !== undefined && body !== "") {
+    // Files go as any message does: the bot talks on with them.
+    if (onWords !== undefined && body !== "" && tray.items.length === 0 && along === 0) {
       setText("");
       if (!(await onWords(body))) restore(body);
       return;
