@@ -71,12 +71,11 @@ test("bot-goes-on-in-the-cloud-while-the-mac-is-off", async () => {
 
   await page.getByTestId("sidebar-list-bots").click();
   await page.getByTestId("new-bot-open").click();
-  await page.getByTestId("new-bot-job").fill("Sort new issues.");
-  await page.getByTestId("new-bot-send").click();
   await page.getByTestId("bot-name-custom").click({ timeout: UI_MS });
   await page.getByTestId("bot-name-own").fill("Otto");
   await page.getByTestId("bot-name-save").click();
   await page.getByTestId("bot-look-keep").click({ timeout: UI_MS });
+  await page.getByTestId("bot-example").filter({ hasText: "Bug triage" }).click({ timeout: UI_MS });
   await page.getByTestId("bot-start").click({ timeout: 30_000 });
   await page.getByTestId("bot-backlog-leave").click({ timeout: UI_MS });
 

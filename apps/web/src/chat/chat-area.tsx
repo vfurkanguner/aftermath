@@ -1,4 +1,4 @@
-import { type DockPanelParams, isGeneralProject, newChatMode } from "@aftermath/contracts";
+import { type Bot, type DockPanelParams, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
@@ -18,7 +18,7 @@ import { HomeScreen } from "@/shell/home-screen";
 import { BotHeader } from "@/bots/bot-header";
 import { NeedsKey } from "@/bots/bot-key-asks";
 import { BotRemember } from "@/bots/bot-remember";
-import { botComposer } from "@/bots/bot-setup";
+import { BotBeginning, botComposer } from "@/bots/bot-setup";
 import { isSetUp } from "@/bots/bot-words";
 import { useBotOf } from "@/bots/bots-store";
 import { NewBot } from "@/bots/new-bot";
@@ -128,7 +128,7 @@ export function ChatArea({
   };
 
   if (params.kind === "draft" && params.bot === true) {
-    return <NewBot panelId={panelId} projectId={general ? null : projectId} onProject={(id) => setDraftProject(panelId, id)} onCreated={onThreadCreated} />;
+    return <NewBot projectId={general ? null : projectId} onProject={(id) => setDraftProject(panelId, id)} onCreated={onThreadCreated} />;
   }
   return (
     // Focusable by click only, so Esc reaches the thread the owner last touched.
@@ -172,7 +172,8 @@ export function ChatArea({
             threadId={threadId}
             visible={visible}
             agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-            empty={thread?.lastSeq !== 0 ? null : thread.move === undefined ? <ThreadEmpty branch={thread.worktree?.branch ?? null} /> : <ThreadStart thread={thread} />}
+            head={bot !== undefined && bot.owner === undefined ? bot : undefined}
+            empty={thread?.lastSeq !== 0 ? null : bot !== undefined ? <span hidden /> : thread.move === undefined ? <ThreadEmpty branch={thread.worktree?.branch ?? null} /> : <ThreadStart thread={thread} />}
             composerHidden={composerHidden}
           />
           <MoveComposer
@@ -265,12 +266,15 @@ export function ThreadConversation({
   visible,
   agentLabel,
   empty,
+  head,
   composerHidden,
 }: {
   threadId: string;
   visible: boolean;
   agentLabel: string;
   empty: ReactNode;
+  /** A bot of the owner's: how its conversation begins stands over the first turn. */
+  head?: Bot | undefined;
   /** The composer is folded: its floating button sits over the log's end, which makes room for it. */
   composerHidden: boolean;
 }) {
@@ -315,11 +319,12 @@ export function ThreadConversation({
           composerHidden && "pb-20",
         )}
       >
+        {head === undefined ? null : <BotBeginning bot={head} />}
         <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
         <ThreadSummaryCard threadId={threadId} />
       </ConversationContent>
     ),
-    [threadId, agentLabel, visible, empty, composerHidden],
+    [threadId, agentLabel, visible, empty, head, composerHidden],
   );
   return (
     <div ref={log} data-finding={finding} className="group/log relative flex selection:bg-text/20 w-full min-h-0 flex-1 flex-col">

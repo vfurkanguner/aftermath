@@ -29,21 +29,27 @@ describe("its line in the list", () => {
 });
 
 describe("where a turn stands in the set-up", () => {
-  const plan: PartView = { kind: "tool", toolCallId: "c", name: botTool(BOT_TOOLS.plan), input: {}, output: "", isError: false };
+  const plan = (isError = false): PartView => ({ kind: "tool", toolCallId: "c", name: botTool(BOT_TOOLS.plan), input: {}, output: "", isError });
+  const said: PartView[] = [];
+  const cause = { kind: "try", title: "" } as const;
   const turns = [
-    { turnId: "a", parts: [plan] },
-    { turnId: "b", parts: [plan] },
-    { turnId: "c", parts: [], cause: { kind: "try", title: "" } as const },
-    { turnId: "d", parts: [plan] },
-    { turnId: "e", parts: [], cause: { kind: "try", title: "" } as const },
-    { turnId: "f", parts: [] },
+    { turnId: "asks", parts: said },
+    { turnId: "refused", parts: [plan(true)] },
+    { turnId: "first", parts: [plan()] },
+    { turnId: "try", parts: said, cause },
+    { turnId: "again", parts: [plan()] },
+    { turnId: "after", parts: said },
   ];
-  it("asks the name after the last plan before the first try, and the start after the last try", () => {
-    const at = (id: string) => setupPlaceOf(turns, id);
-    expect(turns.filter((t) => at(t.turnId).met).map((t) => t.turnId)).toEqual(["b"]);
-    expect(turns.filter((t) => at(t.turnId).lastTry).map((t) => t.turnId)).toEqual(["e"]);
-    expect(turns.filter((t) => at(t.turnId).plan).map((t) => t.turnId)).toEqual(["a", "b", "d"]);
-    expect(at("gone")).toEqual({ plan: false, met: false, firstTry: false, lastTry: false, last: false });
+  const those = (is: keyof ReturnType<typeof setupPlaceOf>, all = turns, setUp = false) => all.filter((t) => setupPlaceOf(all, t.turnId, setUp)[is]).map((t) => t.turnId);
+  it("shows the job after the turn that settled it last, and the start after that or its try", () => {
+    expect([those("settled"), those("ready"), those("last")]).toEqual([["again"], ["again"], ["after"]]);
+    expect([those("settled", turns.slice(0, 4)), those("ready", turns.slice(0, 4))]).toEqual([["first"], ["try"]]);
+    expect([those("settled", turns.slice(0, 2)), those("ready", turns.slice(0, 2))]).toEqual([[], []]);
+  });
+  it("is a talk until the job was settled last, and all along while it is set up", () => {
+    expect(those("talk")).toEqual(["asks", "refused", "first", "again", "after"]);
+    expect(those("talk", turns, true)).toEqual(["asks", "refused", "first", "again"]);
+    expect(setupPlaceOf(turns, "gone", false)).toEqual({ talk: false, settled: false, ready: false, last: false });
   });
 });
 

@@ -8,17 +8,18 @@ import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
 import { BotAvatar } from "./bot-avatar";
 import { BotItems, FixBugs } from "./bot-items";
-import { botName, CAUSE_ICON, keysUsed, type SetupPlace, setupPlaceOf } from "./bot-words";
+import { botName, CAUSE_ICON, isSetUp, keysUsed, type SetupPlace, setupPlaceOf } from "./bot-words";
 import { useBot, useBots } from "./bots-store";
 
 /* A bot's turn, where it differs from a thread's: what started it, the list it shows, who it gave something to. */
 
 const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const NONE: SetupPlace = { plan: false, met: false, firstTry: false, lastTry: false, last: false };
-const same = (a: SetupPlace, b: SetupPlace): boolean => a.plan === b.plan && a.met === b.met && a.firstTry === b.firstTry && a.lastTry === b.lastTry && a.last === b.last;
+const NONE: SetupPlace = { talk: false, settled: false, ready: false, last: false };
+const same = (a: SetupPlace, b: SetupPlace): boolean => a.talk === b.talk && a.settled === b.settled && a.ready === b.ready && a.last === b.last;
 export const useSetupPlace = (bot: Bot | undefined, threadId: string, turnId: string): SetupPlace => {
   const is = bot !== undefined;
-  return useThreadSelector(threadId, useCallback((view: ThreadView) => (is ? setupPlaceOf(view.turns, turnId) : NONE), [is, turnId]), same);
+  const setUp = is && isSetUp(bot);
+  return useThreadSelector(threadId, useCallback((view: ThreadView) => (is ? setupPlaceOf(view.turns, turnId, setUp) : NONE), [is, turnId, setUp]), same);
 };
 
 const LINE = "flex min-h-6 max-w-full min-w-0 items-center gap-2 self-start text-ui-base text-text-muted";

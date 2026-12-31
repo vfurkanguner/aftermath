@@ -46,12 +46,18 @@ export function BotsSection({ projectIds, projectId, activeThreadId }: { readonl
   const all = useBots();
   const now = useNow();
   const bots = useMemo(() => all.filter((b) => projectIds.has(b.projectId)).sort((a, b) => b.lastAt - a.lastAt), [all, projectIds]);
+  /** One that has no name yet is still the new one. */
+  const open = (): void => {
+    const waits = bots.find((b) => b.owner === undefined && b.setup.step === "name" && (projectId === null || b.projectId === projectId));
+    if (waits === undefined) openNewBot(projectId);
+    else openThread(waits.threadId, waits.projectId);
+  };
   return (
     <section data-testid="sidebar-bots" aria-label="Bots" className="flex shrink-0 grow flex-col gap-0.5">
       <div className="flex h-7 shrink-0 items-center gap-0.5 pr-0.5 pl-2.5">
         <ListSwitch />
         {owner ? (
-          <button type="button" data-testid="new-bot-open" aria-label="New bot" title="New bot" onClick={() => openNewBot(projectId)} className={HEAD_BUTTON}>
+          <button type="button" data-testid="new-bot-open" aria-label="New bot" title="New bot" onClick={open} className={HEAD_BUTTON}>
             <Icon name="add" size="sm" />
           </button>
         ) : null}

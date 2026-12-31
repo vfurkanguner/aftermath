@@ -16,7 +16,7 @@ export const isGrey = (bot: Pick<Bot, "name" | "on" | "setup">): boolean => bot.
 const WAITS: Readonly<Record<EventSource["kind"], string>> = { issue: "Waiting for new issues", "pull-request": "Waiting for pull requests", slack: "Waiting for a message", webhook: "Waiting for a call" };
 export const waitsWords = (starts: ReadonlyArray<BotStart>): string => {
   const event = starts.find((s) => s.event !== null)?.event;
-  return event != null ? WAITS[event.kind] : starts[0] === undefined ? "Nothing starts it" : starts[0].words;
+  return event != null ? WAITS[event.kind] : starts[0] === undefined ? "Waiting for you" : starts[0].words;
 };
 
 export interface BotLine {
@@ -39,7 +39,9 @@ export const botLine = (bot: Bot, thread: Pick<Thread, "status" | "waiting"> | u
   if (problem !== null && !isSetUp(bot)) return needs("Could not go on");
   switch (step) {
     case "reading":
-      return { text: "Reading its job", state: "working" };
+      return { text: "Thinking", state: "working" };
+    case "job":
+      return { text: "Needs a job", state: "idle" };
     case "trying":
       return { text: "Trying it out", state: "working" };
     case "name":
@@ -95,31 +97,26 @@ export const ITEM_ICON: Readonly<Record<BotItemKind, IconName>> = {
   other: "note",
 };
 
-/** A turn that worked out the job: its first, and any that made a new plan. */
-export const isPlanTurn = (turn: Pick<TurnView, "parts" | "cause">, index: number): boolean =>
-  turn.cause === undefined && (index === 0 || turn.parts.some((p) => p.kind === "tool" && p.name === botTool(BOT_TOOLS.plan)));
+const settles = (turn: Pick<TurnView, "parts">): boolean => turn.parts.some((p) => p.kind === "tool" && p.name === botTool(BOT_TOOLS.plan) && p.output !== null && !p.isError);
 
-/**
- * Where a turn stands in the bot's set-up, for what follows it: the plan the owner answers, the
- * try, or the end of the conversation. A bot whose first turns are gone has none.
- */
+/** Where a turn stands in the bot's set-up, for what follows it. */
 export interface SetupPlace {
-  readonly plan: boolean;
-  /** The last plan before the first try: its name and look follow it. */
-  readonly met: boolean;
-  readonly firstTry: boolean;
-  readonly lastTry: boolean;
+  /** The owner and the bot talk its job over. */
+  readonly talk: boolean;
+  /** The job was settled here, last. */
+  readonly settled: boolean;
+  /** The last thing before the owner's yes: the job settled, or tried out. */
+  readonly ready: boolean;
   readonly last: boolean;
 }
-export const setupPlaceOf = (turns: ReadonlyArray<Pick<TurnView, "turnId" | "parts" | "cause">>, turnId: string): SetupPlace => {
+export const setupPlaceOf = (turns: ReadonlyArray<Pick<TurnView, "turnId" | "parts" | "cause">>, turnId: string, setUp: boolean): SetupPlace => {
   const at = turns.findIndex((t) => t.turnId === turnId);
-  const firstTry = turns.findIndex((t) => t.cause?.kind === "try");
-  const plans = turns.flatMap((t, i) => (isPlanTurn(t, i) && (firstTry === -1 || i < firstTry) ? [i] : []));
+  if (at === -1) return { talk: false, settled: false, ready: false, last: false };
+  const plan = turns.findLastIndex(settles);
   return {
-    plan: at !== -1 && isPlanTurn(turns[at]!, at),
-    met: at !== -1 && plans.at(-1) === at,
-    firstTry: at !== -1 && at === firstTry,
-    lastTry: at !== -1 && turns.findLastIndex((t) => t.cause?.kind === "try") === at,
+    talk: turns[at]!.cause === undefined && (at <= plan || !setUp),
+    settled: at === plan,
+    ready: plan !== -1 && at === Math.max(plan, turns.findLastIndex((t) => t.cause?.kind === "try")),
     last: at === turns.length - 1,
   };
 };

@@ -5,6 +5,7 @@
       "server": "aftermath-bot",
       "tool": "plan_job",
       "input": {
+        "job": "Every Friday at 16:00, write what changed this week.",
         "role": "Release notes",
         "personality": "Writes for users.",
         "at_time": "Fridays at 16:00"
@@ -12,7 +13,7 @@
     },
     {
       "type": "text",
-      "text": "Got it. This is how I will work."
+      "text": "Got it. I will do just that."
     }
   ]
 }

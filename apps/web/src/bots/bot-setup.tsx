@@ -1,4 +1,4 @@
-import { BOT_NAME_MAX, type Bot, type BotSetup, type BotWish, botAsksWords, botNameIdeas, botWishWords } from "@aftermath/contracts";
+import { BOT_NAME_MAX, type Bot, type BotLook, type BotWish, botAsksWords, botNameIdeas, botWishWords } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { GITHUB_ACCESS_URL, openWeb, useEventSources } from "@/automations/event-picker";
 import { pushNoticeToast } from "@/board/toast-store";
@@ -7,21 +7,25 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { useProject } from "@/data/store";
-import type { TurnView } from "@/data/thread-view";
-import { focusActiveComposer } from "@/dock/dock-store";
+import { ProjectMenu } from "@/chat/project-menu";
+import type { ThreadView, TurnView } from "@/data/thread-view";
+import { useThreadSelector } from "@/data/use-thread";
+import { focusActiveComposer, openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { CopyButton } from "@/outside/outside-dialogs";
 import { ConnectForgeButton, ForgeTile } from "@/settings/connect-forge";
 import { BotAsksRows } from "./bot-asks";
 import { BotAvatar } from "./bot-avatar";
 import { anotherLook, LookPicker } from "./bot-look";
-import { type SetupPlace } from "./bot-words";
-import { changeBot, useBots } from "./bots-store";
+import { botName, isSetUp, type SetupPlace } from "./bot-words";
+import { askBot, changeBot, useBots } from "./bots-store";
+import { useMakeBot } from "./make-bot";
 import { StartMark } from "./start-mark";
 
 /*
- * A bot's set-up, in its conversation: how it will work, its name, its look, what it still needs,
- * a try and the start. Each piece stands after the turn it follows, and stays there once answered.
+ * A bot's set-up, in its conversation: it says hello, asks for its name and its look, then what it
+ * is to do. The two talk that over; once it is settled, how it will work and the start follow.
+ * Each piece stays where it stands once it is answered.
  */
 
 const Said = ({ children }: { readonly children: ReactNode }) => <p className="m-0 text-ui-lg text-text">{children}</p>;
@@ -70,13 +74,13 @@ const Tile = ({ icon, tone }: { readonly icon: IconName; readonly tone: string }
   </span>
 );
 
-function PlanRow({ mark, label, value, edit }: { readonly mark: ReactNode; readonly label: string; readonly value: string; readonly edit?: ReactNode }) {
+function PlanRow({ mark, label, value, whole = false, edit }: { readonly mark: ReactNode; readonly label: string; readonly value: string; /** All its lines, however many. */ readonly whole?: boolean; readonly edit?: ReactNode }) {
   return (
     <div className="flex min-h-14.5 items-center gap-3.5 px-3.5 py-2">
       {mark}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-ui-sm text-text-muted">{label}</span>
-        <span className="truncate text-ui-md font-medium text-text">{value}</span>
+        <span className={cn("text-ui-md font-medium text-text", whole ? "break-words whitespace-pre-line" : "truncate")}>{value}</span>
       </span>
       {edit === undefined ? null : (
         <Popover>
@@ -156,7 +160,8 @@ function Plan({ bot, open }: { readonly bot: Bot; readonly open: boolean }) {
   const [first] = bot.setup.wishes;
   return (
     <div data-testid="bot-plan" className="flex flex-col divide-y divide-border rounded-card border border-border bg-surface">
-      <PlanRow mark={<StartMark kind={first?.kind ?? "time"} />} label="Starts when" value={bot.setup.wishes.map(botWishWords).join(", ")} edit={open ? <WishPicker bot={bot} /> : undefined} />
+      {bot.job === "" ? null : <PlanRow mark={<Tile icon="goal" tone="bg-hue-green-bg text-hue-green" />} label="Job" value={bot.job} whole />}
+      <PlanRow mark={<StartMark kind={first?.kind ?? "time"} />} label="Starts when" value={bot.setup.wishes.map(botWishWords).join(", ") || "You write to me"} edit={open ? <WishPicker bot={bot} /> : undefined} />
       <PlanRow mark={<Tile icon="folder" tone="bg-hue-blue-bg text-hue-blue" />} label="Works in" value={project?.name ?? ""} />
       <PlanRow mark={<Tile icon="ask" tone="bg-hue-amber-bg text-hue-amber" />} label="Asks you first" value={botAsksWords(bot.asks)} edit={open ? <BotAsksRows bot={bot} /> : undefined} />
     </div>
@@ -178,7 +183,6 @@ function Names({ bot }: { readonly bot: Bot }) {
   }, [writing]);
   return (
     <>
-      <Asked>What will you call me?</Asked>
       {own !== null ? (
         <form
           className="flex h-11 w-full max-w-90 items-center gap-1.5 rounded-full border border-text bg-surface pr-1.5 pl-5"
@@ -305,16 +309,22 @@ function Connect({ bot }: { readonly bot: Bot }) {
   );
 }
 
-function Right({ bot }: { readonly bot: Bot }) {
+function Right({ bot, tried }: { readonly bot: Bot; readonly tried: boolean }) {
   const { busy, give, why } = useAnswer();
   return (
     <>
       <Asked>Is this right?</Asked>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button type="button" data-testid="bot-start" size="sm" variant="primary" disabled={busy} onClick={() => void give((c) => c.StartBot({ botId: bot.id }))}>
           <Icon name="play" size="sm" weight="fill" aria-hidden="true" />
           Start working
         </Button>
+        {tried || bot.setup.wishes.length === 0 ? null : (
+          <Button type="button" data-testid="bot-try" size="sm" variant="chip" disabled={busy} onClick={() => void give((c) => c.TryBot({ botId: bot.id }))}>
+            <Icon name="test" size="sm" aria-hidden="true" />
+            Try it first
+          </Button>
+        )}
         <Button type="button" data-testid="bot-change" size="sm" variant="chip" disabled={busy} onClick={focusActiveComposer}>
           Change something
         </Button>
@@ -364,49 +374,127 @@ function Problem({ bot }: { readonly bot: Bot }) {
   );
 }
 
-const AFTER_NAME: ReadonlySet<BotSetup["step"]> = new Set(["look", "connect", "trying", "tried", "hello", "done"]);
-const SAID_MAX = 200;
-/** The plan's own last sentence, in the owner's language; a long one gives way to ours. */
-const planWords = (turn: TurnView): string => {
-  const last = turn.parts.findLast((p) => p.kind === "text" && p.text.trim() !== "");
-  const text = last?.kind === "text" ? last.text.trim() : "";
-  return text === "" || text.length > SAID_MAX || text.includes("\n") ? "Got it. This is how I will work." : text;
-};
+interface Example {
+  readonly role: string;
+  readonly text: string;
+  readonly look: BotLook;
+  readonly job: string;
+}
+const EXAMPLES: ReadonlyArray<Example> = [
+  { role: "Bug triage", text: "Sorts new issues", look: { shape: "bowls", hue: 162 }, job: "Sort new issues. Label them, close the ones we already have, and tell me what matters." },
+  { role: "Release notes", text: "Writes what changed", look: { shape: "arcs", hue: 52 }, job: "Every Friday at 16:00, write what changed this week in words our users understand." },
+  { role: "Dependencies", text: "Keeps packages fresh", look: { shape: "blades", hue: 256 }, job: "Every Monday at 9:00, look for outdated packages. Update the safe ones, run the tests, and tell me about the rest." },
+  { role: "Night checks", text: "Runs the tests at night", look: { shape: "moon", hue: 296 }, job: "Every day at 3:00, run all the tests. Tell me only when something fails, and why." },
+];
+function Examples({ bot }: { readonly bot: Bot }) {
+  const { busy, give, why } = useAnswer();
+  return (
+    <>
+      <div className="grid w-full grid-cols-2 gap-2 @max-md/panel:grid-cols-1">
+        {EXAMPLES.map((x) => (
+          <button
+            key={x.role}
+            type="button"
+            data-testid="bot-example"
+            disabled={busy}
+            onClick={() => void give((c) => c.TellBot({ botId: bot.id, text: x.job }))}
+            className="flex h-17 items-center gap-3.5 rounded-card border border-border bg-surface px-3.5 text-left outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <BotAvatar look={x.look} className="size-10" />
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate text-ui-md font-semibold text-text">{x.role}</span>
+              <span className="truncate text-ui-base text-text-muted">{x.text}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {why}
+    </>
+  );
+}
 
-/** In place of the body of a turn that worked out the job. */
-export function BotPlanTurn({ bot, turn, last }: { readonly bot: Bot; readonly turn: TurnView; readonly last: boolean }) {
-  const failed = turn.state === "failed" || turn.state === "interrupted";
-  if (turn.state === "running" || (last && bot.setup.step === "reading" && bot.setup.problem === null)) return <Working bot={bot}>Working out the job</Working>;
-  return failed ? null : <Said>{planWords(turn)}</Said>;
+/** Where it works; until it has a name, another project makes it anew there. */
+function WorksIn({ bot }: { readonly bot: Bot }) {
+  const project = useProject(bot.projectId);
+  const make = useMakeBot();
+  const [busy, setBusy] = useState(false);
+  const move = async (projectId: string | null): Promise<void> => {
+    if (projectId === null || projectId === bot.projectId || make === null || busy) return;
+    setBusy(true);
+    const made = await make(projectId);
+    setBusy(false);
+    if (!made.ok) return pushNoticeToast(made.why);
+    openThread(made.value.threadId, projectId);
+    void askBot((c) => c.DeleteBot({ botId: bot.id }));
+  };
+  return (
+    <ProjectMenu projectId={bot.projectId} onChange={(id) => void move(id)}>
+      <Button type="button" variant="chip" size="row" data-testid="bot-project" disabled={busy} className="self-start">
+        <Icon name="folder" size="sm" aria-hidden="true" />
+        {project?.name ?? "Choose a project"}
+        <Icon name="chevronDown" size="auto" className="size-3" aria-hidden="true" />
+      </Button>
+    </ProjectMenu>
+  );
+}
+
+/** How its conversation begins, over the first message. */
+export function BotBeginning({ bot }: { readonly bot: Bot }) {
+  const { step } = bot.setup;
+  const quiet = useThreadSelector(bot.threadId, noTurns);
+  return (
+    <div data-testid="bot-beginning" data-step={step} className="flex w-full flex-col gap-4">
+      <BotAvatar look={bot.look} grey={bot.name === ""} className="size-11" />
+      <Said>Hi! I am your new bot. What will you call me?</Said>
+      {step === "name" ? (
+        <>
+          <Names bot={bot} />
+          <div className="mt-2 flex items-center gap-2.5 text-ui-base text-text-muted">
+            I will work in
+            <WorksIn bot={bot} />
+          </div>
+        </>
+      ) : (
+        <>
+          <Bubble>{bot.name}</Bubble>
+          <Said>{step === "look" ? `${bot.name} it is. This is how I look. Want to change it?` : `${bot.name} it is.`}</Said>
+          {step === "look" ? (
+            <Look bot={bot} />
+          ) : (
+            <>
+              <Bubble>Looks good</Bubble>
+              <Said>What should I do for you? Tell me in your own words, and we work out the rest together.</Said>
+            </>
+          )}
+        </>
+      )}
+      {step === "job" && quiet ? <Examples bot={bot} /> : null}
+    </div>
+  );
+}
+const noTurns = (view: ThreadView): boolean => view.turns.length === 0;
+
+/** In place of the body of a turn while they talk its job over; `said`: what it answered. */
+export function BotTalkTurn({ bot, turn, said }: { readonly bot: Bot; readonly turn: TurnView; readonly said: ReactNode }) {
+  return turn.state === "running" ? <Working bot={bot}>Thinking</Working> : said;
 }
 
 /** What follows a turn while the bot is set up, and stays of it afterwards. */
 export function BotAfterTurn({ bot, turn, place }: { readonly bot: Bot; readonly turn: TurnView; readonly place: SetupPlace }) {
-  const { step, problem } = bot.setup;
+  const { step, problem, wishes } = bot.setup;
   if (turn.state === "running") return null;
   const out: ReactNode[] = [];
-  const named = bot.name !== "" && AFTER_NAME.has(step);
-  if (place.met && turn.state === "completed" && step !== "reading") {
-    out.push(<Plan key="plan" bot={bot} open={step === "name" || step === "look"} />);
-    if (step === "name") out.push(<Names key="names" bot={bot} />);
-    if (named) {
-      out.push(<Bubble key="name">{bot.name}</Bubble>);
-      out.push(<Said key="named">{step === "look" ? `${bot.name} it is. This is how I look. Want to change it?` : `${bot.name} it is.`}</Said>);
-    }
-    if (step === "look") out.push(<Look key="look" bot={bot} />);
-    if (named && step !== "look") out.push(<Bubble key="kept">Looks good</Bubble>);
-  }
+  const asks = step === "connect" || step === "tried";
+  if (place.settled && turn.state === "completed") out.push(<Plan key="plan" bot={bot} open={asks} />);
   if (place.last) {
     if (step === "connect") out.push(<Connect key="connect" bot={bot} />);
     else if (problem !== null && (step === "reading" || step === "trying")) out.push(<Problem key="problem" bot={bot} />);
     else if (step === "trying" && turn.cause?.kind !== "try") out.push(<Working key="trying" bot={bot}>Trying it out</Working>);
+    else if (step === "tried") out.push(<Right key="right" bot={bot} tried={turn.cause?.kind === "try"} />);
   }
-  if (place.lastTry && turn.state === "completed") {
-    if (step === "tried") out.push(<Right key="right" bot={bot} />);
-    if (step === "hello" || step === "done") {
-      out.push(<Bubble key="start">Start working</Bubble>);
-      out.push(<Said key="on">{bot.setup.wishes.some((w) => w.kind === "issue") ? "I am on. I will tell you here when an issue matters." : "I am on. I will tell you here when something matters."}</Said>);
-    }
+  if (place.ready && isSetUp(bot) && bot.owner === undefined) {
+    out.push(<Bubble key="start">Start working</Bubble>);
+    out.push(<Said key="on">{wishes.length === 0 ? "I am on. Write to me here whenever you need me." : wishes.some((w) => w.kind === "issue") ? "I am on. I will tell you here when an issue matters." : "I am on. I will tell you here when something matters."}</Said>);
     if (step === "hello") out.push(<Backlog key="backlog" bot={bot} />);
   }
   return out.length === 0 ? null : (
@@ -416,19 +504,18 @@ export function BotAfterTurn({ bot, turn, place }: { readonly bot: Bot; readonly
   );
 }
 
-/** What its message box says and does in the steps that take words. */
+/** What its message box says and does while it is set up. */
 export const botComposer = (bot: Bot): { readonly placeholder: string; readonly talkOnly?: boolean; readonly onWords?: (words: string) => Promise<boolean> } => {
-  const say = (f: Change) => async (): Promise<boolean> => {
+  const say = async (f: Change): Promise<boolean> => {
     const why = await changeBot(f);
     if (why !== null) pushNoticeToast(why);
     return why === null;
   };
-  switch (bot.setup.step) {
-    case "name":
-      return { placeholder: "Or type a name", onWords: (words) => say((c) => c.NameBot({ botId: bot.id, name: words }))() };
-    case "tried":
-      return { placeholder: "Or tell me what to do differently", onWords: (words) => say((c) => c.TellBot({ botId: bot.id, text: words }))() };
-    default:
-      return { placeholder: `Message ${bot.name === "" ? "New bot" : bot.name}`, talkOnly: bot.owner !== undefined };
-  }
+  const { step } = bot.setup;
+  if (isSetUp(bot)) return { placeholder: `Message ${botName(bot)}`, talkOnly: bot.owner !== undefined };
+  if (step === "name") return { placeholder: "Or type a name", onWords: (words) => say((c) => c.NameBot({ botId: bot.id, name: words })) };
+  return {
+    placeholder: step === "look" || step === "job" ? `Tell ${bot.name} what to do` : step === "connect" || step === "tried" ? "Or tell me what to do differently" : `Message ${bot.name}`,
+    onWords: (words) => say((c) => c.TellBot({ botId: bot.id, text: words })),
+  };
 };

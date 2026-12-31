@@ -830,6 +830,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetBotLook: OWNER_REMOTE,
   CheckBotGithub: OWNER_REMOTE,
   TellBot: OWNER_REMOTE,
+  TryBot: OWNER_REMOTE,
   StartBot: OWNER_REMOTE,
   AnswerBotBacklog: OWNER_REMOTE,
   StartBotWork: OWNER_REMOTE,

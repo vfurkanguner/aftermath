@@ -4,88 +4,120 @@ import { SqlClient } from "effect/sql";
 import { describe, expect, it } from "vite-plus/test";
 import { BOT_WRITE_DENY, decide } from "../chat/approval-gate.js";
 import * as Threads from "../db/threads.js";
-import { wishesFrom } from "./prompt.js";
 import { makeBots } from "./service.js";
 import { LOOK, row, run, type World } from "./test-world.js";
 
 const reasonOf = <A>(e: Effect.Effect<A, { readonly reason: string }>) => e.pipe(Effect.flip, Effect.map((f) => f.reason));
 
 describe("set-up", () => {
-  it("goes from the job to a bot that is on, in its own conversation", () =>
+  it("asks for its name and look, then talks its job over, and starts on a yes", () =>
     run((w) =>
       Effect.gen(function* () {
         w.github.issues = [row(4), row(3), row(2), row(1)];
-        const named = yield* w.create("Sort new issues");
-        expect(w.sent[0]).toMatchObject({ text: "Sort new issues", cause: null });
-        expect(named).toMatchObject({ role: "Bug triage", personality: "Calm.", on: false, setup: { wishes: [{ kind: "issue" }] } });
-        expect((yield* w.bots.name(named.id, " Otto ")).setup.step).toBe("look");
-        const trying = yield* w.bots.setLook(named.id, LOOK, true);
-        expect(trying).toMatchObject({ name: "Otto", look: LOOK, setup: { step: "trying" } });
-        expect(w.sent.at(-1)!.cause).toEqual({ kind: "try", title: "A try on the last 3 issues" });
-        expect(w.sent.at(-1)!.prompt).not.toContain("Issue #1\n");
+        const made = yield* w.bots.create({ projectId: w.project.id, agent: "claude", model: "default", timezone: "UTC" });
+        expect(made).toMatchObject({ name: "", job: "", on: false, setup: { step: "name", wishes: [] } });
+        expect((yield* w.bots.name(made.id, " Otto ")).setup.step).toBe("look");
+        expect(yield* w.bots.setLook(made.id, LOOK, true)).toMatchObject({ name: "Otto", look: LOOK, setup: { step: "job" } });
+        // Nothing has run yet: it waits for the owner's words.
+        expect(w.sent).toEqual([]);
 
-        // A try shows, and changes nothing.
-        yield* w.call(named.threadId, BOT_TOOLS.show, { items: JSON.stringify([{ title: "Paid twice", kind: "bug", number: 4, level: "High" }]) });
-        expect(yield* w.call(named.threadId, BOT_TOOLS.close, { number: 4 })).toMatchObject({ isError: true });
-        expect(w.github.did).toEqual([]);
-        yield* w.end(named.threadId, "This is what I would do.");
-        const tried = yield* w.until(named.id, (b) => b.setup.step === "tried");
-        expect(tried.setup.tried).toMatchObject({ text: "This is what I would do.", items: [{ number: 4, kind: "bug", level: "High" }] });
+        expect((yield* w.bots.tell(made.id, "Answer messages")).setup.step).toBe("reading");
+        expect(w.sent.at(-1)).toMatchObject({ text: "Answer messages", prompt: "Answer messages", cause: null, goesOn: true });
+        yield* w.end(made.threadId, "Which messages do you mean?");
+        const asked = yield* w.until(made.id, (b) => b.setup.step === "job");
+        // A question settles nothing.
+        expect(asked).toMatchObject({ job: "", setup: { wishes: [], problem: null } });
 
-        const on = yield* w.bots.start(named.id);
+        yield* w.bots.tell(made.id, "New issues");
+        yield* w.call(made.threadId, BOT_TOOLS.plan, { job: "Answer new issues.", role: "Answers", personality: "Calm.", on_new_issue: "true" });
+        yield* w.end(made.threadId, "Got it.");
+        const settled = yield* w.until(made.id, (b) => b.setup.step === "tried");
+        expect(settled).toMatchObject({ job: "Answer new issues.", role: "Answers", on: false, setup: { wishes: [{ kind: "issue" }], tried: null } });
+        expect(w.sent).toHaveLength(2);
+
+        const on = yield* w.bots.start(made.id);
         expect(on).toMatchObject({ on: true, setup: { step: "hello", backlog: 4 }, starts: [{ words: "A new issue comes in", event: { repo: "acme/web", askFirst: false } }] });
         yield* w.bots.backlog(on.id, true);
-        expect(w.sent.at(-1)).toMatchObject({ text: "4 open issues", cause: { kind: "backlog" } });
+        expect(w.sent.at(-1)).toMatchObject({ text: "4 open issues", cause: { kind: "backlog" }, goesOn: false });
         // It is a bot's, not an automation.
         expect(yield* w.scheduler.list(w.project.id)).toEqual([]);
       }),
     ));
 
-  it("waits for GitHub, and goes on once it is there", () =>
+  it("tries it out when asked to, and changes nothing", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        w.github.issues = [row(4), row(3), row(2), row(1)];
+        const bot = yield* w.create();
+        expect((yield* w.bots.tryOut(bot.id)).setup.step).toBe("trying");
+        expect(w.sent.at(-1)!.cause).toEqual({ kind: "try", title: "A try on the last 3 issues" });
+        expect(w.sent.at(-1)!.prompt).not.toContain("Issue #1\n");
+        yield* w.call(bot.threadId, BOT_TOOLS.show, { items: JSON.stringify([{ title: "Paid twice", kind: "bug", number: 4, level: "High" }]) });
+        expect(yield* w.call(bot.threadId, BOT_TOOLS.close, { number: 4 })).toMatchObject({ isError: true });
+        expect(w.github.did).toEqual([]);
+        yield* w.end(bot.threadId, "This is what I would do.");
+        const tried = yield* w.until(bot.id, (b) => b.setup.step === "tried");
+        expect(tried.setup.tried).toMatchObject({ text: "This is what I would do.", items: [{ number: 4, kind: "bug", level: "High" }] });
+      }),
+    ));
+
+  it("can wait for its owner's words alone", () =>
+    run((w) =>
+      Effect.gen(function* () {
+        const bot = yield* w.create("Otto", {});
+        expect(bot.setup).toMatchObject({ step: "tried", wishes: [] });
+        expect(yield* w.bots.start(bot.id)).toMatchObject({ on: true, starts: [], setup: { step: "done" } });
+      }),
+    ));
+
+  it("waits for GitHub only when its job needs it, and goes on once it is there", () =>
     run((w) =>
       Effect.gen(function* () {
         w.github.connected = false;
         const bot = yield* w.create();
-        yield* w.bots.name(bot.id, "Otto");
-        expect((yield* w.bots.setLook(bot.id, LOOK, true)).setup).toMatchObject({ step: "connect", problem: "GitHub is not connected." });
+        expect(bot.setup).toMatchObject({ step: "connect", problem: "GitHub is not connected." });
+        expect((yield* w.bots.setWishes(bot.id, [{ kind: "time", text: "every day at 9:00" }])).setup).toMatchObject({ step: "tried", problem: null });
+        expect((yield* w.bots.setWishes(bot.id, [{ kind: "issue" }])).setup.step).toBe("connect");
         w.github.connected = true;
-        expect((yield* w.bots.checkGithub(bot.id)).setup).toMatchObject({ step: "trying", problem: null });
+        expect((yield* w.bots.checkGithub(bot.id)).setup).toMatchObject({ step: "tried", problem: null });
       }),
     ));
 
-  it("tries again with what the owner would have different", () =>
+  it("keeps what was settled while it is talked about, until it is settled anew", () =>
     run((w) =>
       Effect.gen(function* () {
         const bot = yield* w.create();
-        yield* w.bots.name(bot.id, "Otto");
-        yield* w.bots.setLook(bot.id, LOOK, true);
-        yield* w.end(bot.threadId, "So.");
-        yield* w.until(bot.id, (b) => b.setup.step === "tried");
-        const told = yield* w.bots.tell(bot.id, "Leave questions alone");
-        expect(told).toMatchObject({ job: "Sort new issues\n\nLeave questions alone", setup: { step: "reading" } });
+        expect((yield* w.bots.tell(bot.id, "Would you close any?")).setup.step).toBe("reading");
+        yield* w.end(bot.threadId, "Only repeats.");
+        expect(yield* w.until(bot.id, (b) => b.setup.step === "tried")).toMatchObject({ job: "Sort new issues", setup: { wishes: [{ kind: "issue" }] } });
+        yield* w.bots.tell(bot.id, "Leave questions alone");
+        yield* w.bots.rules(bot.threadId, null);
+        expect((yield* w.bots.turnPrompt({ threadId: bot.threadId, turnId: "t", projectId: "" })).systemPromptAppend).toContain("Sort new issues");
+        yield* w.call(bot.threadId, BOT_TOOLS.plan, { job: "Sort new issues, not questions", role: "Bug triage", personality: "Calm.", on_new_issue: "true" });
         yield* w.end(bot.threadId, "Got it.");
-        expect(yield* w.until(bot.id, (b) => b.setup.step === "trying")).toMatchObject({ name: "Otto" });
+        yield* w.until(bot.id, (b) => b.setup.step === "tried" && b.job === "Sort new issues, not questions");
       }),
     ));
 
-  it("reads the job itself when the agent makes no plan, and says when the turn fails", () =>
+  it("says when a turn fails, and takes the same words once more", () =>
     run((w) =>
       Effect.gen(function* () {
-        const bot = yield* w.bots.create({ projectId: w.project.id, job: "Run the tests every weekday at 7:00", agent: "claude", model: "default", timezone: "UTC" });
+        const bot = yield* w.meet();
+        yield* w.bots.tell(bot.id, "Run the tests every weekday at 7:00");
         yield* w.end(bot.threadId, "", "failed");
         expect((yield* w.until(bot.id, (b) => b.setup.problem !== null)).setup.step).toBe("reading");
         yield* w.bots.tell(bot.id, "");
-        yield* w.end(bot.threadId, "Fine.");
-        const planned = yield* w.until(bot.id, (b) => b.setup.step === "name");
-        expect(planned.setup.wishes).toMatchObject([{ kind: "time" }]);
+        expect(w.sent.at(-1)!.text).toBe("Run the tests every weekday at 7:00");
+        yield* w.end(bot.threadId, "Which tests?");
+        expect((yield* w.until(bot.id, (b) => b.setup.step === "job")).setup).not.toHaveProperty("said");
       }),
     ));
 
   it("takes one name once", () =>
     run((w) =>
       Effect.gen(function* () {
-        const [a, b] = [yield* w.create(), yield* w.create()];
-        yield* w.bots.name(a.id, "Otto");
+        yield* w.create("Otto");
+        const b = yield* w.bots.create({ projectId: w.project.id, agent: "claude", model: "default", timezone: "UTC" });
         expect(yield* reasonOf(w.bots.name(b.id, "otto"))).toBe("invalid");
       }),
     ));
@@ -296,17 +328,14 @@ it("a turn's end is its own: that of the one before changes nothing", () =>
 it("a set-up step that could not begin stays where it was", () =>
   run((w) =>
     Effect.gen(function* () {
+      const { id: met, threadId } = yield* w.meet("Milo");
+      w.busy.add(threadId);
+      expect(yield* reasonOf(w.bots.tell(met, "Sort issues"))).toBe("busy");
+      expect((yield* w.read(met)).setup.step).toBe("job");
       const bot = yield* w.create();
-      yield* w.bots.name(bot.id, "Otto");
+      const { job } = bot;
       w.busy.add(bot.threadId);
-      expect(yield* reasonOf(w.bots.setLook(bot.id, LOOK, true))).toBe("busy");
-      expect((yield* w.read(bot.id)).setup.step).toBe("look");
-      w.busy.delete(bot.threadId);
-      yield* w.bots.setLook(bot.id, LOOK, true);
-      yield* w.end(bot.threadId, "Like this.");
-      yield* w.until(bot.id, (b) => b.setup.step === "tried");
-      const { job } = yield* w.read(bot.id);
-      w.busy.add(bot.threadId);
+      expect(yield* reasonOf(w.bots.tryOut(bot.id))).toBe("busy");
       expect(yield* reasonOf(w.bots.tell(bot.id, "Be shorter"))).toBe("busy");
       expect(yield* w.read(bot.id)).toMatchObject({ job, setup: { step: "tried" } });
     }),
@@ -516,11 +545,6 @@ describe("keys", () => {
 });
 
 describe("small readings", () => {
-  it("reads what starts it from the words", () => {
-    expect(wishesFrom("Triage new issues")).toEqual([{ kind: "issue" }]);
-    expect(wishesFrom("When a check fails on my pull request, look why")).toEqual([{ kind: "pull-request", when: "check-fails" }]);
-    expect(wishesFrom("Write the release notes every Monday at 9:00")).toMatchObject([{ kind: "time" }]);
-  });
   it("offers names nobody has", () => {
     expect(botNameIdeas(0, ["otto"])).toEqual(["Milo", "Pip", "Iris"]);
     expect(botNameIdeas(1, [])).toEqual(["Iris", "Juno", "Luna"]);

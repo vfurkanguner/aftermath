@@ -77,13 +77,11 @@ const STOPPED = "It was stopped before it was done.";
 
 export interface CreateBot {
   readonly projectId: string;
-  readonly job: string;
   readonly agent: AgentId;
   readonly model: string;
   readonly effort?: EffortLevel | undefined;
   readonly accountId?: string | undefined;
   readonly timezone: string;
-  readonly look?: BotLook | undefined;
 }
 export interface UpdateBot {
   readonly name?: string | undefined;
@@ -121,6 +119,7 @@ export interface BotsShape {
   readonly setLook: (botId: string, look: BotLook, keep: boolean) => Done;
   readonly checkGithub: (botId: string) => Done;
   readonly tell: (botId: string, text: string) => Done;
+  readonly tryOut: (botId: string) => Done;
   readonly start: (botId: string) => Done;
   readonly backlog: (botId: string, sort: boolean) => Done;
   readonly startWork: (botId: string, number: number) => Done<{ readonly threadId: string }>;
@@ -245,13 +244,13 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     // ── Its turns ─────────────────────────────────────────────────────────────────────────
 
-    const send = (bot: Store.BotRow, turn: Pick<Turn, "kind" | "about"> & { readonly chain?: ReadonlyArray<string>; readonly inbox?: string }, text: string, prompt: string, cause: BotCause | null) =>
+    const send = (bot: Store.BotRow, turn: Pick<Turn, "kind" | "about"> & { readonly chain?: ReadonlyArray<string>; readonly inbox?: string }, text: string, prompt: string, cause: BotCause | null, goesOn = false) =>
       Effect.suspend(() => {
         // Before the send: the turn asks for its tools and its prompt while it starts.
         const before = turns.get(bot.threadId);
         const mine: Turn = { kind: turn.kind, about: turn.about, botId: bot.id, startedAt: deps.now(), chain: turn.chain ?? [bot.id], cause, asked: [], inbox: turn.inbox ?? null, id: Deferred.makeUnsafe<string | null>(), items: [] };
         turns.set(bot.threadId, mine);
-        return deps.chat.sendBot(bot.threadId, text, { prompt, cause }).pipe(
+        return deps.chat.sendBot(bot.threadId, text, { prompt, cause, goesOn }).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               Deferred.doneUnsafe(mine.id, Effect.succeed(Exit.isSuccess(exit) ? exit.value.turnId : null));
@@ -267,22 +266,28 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
 
     /** A turn that could not start leaves the set-up where it was: its step has the way on. */
     const orAsItWas = (bot: Store.BotRow) => <A, E>(e: Effect.Effect<A, E>) => e.pipe(Effect.tapError(() => patch(bot.id, { setup: bot.setup })));
-    const readJob = (bot: Store.BotRow, said: string) =>
-      setup(bot, { step: "reading", tried: null }).pipe(Effect.andThen(sent(send(bot, { kind: "plan", about: "set-up" }, said, bot.job, null))), orAsItWas(bot));
+    /** The owner's words about its job; it answers, or settles it (`planned`). */
+    const talk = (bot: Store.BotRow, said: string) =>
+      setup(bot, { step: "reading", said }).pipe(Effect.andThen(sent(send(bot, { kind: "plan", about: "set-up" }, said, said, null, true))), orAsItWas(bot));
 
     const issuesOf = (bot: Store.BotRow) => folder(bot.projectId).pipe(Effect.flatMap((cwd) => Issues.openIssues(gh, cwd)));
 
-    /** Named and with its look: GitHub if it needs it, then the try. */
-    const goOn = (bot: Store.BotRow): Effect.Effect<void, BotFailed> =>
+    const repoOf = (bot: Store.BotRow) => deps.sources(bot.projectId).pipe(Effect.orElseSucceed(() => null));
+    /** Its job is settled: the owner's yes is next, or GitHub if it needs that. */
+    const ready = (bot: Store.BotRow) =>
+      Effect.gen(function* () {
+        if (wantsGithub(bot.setup.wishes)) {
+          const sources = yield* repoOf(bot);
+          if (sources === null || sources.repo === null) return yield* setup(bot, { step: "connect", problem: PROBLEM[sources?.repoProblem ?? "github"] });
+        }
+        yield* setup(bot, { step: "tried" });
+      });
+    const tryOut = (bot: Store.BotRow): Effect.Effect<void, BotFailed> =>
       Effect.gen(function* () {
         let issues: ReadonlyArray<Prompt.Issue> = [];
-        if (wantsGithub(bot.setup.wishes)) {
-          const sources = yield* deps.sources(bot.projectId).pipe(Effect.orElseSucceed(() => null));
-          if (sources === null || sources.repo === null) return yield* setup(bot, { step: "connect", problem: PROBLEM[sources?.repoProblem ?? "github"] });
-          if (bot.setup.wishes.some((w) => w.kind === "issue")) {
-            const got = yield* issuesOf(bot);
-            if (got.ok) issues = got.value.slice(0, TRY_ISSUES);
-          }
+        if (bot.setup.wishes.some((w) => w.kind === "issue")) {
+          const got = yield* issuesOf(bot);
+          if (got.ok) issues = got.value.slice(0, TRY_ISSUES);
         }
         yield* setup(bot, { step: "trying", tried: null });
         const title = issues.length === 0 ? "A try" : `A try on ${issues.length === 1 ? "the last issue" : `the last ${issues.length} issues`}`;
@@ -343,14 +348,15 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         ),
     });
 
-    /** Its plan, or one read from the words alone; then what set-up still needs. */
+    /** It answered the owner about its job: a question of its own, or the job settled. */
     const planned = (bot: Store.BotRow, turn: Turn) =>
       Effect.gen(function* () {
-        const plan = turn.plan ?? { role: Prompt.roleFrom(bot.job), personality: Prompt.PERSONALITY_DEFAULT, wishes: Prompt.wishesFrom(bot.job) };
-        const next: Store.BotRow = { ...bot, ...plan, setup: { ...bot.setup, wishes: plan.wishes, step: "name", problem: null } };
-        yield* patch(bot.id, { role: plan.role, personality: plan.personality, setup: next.setup });
-        // Told what to do differently after its try: it has its name and look already.
-        if (bot.name !== "") yield* Effect.forkDetach(one.withPermits(1)(goOn(next)).pipe(Effect.catch((e) => setup(next, { step: "trying", problem: e.message || STOPPED }))));
+        const { said: _answered, ...rest } = bot.setup;
+        // It asked something. What was settled before still stands.
+        if (turn.plan === undefined) return yield* bot.job === "" ? patch(bot.id, { setup: { ...rest, step: "job", problem: null } }) : ready({ ...bot, setup: rest });
+        const { wishes, ...plan } = turn.plan;
+        yield* patch(bot.id, plan);
+        yield* ready({ ...bot, ...plan, setup: { ...rest, wishes, tried: null } });
       });
 
     const workOver = (work: Store.Work, said: string, ok: boolean) =>
@@ -520,7 +526,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         const bot = yield* Store.ofThread(threadId).pipe(withDb);
         if (bot === null) return {};
         const others = yield* mates(bot);
-        if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.SETUP_PROMPT, disallowedTools: NOT_ITS };
+        if (turns.get(threadId)?.kind === "plan") return { systemPromptAppend: Prompt.setupPrompt(bot), disallowedTools: NOT_ITS };
         const guest = known.get(threadId)?.guest;
         const about = Prompt.systemPrompt(bot, yield* Store.memory(bot.id).pipe(withDb), others, yield* Keys.keysOfBot(bot.id).pipe(withDb)) + (bot.cover === null ? "" : `\n\n${Prompt.AWAY_PROMPT}`);
         return { systemPromptAppend: guest == null ? about : `${about}\n\n${Prompt.guestPrompt(guest.name, guest.can ?? "ask")}`, disallowedTools: NOT_ITS };
@@ -635,7 +641,6 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
       ),
       create: (p) =>
         Effect.gen(function* () {
-          const job = yield* said(p.job, BOT_JOB_MAX);
           const project = yield* Projects.get(p.projectId).pipe(withDb);
           if (Option.isNone(project)) return yield* failed("not-found");
           if (isGeneralProject(project.value)) return yield* failed("invalid", "A bot works in a project. Pick one.");
@@ -645,44 +650,40 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             .createThreadInternal({ projectId: p.projectId, agent: p.agent, model: p.model, effort: p.effort, permissionMode: "auto", title: NEW_TITLE, accountId, ownerChat: false })
             .pipe(Effect.mapError(() => failed("invalid", "Its conversation could not be opened.")));
           const count = (yield* Store.list().pipe(withDb)).length;
-          const look = p.look ?? { shape: BOT_SHAPES[count % BOT_SHAPES.length]!, hue: BOT_HUES[count % BOT_HUES.length]! };
-          const id = yield* Store.insert({ projectId: p.projectId, threadId: thread.id, look, job, timezone: p.timezone }, deps.now()).pipe(withDb);
-          const bot = yield* need(id);
-          yield* readJob(bot, job).pipe(Effect.catch((e) => setup(bot, { problem: e.message || STOPPED })));
+          const look = { shape: BOT_SHAPES[count % BOT_SHAPES.length]!, hue: BOT_HUES[count % BOT_HUES.length]! };
+          const id = yield* Store.insert({ projectId: p.projectId, threadId: thread.id, look, timezone: p.timezone }, deps.now()).pipe(withDb);
+          yield* told;
           return yield* whole(id);
         }),
       setWishes: (id, wishes) =>
         change(id, (bot) =>
           Effect.gen(function* () {
-            yield* inStep(bot, "name", "look", "connect", "tried");
-            if (wishes.length === 0) return yield* failed("invalid", "Something has to start it.");
+            yield* inStep(bot, "connect", "tried");
             for (const w of wishes) if (w.kind === "time" && !parseSchedule(w.text).ok) return yield* failed("invalid", "That time could not be read.");
-            yield* setup(bot, { wishes });
+            yield* ready({ ...bot, setup: { ...bot.setup, wishes } });
           }),
         ),
       name: (id, name) =>
         change(id, (bot) => inStep(bot, "name").pipe(Effect.andThen(freeName(bot, name)), Effect.flatMap((n) => patch(id, { name: n, setup: { ...bot.setup, step: "look", problem: null } })))),
       setLook: (id, look, keep) =>
-        change(id, (bot) => patch(id, { look }).pipe(Effect.andThen(keep && bot.setup.step === "look" ? goOn({ ...bot, look }) : Effect.void))),
-      checkGithub: (id) => change(id, (bot) => inStep(bot, "connect").pipe(Effect.andThen(goOn(bot)))),
+        change(id, (bot) => patch(id, { look, ...(keep && bot.setup.step === "look" ? { setup: { ...bot.setup, step: "job" as const, problem: null } } : {}) })),
+      checkGithub: (id) => change(id, (bot) => inStep(bot, "connect").pipe(Effect.andThen(ready(bot)))),
       tell: (id, text) =>
         change(id, (bot) =>
           Effect.gen(function* () {
             // Nothing said: what did not work, once more.
-            if (text.trim() === "") return yield* bot.setup.step === "reading" ? readJob(bot, bot.job) : inStep(bot, "trying").pipe(Effect.andThen(goOn(bot)));
-            yield* inStep(bot, "reading", "name", "trying", "tried");
-            const more = yield* said(text, BOT_JOB_MAX);
-            const job = yield* said(`${bot.job}\n\n${more}`, BOT_JOB_MAX);
-            yield* patch(id, { job });
-            yield* readJob({ ...bot, job }, more).pipe(Effect.tapError(() => patch(id, { job: bot.job })));
+            if (text.trim() === "") return yield* bot.setup.step === "reading" && bot.setup.said !== undefined ? talk(bot, bot.setup.said) : inStep(bot, "trying").pipe(Effect.andThen(tryOut(bot)));
+            yield* inStep(bot, "look", "job", "reading", "connect", "trying", "tried");
+            yield* talk(bot, yield* said(text, BOT_JOB_MAX));
           }),
         ),
+      tryOut: (id) => change(id, (bot) => inStep(bot, "tried").pipe(Effect.andThen(tryOut(bot)))),
       start: (id) =>
         change(id, (bot) =>
           Effect.gen(function* () {
             yield* inStep(bot, "tried");
             const on = { ...bot, on: true };
-            const repo = wantsGithub(bot.setup.wishes) ? yield* deps.sources(bot.projectId).pipe(Effect.map((s) => s.repo), Effect.orElseSucceed(() => null)) : null;
+            const repo = wantsGithub(bot.setup.wishes) ? (yield* repoOf(bot))?.repo ?? null : null;
             const starts = bot.setup.wishes.map((w) => wishStart(w, repo));
             if (starts.includes(null)) return yield* failed("github", PROBLEM.github);
             for (const t of yield* tasks(id)) yield* deps.scheduler.remove(t.id).pipe(Effect.ignore);

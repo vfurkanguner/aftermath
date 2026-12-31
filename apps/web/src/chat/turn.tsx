@@ -65,7 +65,7 @@ import { FromOutside, OutsideHasAnswer } from "@/outside/outside-marks";
 import { MessageEditor } from "./message-edit";
 import { JobEnded } from "./job-ended";
 import { LastTurnPulls } from "@/repos/thread-pulls";
-import { BotAfterTurn, BotPlanTurn } from "@/bots/bot-setup";
+import { BotAfterTurn, BotTalkTurn } from "@/bots/bot-setup";
 import { BotAuthorAvatar, BotAuthorName, isShared } from "@/bots/bot-people";
 import { BotCauseLine, BotShown, KeysUsed, useSetupPlace } from "@/bots/bot-turn";
 import { useBotOf } from "@/bots/bots-store";
@@ -807,8 +807,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   );
   /** What a running turn did, outside its tasks: behind its live line. Filled as the body is drawn. */
   const liveSteps: PartSegment[] = [];
-  const body = bot !== undefined && place.plan ? null : renderBody();
-  const planning = bot !== undefined && place.plan;
+  const planning = bot !== undefined && place.talk;
+  const body = planning ? null : renderBody();
   /** A shared bot's conversation says who wrote each message. */
   const beside = bot !== undefined && isShared(bot);
   return (
@@ -890,7 +890,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             <TurnAgentContext.Provider value={agent}>
               <ArrivalsContext.Provider value={arrived}>{body}</ArrivalsContext.Provider>
             </TurnAgentContext.Provider>
-            {planning ? <BotPlanTurn bot={bot} turn={turn} last={place.last} /> : null}
+            {planning ? <BotTalkTurn bot={bot} turn={turn} said={running ? null : renderSegments(splitTurn(segments).shown)} /> : null}
             {bot === undefined || planning ? null : <BotShown bot={bot} turn={turn} last={place.last} />}
             {running && !onTask && !planning && !(beside && awaitingApproval) ? (
               <TurnRunning

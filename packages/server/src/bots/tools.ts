@@ -1,5 +1,6 @@
 import {
   BOT_ITEMS_MAX,
+  BOT_JOB_MAX,
   BOT_MEMORY_TEXT_MAX,
   BOT_PERSONALITY_MAX,
   BOT_ROLE_MAX,
@@ -26,6 +27,7 @@ import { ITEM_KINDS_TEXT } from "./prompt.js";
 /* A bot's own tools. What they do is the app's; which of them ask first is the owner's (`asks`, kept by the approval gate). */
 
 export interface Plan {
+  readonly job: string;
   readonly role: string;
   readonly personality: string;
   readonly wishes: ReadonlyArray<BotWish>;
@@ -62,22 +64,23 @@ const listOf = (raw: string | undefined): ReadonlyArray<string> => (raw ?? "").s
 
 const planTool = (d: BotToolDeps): TurnTool => ({
   name: BOT_TOOLS.plan,
-  description: "Say how you will do your job. Call it once, when you know.",
+  description: "Settle your job, once you and your owner agree on it. They see it as a card and say yes there. Call it again, whole, when they want something different.",
   params: [
+    { name: "job", description: "The whole job as you agreed on it: what you do, when, what you leave alone. A few plain sentences to yourself, in the owner's language. Later you know only this of your talk.", required: true },
     { name: "role", description: "What you do, in two or three words: “Bug triage”. In the owner's language.", required: true },
     {
       name: "personality",
       description: "How you are in this job: how you talk, what you care about, when you stay silent. Four to eight short lines, in the owner's language. Nothing about what you are allowed to do.",
       required: true,
     },
-    { name: "on_new_issue", description: "true when a new issue starts you.", required: false, values: ["true", "false"] },
+    { name: "on_new_issue", description: "true when a new issue on GitHub starts you. Only when your owner wants that.", required: false, values: ["true", "false"] },
     { name: "on_pull_request", description: "When a pull request starts you, which moment.", required: false, values: [...PULL_REQUEST_WHEN] },
-    { name: "at_time", description: "When a time starts you: “every weekday at 9:00”, “Mondays at 9:00”, “every day at 3:00”. In English.", required: false },
+    { name: "at_time", description: "When a time starts you: “every weekday at 9:00”, “Mondays at 9:00”, “every day at 3:00”. In English. Only when your owner wants that.", required: false },
   ],
   call: (input) =>
     Effect.sync(() => {
-      const [role, personality, time, pull] = [word(input, "role"), word(input, "personality"), word(input, "at_time"), word(input, "on_pull_request")];
-      if (role === undefined || personality === undefined) return refused("role and personality are needed.");
+      const [job, role, personality, time, pull] = [word(input, "job"), word(input, "role"), word(input, "personality"), word(input, "at_time"), word(input, "on_pull_request")];
+      if (job === undefined || role === undefined || personality === undefined) return refused("job, role and personality are needed.");
       const when = PULL_REQUEST_WHEN.find((w) => w === pull);
       const read = time === undefined ? undefined : parseSchedule(time);
       if (read !== undefined && !read.ok) return refused(`at_time could not be read: ${read.error}`);
@@ -86,8 +89,7 @@ const planTool = (d: BotToolDeps): TurnTool => ({
         ...(when === undefined ? [] : [{ kind: "pull-request", when } as const]),
         ...(read?.ok === true ? [{ kind: "time", text: read.words } as const] : []),
       ];
-      if (wishes.length === 0) return refused("Say what starts you: on_new_issue, on_pull_request or at_time.");
-      d.plan({ role: role.slice(0, BOT_ROLE_MAX), personality: personality.slice(0, BOT_PERSONALITY_MAX), wishes });
+      d.plan({ job: job.slice(0, BOT_JOB_MAX), role: role.slice(0, BOT_ROLE_MAX), personality: personality.slice(0, BOT_PERSONALITY_MAX), wishes });
       return ok("Noted. The owner sees it now.");
     }),
 });

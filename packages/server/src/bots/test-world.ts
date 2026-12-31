@@ -29,6 +29,8 @@ interface Sent {
   readonly text: string;
   readonly prompt: string;
   readonly cause: BotCause | null;
+  /** In the session it has. */
+  readonly goesOn: boolean;
 }
 export const row = (number: number) => ({ number, title: `Issue ${number}`, url: `https://github.com/acme/web/issues/${number}`, body: "Blank page.", login: "lena", role: "NONE", at: "2027-01-01T00:00:00Z" });
 
@@ -63,12 +65,12 @@ export const world = Effect.gen(function* () {
   let n = 0;
   const at = ++worlds;
   const insert = (p: any) => Threads.insert({ id: `thread-${at}-${++n}`, projectId: p.projectId, title: p.title, agent: p.agent, model: p.model, permissionMode: p.permissionMode, accountId: "claude-default" }).pipe(withDb);
-  const send = (threadId: string, text: string, prompt: string, cause: BotCause | null) =>
+  const send = (threadId: string, text: string, prompt: string, cause: BotCause | null, goesOn = false) =>
     Effect.suspend(() => {
       if (busy.has(threadId)) return Effect.fail({ _tag: "ThreadBusy" } as never);
       const turnId = `turn-${at}-${++n}`;
       busy.add(threadId);
-      sent.push({ threadId, turnId, text, prompt, cause });
+      sent.push({ threadId, turnId, text, prompt, cause, goesOn });
       return Events.append(threadId, turnId, { type: "user-message", text, attachments: [], ...(cause === null ? {} : { cause }) } as never).pipe(withDb, Effect.as({ turnId }));
     });
   let scheduler!: SchedulerShape;
@@ -116,7 +118,7 @@ export const world = Effect.gen(function* () {
     openWork: (p) => insert(p).pipe(Effect.tap((t) => Effect.sync(() => opened.push({ title: p.title, bot: p.bot, id: t.id })))) as never,
     chat: {
       createThreadInternal: insert,
-      sendBot: (threadId: string, text: string, b: { prompt: string; cause: BotCause | null }) => send(threadId, text, b.prompt, b.cause),
+      sendBot: (threadId: string, text: string, b: { prompt: string; cause: BotCause | null; goesOn?: boolean }) => send(threadId, text, b.prompt, b.cause, b.goesOn),
       sendScheduled: (threadId: string, text: string) => send(threadId, text, text, null),
       renameThread: () => Effect.void,
       workspaceChanged: Effect.void,
@@ -164,27 +166,32 @@ export const world = Effect.gen(function* () {
       const found = server?.tools.find((t) => t.name === tool);
       return found === undefined ? null : yield* found.call(input);
     });
-  const PLAN = { role: "Bug triage", personality: "Calm.", on_new_issue: "true" };
-  const create = (job = "Sort new issues", plan: Record<string, unknown> = PLAN) =>
+  const PLAN = { job: "Sort new issues", role: "Bug triage", personality: "Calm.", on_new_issue: "true" };
+  /** Named, with its look, and asking for its job. */
+  const meet = (name = "Otto") =>
     Effect.gen(function* () {
-      const bot = yield* bots.create({ projectId: project.id, job, agent: "claude", model: "default", timezone: "UTC" });
-      yield* call(bot.threadId, BOT_TOOLS.plan, plan);
+      const bot = yield* bots.create({ projectId: project.id, agent: "claude", model: "default", timezone: "UTC" });
+      yield* bots.name(bot.id, name);
+      return yield* bots.setLook(bot.id, LOOK, true);
+    });
+  /** Told its job, which it settles at once. */
+  const create = (name = "Otto", plan: Record<string, unknown> = PLAN) =>
+    Effect.gen(function* () {
+      const bot = yield* meet(name);
+      yield* bots.tell(bot.id, "Do it");
+      yield* call(bot.threadId, BOT_TOOLS.plan, { ...PLAN, on_new_issue: undefined, ...plan });
       yield* end(bot.threadId, "Got it.");
-      return yield* until(bot.id, (b) => b.setup.step === "name");
+      return yield* until(bot.id, (b) => b.setup.step === "tried" || b.setup.step === "connect");
     });
   /** All the way to work. */
   const ready = (name: string, plan?: Record<string, unknown>) =>
     Effect.gen(function* () {
-      const bot = yield* create("Do it", plan);
-      yield* bots.name(bot.id, name);
-      yield* bots.setLook(bot.id, LOOK, true);
-      yield* end(bot.threadId, "This is what I would do.");
-      yield* until(bot.id, (b) => b.setup.step === "tried");
+      const bot = yield* create(name, plan);
       const on = yield* bots.start(bot.id);
       return on.setup.step === "hello" ? yield* bots.backlog(bot.id, false) : on;
     });
   const look = Effect.sync(() => void (clock.now += 1000)).pipe(Effect.andThen(automations.look));
-  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, create, ready, look };
+  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, call, meet, create, ready, look };
 });
 export type World = Effect.Success<typeof world>;
 export const run = (test: (w: World) => Effect.Effect<void, unknown, Scope.Scope>) => Effect.runPromise(Effect.scoped(world.pipe(Effect.flatMap(test))) as Effect.Effect<void>);

@@ -71,11 +71,10 @@ test("a-bot-shared-with-someone-waits-for-its-owner", async () => {
   const { page } = a;
   await page.getByTestId("sidebar-list-bots").click();
   await page.getByTestId("new-bot-open").click();
-  await page.getByTestId("new-bot-job").fill("Sort new issues. Label them, close the ones we already have, and tell me what matters.");
-  await page.getByTestId("new-bot-job").press("Enter");
-  await expect(page.getByTestId("bot-plan")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("bot-beginning")).toBeVisible({ timeout: UI_MS });
   await say(page, "Otto");
   await page.getByTestId("bot-look-keep").click({ timeout: UI_MS });
+  await page.getByTestId("bot-example").filter({ hasText: "Bug triage" }).click({ timeout: UI_MS });
   await page.getByTestId("bot-start").click({ timeout: 30_000 });
   await page.getByTestId("bot-backlog-leave").click({ timeout: UI_MS });
 

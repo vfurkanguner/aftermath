@@ -71,11 +71,11 @@ test("a-bot-uses-a-key-it-never-sees", async () => {
 
   await page.getByTestId("sidebar-list-bots").click();
   await page.getByTestId("new-bot-open").click();
-  await page.getByTestId("new-bot-job").fill("Every weekday at 9:00, look at payments that came in twice.");
-  await page.getByTestId("new-bot-job").press("Enter");
-  await expect(page.getByTestId("bot-plan")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("bot-beginning")).toBeVisible({ timeout: UI_MS });
   await say("Otto");
   await page.getByTestId("bot-look-keep").click({ timeout: UI_MS });
+  await expect(page.getByTestId("bot-beginning")).toContainText("What should I do for you?", { timeout: UI_MS });
+  await say("Every weekday at 9:00, look at payments that came in twice.");
   await page.getByTestId("bot-start").click({ timeout: UI_MS });
   await expect(page.getByTestId("bot-header-edit")).toBeVisible({ timeout: UI_MS });
 

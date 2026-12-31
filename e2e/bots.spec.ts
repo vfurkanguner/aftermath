@@ -1,7 +1,9 @@
 // Bots, on the real built app: GitHub is a stand-in `gh`, the agent is scripted.
 //
 // How this can fail (written before the test):
-// - the job, the name or the look is asked for but its answer does not go on to the next step;
+// - a new bot does not ask for its name first, or the name or the look does not go on to the next step;
+// - it takes up a job, a start or GitHub that the owner never spoke of, or starts before the yes;
+// - its question gets no answer, because the talk does not go on;
 // - without GitHub the set-up stops with no way on, or a try changes something there;
 // - an issue that comes in starts nothing, shows as the owner's message, or its list is raw text;
 // - what the bot wants to remember is kept without a yes;
@@ -35,6 +37,10 @@ const start = async (state: State) => {
   await setWindowSize(a.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
   return { page: a.page, gh };
 };
+const say = async (page: Page, words: string) => {
+  await page.locator('[data-testid="composer-input"]:visible').fill(words);
+  await page.locator('[data-testid="composer-input"]:visible').press("Enter");
+};
 const line = (page: Page, name: string) => page.getByTestId("bot-row").filter({ hasText: name }).getByTestId("bot-row-line");
 
 test("a-bot-is-made-in-its-conversation-and-works", async () => {
@@ -43,17 +49,13 @@ test("a-bot-is-made-in-its-conversation-and-works", async () => {
   await page.getByTestId("sidebar-list-bots").click();
   await expect(page.getByTestId("sidebar-bots")).toContainText("No bots yet");
   await page.getByTestId("new-bot-open").click();
-  await expect(page.getByTestId("new-bot")).toContainText("Give a bot one job");
-  await expect(page.getByTestId("new-bot-send")).toBeDisabled();
-  await screenshot(page, "bots", "new");
-  await page.getByTestId("new-bot-job").fill("Sort new issues. Label them, close the ones we already have, and tell me what matters.");
-  await page.getByTestId("new-bot-job").press("Enter");
-
-  await expect(page.getByTestId("bot-plan")).toContainText("A new issue comes in", { timeout: UI_MS });
-  await expect(page.getByTestId("bot-plan")).toContainText("Before it changes code");
+  await expect(page.getByTestId("bot-beginning")).toContainText("Hi! I am your new bot. What will you call me?", { timeout: UI_MS });
   await expect(page.getByTestId("bot-header")).toContainText("New bot");
   await expect(line(page, "New bot")).toHaveText("Needs a name");
-  await screenshot(page, "bots", "meet");
+  // Once more: still that one.
+  await page.getByTestId("new-bot-open").click();
+  await expect(page.getByTestId("bot-row")).toHaveCount(1);
+  await screenshot(page, "bots", "new");
   await page.getByTestId("bot-name-custom").click();
   await page.getByTestId("bot-name-own").fill("Otto");
   await screenshot(page, "bots", "custom");
@@ -65,11 +67,32 @@ test("a-bot-is-made-in-its-conversation-and-works", async () => {
   await screenshot(page, "bots", "look");
   await page.getByTestId("bot-look-keep").click();
 
+  // It waits for its job, and has none until they agree on one.
+  await expect(page.getByTestId("bot-beginning")).toContainText("What should I do for you?", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-example")).toHaveCount(4);
+  await expect(line(page, "Otto")).toHaveText("Needs a job");
+  await screenshot(page, "bots", "job");
+  await say(page, "Look after our users");
+  await expect(page.locator('[data-testid="chat-panel"]:visible')).toContainText("What should make me look", { timeout: UI_MS });
+  await expect(line(page, "Otto")).toHaveText("Needs a job", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-plan")).toHaveCount(0);
+  await expect(page.getByTestId("bot-connect")).toHaveCount(0);
+  await expect(page.getByTestId("bot-example")).toHaveCount(0);
+  await screenshot(page, "bots", "asks-back");
+  await say(page, "Sort new issues, please");
+  await expect(page.getByTestId("bot-plan")).toContainText("A new issue comes in", { timeout: UI_MS });
+  await expect(page.getByTestId("bot-plan")).toContainText("Before it changes code");
+  await expect(page.getByTestId("bot-plan")).toContainText("Label them, close repeats, and tell what matters.");
+
   await expect(page.getByTestId("bot-connect")).toBeVisible({ timeout: UI_MS });
   await expect(line(page, "Otto")).toHaveText("Needs GitHub");
   await screenshot(page, "bots", "connect");
   gh.set({ auth: true, issues: OLD });
-  // Signed in meanwhile: it goes on by itself.
+  // Signed in meanwhile: it goes on by itself, up to the owner's yes.
+  await expect(page.getByTestId("bot-start")).toBeVisible({ timeout: 30_000 });
+  await expect(line(page, "Otto")).toHaveText("Waiting for your yes");
+  await screenshot(page, "bots", "right");
+  await page.getByTestId("bot-try").click();
   await expect(page.getByTestId("bot-item")).toHaveCount(3, { timeout: 30_000 });
   await expect(page.getByTestId("bot-start")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("bot-header-edit")).toHaveCount(0);
@@ -83,12 +106,11 @@ test("a-bot-is-made-in-its-conversation-and-works", async () => {
 
   // A second one, which starts at a time.
   await page.getByTestId("new-bot-open").click();
-  await page.getByTestId("new-bot-job").fill("Every Friday at 16:00, write what changed.");
-  await page.getByTestId("new-bot-send").click();
-  await expect(page.getByTestId("bot-plan").last()).toContainText("Fridays at 16:00", { timeout: UI_MS });
-  await page.locator('[data-testid="composer-input"]:visible').fill("Sherlock");
-  await page.locator('[data-testid="composer-input"]:visible').press("Enter");
+  await expect(page.locator('[data-testid="bot-beginning"][data-step="name"]:visible')).toBeVisible({ timeout: UI_MS });
+  await say(page, "Sherlock");
   await page.getByTestId("bot-look-keep").click({ timeout: UI_MS });
+  await page.getByTestId("bot-example").filter({ hasText: "Release notes" }).click({ timeout: UI_MS });
+  await expect(page.locator('[data-testid="bot-plan"]:visible')).toContainText("Fridays at 16:00", { timeout: UI_MS });
   await page.getByTestId("bot-start").click({ timeout: UI_MS });
   await expect(line(page, "Sherlock")).not.toHaveText("Waiting for your yes", { timeout: UI_MS });
 

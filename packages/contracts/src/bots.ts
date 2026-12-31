@@ -62,8 +62,12 @@ export const BotWish = Schema.Union([
 ]);
 export type BotWish = typeof BotWish.Type;
 
-/** `reading`: works out the job; then name, look, GitHub, a try, and the first question once it is on. */
-export const BOT_STEPS = ["reading", "name", "look", "connect", "trying", "tried", "hello", "done"] as const;
+/**
+ * It asks for its name and its look, then talks its job over (`job`: the owner's words are next, `reading`: its own).
+ * `connect`: the plan needs GitHub. `tried`: the plan waits for the owner's yes, tried out before or not.
+ * `hello`: the first question once it is on.
+ */
+export const BOT_STEPS = ["name", "look", "job", "reading", "connect", "trying", "tried", "hello", "done"] as const;
 export type BotStep = (typeof BOT_STEPS)[number];
 
 export const BOT_ITEM_KINDS = ["bug", "idea", "repeat", "question", "change", "ok", "problem", "other"] as const;
@@ -90,6 +94,8 @@ export const BotSetup = Schema.Struct({
   backlog: NonNegativeInt,
   /** Why the last step did not work, in words. */
   problem: Schema.NullOr(Schema.String),
+  /** The owner's words it answers now, or could not: for another go. */
+  said: Schema.optionalKey(Schema.String),
 });
 export type BotSetup = typeof BotSetup.Type;
 
@@ -288,17 +294,15 @@ const failed = { error: BotFailed } as const;
 export const BotRpcs = RpcGroup.make(
   /** The caller's bots: every one for the owner, the shared ones for someone else; again on every change. */
   Rpc.make("WatchBots", { payload: {}, success: Schema.Array(Bot), error: BotFailed, stream: true }),
-  /** A new bot from its job in the owner's words: it opens its conversation and works out the rest there. */
+  /** A new bot: its conversation opens, and there it asks for its name and what it is to do. */
   Rpc.make("CreateBot", {
     payload: {
       projectId: Schema.String,
-      job: Schema.String,
       agent: AgentId,
       model: Schema.String,
       effort: Schema.optionalKey(EffortLevel),
       accountId: Schema.optionalKey(Schema.String),
       timezone: Schema.String,
-      look: Schema.optionalKey(BotLook),
     },
     success: Bot,
     ...failed,
@@ -310,8 +314,10 @@ export const BotRpcs = RpcGroup.make(
   Rpc.make("SetBotLook", { payload: { ...one, look: BotLook, keep: Schema.Boolean }, success: Bot, ...failed }),
   /** GitHub is looked for again; when it is there, the try begins. */
   Rpc.make("CheckBotGithub", { payload: one, success: Bot, ...failed }),
-  /** During set-up: the owner says what should be different; it is worked out and tried again. */
+  /** During set-up: the owner's words about the job, answered in the conversation. Empty: what did not work, once more. */
   Rpc.make("TellBot", { payload: { ...one, text: Schema.String }, success: Bot, ...failed }),
+  /** It shows what it would do, and changes nothing. */
+  Rpc.make("TryBot", { payload: one, success: Bot, ...failed }),
   Rpc.make("StartBot", { payload: one, success: Bot, ...failed }),
   /** What was there before it started: sorted too, or left. */
   Rpc.make("AnswerBotBacklog", { payload: { ...one, sort: Schema.Boolean }, success: Bot, ...failed }),

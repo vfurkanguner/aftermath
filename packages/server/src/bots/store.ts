@@ -13,7 +13,7 @@ const LOG_MAX = 200;
 const DAY_MS = 86_400_000;
 export const USAGE_DAYS = 31;
 
-export const NEW_SETUP: BotSetup = { step: "reading", wishes: [], tried: null, backlog: 0, problem: null };
+export const NEW_SETUP: BotSetup = { step: "name", wishes: [], tried: null, backlog: 0, problem: null };
 const setupOf = Schema.decodeUnknownOption(BotSetup);
 const asksOf = Schema.decodeUnknownOption(BotAsks);
 const json = (raw: string): unknown => {
@@ -83,12 +83,12 @@ export const list = () => rows("", []);
 export const get = (id: string) => rows("WHERE id = ?", [id]).pipe(Effect.map((r) => r[0] ?? null));
 export const ofThread = (threadId: string) => rows("WHERE thread_id = ?", [threadId]).pipe(Effect.map((r) => r[0] ?? null));
 
-export const insert = (b: { readonly projectId: string; readonly threadId: string; readonly look: BotLook; readonly job: string; readonly timezone: string }, nowMs: number) =>
+export const insert = (b: { readonly projectId: string; readonly threadId: string; readonly look: BotLook; readonly job?: string; readonly timezone: string }, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const id = randomUUID();
     yield* sql`INSERT INTO bots (id, project_id, thread_id, shape, hue, job, asks, setup, timezone, created_at)
-      VALUES (${id}, ${b.projectId}, ${b.threadId}, ${b.look.shape}, ${b.look.hue}, ${b.job}, ${JSON.stringify(BOT_ASKS_DEFAULT)}, ${JSON.stringify(NEW_SETUP)}, ${b.timezone}, ${nowMs})`;
+      VALUES (${id}, ${b.projectId}, ${b.threadId}, ${b.look.shape}, ${b.look.hue}, ${b.job ?? ""}, ${JSON.stringify(BOT_ASKS_DEFAULT)}, ${JSON.stringify(NEW_SETUP)}, ${b.timezone}, ${nowMs})`;
     return id;
   }).pipe(Effect.orDie);
 

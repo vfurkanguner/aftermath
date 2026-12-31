@@ -1,12 +1,9 @@
 import {
   BOT_ITEM_KINDS,
   BOT_MEMORY_MAX,
-  BOT_ROLE_MAX,
   BOT_TOOLS,
   type BotCan,
   type BotMemory,
-  type BotWish,
-  parseSchedule,
 } from "@aftermath/contracts";
 import type { RunArrival } from "../automations/arrivals.js";
 import type { BotRow, LogLine } from "./store.js";
@@ -18,11 +15,20 @@ import type { BotRow, LogLine } from "./store.js";
 
 const T = BOT_TOOLS;
 
-export const SETUP_PROMPT = [
-  "You are being set up as a bot in Aftermath: one bot, one job, one conversation with its owner. The owner's message is the job, in their words.",
-  "Work out how you will do it. Look at the project only as far as you need, for a few seconds. Do not start the job, and ask nothing.",
-  `Then call ${T.plan} exactly once, and end with one short sentence in the owner's language, such as "Got it. This is how I will work."`,
-].join("\n");
+/** While its owner tells it what to do. */
+export const setupPrompt = (bot: Pick<BotRow, "name" | "job">): string =>
+  [
+    `You are ${bot.name}, a new bot in Aftermath: one bot, one job, one conversation with your owner. You have no job yet. Find out from your owner what they want of you, by talking with them.`,
+    "",
+    "- Write as in a chat: one to three short, warm, plain sentences in the owner's language. No headings.",
+    "- Ask one question at a time, the one that matters most, and name two or three likely answers.",
+    "- Before you settle it you know what you do, what starts you, and what they want to see from you. Never fill one of these in yourself. “Answer messages” does not say which messages or where they come from: ask.",
+    "- What can start you: your owner writing to you here, always. A new issue on GitHub, a pull request, or a time. A Slack channel or a call from another app too: your owner adds that in Edit, under Starts, once you are on. Do not lean towards GitHub: most jobs have nothing to do with it.",
+    "- What you can do: read this project, look things up, work with its GitHub issues, have code changed or tests run in a thread of its own, and use other services with a key your owner gives you. When they want something you cannot do, say so.",
+    "- Do not start the job. Look at the project only when that makes your question better, and only for a few seconds.",
+    `- As soon as it is clear, also when the first message says it all, call ${T.plan} and end with one short sentence. Aftermath shows the job as a card with the way to start: do not repeat it, and do not ask whether to start.`,
+    ...(bot.job === "" ? [] : ["", "## What you settled before", bot.job, "", `When your owner wants it different, call ${T.plan} again with all of it.`]),
+  ].join("\n");
 
 const RULES = [
   `This conversation is read by your owner. Write short and plain, in their language, and say only what matters. When there is nothing to tell, say so in a few words.`,
@@ -158,28 +164,6 @@ export const workPrompt = (task: string): string =>
 
 export const ITEM_KINDS_TEXT = BOT_ITEM_KINDS.join(", ");
 
-// ── A plan from the words alone, for an agent that made none ──────────────────────────────
-
-const hasAny = (text: string, words: ReadonlyArray<string>): boolean => words.some((w) => text.includes(w));
-export const wishesFrom = (job: string): ReadonlyArray<BotWish> => {
-  const text = job.toLocaleLowerCase("en");
-  const wishes: BotWish[] = [];
-  if (hasAny(text, ["issue", "bug report", "triage", "hata kayd"])) wishes.push({ kind: "issue" });
-  if (hasAny(text, ["check fails", "checks fail", "ci fail", "red build"])) wishes.push({ kind: "pull-request", when: "check-fails" });
-  else if (hasAny(text, ["pull request", "new pr"])) wishes.push({ kind: "pull-request", when: "opened" });
-  for (const part of [...job.split(/[.,;\n]/), ...(/night|gece/i.test(text) ? ["every day at 3:00"] : [])]) {
-    const when = /\b(every|each|daily|weekly|monthly|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|her)\b.*$/i.exec(part)?.[0];
-    const read = parseSchedule(when ?? part);
-    if (read.ok && !wishes.some((w) => w.kind === "time")) wishes.push({ kind: "time", text: read.words });
-  }
-  return wishes.length > 0 ? wishes : [{ kind: "time", text: "Every day at 09:00" }];
-};
-export const PERSONALITY_DEFAULT = ["Calm and to the point.", "Says what matters first, and leaves out the rest.", "Says when it is not sure.", "Stays silent when there is nothing to tell."].join("\n");
-export const roleFrom = (job: string): string => {
-  const first = job.split(/[.\n]/)[0]!.replace(/\s+/g, " ").trim();
-  const words = first.split(" ").slice(0, 3).join(" ").replace(/[,:;]$/, "");
-  return words.slice(0, BOT_ROLE_MAX);
-};
 /** The first sentence of what it said, for a bot that did not say it shorter. */
 export const lineFrom = (said: string): string => {
   const flat = said.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();

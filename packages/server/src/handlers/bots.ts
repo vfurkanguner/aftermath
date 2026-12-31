@@ -46,6 +46,7 @@ export const botHandlersLayer = BotRpcs.toLayer(
       SetBotLook: ({ botId, look, keep }) => bots.setLook(botId, look, keep).pipe(boundary("SetBotLook")),
       CheckBotGithub: ({ botId }) => bots.checkGithub(botId).pipe(boundary("CheckBotGithub")),
       TellBot: ({ botId, text }) => bots.tell(botId, text).pipe(boundary("TellBot")),
+      TryBot: ({ botId }) => bots.tryOut(botId).pipe(boundary("TryBot")),
       StartBot: ({ botId }) => bots.start(botId).pipe(boundary("StartBot")),
       AnswerBotBacklog: ({ botId, sort }) => bots.backlog(botId, sort).pipe(boundary("AnswerBotBacklog")),
       StartBotWork: ({ botId, number }) => bots.startWork(botId, number).pipe(boundary("StartBotWork")),

@@ -1137,11 +1137,11 @@ export interface ChatServiceShape {
     threadId: string,
     text: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
-  /** Internal: a bot's own start (`cause` null: the owner's words that set it up): `text` is what the thread shows, `bot.prompt` what the agent reads, in a new session. */
+  /** Internal: a bot's own start (`cause` null: the owner's words that set it up): `text` is what the thread shows, `bot.prompt` what the agent reads, in a new session (`goesOn`: in the one it has, as a talk goes on). */
   readonly sendBot: (
     threadId: string,
     text: string,
-    bot: { readonly prompt: string; readonly cause: BotCause | null },
+    bot: { readonly prompt: string; readonly cause: BotCause | null; readonly goesOn?: boolean },
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /** The paired account whose message the running turn answers; undefined: none runs, or this Mac started it. */
   readonly askerOf: (threadId: string) => string | undefined;
@@ -2698,7 +2698,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       /** An outside agent's message (`sendOutside`), or its session's own later work. */
       outside = false,
       /** A bot's own start (`sendBot`): what the agent is told, in a session of its own, and what set it off. */
-      bot?: { readonly prompt: string; readonly cause: BotCause | null },
+      bot?: { readonly prompt: string; readonly cause: BotCause | null; readonly goesOn?: boolean },
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -2782,7 +2782,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             background.closeThread(threadId, registry.get(thread.agent));
             yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
           }
-          if (bot !== undefined) {
+          if (bot !== undefined && bot.goesOn !== true) {
             commandsRegistry.forget(threadId);
             background.closeThread(threadId, registry.get(thread.agent));
             yield* Threads.clearSessionId(threadId).pipe(withDb);
@@ -2797,7 +2797,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if (handoff !== null) handoffTurns.add(turn.turnId);
           // What the owner's keys answered is not for someone else to ask the bot about.
           const afresh =
-            bot !== undefined ||
+            (bot !== undefined && bot.goesOn !== true) ||
             (turn.caller === "remote-non-owner" && thread.agentSessionId !== null && (yield* callsOfTool(threadId, botTool(BOT_TOOLS.useKey), thread.agentSessionId).pipe(withDb)).length > 0);
           // One transaction: a user message never exists without its turn. An unprompted turn has
           // none: a notice says why the agent speaks. An internal harness turn (job report) has no
