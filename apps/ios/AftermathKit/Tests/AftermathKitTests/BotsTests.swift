@@ -111,6 +111,7 @@ final class BotsTests: XCTestCase {
         XCTAssertEqual(sent(.wishes([BotWish("issue"), BotWish("time", "Every Monday at 9:00")])), #"SetBotWishes {"botId":"b","wishes":[{"kind":"issue"},{"kind":"time","text":"Every Monday at 9:00"}]}"#)
         XCTAssertEqual(sent(.look(BotLook(shape: "arcs", hue: 52), keep: true)), #"SetBotLook {"botId":"b","keep":true,"look":{"hue":52,"shape":"arcs"}}"#)
         XCTAssertEqual(sent(.addTime("Every day")), #"AddBotStart {"botId":"b","start":{"text":"Every day"},"timezone":"Europe/Istanbul"}"#)
+        XCTAssertEqual(sent(.delete), #"DeleteBot {"botId":"b"}"#)
         XCTAssertEqual(sent(.person("1", can: nil)), #"SetBotPerson {"accountId":"1","botId":"b","can":null}"#)
     }
 

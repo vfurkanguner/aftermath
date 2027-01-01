@@ -71,12 +71,13 @@ private fun Hint(text: String) = Text(text, Modifier.padding(horizontal = 16.dp,
 
 /** What its owner changes of a bot. Each change is kept at once. */
 @Composable
-fun BotEdit(model: AppModel, computer: Computer, bot: Bot, onClose: () -> Unit) {
+fun BotEdit(model: AppModel, computer: Computer, bot: Bot, onGone: () -> Unit, onClose: () -> Unit) {
     val c = colors
     val calls = remember(computer, bot.id) { BotCalls(computer.connection, bot.id) }
     val (busy, ask) = rememberAsk(model, bot.id)
     var page by rememberSaveable { mutableStateOf(Page.MAIN) }
     var writing by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     var usage by remember { mutableStateOf<BotUsage?>(null) }
     LaunchedEffect(bot.id, bot.lastAt) { quietly { usage = calls.usage() } }
     val back = { if (page == Page.MAIN) onClose() else page = Page.MAIN }
@@ -88,7 +89,14 @@ fun BotEdit(model: AppModel, computer: Computer, bot: Bot, onClose: () -> Unit) 
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), Arrangement.spacedBy(16.dp)) {
             when (page) {
-                Page.MAIN -> {
+                // Its name, look and job are still talked over: here it can only go.
+                Page.MAIN -> if (!bot.isSetUp) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+                        BotAvatar(bot.look, 96.dp, bot.grey)
+                        Text(bot.title, style = Type.head.copy(fontWeight = FontWeight.Bold), color = c.text)
+                    }
+                    Rows({ CardRow("Delete", icon = Icons.Trash, danger = true, onClick = { deleting = true }) })
+                } else {
                     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClickLabel = "Change its look") { page = Page.LOOK }.semantics { contentDescription = "Its look" }) { BotAvatar(bot.look, 96.dp, bot.grey) }
                         Text(bot.name, Modifier.padding(top = 8.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Change its name") { writing = "name" }.padding(horizontal = 16.dp, vertical = 8.dp), style = Type.head.copy(fontWeight = FontWeight.Bold), color = c.text)
@@ -108,6 +116,7 @@ fun BotEdit(model: AppModel, computer: Computer, bot: Bot, onClose: () -> Unit) 
                             Toggle(bot.on, "On", !busy) { on -> ask { calls.on(on) } }
                         }
                     })
+                    Rows({ CardRow("Delete", icon = Icons.Trash, danger = true, onClick = { deleting = true }) })
                 }
                 Page.LOOK -> Look(model, bot, calls)
                 Page.PEOPLE -> People(model, bot, calls)
@@ -118,6 +127,17 @@ fun BotEdit(model: AppModel, computer: Computer, bot: Bot, onClose: () -> Unit) 
                 Page.USAGE -> usage?.let { Usage(bot, it) }
             }
         }
+    }
+    if (deleting) Sheet({ deleting = false }) {
+        Text(if (bot.name.isEmpty()) "Delete this new bot?" else "Delete ${bot.name}?", Modifier.padding(horizontal = 8.dp), style = Type.head.copy(fontWeight = FontWeight.Bold), color = c.text)
+        Text(if (bot.isSetUp) "Its conversation and what it remembers go too." else "Its conversation goes too.", Modifier.padding(horizontal = 8.dp, vertical = 8.dp), style = Type.label, color = c.text3)
+        BigButton("Delete it", Modifier.fillMaxWidth().padding(top = 12.dp), Kind.DANGER, !busy) {
+            ask {
+                calls.delete()
+                onGone()
+            }
+        }
+        BigButton("Cancel", Modifier.fillMaxWidth().padding(top = 8.dp), Kind.PLAIN, !busy) { deleting = false }
     }
     writing?.let { what ->
         var text by rememberSaveable { mutableStateOf(if (what == "name") bot.name else bot.job) }

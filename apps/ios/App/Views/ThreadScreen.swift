@@ -136,7 +136,7 @@ struct ThreadScreen: View {
             ThreadScreen(host: host, threadId: o.threadId).hidesTabBar()
         }
         .navigationDestination(isPresented: $editing) {
-            if let bot { BotEditView(host: host, botId: bot.id).hidesTabBar() }
+            if let bot { BotEditView(host: host, botId: bot.id) { dismiss() }.hidesTabBar() }
         }
         .sheet(item: Binding(get: { model.bot.sheet }, set: { model.bot.sheet = $0 })) { which in
             FittedSheet {
@@ -209,7 +209,7 @@ struct ThreadScreen: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("thread-title")
-            if bot.owner == nil, bot.isSetUp {
+            if bot.owner == nil {
                 CircleButton(.more, label: "Edit \(bot.title)") { editing = true }
                     .accessibilityIdentifier("bot-edit")
             } else {

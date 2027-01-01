@@ -31,6 +31,14 @@ export const useHasBots = (): boolean => {
   return useBots().length > 0 || owner;
 };
 
+/** The conversation whose bot was asked to be edited from elsewhere, until that conversation opens the panel. */
+let toEdit: string | null = null;
+export const askToEdit = (threadId: string | null): void => {
+  toEdit = threadId;
+  for (const l of listeners) l();
+};
+export const useAskedToEdit = (threadId: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => toEdit !== null && toEdit === threadId);
+
 const SAID: Readonly<Record<BotFailed["reason"], string>> = {
   db: "It could not be saved. Try again.",
   "not-found": "This bot is not there any more.",

@@ -20,7 +20,7 @@ import { NeedsKey } from "@/bots/bot-key-asks";
 import { BotRemember } from "@/bots/bot-remember";
 import { BotBeginning, botComposer } from "@/bots/bot-setup";
 import { isSetUp } from "@/bots/bot-words";
-import { useBotOf } from "@/bots/bots-store";
+import { askToEdit, useAskedToEdit, useBotOf } from "@/bots/bots-store";
 import { NewBot } from "@/bots/new-bot";
 import { setDraftProject } from "@/dock/dock-store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
@@ -113,6 +113,12 @@ export function ChatArea({
   const cancelStart = useCancelStart(thread);
   const bot = useBotOf(threadId);
   const [editing, setEditing] = useState(false);
+  const askedToEdit = useAskedToEdit(threadId);
+  useEffect(() => {
+    if (!askedToEdit) return;
+    setEditing(true);
+    askToEdit(null);
+  }, [askedToEdit]);
   const edits = editing && bot !== undefined && bot.owner === undefined && isSetUp(bot);
 
   /** Esc stops the running turn (or a start still on its way), unless something in the panel (a menu, a field's own Esc) took the key. */

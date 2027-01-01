@@ -371,6 +371,7 @@ class BotCalls(private val host: HostConnection, private val botId: String) {
     suspend fun job(job: String) = ask("UpdateBot") { put("job", job.trim()) }
     suspend fun asks(asks: BotAsks) = ask("UpdateBot") { put("asks", asks.toJson()) }
     suspend fun on(on: Boolean) = ask("UpdateBot") { put("on", on) }
+    suspend fun delete() = ask("DeleteBot")
     suspend fun github(on: Boolean) = ask("UpdateBot") { put("github", on) }
     suspend fun addTime(text: String) = ask("AddBotStart") { put("timezone", zone()); putJsonObject("start") { put("text", text.trim()) } }
     suspend fun removeStart(id: String) = ask("RemoveBotStart") { put("startId", id) }

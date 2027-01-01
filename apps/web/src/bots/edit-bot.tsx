@@ -2,7 +2,6 @@ import { BOT_JOB_MAX, BOT_MEMORY_TEXT_MAX, BOT_NAME_MAX, BOT_PERSONALITY_MAX, ty
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type EventDraft, draftOf, eventOf } from "@/automations/event-draft";
 import { EventPicker, SavedWebhook, useEventSources } from "@/automations/event-picker";
-import { ConfirmDialog } from "@/board/confirm-dialog";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -14,7 +13,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { useProject } from "@/data/store";
-import { closeThreadPanels } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { formatTokens } from "@/usage/format";
@@ -24,6 +22,7 @@ import { MacOff } from "./bot-mac-off";
 import { shadeOfUse } from "./bot-figures";
 import { CanUse } from "./bot-can-use";
 import { LookPicker } from "./bot-look";
+import { DeleteBot } from "./delete-bot";
 import { startsWords, usesWords } from "./bot-words";
 import { askBot, changeBot, timezone } from "./bots-store";
 import { type StartKind, StartMark } from "./start-mark";
@@ -391,18 +390,9 @@ function Usage({ bot, days }: { readonly bot: Bot; readonly days: ReadonlyArray<
 export function EditBot({ bot, onClose }: { readonly bot: Bot; readonly onClose: () => void }) {
   const [page, setPage] = useState<Page>("edit");
   const [deleting, setDeleting] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const days = useUsage(bot.id, bot.lastAt);
   const runs = days === null ? null : calendarOf(days).runs;
-  const remove = async (): Promise<void> => {
-    setBusy(true);
-    const r = await askBot((c) => c.DeleteBot({ botId: bot.id }));
-    setBusy(false);
-    setDeleting(false);
-    if (r.ok) closeThreadPanels(bot.threadId);
-    else setError(r.why);
-  };
   const body: Readonly<Record<Page, () => ReactNode>> = {
     edit: () => <Main bot={bot} runs={runs} go={setPage} />,
     look: () => <Look bot={bot} />,
@@ -453,7 +443,7 @@ export function EditBot({ bot, onClose }: { readonly bot: Bot; readonly onClose:
           </div>
         </footer>
       )}
-      <ConfirmDialog open={deleting} testId="bot-delete" title={`Delete ${bot.name}?`} description="Its conversation and what it remembers go too." confirmLabel="Delete" danger busy={busy} onConfirm={() => void remove()} onCancel={() => setDeleting(false)} />
+      <DeleteBot bot={bot} open={deleting} onClose={() => setDeleting(false)} />
     </aside>
   );
 }

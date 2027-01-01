@@ -81,6 +81,8 @@ test("android-makes-and-runs-a-bot", async () => {
   ]);
   gh.set({ auth: true, issues: [[491, "Paid twice for one order"], ...OLD] });
   expect(await ended).toBe(0);
-  const [bot] = await bots();
+  const [bot, ...others] = await bots();
+  // The second one was deleted from the phone.
+  expect(others).toEqual([]);
   expect(bot).toMatchObject({ on: false, asks: { code: false }, memory: [{ proposed: false }] });
 });

@@ -1,5 +1,6 @@
 import type { Bot } from "@aftermath/contracts";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Icon } from "@/components/ui/icon";
 import { useThreadMeta } from "@/data/store";
 import { openNewBot, openThread } from "@/dock/dock-store";
@@ -9,16 +10,19 @@ import { HEAD_BUTTON, ListSwitch } from "@/shell/list-switch";
 import { shortAgo } from "@/shell/sidebar-details";
 import { ROW_FOCUS } from "@/shell/sidebar-rows";
 import { BotAvatar, BotWorking, NeedsStar } from "./bot-avatar";
-import { botLine, botName, isGrey } from "./bot-words";
+import { botLine, botName, isGrey, isSetUp } from "./bot-words";
+import { DeleteBot } from "./delete-bot";
 import { useIsHostOwner } from "@/remote/remote-config";
-import { useBots } from "./bots-store";
+import { askToEdit, useBots } from "./bots-store";
 
 /* The sidebar's other list: the bots, each with what it did last. */
 
 function BotRow({ bot, active, now }: { readonly bot: Bot; readonly active: boolean; readonly now: number }) {
   const line = botLine(bot, useThreadMeta(bot.threadId));
   const grey = isGrey(bot);
-  return (
+  const [deleting, setDeleting] = useState(false);
+  const open = (): void => openThread(bot.threadId, bot.projectId);
+  const row = (
     <button
       type="button"
       data-testid="bot-row"
@@ -26,7 +30,7 @@ function BotRow({ bot, active, now }: { readonly bot: Bot; readonly active: bool
       data-bot-id={bot.id}
       data-state={line.state}
       aria-current={active ? "true" : undefined}
-      onClick={() => openThread(bot.threadId, bot.projectId)}
+      onClick={open}
       className={cn("flex h-13 w-full items-center gap-3 rounded-lg px-2.5 text-left hover:bg-s3-fill", active && "bg-s3-fill-2 hover:bg-s3-fill-2", ROW_FOCUS)}
     >
       <BotAvatar look={bot.look} grey={grey} className="size-8.5" />
@@ -38,6 +42,34 @@ function BotRow({ bot, active, now }: { readonly bot: Bot; readonly active: bool
       </span>
       {line.state === "needs-you" ? <NeedsStar /> : line.state === "working" && !grey ? <BotWorking look={bot.look} /> : <span className="self-start pt-2 text-ui-xs text-s3-muted tabular-nums">{shortAgo(new Date(bot.lastAt).toISOString(), now)}</span>}
     </button>
+  );
+  // Only its owner changes it.
+  if (bot.owner !== undefined) return row;
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+        <ContextMenuContent>
+          {isSetUp(bot) ? (
+            <ContextMenuItem
+              data-testid="bot-menu-edit"
+              onSelect={() => {
+                askToEdit(bot.threadId);
+                open();
+              }}
+            >
+              <Icon name="tweaks" />
+              Edit
+            </ContextMenuItem>
+          ) : null}
+          <ContextMenuItem data-testid="bot-menu-delete" variant="destructive" onSelect={() => setDeleting(true)}>
+            <Icon name="delete" />
+            Delete
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      <DeleteBot bot={bot} open={deleting} onClose={() => setDeleting(false)} />
+    </>
   );
 }
 

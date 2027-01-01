@@ -132,7 +132,7 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
     var editing by rememberSaveable(id) { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     var sent by remember(id) { mutableIntStateOf(0) }
-    if (editing && bot != null && bot.owner == null) return BotEdit(model, computer, bot) { editing = false }
+    if (editing && bot != null && bot.owner == null) return BotEdit(model, computer, bot, onGone = onBack) { editing = false }
     LaunchedEffect(computer, id) {
         try {
             computer.thread(id).collect { view = it }
@@ -161,7 +161,7 @@ fun ThreadScreen(model: AppModel, computer: Computer, id: String, onBack: () -> 
                 if (node != null) Text(listOfNotNull(node.project.label, node.thread.branch).joinToString(" · "), style = Type.small, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (bot == null) RoundButton(Icons.DotsThree, "More", enabled = node != null) { menu = true }
-            else if (bot.owner == null && bot.isSetUp) RoundButton(Icons.DotsThree, "Edit ${bot.title}") { editing = true }
+            else if (bot.owner == null) RoundButton(Icons.DotsThree, "Edit ${bot.title}") { editing = true }
             // The name stays in the middle.
             else Box(Modifier.size(48.dp))
         }

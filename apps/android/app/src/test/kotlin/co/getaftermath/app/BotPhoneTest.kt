@@ -132,6 +132,21 @@ class BotPhoneTest : OnPhone() {
         see("No threads yet")
         assertTrue(rule.onAllNodes(hasText("Otto", substring = true) or hasText("Sort new issues", substring = true)).fetchSemanticsNodes().isEmpty())
         shot("bots-threads")
+
+        // One that is not finished goes too, and only after a second word.
+        press("Bots")
+        button("New bot").performClick()
+        see("What will you call me?", 30_000)
+        button("Edit New bot").performClick()
+        press("Delete")
+        see("Delete this new bot?")
+        shot("bot-delete")
+        press("Cancel")
+        gone("Delete this new bot?")
+        press("Delete")
+        press("Delete it")
+        gone("Needs a name")
+        see("Otto")
     }
 }
 

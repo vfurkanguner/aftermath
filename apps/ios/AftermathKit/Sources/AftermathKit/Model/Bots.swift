@@ -552,6 +552,7 @@ public enum BotCall: Equatable, Sendable {
     case job(String)
     case asks(BotAsks)
     case on(Bool)
+    case delete
     case github(Bool)
     case addTime(String)
     case removeStart(String)
@@ -583,6 +584,7 @@ public enum BotCall: Equatable, Sendable {
         case let .job(job): return ask("UpdateBot", ["job": text(job)])
         case let .asks(asks): return ask("UpdateBot", ["asks": asks.json])
         case let .on(on): return ask("UpdateBot", ["on": .bool(on)])
+        case .delete: return ask("DeleteBot")
         case let .github(on): return ask("UpdateBot", ["github": .bool(on)])
         case let .addTime(words): return ask("AddBotStart", ["timezone": .string(timezone), "start": .object(["text": text(words)])])
         case let .removeStart(id): return ask("RemoveBotStart", ["startId": .string(id)])

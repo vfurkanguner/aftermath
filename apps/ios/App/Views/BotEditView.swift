@@ -6,6 +6,8 @@ import SwiftUI
 struct BotEditView: View {
     let host: HostModel
     let botId: String
+    /// It was deleted: its conversation closes too.
+    let onGone: () -> Void
     @State private var asker = BotAsker()
     @State private var page = Page.main
     @State private var writing: Writing?
@@ -14,6 +16,7 @@ struct BotEditView: View {
     @State private var people: [BotPerson]?
     @State private var keys: [BotKey]?
     @State private var toast: String?
+    @State private var deleting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -66,7 +69,9 @@ struct BotEditView: View {
 
     @ViewBuilder private func content(_ bot: Bot) -> some View {
         switch page {
-        case .main: main(bot)
+        case .main:
+            if bot.isSetUp { main(bot) } else { unfinished(bot) }
+            delete(bot)
         case .look:
             VStack(spacing: Theme.Space.s8) {
                 BotAvatar(look: bot.look, side: Theme.Size.botLook)
@@ -140,6 +145,37 @@ struct BotEditView: View {
             .accessibilityIdentifier("bot-on")
         }
         .disabled(asker.busy)
+    }
+
+    /// Its name, look and job are still talked over: here it can only go.
+    private func unfinished(_ bot: Bot) -> some View {
+        VStack(spacing: Theme.Space.s3) {
+            BotAvatar(look: bot.look, side: Theme.Size.botEdit, grey: bot.grey)
+            Text(bot.title).font(Theme.Typeface.display).foregroundStyle(Theme.text)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Theme.Space.s2)
+    }
+
+    private func delete(_ bot: Bot) -> some View {
+        RowGroup {
+            Button { deleting = true } label: {
+                Text("Delete")
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.status(.danger).fg)
+                    .frame(maxWidth: .infinity, minHeight: Theme.Layout.rowMin, alignment: .leading)
+                    .padding(.horizontal, Theme.Layout.rowHorizontal)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("bot-delete")
+        }
+        .disabled(asker.busy)
+        .confirmationDialog(bot.name.isEmpty ? "Delete this new bot?" : "Delete \(bot.name)?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { asker.ask(bot, .delete, on: host) { onGone() } }
+        } message: {
+            Text(bot.isSetUp ? "Its conversation and what it remembers go too." : "Its conversation goes too.")
+        }
     }
 
     private func write(_ what: Writing, _ bot: Bot) -> some View {

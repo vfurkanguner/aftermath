@@ -254,6 +254,23 @@ test("a-bot-only-talks-until-the-yes", async () => {
   await page.getByTestId("bot-start").click();
   await page.getByTestId("bot-backlog-leave").click({ timeout: UI_MS });
 
+  // From the list: an unfinished one can only go, a working one opens its panel too.
+  await page.getByTestId("new-bot-open").click();
+  const fresh = page.getByTestId("bot-row").filter({ hasText: "New bot" });
+  await fresh.click({ button: "right", timeout: UI_MS });
+  await expect(page.getByTestId("bot-menu-edit")).toHaveCount(0);
+  await screenshot(page, "bots", "menu");
+  await page.getByTestId("bot-menu-delete").click();
+  await expect(page.getByText("Delete this new bot?")).toBeVisible();
+  await page.getByTestId("bot-delete-confirm").click();
+  await expect(fresh).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.locator('[data-testid="bot-beginning"][data-step="name"]:visible')).toHaveCount(0);
+  await page.getByTestId("bot-row").filter({ hasText: "Otto" }).click({ button: "right" });
+  await page.getByTestId("bot-menu-edit").click();
+  await expect(page.getByTestId("bot-edit")).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("bot-edit-close").click();
+  await expect(page.getByTestId("bot-edit")).toHaveCount(0);
+
   // On: now the same words close it.
   await say(page, "Close the old ones");
   await expect.poll(() => gh.changes(), { timeout: 15_000 }).toContain("issue close 483");
