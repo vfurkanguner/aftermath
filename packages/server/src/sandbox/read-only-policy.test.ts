@@ -15,8 +15,11 @@ const { sandboxPolicyFor } = await import("./policy.js");
 
 let R = "";
 beforeAll(() => {
-  // Not under a temp root: PATH dirs there are left out of the check.
-  R = physicalPath(mkdtempSync(join(process.cwd(), "node_modules", ".read-only-policy-")));
+  // Not under a temp root: PATH dirs there are left out of the check. Vite's folder, since the cloud
+  // image's tests run as a user who may not write in node_modules itself (infra/cloud-host/Dockerfile).
+  const base = join(process.cwd(), "node_modules", ".vite");
+  mkdirSync(base, { recursive: true });
+  R = physicalPath(mkdtempSync(join(base, "read-only-policy-")));
   mkdirSync(join(R, "repo/node_modules/.bin"), { recursive: true });
   path.dirs = [join(R, "repo/node_modules/.bin")];
 });
