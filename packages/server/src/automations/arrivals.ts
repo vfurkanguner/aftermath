@@ -197,6 +197,17 @@ export const ofRun = (runId: string) =>
     return rows[0] ?? null;
   }).pipe(Effect.orDie);
 
+/** The Slack message a bot was started by, under its key: where its answer goes. */
+export const slackOfBot = (botId: string, dedupe: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly reply: string | null; readonly event: string; readonly answered: number }>`
+      SELECT a.id, a.reply, t.event, a.answered FROM automation_arrivals a JOIN scheduled_tasks t ON t.id = a.task_id
+      WHERE t.bot_id = ${botId} AND a.dedupe = ${dedupe} AND a.kind = 'slack' AND t.event IS NOT NULL`;
+    const row = rows[0];
+    return row === undefined ? null : { ...row, answered: row.answered === 1, event: JSON.parse(row.event) as EventSource };
+  }).pipe(Effect.orDie);
+
 export const setThread = (runId: string, threadId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

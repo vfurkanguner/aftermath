@@ -160,7 +160,7 @@ function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { thre
             {ask.title}
           </div>
           {ask.line === null ? null : (
-            <div data-testid="approval-line" className={cn("text-ui-base whitespace-pre-wrap", ask.note === undefined ? "break-all text-text-muted" : "break-words text-text")}>
+            <div data-testid="approval-line" className={cn("text-ui-base whitespace-pre-wrap", ask.note !== undefined ? "break-words text-text" : ask.prose === true ? "break-words text-text-muted" : "break-all text-text-muted")}>
               {ask.line}
             </div>
           )}

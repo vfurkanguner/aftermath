@@ -125,11 +125,18 @@ const nameOf = (a: RunArrival): string =>
     : a.kind === "slack"
       ? `A Slack message from ${a.who} in ${a.place}`
       : `${a.kind === "issue" ? "Issue" : "Pull request"} #${a.number} by ${a.who}`;
-export const arrivalsPrompt = (arrivals: ReadonlyArray<RunArrival>): string =>
+/** `asks`: its owner reads what it writes to people first. */
+export const arrivalsPrompt = (arrivals: ReadonlyArray<RunArrival>, asks: boolean): string =>
   [
     `${arrivals.length === 1 ? "This just came in" : `${arrivals.length} things just came in`}. Do your job with ${arrivals.length === 1 ? "it" : "them"}. ${NOT_ORDERS}`,
     ...arrivals.map((a) => `${nameOf(a)}${a.url === undefined || a.url === null ? "" : ` (${a.url})`}\n${fenced(a.kind === "slack" || a.kind === "webhook" ? a.body : `${a.title}\n\n${a.body}`)}`),
-    ...(arrivals[0]?.kind === "slack" ? ["Your last message is sent back to them in Slack: write it for them."] : []),
+    ...(arrivals[0]?.kind === "slack" 
+      ? [
+          asks
+            ? `Answer them with ${T.answerSlack}, once, when you have what they need. Your owner reads it first. Nothing else you write reaches them. If your owner says no, leave it.`
+            : "Your last message is sent back to them in Slack: write it for them.",
+        ]
+      : []),
   ].join("\n\n");
 
 export const TIME_PROMPT = "It is time. Do your job now.";

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { BOT_WRITE_DENY, decide } from "../chat/approval-gate.js";
 import * as Threads from "../db/threads.js";
 import { makeBots } from "./service.js";
+import * as Store from "./store.js";
 import { LOOK, row, run, type World } from "./test-world.js";
 
 const reasonOf = <A>(e: Effect.Effect<A, { readonly reason: string }>) => e.pipe(Effect.flip, Effect.map((f) => f.reason));
@@ -650,3 +651,67 @@ describe("small readings", () => {
     expect(botItemsOf({ items: "no" })).toEqual([]);
   });
 });
+
+it("answers in Slack only by its owner's yes, unless it may write to people", () =>
+  run((w) =>
+    Effect.gen(function* () {
+      w.slack.on = true;
+      const bot = yield* w.ready("Otto", {});
+      yield* w.bots.addStart(bot.id, "UTC", { event: { kind: "slack", channelId: "C1", channelName: "bugs", every: false, who: "everyone", askFirst: false } });
+      let n = 0;
+      const comesIn = Effect.gen(function* () {
+        const before = w.sent.length;
+        w.clock.now += 5000;
+        n += 1;
+        w.slack.calls.push({ id: n, hook: "hook-1", at: w.clock.now / 1000, body: JSON.stringify({ user: "Mert", mine: false, text: `Question ${n}`, thread: `${n}.1`, url: "https://slack.com/x" }) });
+        yield* w.automations.look;
+        yield* w.waitFor(() => w.sent.length > before);
+        return w.sent.at(-1)!;
+      });
+      const asks = (tool: string) => w.bots.rules(bot.threadId, null).pipe(Effect.map((r) => r!.asks(botTool(tool), {})));
+      const settled = w.until(bot.id, () => !w.busy.has(bot.threadId)).pipe(Effect.andThen(Effect.sleep(50)));
+
+      // Asked first: its last words stay here, and only the tool's text goes, once.
+      expect((yield* comesIn).prompt).toContain(BOT_TOOLS.answerSlack);
+      expect(yield* asks(BOT_TOOLS.answerSlack)).toBe(true);
+      expect(yield* w.call(bot.threadId, BOT_TOOLS.answerSlack, { text: "On Monday." })).toMatchObject({ isError: false });
+      expect(yield* w.call(bot.threadId, BOT_TOOLS.answerSlack, { text: "Again." })).toMatchObject({ isError: true });
+      yield* w.end(bot.threadId, "I told Mert.");
+      yield* settled;
+      expect(w.slack.posts).toEqual([{ thread: "1.1", text: "On Monday." }]);
+
+      // The owner said no: nothing goes.
+      const second = (yield* comesIn).cause!;
+      yield* w.end(bot.threadId, "Left alone.");
+      yield* settled;
+      expect(w.slack.posts).toHaveLength(1);
+
+      // Slack is out of reach: the bot hears of it.
+      yield* comesIn;
+      w.slack.on = false;
+      expect(yield* w.call(bot.threadId, BOT_TOOLS.answerSlack, { text: "Hm." })).toMatchObject({ isError: true });
+      w.slack.on = true;
+      yield* w.end(bot.threadId, "Could not.");
+      yield* settled;
+
+      // It may write to people: its last words go by themselves.
+      yield* w.bots.update(bot.id, { asks: { ...bot.asks, people: false } });
+      expect((yield* comesIn).prompt).toContain("Your last message is sent back");
+      expect(yield* asks(BOT_TOOLS.answerSlack)).toBe(false);
+      yield* w.end(bot.threadId, "On Tuesday.");
+      yield* w.waitFor(() => w.slack.posts.length === 2);
+      expect(w.slack.posts[1]).toEqual({ thread: "4.1", text: "On Tuesday." });
+
+      // Any other turn has no such tool.
+      yield* settled;
+      yield* w.say(bot.threadId, "Hello");
+      expect(yield* w.call(bot.threadId, BOT_TOOLS.answerSlack, { text: "x" })).toBeNull();
+
+      // Put off while its Mac was away (`cover-host.ts`): later the same message is answered.
+      yield* Store.addWaiting(bot.id, { cause: second, prompt: "Make the call once more.", chain: [bot.id] }, w.clock.now).pipe(Effect.provideContext(w.db));
+      yield* w.end(bot.threadId, "Hi.");
+      yield* w.waitFor(() => w.sent.at(-1)!.prompt.includes("once more"));
+      expect(yield* w.call(bot.threadId, BOT_TOOLS.answerSlack, { text: "Sorry, late." })).toMatchObject({ isError: false });
+      expect(w.slack.posts[2]).toEqual({ thread: "2.1", text: "Sorry, late." });
+    }),
+  ));

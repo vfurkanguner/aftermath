@@ -53,6 +53,8 @@ final class BotsTests: XCTestCase {
         XCTAssertEqual([q?.title, q?.yes, q?.request, q?.body], ["Refund $24.00?", "Refund", "POST /v1/refunds", "a=1"])
         XCTAssertEqual(ask("use_key", #"{"key":"Stripe","method":"steal","path":"/"}"#).botQuestion?.title, "Change something with your Stripe key?")
         XCTAssertEqual(ask("close_issue", #"{"number":"483"}"#).botQuestion?.by("Mina Koc"), "Mina wants to close #483")
+        let slack = ask("answer_in_slack", #"{"text":"On Monday."}"#).botQuestion
+        XCTAssertEqual([slack?.title, slack?.line, slack?.yes], ["Send this answer in Slack?", "On Monday.", "Send it"])
     }
 
     func testWhatItShowsUsedAndWasStartedBy() {

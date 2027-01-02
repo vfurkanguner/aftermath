@@ -13,6 +13,8 @@ import type { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
 import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
+import * as Bots from "../bots/store.js";
+import type { Answer } from "../bots/issues.js";
 import * as Settings from "../db/settings.js";
 import * as Arrivals from "./arrivals.js";
 import { type Found, type Gh, gh as ownGh, readerOf, wasDraft } from "./github.js";
@@ -71,6 +73,8 @@ export interface AutomationsShape extends AutomationHooks {
   readonly newSecret: (hookId: string) => Effect.Effect<{ readonly secret: string }, EventsUnavailable>;
   readonly dropWebhook: (hookId: string) => Effect.Effect<void>;
   readonly readCall: (hookId: string) => Effect.Effect<{ readonly body: string; readonly at: number } | null, EventsUnavailable>;
+  /** A bot's answer to the Slack message that started it, by the message's key. */
+  readonly answerSlack: (botId: string, from: string, text: string) => Effect.Effect<Answer<null>>;
   /** One look at everything that is due. */
   readonly look: Effect.Effect<void>;
   readonly start: Effect.Effect<void, never, Scope.Scope>;
@@ -279,6 +283,19 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
         }),
       );
 
+    /** In the thread of the message it answers; false: Slack does not have it. */
+    const reply = (hook: string, thread: string, arrivalId: string, text: string) =>
+      Effect.gen(function* () {
+        const sent = yield* deps.request("POST", `/${hook}/reply`, { thread, text });
+        if (sent?.status !== 200) {
+          yield* deps.log(`automations: the answer did not reach Slack (${sent?.status ?? "signed out"})`);
+          return false;
+        }
+        yield* Arrivals.setAnswered(arrivalId).pipe(withDb);
+        yield* told;
+        return true;
+      });
+
     return {
       watch: Stream.unwrap(
         Effect.gen(function* () {
@@ -349,12 +366,22 @@ export const makeAutomations = (deps: AutomationsDeps): Effect.Effect<Automation
           if (a === null || a.taskId === null || !a.reply) return;
           const task = (yield* Arrivals.eventTasks().pipe(withDb)).find((t) => t.id === a.taskId);
           const hook = task === undefined ? undefined : hookOf(task.event);
+          // A bot that asks before it writes to people answers with its own tool (`answerSlack`), or not at all.
+          if (task !== undefined && task.botId !== null) {
+            const bot = yield* Bots.get(task.botId).pipe(withDb);
+            if (bot === null || bot.asks.people || (yield* Arrivals.slackOfBot(task.botId, a.dedupe).pipe(withDb))?.answered === true) return;
+          }
           const text = yield* Events.lastReplyOfTurn(threadId, turnId).pipe(withDb);
           if (hook === undefined || text === null) return;
-          const sent = yield* deps.request("POST", `/${hook}/reply`, { thread: a.reply, text });
-          if (sent?.status !== 200) return yield* deps.log(`automations: the answer did not reach Slack (${sent?.status ?? "signed out"})`);
-          yield* Arrivals.setAnswered(a.id).pipe(withDb);
-          yield* told;
+          yield* reply(hook, a.reply, a.id, text);
+        }),
+      answerSlack: (botId, from, text) =>
+        Effect.gen(function* () {
+          const a = yield* Arrivals.slackOfBot(botId, from).pipe(withDb);
+          const hook = a === null ? undefined : hookOf(a.event);
+          if (a === null || hook === undefined || !a.reply) return { ok: false, why: "That message is not there any more." } as const;
+          if (a.answered) return { ok: false, why: "They have your answer already." } as const;
+          return (yield* reply(hook, a.reply, a.id, text)) ? ({ ok: true, value: null } as const) : ({ ok: false, why: "Slack did not take it. Your owner can look at Slack's connection." } as const);
         }),
       look,
       start: look.pipe(Effect.repeat(Schedule.spaced(deps.everyMs ?? HOOKS_EVERY_MS)), Effect.forkScoped, Effect.asVoid),

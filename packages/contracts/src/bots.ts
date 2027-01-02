@@ -194,6 +194,8 @@ export const BotCause = Schema.Struct({
   threadId: Schema.optionalKey(Schema.String),
   /** `bot`: who handed it over. */
   botId: Schema.optionalKey(Schema.String),
+  /** `slack`: the message, by its key among what came in; its answer goes there. */
+  from: Schema.optionalKey(Schema.String),
   /** More of the same came at once. */
   more: Schema.optionalKey(NonNegativeInt),
 });
@@ -224,6 +226,7 @@ export const BOT_TOOLS = {
   label: "label_issue",
   close: "close_issue",
   comment: "comment_on_issue",
+  answerSlack: "answer_in_slack",
   work: "start_work",
   handOver: "hand_over",
   useKey: "use_key",

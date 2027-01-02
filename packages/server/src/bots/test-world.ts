@@ -76,6 +76,8 @@ export const world = Effect.gen(function* () {
       sent.push({ threadId, turnId, text, prompt, cause, goesOn });
       return Events.append(threadId, turnId, { type: "user-message", text, attachments: [], ...(cause === null ? {} : { cause }) } as never).pipe(withDb, Effect.as({ turnId }));
     });
+  /** The account's server, for Slack: what came in, and what was posted there. */
+  const slack = { on: false, calls: [] as { id: number; hook: string; body: string; at: number }[], posts: [] as unknown[] };
   let scheduler!: SchedulerShape;
   const automations = yield* makeAutomations({
     db,
@@ -85,7 +87,13 @@ export const world = Effect.gen(function* () {
     changed: (id) => Effect.suspend(() => scheduler.changed(id)),
     log: () => Effect.void,
     gh,
-    request: () => Effect.succeed(undefined),
+    request: (method, path, body) =>
+      Effect.sync(() => {
+        if (!slack.on) return undefined;
+        if (path === "/pull") return { status: 200, body: { calls: slack.calls.splice(0), paused: [], gone: [], slack: true } };
+        if (path.endsWith("/reply")) slack.posts.push(body);
+        return { status: 200, body: method === "POST" && path === "" ? { id: "hook-1" } : { ok: true } };
+      }),
   });
   scheduler = yield* makeScheduler({
     db,
@@ -108,6 +116,7 @@ export const world = Effect.gen(function* () {
     now: () => clock.now,
     gh,
     scheduler,
+    answerSlack: automations.answerSlack,
     sources: (id) => automations.sources(id).pipe(Effect.map((s) => (github.connected ? { ...s, repo: "acme/web", repoProblem: null } : { ...s, repo: null, repoProblem: "github" as const }))),
     resolveAccount: () => Effect.succeed("claude-default"),
     blocked: () => limit.on,
@@ -196,7 +205,7 @@ export const world = Effect.gen(function* () {
       return on.setup.step === "hello" ? yield* bots.backlog(bot.id, false) : on;
     });
   const look = Effect.sync(() => void (clock.now += 1000)).pipe(Effect.andThen(automations.look));
-  return { deps, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, say, call, meet, create, ready, look };
+  return { deps, slack, activity, limit, insert, asked, answer, clock, github, sent, busy, opened, automations, scheduler, bots, project, db, read, until, waitFor, end, say, call, meet, create, ready, look };
 });
 export type World = Effect.Success<typeof world>;
 export const run = (test: (w: World) => Effect.Effect<void, unknown, Scope.Scope>) => Effect.runPromise(Effect.scoped(world.pipe(Effect.flatMap(test))) as Effect.Effect<void>);

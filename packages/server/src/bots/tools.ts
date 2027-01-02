@@ -46,6 +46,8 @@ export interface BotToolDeps {
   readonly label: (number: number, labels: ReadonlyArray<string>) => Effect.Effect<Answer<null>>;
   readonly close: (number: number, repeatOf: number | undefined) => Effect.Effect<Answer<null>>;
   readonly comment: (number: number, text: string) => Effect.Effect<Answer<null>>;
+  /** Null: no Slack message started this turn. */
+  readonly answerSlack: ((text: string) => Effect.Effect<Answer<null>>) | null;
   /** The other bots of the project that are on, by name; empty: nobody to give anything to. */
   readonly mates: ReadonlyArray<string>;
   readonly handOver: (to: string, title: string, task: string) => Effect.Effect<TurnToolResult>;
@@ -168,6 +170,17 @@ const needKeyTool = (d: BotToolDeps, needKey: NonNullable<BotToolDeps["needKey"]
     },
   });
 
+const answerSlackTool = (d: BotToolDeps, answer: NonNullable<BotToolDeps["answerSlack"]>): TurnTool =>
+  changing(d, {
+    name: BOT_TOOLS.answerSlack,
+    description: "Answer whoever wrote in Slack, in the thread of their message. Once. Your owner may read it before it goes.",
+    params: [{ name: "text", description: "The whole answer, written for them: short and plain.", required: true }],
+    call: (input) => {
+      const text = word(input, "text");
+      return text === undefined ? Effect.succeed(refused("text is empty.")) : answer(text).pipe(answered("They have it."));
+    },
+  });
+
 /** Only with GitHub on. */
 const ISSUES: ReadonlySet<string> = new Set([BOT_TOOLS.listIssues, BOT_TOOLS.readIssue, BOT_TOOLS.listPulls, BOT_TOOLS.readPull, BOT_TOOLS.label, BOT_TOOLS.close, BOT_TOOLS.comment]);
 /** What it has while someone who may only ask it things writes. */
@@ -216,6 +229,7 @@ export const botToolServer = (d: BotToolDeps): TurnToolServer => {
             return text === undefined ? Effect.succeed(refused("text is empty.")) : d.comment(n, text).pipe(answered("Written."));
           }),
       }),
+      ...(d.answerSlack === null ? [] : [answerSlackTool(d, d.answerSlack)]),
       changing(d, {
         name: BOT_TOOLS.work,
         description: "Have code changed or tests run: opens a thread with its own copy of the project, which does this one task. Its result comes to you later; do not wait for it.",

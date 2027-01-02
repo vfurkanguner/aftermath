@@ -363,6 +363,7 @@ extension ToolPart {
         case "label_issue": return say("Labelling \(issue)", "Labelled \(issue)", "Did not label \(issue)")
         case "close_issue": return say("Closing \(issue)", "Closed \(issue)", "Did not close \(issue)")
         case "comment_on_issue": return say("Writing on \(issue)", "Wrote on \(issue)", "Did not write on \(issue)")
+        case "answer_in_slack": return say("Answering in Slack", "Answered in Slack", "Did not answer in Slack")
         case "start_work": return say("Opening a thread", "Opened a thread", "Did not open a thread")
         case "hand_over": return say("Handing over", "Handed over", "Could not hand over")
         case "need_key": return say("Asking for a key", "Asked for a key", "Could not ask for a key")
@@ -473,6 +474,7 @@ public extension ApprovalPart {
         case "label_issue": return BotQuestion(title: "Label \(issue)?", line: input.said("labels"), yes: "Label it", number: n, needs: "Labelling an issue")
         case "close_issue": return BotQuestion(title: "Close \(issue)?", line: input.number("repeat_of").map { "Repeat of #\($0)" }, yes: "Close it", number: n, needs: "Closing an issue")
         case "comment_on_issue": return BotQuestion(title: "Write on \(issue)?", line: input["text"]?.stringValue, yes: "Send it", number: n, needs: "Writing on an issue")
+        case "answer_in_slack": return BotQuestion(title: "Send this answer in Slack?", line: input["text"]?.stringValue, yes: "Send it", needs: "Answering in Slack")
         case "start_work": return BotQuestion(title: "Start on “\(about)”?", line: "In its own copy of the project. You merge it.", yes: "Start it", needs: "Starting work")
         case "hand_over": return BotQuestion(title: "Give “\(about)” to \(input.said("to") ?? "another bot")?", yes: "Hand it over", needs: "Giving work to another bot")
         case "use_key":

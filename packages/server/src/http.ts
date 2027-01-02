@@ -1679,6 +1679,7 @@ export const startServer = (
       openWork: (p) => Context.get(worktreeChats, WorktreeChatService).create(p),
       scheduler,
       sources: automations.sources,
+      answerSlack: automations.answerSlack,
       resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
       blocked: (accountId) => engineOf.accountBlockOf(accountId) !== null,
       limited: (accountId, a) => engineOf.classifyRunFailure(accountId, a.message ?? null, a.reason ?? null).pipe(Effect.map((c) => c === "rate-limit")),

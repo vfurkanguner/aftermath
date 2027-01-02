@@ -41,6 +41,8 @@ const botWants = (toolName: string, input: unknown): string | undefined => {
       return `close ${at}`;
     case botTool(BOT_TOOLS.comment):
       return `write on ${at}`;
+    case botTool(BOT_TOOLS.answerSlack):
+      return "answer in Slack";
     case botTool(BOT_TOOLS.work):
       return title === undefined ? "start on something" : `start on “${oneLine(title)}”`;
     case botTool(BOT_TOOLS.handOver):

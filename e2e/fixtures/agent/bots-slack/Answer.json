@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "plan_job",
+      "input": {
+        "job": "Answer what people ask about the shop.",
+        "role": "Support",
+        "personality": "Short and kind."
+      }
+    },
+    {
+      "type": "text",
+      "text": "Got it. I will do just that."
+    }
+  ]
+}

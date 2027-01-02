@@ -156,6 +156,8 @@ export const botStep = (part: ToolPart, state: StepState): { readonly icon: Icon
       return { icon: "done", label: pick("Closing", "Closed", "Did not close"), detail: issue(part) };
     case BOT_TOOLS.comment:
       return { icon: "chat", label: pick("Writing on", "Wrote on", "Did not write on"), detail: issue(part) };
+    case BOT_TOOLS.answerSlack:
+      return { icon: "slack", label: pick("Answering in Slack", "Answered in Slack", "Did not answer in Slack") };
     case BOT_TOOLS.work:
       return { icon: "branch", label: pick("Opening a thread", "Opened a thread", "Did not open a thread"), detail: stringField(part, "title") };
     case BOT_TOOLS.handOver:
@@ -207,6 +209,8 @@ export const botAsk = (toolName: string, input: unknown): { readonly title: stri
     }
     case BOT_TOOLS.comment:
       return { title: `Write on ${issue(part)}?`, line: stringField(part, "text") ?? null };
+    case BOT_TOOLS.answerSlack:
+      return { title: "Send this answer in Slack?", line: stringField(part, "text") ?? null };
     case BOT_TOOLS.work:
       return { title: `Start on “${stringField(part, "title") ?? "this"}”?`, line: "In its own copy of the project. You merge it." };
     case BOT_TOOLS.handOver:
@@ -232,6 +236,8 @@ export const botAskedFor = (toolName: string, input: unknown): { readonly yes: s
       return { yes: "Label it", needs: "Labelling an issue", line };
     case botTool(BOT_TOOLS.comment):
       return { yes: "Send it", needs: "Writing on an issue", line };
+    case botTool(BOT_TOOLS.answerSlack):
+      return { yes: "Send it", needs: "Answering in Slack", line };
     case botTool(BOT_TOOLS.work):
       return { yes: "Start it", needs: "Starting work", line };
     case botTool(BOT_TOOLS.handOver):
@@ -258,7 +264,7 @@ export const issueTitleIn = (turns: ReadonlyArray<Pick<TurnView, "parts" | "caus
   return null;
 };
 export const botAskIcon = (toolName: string): IconName | undefined =>
-  toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName === botTool(BOT_TOOLS.useKey) ? "key" : toolName.startsWith(PREFIX) ? "github" : undefined;
+  toolName === botTool(BOT_TOOLS.work) ? "branch" : toolName === botTool(BOT_TOOLS.useKey) ? "key" : toolName === botTool(BOT_TOOLS.answerSlack) ? "slack" : toolName.startsWith(PREFIX) ? "github" : undefined;
 
 /** Which keys a bot takes to the cloud; null: none. */
 export const keysAlong = (names: ReadonlyArray<string>): string | null =>

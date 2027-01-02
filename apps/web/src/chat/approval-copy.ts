@@ -52,6 +52,8 @@ export interface AskWords {
   readonly title: string;
   /** Under the title: the whole path a file call names. */
   readonly line: string | null;
+  /** The line is written for people, not a path or a command. */
+  readonly prose?: boolean;
   /** What allowing it lets happen, where that is not plain from the title. */
   readonly note?: string;
   /** What the toggle opens. */
@@ -104,7 +106,7 @@ export const askWords = (part: { readonly toolName: string; readonly input: unkn
     return { title: question("Ask another thread"), line: q === undefined ? null : clip(q, 280), note: "Its agent can read this project. It cannot change anything.", details: "details", open: false };
   }
   const own = botAsk(part.toolName, part.input);
-  if (own !== null) return { title: own.title, line: own.line, details: "details", open: false };
+  if (own !== null) return { title: own.title, line: own.line, prose: true, details: "details", open: false };
   // A tool this app has no words for: its own name, and what it is given.
   return { title: question(`Use ${part.toolName.startsWith("mcp__") ? mcpWords(part.toolName) : part.toolName}`), line: null, details: "details", open: true };
 };

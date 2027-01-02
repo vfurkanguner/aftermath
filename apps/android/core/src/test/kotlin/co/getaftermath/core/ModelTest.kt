@@ -162,6 +162,11 @@ class BotsTest {
     private fun bot(more: String = "", step: String = "done") = Bot.of(json("""{"id":"b","projectId":"p","threadId":"t","name":"Otto","role":"Bug triage","look":{"shape":"arcs","hue":52},"job":"Sort","asks":{"code":true,"issues":false,"people":true,"keys":true},"on":true,"github":true,"keys":[],"keyWish":null,"setup":{"step":"$step","wishes":[{"kind":"issue"}],"tried":null,"backlog":2,"problem":null},"starts":[{"id":"s","event":{"kind":"issue"},"words":"A new issue comes in","nextRunAt":null,"problem":null}],"memory":[],"last":"","lastAt":0,"createdAt":0,"people":[]$more}""")!!)!!
     private fun thread(status: String, more: String = "") = ThreadSummary.of(json("""{"id":"t","projectId":"p","status":"$status","bot":"b"$more}""").obj()!!)
     private fun call(name: String, input: String) = Part.Tool("c", "mcp__aftermath-bot__$name", json(input).obj()!!, "ok", false, null)
+    @Test fun `an answer in Slack is read before it goes`() {
+        val q = ask("answer_in_slack", """{"text":"On Monday."}""")
+        assertEquals(listOf("Send this answer in Slack?", "On Monday.", "Send it"), listOf(q.title, q.line, q.yes))
+    }
+
     private fun ask(name: String, input: String) = Part.Approval("r", "mcp__aftermath-bot__$name", json(input).obj()!!, "", null, null, false).botQuestion()!!
 
     @Test fun `its line says what it needs first`() {

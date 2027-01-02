@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-bot",
+      "tool": "answer_in_slack",
+      "input": {
+        "text": "The coupon comes off once again since this morning.\nReload the cart and the total is right."
+      }
+    },
+    {
+      "type": "text",
+      "text": "That is all there was to it."
+    }
+  ]
+}

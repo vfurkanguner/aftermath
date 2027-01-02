@@ -43,6 +43,7 @@ import {
 import { Context, Deferred, Effect, Exit, Option, PubSub, Schedule, type Scope, Semaphore, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import { type Gh, gh as ownGh } from "../automations/github.js";
+import type { AutomationsShape } from "../automations/service.js";
 import type { BotRules } from "../chat/approval-gate.js";
 import type { ChatServiceShape, ThreadActivity, TurnPromptProvider, TurnToolsProvider } from "../chat/chat-service.js";
 import * as Events from "../db/events.js";
@@ -162,6 +163,8 @@ export interface BotsDeps {
   readonly openWork: (p: CreateWorktreeChat) => Effect.Effect<Thread, unknown>;
   readonly scheduler: Pick<SchedulerShape, "saveForBot" | "setBotHooks" | "setEnabled" | "remove" | "tick">;
   readonly sources: (projectId: string) => Effect.Effect<EventSources, unknown>;
+  /** An answer to the Slack message a turn began with (`BotCause.from`). */
+  readonly answerSlack?: AutomationsShape["answerSlack"] | undefined;
   readonly resolveAccount: (agent: AgentId, accountId?: string) => Effect.Effect<string, unknown>;
   readonly log: (line: string) => Effect.Effect<void>;
   /** The account can do nothing now: its limit is reached, or it is signed out. */
@@ -206,6 +209,7 @@ const ASKS_OF: ReadonlyMap<string, keyof BotAsks> = new Map([
   [botTool(BOT_TOOLS.label), "issues"],
   [botTool(BOT_TOOLS.close), "issues"],
   [botTool(BOT_TOOLS.comment), "people"],
+  [botTool(BOT_TOOLS.answerSlack), "people"],
   [botTool(BOT_TOOLS.useKey), "keys"],
 ]);
 
@@ -323,7 +327,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
         if (got._tag === "Failure" && got.failure._tag !== "ThreadBusy") yield* Store.dropWaiting(next.id).pipe(withDb);
       }).pipe(Effect.catch(() => Effect.void));
 
-    const causeOf = (task: Tasks.TaskRow, first: { readonly kind: string; readonly title: string; readonly number?: number | null | undefined; readonly url?: string | null | undefined } | undefined, count: number): BotCause =>
+    const causeOf = (task: Tasks.TaskRow, first: { readonly kind: string; readonly title: string; readonly dedupe?: string; readonly number?: number | null | undefined; readonly url?: string | null | undefined } | undefined, count: number): BotCause =>
       first === undefined
         ? { kind: "time", title: "It was time" }
         : {
@@ -331,6 +335,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
             title: first.title,
             ...(first.number == null ? {} : { number: first.number }),
             ...(first.url == null ? {} : { url: first.url }),
+            ...(first.kind === "slack" && first.dedupe !== undefined ? { from: first.dedupe } : {}),
             ...(count > 1 ? { more: count - 1 } : {}),
           };
 
@@ -352,7 +357,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           const log = yield* Store.log(botId, LOG_LINES).pipe(withDb);
           const cause = causeOf(task, arrivals[0], arrivals.length);
           const about = arrivals.length === 0 ? "at its time" : arrivals.map((a) => (a.number == null ? a.title : `#${a.number}`)).join(", ");
-          const prompt = Prompt.logText(log) + (arrivals.length === 0 ? Prompt.TIME_PROMPT : Prompt.arrivalsPrompt(arrivals));
+          const prompt = Prompt.logText(log) + (arrivals.length === 0 ? Prompt.TIME_PROMPT : Prompt.arrivalsPrompt(arrivals, bot.asks.people));
           const { turnId } = yield* send(bot, { kind: "run", about }, cause.title, prompt, cause);
           return { kind: "started", turnId } as const;
         }).pipe(
@@ -542,6 +547,7 @@ export const makeBots = (deps: BotsDeps): Effect.Effect<BotsShape> =>
           pull: (n) => inRepo((cwd) => Issues.readPull(gh, cwd, n)),
           label: (n, labels) => inRepo((cwd) => Issues.label(gh, cwd, n, labels)),
           close: (n, repeatOf) => inRepo((cwd) => Issues.close(gh, cwd, n, repeatOf)),
+          answerSlack: turn?.cause?.kind === "slack" && turn.cause.from !== undefined && deps.answerSlack !== undefined ? ((from, answer) => (text: string) => answer(bot.id, from, text))(turn.cause.from, deps.answerSlack) : null,
           comment: (n, text) => inRepo((cwd) => Issues.comment(gh, cwd, n, text)),
           work: (title, task) =>
             openWork(bot, title, task, turn?.chain).pipe(

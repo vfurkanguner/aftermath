@@ -277,6 +277,7 @@ fun Part.Approval.botQuestion(): BotQuestion? {
         "label_issue" -> BotQuestion("Label $issue?", input.said("labels"), "Label it", number = n, needs = "Labelling an issue")
         "close_issue" -> BotQuestion("Close $issue?", input.number("repeat_of")?.let { "Repeat of #$it" }, "Close it", number = n, needs = "Closing an issue")
         "comment_on_issue" -> BotQuestion("Write on $issue?", input.str("text"), "Send it", number = n, needs = "Writing on an issue")
+        "answer_in_slack" -> BotQuestion("Send this answer in Slack?", input.str("text"), "Send it", needs = "Answering in Slack")
         "start_work" -> BotQuestion("Start on “$about”?", "In its own copy of the project. You merge it.", "Start it", needs = "Starting work")
         "hand_over" -> BotQuestion("Give “$about” to ${input.said("to") ?: "another bot"}?", null, "Hand it over", needs = "Giving work to another bot")
         "use_key" -> {
@@ -324,6 +325,7 @@ internal fun Part.Tool.botWords(): String? {
         "label_issue" -> say("Labelling $issue", "Labelled $issue", "Did not label $issue")
         "close_issue" -> say("Closing $issue", "Closed $issue", "Did not close $issue")
         "comment_on_issue" -> say("Writing on $issue", "Wrote on $issue", "Did not write on $issue")
+        "answer_in_slack" -> say("Answering in Slack", "Answered in Slack", "Did not answer in Slack")
         "start_work" -> say("Opening a thread", "Opened a thread", "Did not open a thread")
         "hand_over" -> say("Handing over", "Handed over", "Could not hand over")
         "need_key" -> say("Asking for a key", "Asked for a key", "Could not ask for a key")
